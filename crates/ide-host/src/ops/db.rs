@@ -2,7 +2,7 @@
 //! remote server ([`crate::rpc`]). `db_export_file` stays in the desktop
 //! shell: its path comes from a local save dialog, so the export must land
 //! on the user's machine, not the side the project runs on.
-use super::Channel;
+use super::{Channel, blocking};
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
@@ -15,7 +15,7 @@ use ide_db::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[command(trust = trusted)]
 pub async fn db_workspace_join(
@@ -501,21 +501,34 @@ pub async fn db_completion(host: &Host, window: &str, id: String) -> IdeResult<C
 }
 
 #[command(trust = trusted)]
-pub fn db_statements(
+pub async fn db_statements(
     host: &Host,
     window: &str,
     id: String,
     text: String,
     from: u32,
     to: u32,
+    // Preview passes an id so a newer caret move can stop this split; a run may omit it.
+    #[default] request: Option<RequestId>,
 ) -> IdeResult<Vec<SqlStatement>> {
     // Statements a console runs: the selection's (`from < to`) or the one at the caret (`from`).
     let driver = host.project(window)?.db.source(&id)?.driver;
-    Ok(if from < to {
-        ide_db::split::statements_in(&text, from, to, driver)
-    } else {
-        ide_db::split::statement_at(&text, from, driver).into_iter().collect()
+    let cancel = request.map(|request| host.begin_project_read_request(window, request));
+    let result = blocking(move || {
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        Ok(if from < to {
+            ide_db::split::statements_in_until(&text, from, to, driver, cancel.as_ref())?
+        } else {
+            ide_db::split::statement_at_until(&text, from, driver, cancel.as_ref())?.into_iter().collect()
+        })
     })
+    .await;
+    if let Some(request) = request {
+        host.end_request(request);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -748,7 +761,7 @@ async fn execute_statements_with_cancel(
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let result = async {
-        db.validate_console_script(id, &statements, console).await?;
+        db.validate_console_script(id, &statements, console, cancel).await?;
         for (index, statement) in statements.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -869,62 +882,73 @@ pub async fn db_apply_edits(
 }
 
 #[command(trust = always)]
-pub fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
+pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
     // created on first use. Consoles are files of the project, so a remote
     // window resolves it on the host the project runs on.
-    let file = console_dir(host, &id)?.join("console.sql");
-    if !file.exists() {
-        std::fs::write(&file, "")?;
-    }
-    Ok(file.into())
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let file = console_dir(&data_dir, &id)?.join("console.sql");
+        create_empty(&file)?;
+        Ok(file.into())
+    })
+    .await
 }
 
 /// The query consoles of data source `id`; `create` adds the next one first.
 #[command(trust = always)]
-pub fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
+pub async fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
     // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order
     // (`create`: DataGrip's New › Query Console).
-    let dir = console_dir(host, &id)?;
-    let default = dir.join("console.sql");
-    let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
-        .filter_map(|e| {
-            let path = e.ok()?.path();
-            let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
-            Some((n, path))
-        })
-        .collect();
-    numbered.sort();
-    if create {
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let dir = console_dir(&data_dir, &id)?;
+        let default = dir.join("console.sql");
+        let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
+                Some((n, path))
+            })
+            .collect();
+        numbered.sort();
         // The default console comes first; once it exists, the next number.
-        if !default.exists() {
-            std::fs::write(&default, "")?;
-        } else {
-            let n = numbered.last().map_or(1, |(n, _)| n + 1);
-            let file = dir.join(format!("console_{n}.sql"));
-            std::fs::write(&file, "")?;
-            numbered.push((n, file));
+        if create && !create_empty(&default)? {
+            let mut n = numbered.last().map_or(1, |(n, _)| n + 1);
+            loop {
+                let file = dir.join(format!("console_{n}.sql"));
+                // Another call may have taken the number since the directory was read.
+                if create_empty(&file)? {
+                    numbered.push((n, file));
+                    break;
+                }
+                n += 1;
+            }
         }
-    }
-    let mut out: Vec<IpcPath> = Vec::new();
-    if default.exists() {
-        out.push(default.into());
-    }
-    out.extend(numbered.into_iter().map(|(_, p)| p.into()));
-    Ok(out)
+        let mut out: Vec<IpcPath> = Vec::new();
+        if default.exists() {
+            out.push(default.into());
+        }
+        out.extend(numbered.into_iter().map(|(_, p)| p.into()));
+        Ok(out)
+    })
+    .await
 }
 
 /// The project view root for every data source's query consoles (`<dataDir>/consoles/db`).
 #[command(trust = always)]
-pub fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
+pub async fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
     let dir = host.data_dir.join("consoles").join("db");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// `<dataDir>/consoles/db/<id>`: `<id>` for the default database,
 /// `<id>.<database>` for the others.
-fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
+fn console_dir(data_dir: &Path, id: &str) -> IdeResult<PathBuf> {
     let (source, database) = ide_db::split_target(id);
     if source.is_empty() || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(IdeError::invalid("invalid data source id"));
@@ -937,9 +961,19 @@ fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
         }
         None => source.to_owned(),
     };
-    let dir = host.data_dir.join("consoles").join("db").join(&name);
+    let dir = data_dir.join("consoles").join("db").join(&name);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Creates `path` empty unless it exists; whether it did. Two calls can run at once, and a
+/// console that already has text must not be truncated.
+fn create_empty(path: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Runs a client tool against target `id` until it exits or the request is cancelled.
@@ -1044,7 +1078,7 @@ mod tests {
 
     /// A trusted project with an empty SQLite data source `test`.
     async fn host_with_sqlite(temp: &tempfile::TempDir) -> Host {
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -1080,6 +1114,17 @@ mod tests {
             }],
             projection: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_statements_respects_an_early_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let request = RequestId(1);
+        host.cancel_request(request);
+        let error =
+            db_statements(&host, "main", "test".into(), "SELECT 1;".into(), 0, 0, Some(request)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

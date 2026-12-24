@@ -3,6 +3,7 @@ package ai.openidea.implementations;
 import ai.openidea.Documents;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +17,7 @@ import org.eclipse.jdt.internal.core.CreateTypeHierarchyOperation;
 import org.eclipse.jdt.internal.core.DefaultWorkingCopyOwner;
 import org.eclipse.jdt.internal.core.JavaModelManager;
 import org.eclipse.jdt.internal.corext.util.MethodOverrideTester;
+import org.eclipse.jdt.launching.JavaRuntime;
 import org.eclipse.jdt.ls.core.internal.IDelegateCommandHandler;
 import org.eclipse.jdt.ls.core.internal.JDTUtils;
 import org.eclipse.jdt.ls.core.internal.JavaLanguageServerPlugin;
@@ -63,21 +65,35 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
             return false;
         }
         if (type == null || type.getJavaProject() == null) return false;
-        List<IJavaElement> sources = new ArrayList<>();
+        implementations(type, method, hierarchy(type, false, monitor), result, monitor);
+        return !type.isBinary();
+    }
+
+    /**
+     * The subtypes of {@code type} in the workspace's own code, and with {@code libraries} in its
+     * dependencies too, except the JDK.
+     */
+    static ITypeHierarchy hierarchy(IType type, boolean libraries, IProgressMonitor monitor) throws JavaModelException {
+        Set<IJavaElement> roots = new LinkedHashSet<>();
         for (IJavaProject project : JavaCore.create(ResourcesPlugin.getWorkspace().getRoot()).getJavaProjects()) {
-            for (IPackageFragmentRoot fragmentRoot : project.getPackageFragmentRoots()) {
-                if (fragmentRoot.getKind() == IPackageFragmentRoot.K_SOURCE || isKotlinOutput(fragmentRoot)) {
-                    sources.add(fragmentRoot);
+            for (IPackageFragmentRoot root : project.getPackageFragmentRoots()) {
+                if (root.getKind() == IPackageFragmentRoot.K_SOURCE || isKotlinOutput(root) || libraries && !isJdk(root)) {
+                    roots.add(root);
                 }
             }
         }
-        // IType.newTypeHierarchy's operation over the sources: the index narrows the subtypes to the
+        // IType.newTypeHierarchy's operation over these roots: the index narrows the subtypes to the
         // files that name a supertype, where a region hierarchy resolves every type in the region.
         ICompilationUnit[] workingCopies = JavaModelManager.getJavaModelManager().getWorkingCopies(DefaultWorkingCopyOwner.PRIMARY, true);
-        IJavaSearchScope scope = SearchEngine.createJavaSearchScope(sources.toArray(IJavaElement[]::new));
+        IJavaSearchScope scope = SearchEngine.createJavaSearchScope(roots.toArray(IJavaElement[]::new));
         CreateTypeHierarchyOperation operation = new CreateTypeHierarchyOperation(type, workingCopies, scope, true);
         operation.runOperation(monitor);
-        ITypeHierarchy hierarchy = operation.getResult();
+        return operation.getResult();
+    }
+
+    /** Adds the classes implementing {@code type}, or the declarations implementing its {@code method}. */
+    static void implementations(IType type, IMethod method, ITypeHierarchy hierarchy, List<Location> result,
+            IProgressMonitor monitor) throws JavaModelException {
         Set<IMember> seen = new HashSet<>();
         for (IType subtype : hierarchy.getAllSubtypes(type)) {
             if (monitor.isCanceled()) throw new OperationCanceledException();
@@ -93,7 +109,14 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
             Location location = found == null || !seen.add(found) ? null : JDTUtils.toLocation(found);
             if (location != null) result.add(location);
         }
-        return !type.isBinary();
+    }
+
+    static boolean isJdk(IPackageFragmentRoot root) throws JavaModelException {
+        if (root.getKind() != IPackageFragmentRoot.K_BINARY) return false;
+        if (root.getModuleDescription() != null && root.getPath().toString().endsWith("jrt-fs.jar")) return true;
+        IClasspathEntry entry = root.getRawClasspathEntry();
+        return entry != null && entry.getEntryKind() == IClasspathEntry.CPE_CONTAINER
+                && JavaRuntime.JRE_CONTAINER.equals(entry.getPath().segment(0));
     }
 
     /**

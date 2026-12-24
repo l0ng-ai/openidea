@@ -7,16 +7,18 @@ import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
-import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
-import { headerCompletion } from "./headers";
-import { phpEndpointsOf } from "./php/routeIndex";
-import { pythonEndpointsOf } from "./python/routeIndex";
+import { headerCompletion, methodCompletion, requestTemplateContexts } from "./headers";
+import { scriptCompletion } from "./scriptCompletion";
+import { applyHostVariable } from "./hostVariable";
 import { sourceReader } from "./spring/editor";
 import { findHost } from "./spring/request";
 import { METHODS } from "./language";
 import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
 import styles from "./HttpClient.module.css";
+
+/** Language-data key read by the live templates (see features/templates/editor.ts). */
+const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
 export const OPEN_ENDPOINT = "http.openEndpoint";
 
@@ -26,12 +28,22 @@ export function renderEndpoint(e: EndpointEntry, host = "http://localhost:8080")
   return `### ${e.handler ?? `${e.method} ${e.url}`}\n${e.method === "*" ? "GET" : e.method} ${host}${endpointUrl(e.url)}\n`;
 }
 
-/** The development servers' default addresses (`flask run`, `uvicorn`, `artisan serve`, the Symfony server). */
+/** The development servers' default addresses (`flask run`, `uvicorn`, `runserver`, `artisan serve`, Symfony, Node.js servers, Gin's `Run()`). */
 const DEFAULT_HOSTS: Record<string, string> = {
   Flask: "http://127.0.0.1:5000",
   FastAPI: "http://127.0.0.1:8000",
+  Django: "http://127.0.0.1:8000",
   Laravel: "http://127.0.0.1:8000",
   Symfony: "http://127.0.0.1:8000",
+  Express: "http://localhost:3000",
+  Fastify: "http://localhost:3000",
+  NestJS: "http://localhost:3000",
+  Koa: "http://localhost:3000",
+  Hono: "http://localhost:3000",
+  "net/http": "http://localhost:8080",
+  Gin: "http://localhost:8080",
+  Chi: "http://localhost:8080",
+  Gorilla: "http://localhost:8080",
 };
 
 /** The endpoint as an HTTP Client request block, with the development server's address resolved. */
@@ -41,9 +53,10 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
   const host =
     (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
-      ? await aspnetHost(endpoint.path, root)
+      ? await (await import("./aspnet/routeIndex")).aspnetHost(endpoint.path, root)
       : await findHost(endpoint.path, root, sourceReader));
-  return renderEndpoint(endpoint, host);
+  const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
+  return block!;
 }
 
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
@@ -150,7 +163,7 @@ class EndpointMarker extends GutterMarker {
     button.dataset.iconSource = "endpoint";
     button.title = tx("Open in HTTP Client");
     button.setAttribute("aria-label", button.title);
-    button.innerHTML = gutterIconMarkup("file-http") ?? "";
+    button.innerHTML = gutterIconMarkup("gutter-endpoint") ?? "";
     return button;
   }
 }
@@ -159,7 +172,10 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
   if (ctx.language === "http")
     return EditorState.languageData.of(() => [
       { openideaCompletion: endpointCompletion },
+      { openideaCompletion: methodCompletion },
       { openideaCompletion: headerCompletion },
+      { openideaCompletion: scriptCompletion },
+      { [TEMPLATE_CONTEXT_KEY]: requestTemplateContexts },
     ]);
   if (ctx.virtual) return [];
   return [
@@ -187,19 +203,27 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           clearTimeout(this.timer);
           const seq = ++this.seq;
           const root = useProject.getState().project?.root ?? null;
-          // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI
-          // in a Python file, Laravel / Symfony in a PHP file or a routes YAML, ASP.NET Core in a C#
-          // file or a Razor Page. Spring draws its own icons, with request bodies.
+          // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI /
+          // Django in a Python file, Laravel / Symfony in a PHP file or a routes YAML, ASP.NET Core in a C#
+          // file or a Razor Page, Express / Fastify / NestJS / Koa / Hono in a JS / TS file, and
+          // net/http / Gin / Chi / Gorilla mux in a Go file.
+          // Spring draws its own icons, with request bodies.
           const text = () => this.view.state.doc.toString();
           const own: Promise<EndpointEntry[]> = !root
             ? Promise.resolve([])
             : ctx.language === "python"
-              ? pythonEndpointsOf(root, ctx.path, text()).catch(() => [])
+              ? import("./python/routeIndex").then((m) => m.pythonEndpointsOf(root, ctx.path, text())).catch(() => [])
               : ctx.language === "php" || ctx.language === "yaml"
-                ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
+                ? import("./php/routeIndex").then((m) => m.phpEndpointsOf(root, ctx.path, text())).catch(() => [])
                 : /\.(?:cs|cshtml)$/i.test(ctx.path)
-                  ? aspnetEndpointsOf(root, ctx.path, text()).catch(() => [])
-                  : Promise.resolve([]);
+                  ? import("./aspnet/routeIndex")
+                      .then((m) => m.aspnetEndpointsOf(root, ctx.path, text()))
+                      .catch(() => [])
+                  : /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(ctx.path)
+                    ? import("./node/routeIndex").then((m) => m.nodeEndpointsOf(root, ctx.path, text())).catch(() => [])
+                    : ctx.language === "go"
+                      ? import("./go/routeIndex").then((m) => m.goEndpointsOf(root, ctx.path, text())).catch(() => [])
+                      : Promise.resolve([]);
           void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
             if (this.destroyed || seq !== this.seq) return;

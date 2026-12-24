@@ -9,7 +9,24 @@ import { Prec, StateEffect, StateField, type EditorState } from "@codemirror/sta
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { highlightingFor } from "@codemirror/language";
 import { tags as t, type Tag } from "@lezer/highlight";
-import { parameter, shellCommand } from "./highlight";
+import {
+  parameter,
+  scalaClass,
+  scalaDocCommentTag,
+  scalaEnum,
+  scalaEnumEntry,
+  scalaImplicitParameter,
+  scalaLocalVariable,
+  scalaObject,
+  scalaPatternVariable,
+  scalaTrait,
+  scalaTypeAlias,
+  scalaTypeParameter,
+  scalaVal,
+  scalaVar,
+  shellCommand,
+} from "./highlight";
+import { previewHighlights } from "./renderLineContent";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
 
 const TAGS: Record<SyntaxHighlightKind, Tag> = {
@@ -39,6 +56,19 @@ const TAGS: Record<SyntaxHighlightKind, Tag> = {
   operator: t.operator,
   punctuation: t.punctuation,
   command: shellCommand,
+  class: scalaClass,
+  trait: scalaTrait,
+  object: scalaObject,
+  enum: scalaEnum,
+  enumEntry: scalaEnumEntry,
+  typeAlias: scalaTypeAlias,
+  typeParameter: scalaTypeParameter,
+  val: scalaVal,
+  var: scalaVar,
+  localVariable: scalaLocalVariable,
+  patternVariable: scalaPatternVariable,
+  implicitParameter: scalaImplicitParameter,
+  docCommentTag: scalaDocCommentTag,
 };
 
 export const setSyntaxHighlights = StateEffect.define<SyntaxHighlights>();
@@ -65,5 +95,9 @@ export const syntaxHighlightField = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setSyntaxHighlights)) return decorations(tr.state, e.value);
     return tr.docChanged ? deco.map(tr.changes) : deco;
   },
-  provide: (f) => Prec.high(EditorView.decorations.from(f)),
+  provide: (f) => [
+    Prec.high(EditorView.decorations.from(f)),
+    // Low, so semantic and plugin marks stay inside these in a line preview, as in the editor.
+    Prec.low(previewHighlights.of((state) => state.field(f))),
+  ],
 });

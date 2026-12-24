@@ -15,6 +15,59 @@ const STRINGS = new Set(["String", "FormatString"]);
 
 const flip = (quote: string) => (quote === "'" ? '"' : "'");
 
+/**
+ * The `t`, `rt` or `tr` in front of a template string (Python 3.14), or "". The parser doesn't know the
+ * prefix: it reads a name followed by a plain string, without replacement fields.
+ */
+function templatePrefix(state: EditorState, node: SyntaxNode): string {
+  if (node.name !== "String") return "";
+  return /(?:^|\W)(t|rt|tr)$/i.exec(state.sliceDoc(Math.max(0, node.from - 3), node.from))?.[1] ?? "";
+}
+
+/**
+ * What a template string's replacement fields hold: a quote, no quote, or a field left open because the
+ * parser ended the string at a nested quote. Strings in fields can't be told apart, so only "plain" converts.
+ */
+function templateFields(state: EditorState, node: SyntaxNode): "plain" | "quoted" | "open" {
+  if (!templatePrefix(state, node)) return "plain";
+  const body = state.sliceDoc(node.from + 1, node.to - 1);
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (depth === 0 && ch === "{" && body[i + 1] === "{") i++;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && depth > 0) depth--;
+    else if (depth > 0 && (ch === "'" || ch === '"')) {
+      quoted = true;
+      // A brace in the nested string doesn't close the field.
+      for (i++; i < body.length && body[i] !== ch; i++) if (body[i] === "\\") i++;
+    }
+  }
+  return depth > 0 ? "open" : quoted ? "quoted" : "plain";
+}
+
+/**
+ * Whether `node` may start in the middle of a string: before it on its logical line is a template string cut
+ * at a nested quote, or a quote the parser skipped while it recovered from earlier template strings.
+ */
+function afterCutTemplate(state: EditorState, node: SyntaxNode): boolean {
+  let line = state.doc.lineAt(node.from);
+  while (line.number > 1 && state.doc.line(line.number - 1).text.endsWith("\\")) line = state.doc.line(line.number - 1);
+  let cut = false;
+  syntaxTree(state).iterate({
+    from: line.from,
+    to: node.from,
+    enter: (n) => {
+      if (n.from >= node.from) return false;
+      if (n.name === "String") cut ||= templateFields(state, n.node) === "open";
+      else if (n.type.isError && !n.node.firstChild) cut ||= /['"]/.test(state.sliceDoc(n.from, n.to));
+      return !cut;
+    },
+  });
+  return cut;
+}
+
 /** The quote of a terminated, single-line string element, or null when it can't be converted. */
 function quoteOf(state: EditorState, node: SyntaxNode): string | null {
   const text = state.sliceDoc(node.from, node.to);
@@ -23,10 +76,11 @@ function quoteOf(state: EditorState, node: SyntaxNode): string | null {
   if ((quote !== "'" && quote !== '"') || text.startsWith(quote.repeat(3), prefix.length)) return null;
   const body = text.slice(prefix.length + 1, -1);
   if (text.length < prefix.length + 2 || !text.endsWith(quote) || /(?:^|[^\\])(?:\\\\)*\\$/.test(body)) return null;
-  const nested = nestedStrings(node);
+  if (templateFields(state, node) !== "plain") return null;
+  const nested = nestedStrings(state, node);
   if (!nested || nested.some((n) => !quoteOf(state, n))) return null;
   // A raw string keeps its backslashes, so a quote of its own text that would need (or lose) one can't flip.
-  if (/r/i.test(prefix)) {
+  if (/r/i.test(templatePrefix(state, node) + prefix)) {
     let own = "";
     let at = node.from + prefix.length + 1;
     for (const n of nested) {
@@ -42,18 +96,22 @@ function quoteOf(state: EditorState, node: SyntaxNode): string | null {
 /**
  * The outermost strings inside a format string's replacement fields, or null when a self-documenting
  * field (`{d["k"]=}`) has one: Python prints that field's source, so flipping it would change the value.
+ * Also null when a field doesn't parse because of a template string in it.
  */
-function nestedStrings(node: SyntaxNode): SyntaxNode[] | null {
+function nestedStrings(state: EditorState, node: SyntaxNode): SyntaxNode[] | null {
   const out: SyntaxNode[] = [];
   if (node.name !== "FormatString") return out;
+  const template = /\W(?:t|rt|tr)["']/i.test(state.sliceDoc(node.from, node.to));
   for (const field of node.getChildren("FormatReplacement")) {
     const before = out.length;
+    let broken = false;
     field.cursor().iterate((n) => {
+      broken ||= template && n.type.isError;
       if (!STRINGS.has(n.name)) return true;
       out.push(n.node);
       return false;
     });
-    if (out.length > before && field.getChild("FormatSelfDoc")) return null;
+    if (broken || (out.length > before && field.getChild("FormatSelfDoc"))) return null;
   }
   return out;
 }
@@ -78,7 +136,7 @@ function flipText(text: string, quote: string): string {
 function converted(state: EditorState, node: SyntaxNode, quote: string): string {
   let out = "";
   let at = node.from;
-  for (const nested of nestedStrings(node)!) {
+  for (const nested of nestedStrings(state, node)!) {
     out += flipText(state.sliceDoc(at, nested.from), quote);
     out += converted(state, nested, quoteOf(state, nested)!);
     at = nested.to;
@@ -126,7 +184,7 @@ function conversionAt(view: EditorView): { element: SyntaxNode; quote: string; p
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !selection.empty) return null;
   const element = stringAt(state, selection.head);
   const quote = element && quoteOf(state, element);
-  if (!element || !quote) return null;
+  if (!element || !quote || afterCutTemplate(state, element)) return null;
   const literal = element.parent?.name === "ContinuedString" ? element.parent : element;
   if (isDocstring(state, literal)) return null;
   const parts: SyntaxNode[] = [];

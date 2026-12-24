@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test, testWindows } from "./fixtures";
 
 test.describe("compacted folders", () => {
   test.beforeEach(async ({ workbench: page }) => {
@@ -180,13 +180,50 @@ test("type-ahead jumps to a matching node", async ({ workbench: page }) => {
   await expect(tree.locator('[role="treeitem"][aria-selected="true"]')).toHaveText("README.md");
 });
 
-test("a single click shows the file in the preview tab, which the next one reuses", async ({ workbench: page }) => {
+test("a single click stays selected by default, and reuses the preview tab when enabled", async ({
+  workbench: page,
+}) => {
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
+  });
   await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "README.md" })).toBeVisible();
   await page.getByRole("treeitem", { name: "settings.gradle.kts", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "settings.gradle.kts" })).toBeVisible();
   await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
+});
+
+test("⌘1 reveals the unchanged editor file when reopening Project with Always Select Opened File", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 440 });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const file = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await file.dblclick();
+  await expect(page.getByRole("tab", { name: "settings.gradle.kts" })).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(async () => {
+    const store = "/src/features/project-tree/store.ts";
+    const { expandAll, setViewOption } = await import(/* @vite-ignore */ store);
+    setViewOption("autoscrollFromSource", true);
+    await expandAll();
+  });
+  await tree.evaluate((el) => (el.scrollTop = 0));
+  await tree.getByRole("treeitem", { name: /acme-api/ }).click();
+  await expect(file).not.toBeInViewport();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeHidden();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeFocused();
+  await expect(file).toBeInViewport({ ratio: 1 });
+  await expect(file).toHaveAttribute("aria-selected", "true");
 });
 
 test("Always Select Opened File keeps the clicked row in place for the second click", async ({ workbench: page }) => {
@@ -195,7 +232,15 @@ test("Always Select Opened File keeps the clicked row in place for the second cl
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
   await page.evaluate(async () => {
     const storeModule = "/src/features/project-tree/store.ts";
-    const { expandAll, setViewOption } = await import(/* @vite-ignore */ storeModule);
+    const projectModule = "/src/platform/project.ts";
+    const [{ expandAll, setViewOption }, { useProject }] = await Promise.all([
+      import(/* @vite-ignore */ storeModule),
+      import(/* @vite-ignore */ projectModule),
+    ]);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
     setViewOption("autoscrollFromSource", true);
     await expandAll();
   });
@@ -244,8 +289,17 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toContainText("Items are moved to the Trash.");
   const search = dialog.getByRole("checkbox", { name: "Safe delete (with usage search)", exact: true });
   await expect(search).toBeChecked();
-  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
-  await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeInViewport();
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  const remove = dialog.getByRole("button", { name: "Delete", exact: true });
+  // Cancel has the focus on macOS, Delete elsewhere; the arrow keys move between them.
+  const mac = await page.evaluate(() => /Mac|darwin/i.test(navigator.userAgent));
+  const [first, second] = mac ? [cancel, remove] : [remove, cancel];
+  await expect(first).toBeFocused();
+  await expect(cancel).toBeInViewport();
+  await page.keyboard.press("ArrowRight");
+  await expect(second).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(first).toBeFocused();
   const option = await search.boundingBox();
   const footer = await dialog.locator("[data-dialog-footer]").boundingBox();
   expect(option!.y + option!.height).toBeLessThan(footer!.y);
@@ -254,6 +308,38 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toBeHidden();
   await page.setViewportSize({ width: 1100, height: 730 });
   await expect(file).toBeVisible();
+});
+
+testWindows("Ctrl+D in the Project menu compares the two selected files", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const h = window.__ipc.handlers;
+    h.fs_entry_kind = () => "file";
+    h.vcs_compare_scope = () => ({ repositories: [root], skippedPaths: [], singleFile: false });
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root, roots: [root] });
+    const contextPath = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextPath);
+    setContext("vcsAvailable", true);
+  });
+  const tree = page.getByRole("tree", { name: "Project", exact: true });
+  const first = tree.getByRole("treeitem", { name: "build.gradle.kts", exact: true });
+  const second = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await first.click();
+  await second.click({ modifiers: ["Control"] });
+  await second.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: /^Compare Files Ctrl\+D$/ })).toBeVisible();
+
+  await page.keyboard.press("Control+d");
+
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("tab", { name: "build.gradle.kts ↔ settings.gradle.kts", selected: true })).toBeVisible();
+  expect(await ipcCalls(page, "vcs_compare_scope")).toEqual([]);
 });
 
 test("marks both selected directories from the Project tree", async ({ workbench: page }) => {
@@ -451,4 +537,57 @@ test("tinted rows don't widen the tree past its vertical scrollbar", async ({ wo
   });
   expect(overflow.tinted).toBeGreaterThan(0);
   expect(overflow.overflow).toBeLessThanOrEqual(0);
+});
+
+test("Flatten Packages lists each package by its qualified name", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const rootsModule = "/src/platform/projectRoots.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { useProjectTree, loadDir, setExpanded } = await import(/* @vite-ignore */ storeModule);
+    const { useProjectRoots } = await import(/* @vite-ignore */ rootsModule);
+    const root = useProjectTree.getState().root;
+    const java = root + "/shop/src/main/java";
+    for (const file of ["App", "orders/Order", "orders/api/OrderApi", "internal/db/Store"])
+      await projectFs(root).createFile(`${java}/com/example/${file}.java`);
+    await loadDir(root, true);
+    useProjectRoots.setState({
+      root,
+      detected: [{ path: "shop/src/main/java", kind: "source", detectedFrom: "shop/pom.xml" }],
+    });
+    setExpanded(new Set([root, root + "/shop", root + "/shop/src", root + "/shop/src/main", java]));
+  });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const row = (name: string) => tree.getByRole("treeitem", { name, exact: true });
+  await expect(row("com.example")).toBeVisible();
+  await expect(row("com.example.orders")).toHaveCount(0);
+
+  const toggle = async (name: string) => {
+    const header = page.locator('[data-toolwindow="project"] header');
+    await header.getByRole("button", { name: "Options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Appearance", exact: true }).hover();
+    await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  };
+  await toggle("Flatten Packages");
+  for (const name of ["com.example", "com.example.internal.db", "com.example.orders", "com.example.orders.api"])
+    await expect(row(name)).toBeVisible();
+  await expect(row("com.example.internal")).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { revealPath, useProjectTree } = await import(/* @vite-ignore */ storeModule);
+    revealPath(useProjectTree.getState().root + "/shop/src/main/java/com/example/orders/api/OrderApi.java");
+  });
+  await expect(row("OrderApi")).toHaveAttribute("aria-selected", "true");
+  await expect(row("com.example.orders")).toHaveAttribute("aria-expanded", "false");
+
+  await row("com.example.orders").click();
+  await page.keyboard.press("ArrowRight");
+  await expect(row("Order")).toBeVisible();
+  await expect(row("com.example.orders.api")).toHaveCount(1);
+
+  await toggle("Hide Empty Middle Packages");
+  await expect(row("com")).toBeVisible();
+  await expect(row("com.example.internal")).toBeVisible();
 });

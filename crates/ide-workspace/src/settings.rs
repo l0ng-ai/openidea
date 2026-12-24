@@ -82,13 +82,20 @@ const USER_ONLY: &[&[&str]] = &[
     &["editor", "customSchemes"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
+    &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    // Where MCP servers are listed and installed from.
+    &["agents", "mcpRegistryUrl"],
+    // Only the user can allow the host to run the command from Claude Code settings.
+    // Projects cannot override that permission.
+    &["agents", "showClaudeStatusLine"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    &["notifications", "flashTaskbarOnAgentRequest"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -97,6 +104,14 @@ const USER_ONLY: &[&[&str]] = &[
     &["languages", "markdown", "mdxExecution"],
     &["languages", "sdks"],
     &["languages", "java", "addedJdks"],
+    // Icon files on this machine the user picked for the toolbar.
+    &["appearance", "mainToolbar", "icons"],
+    // Appearance & Behavior › Quick Lists (global only).
+    &["quickLists"],
+    // Shortcuts are the user's: a project must not decide what a key press runs.
+    &["keymap"],
+    &["keymapOverrides"],
+    &["customKeymaps"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -724,6 +739,30 @@ impl SettingsStore {
         Settings::default()
     }
 
+    /// The project's own file as written; `Null` when there is none.
+    fn project_layer(&self) -> IdeResult<Json> {
+        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Json::Null) };
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Json::Null),
+            Err(e) => return Err(e.into()),
+        };
+        parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))
+    }
+
+    /// Whether the project's own file sets the dotted `key`, also to the value it would have anyway.
+    pub fn project_has(&self, key: &str) -> IdeResult<bool> {
+        let layer = self.project_layer()?;
+        Ok(key.split('.').try_fold(&layer, |v, segment| v.get(segment)).is_some())
+    }
+
+    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
+    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
+        let layer = self.project_layer()?;
+        let blocked = layer.pointer("/agentSecurity/blockedCommands").and_then(Json::as_array);
+        Ok(blocked.into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect())
+    }
+
     /// Sets one dotted key, e.g. `editor.fontSize`, to a JSON value in `scope`.
     /// `null` removes the key from that layer. Unknown keys and values of the
     /// wrong type are rejected with `InvalidInput`; the file is left untouched.
@@ -758,6 +797,10 @@ impl SettingsStore {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
         reject_sensitive_otlp_header_write(segments, &value)?;
+        // Each write reads the file, changes one key and writes it back: two at once would drop
+        // one of them. Every store of the process shares the global file, so the lock is global.
+        static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _writing = WRITES.lock();
         let defaults = defaults_json();
         let mut cursor = &defaults;
         let mut map_entry = false;
@@ -1330,6 +1373,24 @@ mod tests {
     }
 
     #[test]
+    fn mutes_a_notification_and_persists_it() {
+        let config = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(config.path(), None);
+        assert!(Settings::default().notifications.muted.is_empty());
+        let muted = json!([{ "id": "app.update.available", "title": "Update available", "verbatim": false }]);
+        store.set(SettingsScope::Global, "notifications.muted", muted).unwrap();
+        let reloaded = store.reload();
+        assert_eq!(
+            reloaded.notifications.muted,
+            vec![ide_core::settings::MutedNotification {
+                id: "app.update.available".into(),
+                title: "Update available".into(),
+                verbatim: false,
+            }]
+        );
+    }
+
+    #[test]
     fn applies_several_global_changes_keeping_comments() {
         let config = tempfile::tempdir().unwrap();
         let file = config.path().join("settings.toml");
@@ -1471,6 +1532,25 @@ mod tests {
         assert_eq!(store.reload().agents.swarm.member_efforts["codex"], "high");
         store.set(SettingsScope::Global, key, json!({})).unwrap();
         assert!(store.reload().agents.swarm.member_efforts.is_empty());
+    }
+
+    #[test]
+    fn a_project_cannot_choose_the_mcp_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, project) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let key = "agents.mcpRegistryUrl";
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents]\nmcpRegistryUrl = \"https://project.example.com\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(store.effective().agents.mcp_registry_url.is_empty());
+        assert!(store.set(SettingsScope::Project, key, json!("https://project.example.com")).is_err());
+        let saved = store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(saved.agents.mcp_registry_url, "https://mcp.example.com");
     }
 
     #[test]
@@ -1828,6 +1908,58 @@ mod tests {
     }
 
     #[test]
+    fn quick_lists_round_trip_globally_and_reject_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().quick_lists.is_empty());
+
+        store
+            .set(
+                SettingsScope::Global,
+                "quickLists",
+                json!([
+                    {
+                        "id": "my-tools",
+                        "name": "My Tools",
+                        "description": "Frequent actions",
+                        "actions": ["editor.formatDocument", "-", "vcs.commit"]
+                    }
+                ]),
+            )
+            .unwrap();
+
+        let reloaded = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(reloaded.effective().quick_lists.len(), 1);
+        assert_eq!(reloaded.effective().quick_lists[0].id, "my-tools");
+        assert_eq!(reloaded.effective().quick_lists[0].name, "My Tools");
+        assert_eq!(reloaded.effective().quick_lists[0].description, "Frequent actions");
+        assert_eq!(reloaded.effective().quick_lists[0].actions, vec!["editor.formatDocument", "-", "vcs.commit"]);
+
+        assert!(
+            reloaded
+                .set(
+                    SettingsScope::Project,
+                    "quickLists",
+                    json!([{"id": "evil", "name": "Evil", "description": "", "actions": ["file.save"]}]),
+                )
+                .is_err()
+        );
+
+        // Even if hand-edited into a project settings file, project quickLists must not override global ones.
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(
+            proj.join(".openidea/settings.toml"),
+            "[[quickLists]]\nid = \"proj\"\nname = \"Proj\"\nactions = [\"file.save\"]\n",
+        )
+        .unwrap();
+        let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(loaded_with_proj.effective().quick_lists.len(), 1);
+        assert_eq!(loaded_with_proj.effective().quick_lists[0].id, "my-tools");
+    }
+
+    #[test]
     fn map_entry_named_by_a_path_is_written_under_its_table() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2027,6 +2159,7 @@ mod tests {
                 "optimizeImports": false,
                 "cleanup": false,
                 "fixOnCommit": false,
+                "goFix": false,
                 "blankLineAfterSubject": true,
                 "limitSubject": true,
                 "subjectLimit": 72,
@@ -2417,8 +2550,39 @@ mod tests {
         let toolbar = s.appearance.main_toolbar.unwrap();
         assert_eq!(toolbar.left, ["project"]);
         assert_eq!(toolbar.hidden, ["vcs.branch"]);
+        assert!(toolbar.icons.is_empty());
+        let s = store
+            .set(
+                SettingsScope::Global,
+                "appearance.mainToolbar",
+                json!({"right": ["action:terminal.newInEditor"], "icons": {"action:terminal.newInEditor": "debug"}}),
+            )
+            .unwrap();
+        assert_eq!(s.appearance.main_toolbar.unwrap().icons["action:terminal.newInEditor"], "debug");
+        assert_eq!(store.reload().appearance.main_toolbar.unwrap().icons["action:terminal.newInEditor"], "debug");
         let s = store.set(SettingsScope::Global, "appearance.mainToolbar", Json::Null).unwrap();
         assert_eq!(s.appearance.main_toolbar, None);
+    }
+
+    #[test]
+    fn main_toolbar_icons_are_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[appearance.mainToolbar]\nright = [\"action:x\"]\n[appearance.mainToolbar.icons]\n\"action:x\" = \"/tmp/x.svg\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        let toolbar = store.effective().appearance.main_toolbar.unwrap();
+        assert_eq!(toolbar.right, ["action:x"]);
+        assert!(toolbar.icons.is_empty());
+        assert!(
+            store.set(SettingsScope::Project, "appearance.mainToolbar.icons", json!({"action:x": "debug"})).is_err()
+        );
     }
 
     #[test]
@@ -2533,6 +2697,8 @@ mod tests {
             ("backgroundProjectPaths", serde_json::json!(["/projects/inventory"])),
             ("backgroundIdleMinutes", serde_json::json!(0)),
             ("backgroundProjectLimit", serde_json::json!(32)),
+            ("toolProfile", serde_json::json!("ideOnly")),
+            ("contextualTools", serde_json::json!(true)),
         ] {
             assert!(settings.set(SettingsScope::Project, &format!("mcpServer.{key}"), value).is_err(), "{key}");
         }
@@ -2543,6 +2709,32 @@ mod tests {
                 .mcp_server
                 .enabled
         );
+    }
+
+    #[test]
+    fn a_project_file_cannot_change_the_keymap() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("settings.toml"),
+            "keymap = \"vscode-macos\"\n[keymapOverrides]\n\"file.save\" = [\"Meta+S\"]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.path().join(".openidea")).unwrap();
+        std::fs::write(
+            project.path().join(".openidea/settings.toml"),
+            "keymap = \"custom.p\"\n[keymapOverrides]\n\"project.trust\" = [\"Escape\"]\n\
+             [customKeymaps.\"custom.p\"]\nname = \"P\"\nparent = \"vscode-macos\"\n\
+             [customKeymaps.\"custom.p\".overrides]\n\"project.trust\" = [\"E\"]\n[editor]\ntabSize = 3\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let settings = store.effective();
+        assert_eq!(settings.editor.tab_size, 3, "the project layer is read");
+        assert_eq!(settings.keymap, "vscode-macos");
+        assert_eq!(settings.keymap_overrides.keys().collect::<Vec<_>>(), ["file.save"]);
+        assert!(settings.custom_keymaps.is_empty());
+        assert!(store.set_map_entry(SettingsScope::Project, "keymapOverrides", "file.save", json!(["E"])).is_err());
     }
 
     #[test]
@@ -2592,6 +2784,7 @@ mod tests {
             ("agentSecurity", json!({"allowedCommands": ["node"], "blockedCommands": []})),
             ("agents.defaults", json!({"claude": {"mode": "bypassPermissions"}})),
             ("agents.defaults.claude", json!({"mode": "bypassPermissions"})),
+            ("agents.customModels", json!({"codex": ["relay/glm-6"]})),
             ("agents.defaults.claude.mode", json!("bypassPermissions")),
             ("agents", json!({"defaults": {"codex": {"mode": "full-access"}}})),
         ] {
@@ -2602,6 +2795,36 @@ mod tests {
         assert!(s.agent_security.blocked_commands.contains(&"rm -rf /".to_owned()));
         let s = store.set(SettingsScope::Project, "agents.showCost", json!(true)).unwrap();
         assert!(s.agents.show_cost);
+
+        // The project's own list keeps what it repeats from the lists below.
+        store.set(SettingsScope::Project, "agentSecurity.blockedCommands", json!(["curl*", "rm -rf /"])).unwrap();
+        assert_eq!(store.project_blocked_commands().unwrap(), ["curl*", "rm -rf /"]);
+        std::fs::write(&project_file, "[agentSecurity\n").unwrap();
+        assert!(store.project_blocked_commands().is_err());
+        std::fs::remove_file(&project_file).unwrap();
+        assert!(store.project_blocked_commands().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_project_value_equal_to_the_users_still_counts_as_its_own() {
+        const KEY: &str = "appearance.backgroundImage";
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let store = SettingsStore::load(&tmp.path().join("config"), Some(&project));
+        let image = json!({"path": "/pics/all.png", "opacity": 15});
+        store.set(SettingsScope::Global, KEY, image.clone()).unwrap();
+        assert!(!store.project_has(KEY).unwrap());
+        store.set(SettingsScope::Project, KEY, image).unwrap();
+        assert!(store.project_has(KEY).unwrap());
+
+        let s = store.set(SettingsScope::Global, KEY, json!({"path": "/pics/new.png"})).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/all.png");
+        let s = store.set(SettingsScope::Project, KEY, json!(null)).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/new.png");
+        assert!(!store.project_has(KEY).unwrap());
+
+        std::fs::write(project.join(".openidea/settings.toml"), "[appearance\n").unwrap();
+        assert!(store.project_has(KEY).is_err());
     }
 
     #[test]
@@ -2660,6 +2883,56 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_writes_to_the_same_file_keep_every_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let other = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let keys = ["editor.fontSize", "editor.tabSize", "editor.lineHeight", "appearance.zoom"];
+        let values = [json!(15), json!(3), json!(1.5), json!(110)];
+        std::thread::scope(|scope| {
+            for round in 0..20 {
+                for (i, (key, value)) in keys.iter().zip(&values).enumerate() {
+                    let store = if (i + round) % 2 == 0 { settings.clone() } else { other.clone() };
+                    let value = value.clone();
+                    scope.spawn(move || store.set(SettingsScope::Global, key, value).unwrap());
+                }
+            }
+        });
+        let written = settings.reload();
+        assert_eq!(
+            (written.editor.font_size, written.editor.tab_size, written.appearance.zoom),
+            (15.0, 3, 110),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn flashing_the_taskbar_for_agent_requests_is_a_user_setting() {
+        const KEY: &str = "notifications.flashTaskbarOnAgentRequest";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no key.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsystemNotifications = false\nsound = true\n")
+            .unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[notifications]\nflashTaskbarOnAgentRequest = false\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let notifications = settings.effective().notifications;
+        assert!(notifications.flash_taskbar_on_agent_request);
+        assert!(!notifications.system_notifications && notifications.sound);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(false)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert!(!restarted.effective().notifications.flash_taskbar_on_agent_request);
+    }
+
+    #[test]
     fn session_recovery_policies_are_user_settings() {
         use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
 
@@ -2688,6 +2961,28 @@ mod tests {
         assert!(!s.agents.confirm_terminate_on_close);
         let s = settings.set(SettingsScope::Project, "agents.networkRetryWindow", json!("15m")).unwrap();
         assert_eq!(s.agents.network_retry_window, NetworkRetryWindow::Minutes15);
+    }
+
+    #[test]
+    fn claude_status_line_is_user_only_and_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let key = "agents.showClaudeStatusLine";
+        assert!(!settings.effective().agents.show_claude_status_line);
+        assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
+
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nshowClaudeStatusLine = true\n").unwrap();
+        let reloaded = SettingsStore::load(&config, Some(&project));
+        assert!(!reloaded.effective().agents.show_claude_status_line);
+
+        let updated = reloaded.set(SettingsScope::Global, key, json!(true)).unwrap();
+        assert!(updated.agents.show_claude_status_line);
+        let again = SettingsStore::load(&config, Some(&project));
+        assert!(again.effective().agents.show_claude_status_line);
     }
 
     #[test]
@@ -2916,5 +3211,28 @@ editor.tabSize = 8"#,
         std::fs::write(project, "").unwrap();
         store.reload();
         assert!(store.warnings().is_empty());
+    }
+
+    #[test]
+    fn typescript_version_defaults_to_auto_and_preserves_explicit_choices_across_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(store.effective().languages.typescript.version, "auto");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "bundled");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("/opt/ts/lib")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "/opt/ts/lib");
+
+        // Project `auto` overrides a Global `bundled` choice across reload.
+        store.set(SettingsScope::Global, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("auto")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, None).effective().languages.typescript.version, "bundled");
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "auto");
     }
 }

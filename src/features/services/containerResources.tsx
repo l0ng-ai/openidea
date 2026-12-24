@@ -10,7 +10,6 @@ import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, type DevContainerResourceStatus, type DockerContainer } from "@/platform/ipc";
 import { Button, Icon, T } from "@/ui";
-import { openChangeLimitsDialog } from "@/features/remote-dev/ChangeLimitsDialog";
 import {
   formatCpuLimit,
   formatMemoryLimit,
@@ -80,6 +79,7 @@ export async function openServiceDevContainerLimitsDialog(
   }
 
   const memBytes = currentMemoryUsageBytes ?? parseUsageMemoryBytes(status.usage?.memUsage);
+  const { openChangeLimitsDialog } = await import("@/features/remote-dev/ChangeLimitsDialog");
   return openChangeLimitsDialog({
     containerName: container.name,
     status,

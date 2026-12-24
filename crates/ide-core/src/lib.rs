@@ -5,8 +5,10 @@
 //! All IPC-facing types derive `specta::Type`, which generates `src/bindings.ts`.
 
 pub mod build_jobs;
+pub mod canonical;
 pub mod cli_process;
 pub mod cmake_file_api;
+pub mod container;
 pub mod editor_settings;
 pub mod error;
 pub mod event;
@@ -34,6 +36,7 @@ pub mod proxy_settings;
 pub mod pty;
 pub mod real_path;
 pub mod remote_settings;
+pub mod replace;
 pub mod settings;
 pub mod task;
 pub mod text;
@@ -45,6 +48,7 @@ pub mod web_server_settings;
 pub mod workflow_settings;
 pub mod wsl;
 
+pub use canonical::canonicalize;
 pub use error::{IdeError, IdeResult};
 pub use event::{EventSink, IdeEvent, NullSink, SharedSink};
 pub use ids::*;

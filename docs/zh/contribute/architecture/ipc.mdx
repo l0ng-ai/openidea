@@ -107,22 +107,16 @@ pub struct IdeError {
 
 数据量大或增量产生的结果走 `Channel<T>` 参数，而不是事件总线。以 Find in Files 为例：
 
-```rust src-tauri/src/commands/search.rs
-/// Find in Files. Results stream through `on_event`; ends with `Done`.
-/// Cancel with `cancel_request(request)`.
-#[tauri::command]
-#[specta::specta]
+```rust crates/ide-host/src/ops/search.rs
+#[command(trust = always)]
 pub async fn search_start(
-    window: Window,
-    state: State<'_, AppState>,
+    host: &Host,
+    window: &str,
     request: RequestId,
-    query: SearchQuery,
+    mut query: SearchQuery,
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
-    let emit = std::sync::Arc::new(move |e| {
-        let _ = on_event.send(e);
-    });
-    ide_host::ops::search::start(&state.host, window.label(), request, query, emit).await
+    // ...
 }
 ```
 
@@ -153,16 +147,22 @@ void commands.cancelRequest(request);
 ```
 
 ```rust crates/ide-host/src/ops/search.rs
+let project = host.project(window)?;
 let cancel = host.begin_request(request);
 let events = on_event.clone();
 let syntax = host.syntax();
 let summary = host
     .blocking(move || {
-        search_project(&project, &syntax, &query, &cancel, &|file| events(SearchEvent::File { file }))
+        if !query.include_excluded {
+            query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+        }
+        search_project(&project, &syntax, &query, &cancel, &|file| {
+            let _ = events.send(SearchEvent::File { file });
+        })
     })
     .await;
 host.end_request(request);
-on_event(SearchEvent::Done { summary: summary? });
+let _ = on_event.send(SearchEvent::Done { summary: summary? });
 ```
 
 需要注意的细节：
@@ -209,5 +209,5 @@ onIdeEvent("projectTrustChanged", (e) => {
 
 1. 逻辑放在所属的 crate 里；在其边界把错误转成 `IdeError`；使用 IPC 坐标。
 2. 如果涉及项目，在 `ide-host::ops::<domain>` 中实现，带上 `#[command(trust = …)]`，并加入该模块的 `domain!`。如果只有桌面端能运行，在 `src-tauri/src/commands/<domain>.rs` 中写 Tauri 函数，带上 `#[desktop_command(trust = …)]`，并加入该模块的 `desktop_domain!`。
-3. 选择它的信任级别：`always`（受限模式下也可运行）、`outside_restricted`（未打开项目时也可运行）、`outside_project`（在单独打开文件的窗口里也可运行，仅用于不读取、不执行文件所在目录内容的命令）或 `trusted`。会执行任何东西的命令就是 `trusted`。
+3. 选择它的信任级别：`always`（受限模式下也可运行）、`outside_restricted`（未打开项目时也可运行）、`outside_project`（在编辑单独文件的窗口里也可运行，仅用于不读取、不执行文件所在目录内容的命令）、`trusted_file`（在这种窗口里，要求命令的 `doc` 对应的文件受信任）或 `trusted`。会执行任何东西的命令就是 `trusted`。
 4. 运行 `pnpm gen:bindings`，然后用 `call(commands.yourCommand(...))` 调用。它也会重写 `src-tauri/tests/commands.snap`；检查新增的那一行是否是你想要的信任级别和运行位置。

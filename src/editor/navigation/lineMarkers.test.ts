@@ -59,16 +59,20 @@ import {
   fillMarkers,
   hasInheritableDeclaration,
   implementationGutter,
+  jdtLibraryCandidates,
   libraryCandidates,
   markerBatches,
   markerDeps,
   markersOf,
   noteOtherChanges,
   openMarkerTargets,
+  watchChanges,
   type MarkerDeps,
 } from "./implementationGutter";
 import { importBindings } from "./inheritanceGraph";
-import { registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { markLibraryFile, registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 
 const ALL = enabledGroups({ showGutterIcons: true, gutterIconsDisabled: [] });
 
@@ -628,6 +632,17 @@ describe("library sources", () => {
       ["implemented", 0, 2],
       ["implemented", 1, 2],
     ]);
+  });
+
+  it("asks jdtls for the visible declarations of a library class alone, and never for its type hierarchy", async () => {
+    const { deps, calls } = server({}, {});
+    const candidates = jdtLibraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)));
+    const cache = emptyCache();
+    const visible = (line: number) => ({ ...deps(SHAPE_PATH), visible: (c: { line: number }) => c.line === line });
+    await fillMarkers(SHAPE_PATH, candidates, ALL, visible(0), cache);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, visible(1), cache);
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }], [{ line: 1, col: 11 }]]);
+    expect(calls.subtypes).toBe(0);
   });
 
   it("keeps cached library methods suppressed when the indexed provider does not serve this document", async () => {
@@ -1820,6 +1835,59 @@ describe("Rust: trait and impl markers", () => {
     } finally {
       setInvokeRoute(null);
     }
+  });
+
+  it("asks about a file no editor has open once across passes, again after a change on disk", async () => {
+    // Typing in a PHP model runs a pass per pause; each opened its supertypes' files on the server.
+    watchChanges();
+    const calls: string[] = [];
+    setInvokeRoute(async (command) => {
+      calls.push(command);
+      if (command === "doc_open") return { id: 40 };
+      if (command === "doc_outline" || command === "lsp_type_hierarchy") return [];
+      return null;
+    });
+    const emit = (event: IdeEvent) => {
+      for (const listener of ideListeners.get(event.type) ?? []) listener(event);
+    };
+    const pass = async () => {
+      const ctx = { doc: 1, path: "/p/app/Models/Contact.php", language: "php", uiMode: null, readOnly: false };
+      const deps = markerDeps(ctx, [], 1, emptyCache());
+      await deps.supers.supertypes("/p/app/Dav/VCardResource.php", { line: 4, col: 6 });
+      await deps.supers.outline("/p/app/Dav/VCardResource.php");
+    };
+    try {
+      await pass();
+      await pass();
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(2);
+      expect(calls.filter((c) => c === "lsp_type_hierarchy")).toHaveLength(1);
+
+      emit({ type: "fsChanged", created: [], modified: ["/p/app/Dav/VCardResource.php"], removed: [] });
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(4);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it("forgets the markers of a library source once its module is linked to the project", () => {
+    watchChanges();
+    const path = "/linked/src/Service.java";
+    const doc = Text.of(["interface Service {}"]);
+    useProject.setState({ project: { root: "/p" } as never });
+    markLibraryFile(path);
+    const before = markersOf(path, doc);
+    expect(markersOf(path, doc)).toBe(before);
+    useProjectRoots.setState({
+      root: "/p",
+      librariesListed: true,
+      linkedModules: ["/linked"],
+      detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+    });
+    expect(markersOf(path, doc)).not.toBe(before);
+    useProjectRoots.setState({ root: null, librariesListed: false, linkedModules: [], detected: [] });
+    useProject.setState({ project: null });
   });
 
   it("asks the ↑ lookups of candidates near the viewport only", () => {

@@ -50,6 +50,167 @@ describe("detectRunTargets", () => {
     expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
+  it("rust: an async runtime's main is a program, not a test", () => {
+    const at = (attr: string, path = "src/main.rs") =>
+      pick(detectRunTargets(`${attr}\nasync fn main() {}\nfn next() {}`, path));
+    for (const attr of ["#[tokio::main]", '#[tokio::main(flavor = "current_thread")]', "#[async_std::main]"])
+      expect(at(attr)).toEqual([[1, "main", ""]]);
+    expect(at("#[actix_rt::main]", "src/bin/tool.rs")).toEqual([[1, "main", ""]]);
+    expect(at("#[tokio::main]", "src/lib.rs")).toEqual([]);
+    expect(at("#[rstest::fixture]")).toEqual([[1, "main", ""]]);
+  });
+
+  it("rust: test attributes of the runtimes and test crates", () => {
+    const attrs = [
+      "#[tokio::test]",
+      '#[tokio::test(flavor = "multi_thread")]',
+      "#[::core::prelude::v1::test]",
+      "#[rstest]",
+      "#[rstest::rstest]",
+      '#[test_case(1, 2; "adds")]',
+      "#[test_case::test_case(1)]",
+    ];
+    for (const attr of attrs)
+      expect(pick(detectRunTargets(`${attr}\nfn x() {}`, "src/lib.rs"))).toEqual([[1, "test", "x"]]);
+  });
+
+  it("rust: attributes that span lines", () => {
+    const src = [
+      "#[tokio::main(", // 0
+      '    flavor = "current_thread"',
+      ")]",
+      "async fn main() {}", // 3
+      "#[cfg(test)]",
+      "#[allow(",
+      "    dead_code,",
+      ")]",
+      "mod checks {", // 8
+      "    #[tokio::test(",
+      '        flavor = "multi_thread",',
+      "        worker_threads = 4",
+      "    )]",
+      "    async fn a() {}", // 13
+      "    #[rstest]",
+      "    #[case(",
+      "        // ünïcode ]",
+      "        Point { x: 1 },",
+      "",
+      "        [[1, 2], [3, 4]],",
+      "    )] #[ignore]",
+      "    fn b(#[case] p: Point, #[case] v: [[u8; 2]; 2]) {}", // 21
+      "    #[test]",
+      "    #[should_panic(",
+      '        expected = "no"',
+      "    )] fn c() {}", // 25
+      "    #[allow(",
+      "        dead_code",
+      "    )]",
+      "    fn helper() {}",
+      "    #[test]",
+      "    const N: [u8; 2] = [",
+      "        1, 2",
+      "    ];",
+      "    fn not_a_test() {}",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [3, "main", ""],
+      [8, "suite", "checks"],
+      [13, "test", "checks/a"],
+      [21, "test", "checks/b"],
+      [25, "test", "checks/c"],
+    ]);
+  });
+
+  it("rust: only the function the attribute marks is a test", () => {
+    for (const src of [
+      "#[test]\n#[allow(\n    dead_code\n)] const N: u8 = 1;\nfn helper() {}",
+      "#[test] const N: u8 = 1;\nfn helper() {}",
+      "#[tokio::test(\nstruct Foo;\nfn helper() {}",
+      'm! { ($name:ident) => {\n#[test]\n#[ignore = "see https://a.dev/1"]\nfn $name() {}\n}}\nfn helper() {}',
+    ])
+      expect(detectRunTargets(src, "src/lib.rs"), src).toEqual([]);
+  });
+
+  it("rust: raw strings in attributes", () => {
+    const src = '#[rstest]\n#[case(r#"a "b"#, &["b"])]\nfn a() {}';
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([[2, "test", "a"]]);
+  });
+
+  it("rust: an attribute left unclosed doesn't hide the tests below", () => {
+    const src = "#[allow(\nfn a() {}\n#[derive(\n#[test]\nfn b() {}\n#[path(\nmod tests {\n#[test]\nfn c() {}\n}";
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([
+      [4, "test", "b"],
+      [6, "suite", "tests"],
+      [8, "test", "tests/c"],
+    ]);
+  });
+
+  it("rust: benchmarks, and modules that hold nothing else", () => {
+    const src = [
+      "#[bench]", // 0
+      "fn top(b: &mut Bencher) {}",
+      "#[cfg(test)]",
+      "mod benches {", // 3
+      "    #[inline(never)]",
+      "    #[bench]",
+      "    pub fn sum(b: &mut Bencher) {}", // 6
+      "}",
+      "mod tests {", // 8
+      "    #[bench] fn mixed(b: &mut Bencher) {}",
+      "    #[test]",
+      "    fn works() {}", // 11
+      "    fn helper() {}",
+      "}",
+      "// #[bench]",
+      "fn plain(b: &mut Bencher) {}",
+      "#[bench]",
+      "const N: u32 = 1;",
+      "fn after() {}",
+      "#[benchmark]",
+      "fn other() {}",
+      "#[divan::bench]",
+      "fn divan() {}",
+    ].join("\n");
+    expect(
+      detectRunTargets(src, "src/parse.rs").map((t) => [t.line, t.kind, t.path.join("::"), t.bench ?? false]),
+    ).toEqual([
+      [1, "test", "parse::top", true],
+      [3, "suite", "parse::benches", true],
+      [6, "test", "parse::benches::sum", true],
+      [8, "suite", "parse::tests", false],
+      [9, "test", "parse::tests::mixed", true],
+      [11, "test", "parse::tests::works", false],
+    ]);
+  });
+  it("rust: attributes on the line of the item they mark", () => {
+    const src = [
+      "#[tokio::main] async fn main() {}", // 0
+      "mod plain {",
+      "    #[test] fn a() {}", // 2
+      "}",
+      "#[cfg(test)] mod checks {", // 4
+      "    #[test] #[ignore] pub fn b() {}", // 5
+      "    #[rstest] #[case([1, 2])] fn c(#[case] v: [u8; 2]) {}", // 6
+      "    #[inline] fn helper() {}",
+      "    #[test] /* slow */",
+      "    fn d() {}", // 9
+      "    #[rstest]",
+      '    #[case("](http://x)")]',
+      "    fn e(#[case] s: &str) {}", // 12
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [0, "main", ""],
+      [2, "test", "plain/a"],
+      [4, "suite", "checks"],
+      [5, "test", "checks/b"],
+      [6, "test", "checks/c"],
+      [9, "test", "checks/d"],
+      [12, "test", "checks/e"],
+    ]);
+  });
+
   it("js/ts: describe chains and test names", () => {
     const src = [
       "describe('math', () => {",
@@ -124,6 +285,93 @@ describe("detectRunTargets", () => {
       [3, "test", "MathChecks/test_add"],
     ]);
     expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: classes that extend a TestCase subclass of the same file", () => {
+    const src = [
+      "class ApiCase(unittest.TestCase):",
+      "    def login(self): pass",
+      "class OrderChecks(Mixin, ApiCase):",
+      "    def test_create(self): pass",
+      "class PaidOrderChecks(",
+      "    OrderChecks,  # inherits test_create",
+      "    metaclass=ABCMeta,",
+      "):",
+      "    pass",
+      "class TestRefund(ApiCase):",
+      "    def __init__(self, *args): super().__init__(*args)",
+      "    def test_refund(self): pass",
+    ].join("\n");
+    const targets = detectRunTargets(src, "tests/orders.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "ApiCase"],
+      [2, "suite", "OrderChecks"],
+      [3, "test", "OrderChecks/test_create"],
+      [4, "suite", "PaidOrderChecks"],
+      [9, "suite", "TestRefund"],
+      [11, "test", "TestRefund/test_refund"],
+    ]);
+    expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: resolves a nested TestCase subclass by its scope", () => {
+    const src = [
+      "class TestOrders:",
+      "    class Base(TestCase):",
+      "        def test_base(self): pass",
+      "    class Paid(Base): pass",
+      "class Refunds(TestOrders.Base): pass",
+      "class Unrelated(Base):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/orders.py"))).toEqual([
+      [0, "suite", "TestOrders"],
+      [1, "suite", "TestOrders/Base"],
+      [2, "test", "TestOrders/Base/test_base"],
+      [3, "suite", "TestOrders/Paid"],
+      [4, "suite", "Refunds"],
+    ]);
+  });
+
+  it("python: a base that only mentions a TestCase subclass is not one", () => {
+    const src = [
+      '"""',
+      "class Documented(TestCase): pass",
+      '"""',
+      "class ApiCase(TestCase): pass",
+      "class A(other.ApiCase):",
+      "    def test_no(self): pass",
+      "class B(Generic[ApiCase]):",
+      "    def test_no(self): pass",
+      "class E(Generic[K, ApiCase, V], make(a, ApiCase, b)):",
+      "    def test_no(self): pass",
+      "class C(ApiCaseFactory, case=ApiCase):",
+      "    def test_no(self): pass",
+      "class D(Documented):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/api.py"))).toEqual([[3, "suite", "ApiCase"]]);
+  });
+
+  it("python: a base refers to the latest class of that name in the closest scope", () => {
+    const src = [
+      "class ApiCase(TestCase): pass",
+      "class TestOrders:",
+      "    class ApiCase: pass",
+      "    class Paid(ApiCase):",
+      "        def test_no(self): pass",
+      "    def test_order(self): pass",
+      "class Refunds(Generic[K, V], ApiCase): pass",
+      "class ApiCase: pass",
+      "class Late(ApiCase):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/api.py"))).toEqual([
+      [0, "suite", "ApiCase"],
+      [1, "suite", "TestOrders"],
+      [5, "test", "TestOrders/test_order"],
+      [6, "suite", "Refunds"],
+    ]);
   });
 
   it("python: ignores local tests inside a multiline function declaration", () => {
@@ -232,6 +480,60 @@ describe("targetConfig", () => {
   const first = (src: string, rel: string, i = 0) =>
     targetConfig(detectRunTargets(src, rel).filter((t) => t.kind !== "suite")[i]!, rel, configs)!;
 
+  it("runs Rust benchmarks with cargo bench, in the packages and features of the test configuration", () => {
+    const bench = "#[bench]\nfn sum(b: &mut Bencher) {}";
+    const run = (args: string[], rel: string, src = bench) => {
+      const cargo = [cfg({ id: "cargo:test", kind: "cargo", args, debugAdapter: "codelldb" })];
+      return targetConfig(detectRunTargets(src, rel)[0]!, rel, cargo)!;
+    };
+    expect(run(["test"], "src/lib.rs")).toMatchObject({
+      name: "sum",
+      args: ["bench", "--", "sum", "--exact"],
+      isTest: true,
+      debugAdapter: null,
+    });
+    expect(run(["test"], "src/lib.rs", `mod tests {\n${bench}\n}`).args).toEqual(["bench", "--", "tests::"]);
+    expect(run(["test", "-p", "app"], "benches/parse.rs").args).toEqual([
+      "bench",
+      "-p",
+      "app",
+      "--bench",
+      "parse",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    expect(run(["test"], "crates/app/benches/parse.rs").args).toEqual([
+      "bench",
+      "--bench",
+      "parse",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    // A module of the library, not a bench target.
+    expect(run(["test"], "src/benches/parse.rs").args).toEqual(["bench", "--", "benches::parse::sum", "--exact"]);
+    // A saved run of the test isn't taken for the benchmark's.
+    expect(run(["test"], "src/lib.rs").id).not.toBe(run(["test"], "src/lib.rs", bench.replace("bench", "test")).id);
+    expect(run(["test", "--workspace"], "tests/api.rs").args).toEqual([
+      "bench",
+      "--workspace",
+      "--test",
+      "api",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    expect(
+      run(
+        ["+nightly", "nextest", "run", "--release", "--features=a b", "-j", "2", "name", "--", "--nocapture"],
+        "src/lib.rs",
+      ).args,
+    ).toEqual(["+nightly", "bench", "--features=a b", "--", "sum", "--exact"]);
+    expect(
+      run(["test", "--lib", "--target", "wasm32-wasip1", "--offline", "--no-fail-fast"], "src/lib.rs").args,
+    ).toEqual(["bench", "--lib", "--target", "wasm32-wasip1", "--offline", "--", "sum", "--exact"]);
+  });
   it("derives per-framework filters", () => {
     expect(first("mod tests {\n#[test]\nfn adds() {}\n}", "src/lib.rs").args).toEqual([
       "test",
@@ -252,7 +554,7 @@ describe("targetConfig", () => {
       "test",
       "src/a.test.ts",
       "-t",
-      "^m adds$",
+      "^m (?:> )?adds$",
     ]);
     expect(first("class TestC:\n    def test_a(self): pass", "tests/test_c.py").args).toEqual([
       "tests/test_c.py::TestC::test_a",
@@ -318,6 +620,165 @@ describe("Go test targets", () => {
       "-args",
       "-test.short",
     ]);
+  });
+  describe("testify suites", () => {
+    const names = (lines: string[], path = "cart_test.go") =>
+      detectRunTargets(["package cart", ...lines].join("\n"), path).map((t) => [t.line, t.name]);
+    const imports = 'import ("testing"; "github.com/stretchr/testify/suite")';
+
+    it("detects the methods of a suite and their subtests, and runs one under the suite's function", () => {
+      const lines = [
+        "import (",
+        '\t"testing"',
+        '\t"github.com/stretchr/testify/suite"',
+        ")",
+        "type CartSuite struct{ suite.Suite }",
+        "func (s *CartSuite) SetupTest() {}",
+        "func (s *CartSuite) TestAdd() {",
+        '\ts.Run("two items", func() {',
+        '\t\ts.Run("same", func() {})',
+        "\t})",
+        "}",
+        "func (s *CartSuite) TestTable() {",
+        '\tfor _, tt := range []struct{ name string }{{name: "empty cart"}} {',
+        "\t\ts.Run(tt.name, func() {})",
+        "\t}",
+        "}",
+        "func TestCart(t *testing.T) { suite.Run(t, new(CartSuite)) }",
+      ];
+      expect(names(lines)).toEqual([
+        [7, "TestCart/TestAdd"],
+        [8, "TestCart/TestAdd/two_items"],
+        [9, "TestCart/TestAdd/two_items/same"],
+        [12, "TestCart/TestTable"],
+        [13, "TestCart/TestTable/empty_cart"],
+        [17, "TestCart"],
+      ]);
+      expect(names(lines, "cart.go")).toEqual([]);
+      const target = detectRunTargets(["package cart", ...lines].join("\n"), "cart_test.go")[0]!;
+      const base = cfg({ id: "go:test", kind: "go", args: ["test", "./..."] });
+      expect(targetConfig(target, "cart_test.go", [base])!.args).toEqual(["test", ".", "-run", "^TestCart$/^TestAdd$"]);
+    });
+
+    it.each([
+      ["a composite literal", "suite.Run(t, &S{n: 1})"],
+      ["a variable", "s := &S{}; s.n = 2; suite.Run(t, s)"],
+      ["the address of a variable", "s := S{n: 1}; suite.Run(t, &s)"],
+      ["a declared variable", "var s S; suite.Run(t, &s)"],
+      ["an initialized variable", "var s = new(S); suite.Run(t, s)"],
+      ["a generic suite", "suite.Run(t, new(S[int]))"],
+    ])("finds the suite passed as %s", (_, run) => {
+      expect(names([imports, "func (s *S) TestA() {}", `func TestS(t *testing.T) { ${run} }`])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS"],
+      ]);
+    });
+
+    it("reads receivers without a name, by value and with type parameters", () => {
+      const lines = ["func (*S) TestA() {}", "func (S) TestB() {}", "func (suite *S[T]) TestC() {}"];
+      expect(names([imports, ...lines, "func TestS(t *testing.T) { suite.Run(t, new(S)) }"])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS/TestB"],
+        [4, "TestS/TestC"],
+        [5, "TestS"],
+      ]);
+    });
+
+    it("follows an import alias and a suite run inside a subtest", () => {
+      expect(
+        names([
+          'import (tst "testing"; ts "github.com/stretchr/testify/suite")',
+          "func (s *S) TestA() {}",
+          'func TestS(t *tst.T) { s := new(S); t.Run("in memory", func(t *tst.T) { ts.Run(t, s) }) }',
+        ]),
+      ).toEqual([
+        [2, "TestS/in_memory/TestA"],
+        [3, "TestS"],
+        [3, "TestS/in_memory"],
+      ]);
+    });
+
+    it("leaves out the methods of a suite that several tests run", () => {
+      const method = "func (s *S) TestA() {}";
+      const twice = ["Memory", "Postgres"].map((n) => `func Test${n}(t *testing.T) { suite.Run(t, &S{}) }`);
+      expect(names([imports, method, ...twice])).toEqual([
+        [3, "TestMemory"],
+        [4, "TestPostgres"],
+      ]);
+      const only = (body: string) =>
+        expect(names([imports, method, `func TestS(t *testing.T) { ${body} }`])).toEqual([[3, "TestS"]]);
+      only("for _, db := range dbs { suite.Run(t, &S{db: db}) }");
+      only("for _, n := range []int{1, 2} { suite.Run(t, &S{n: n}) }");
+      only("suite.Run(t, new(S)); t.Run(name(), func(t *testing.T) { suite.Run(t, new(S)) })");
+      // A loop that ended before the run doesn't repeat it.
+      const after = "for _, n := range []int{1, 2} { use(n) }; if ok { suite.Run(t, new(S)) }";
+      expect(names([imports, method, `func TestS(t *testing.T) { ${after} }`])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS"],
+      ]);
+    });
+
+    it("keeps the names of a suite that several tests run from the next suite", () => {
+      expect(
+        names([
+          imports,
+          "func (a *A) TestGet() {}",
+          "func (b *B) TestGet() {}",
+          "func TestAll(t *testing.T) { suite.Run(t, new(A)); suite.Run(t, new(B)) }",
+          "func TestOther(t *testing.T) { suite.Run(t, new(A)) }",
+        ]),
+      ).toEqual([
+        [4, "TestAll"],
+        [5, "TestOther"],
+      ]);
+    });
+
+    it("doesn't guess the suite of a multiple assignment", () => {
+      expect(
+        names([
+          imports,
+          "func (a *A) TestA() {}",
+          "func TestS(t *testing.T) { a, b := new(A), new(B); _ = a; suite.Run(t, b) }",
+        ]),
+      ).toEqual([[3, "TestS"]]);
+    });
+
+    it("gives a method name two suites of one function share to the suite that runs first", () => {
+      expect(
+        names([
+          imports,
+          "func (b *B) TestGet() {}",
+          "func (b *B) TestPut() {}",
+          "func (a *A) TestGet() {}",
+          "func TestAll(t *testing.T) { suite.Run(t, new(A)); suite.Run(t, new(B)) }",
+        ]),
+      ).toEqual([
+        [3, "TestAll/TestPut"],
+        [4, "TestAll/TestGet"],
+        [5, "TestAll"],
+      ]);
+    });
+
+    it("doesn't take a wrapped callback of t.Run for one of a suite", () => {
+      const wrapped = 't.Run("group", with(func() { t.Run("a", func(t *testing.T) {}) }))';
+      expect(names([imports, `func TestX(t *testing.T) { ${wrapped} }`])).toEqual([
+        [2, "TestX"],
+        [2, "TestX/group"],
+      ]);
+    });
+
+    it("leaves out methods no function here runs, other methods and other packages' Run", () => {
+      const run = "func TestS(t *testing.T) { suite.Run(t, new(S)) }";
+      expect(names([imports, "func (o *Other) TestA() {}", run])).toEqual([[3, "TestS"]]);
+      expect(names([imports, "func (s *S) TestA(n int) {}", "func (s *S) TestB() error {}", run])).toEqual([
+        [4, "TestS"],
+      ]);
+      expect(names([imports, "func (s *S) helper() {}", "// func (s *S) TestOld() {}", run])).toEqual([[4, "TestS"]]);
+      expect(names(['import ("testing"; "example.com/suite")', "func (s *S) TestA() {}", run])).toEqual([[3, "TestS"]]);
+      expect(names([imports, "func (s *S) TestA() {}", "func TestS(t *testing.T) { suite.Run(t, newS()) }"])).toEqual([
+        [3, "TestS"],
+      ]);
+    });
   });
   describe("Run with Fuzzing", () => {
     const text = [
@@ -530,10 +991,128 @@ describe("php (PHPUnit)", () => {
       [6, "test", "CalcTest/subtracts"],
       [7, "test", "CalcTest/testMultiply"],
       [11, "test", "CalcTest/divides"],
+      [19, "test", "CalcTest/implicit"],
     ]);
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const run = targetConfig(targets[1]!, rel, [phpunit], source);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
+  it("finds methods without a modifier or after an attribute, but not functions outside the class body", () => {
+    const source = [
+      "<?php",
+      "class CalcTest extends TestCase",
+      "{",
+      "    function testImplicit() { $this->assertSame('}', close()); }",
+      "    static function testStatic() {}",
+      "    #[Test] public function attribute() {}",
+      "    #[Test] #[TestWith([1, 'a]'])] function attributes(int $a, string $b) {}",
+      "    /** @test */ function documented() {}",
+      "    #[Test] private function hidden() {}",
+      "    function afterHidden() {}",
+      "    public function testNested()",
+      "    {",
+      "        function testInner() {}",
+      "        $source = <<<PHP",
+      "class Generated {",
+      "    public function testGenerated() {}",
+      "PHP;",
+      "        new class { function testAnonymous() {} };",
+      "        new class {",
+      "            function testInAnonymous() {}",
+      "        };",
+      "    }",
+      "    /*",
+      "    function testCommented() {}",
+      "    */",
+      "    function testLast() {}",
+      "}",
+      "function testTopLevel() {}",
+      "final class EmptyTest extends TestCase {}",
+      "function testAfterEmpty() {}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/CalcTest.php"))).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/testImplicit"],
+      [4, "test", "CalcTest/testStatic"],
+      [5, "test", "CalcTest/attribute"],
+      [6, "test", "CalcTest/attributes"],
+      [7, "test", "CalcTest/documented"],
+      [10, "test", "CalcTest/testNested"],
+      [25, "test", "CalcTest/testLast"],
+      [28, "suite", "EmptyTest"],
+    ]);
+  });
+
+  it("keeps markers off the methods after generated code, and reads past inline HTML", () => {
+    const source = [
+      "<?php",
+      "class PageTest extends TestCase {",
+      "    public function testGenerates() {",
+      "        $code = <<<'PHP'",
+      "    #[Test]",
+      "    /** @test */",
+      "    public function generated() {}",
+      "PHP;",
+      "    }",
+      "    public function helper() {}",
+      "    /*",
+      "    #[Test]",
+      "    public function old() {}",
+      "    */",
+      "    public static function provider() {}",
+      "    public function testHtml() { ?>",
+      "        <p>Don't panic {</p>",
+      "    <?php }",
+      "    public function testAfterHtml() {}",
+      "    #[Test]",
+      "    #[TestWith([",
+      "        [1],",
+      "    ])]",
+      "    function rows(array $row) {}",
+      "    #[TestWith([[1, 2], 3])] function testSum(array $a, int $b) {}",
+      "}",
+      "interface Named {",
+      "    function testName();",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/PageTest.php"))).toEqual([
+      [1, "suite", "PageTest"],
+      [2, "test", "PageTest/testGenerates"],
+      [15, "test", "PageTest/testHtml"],
+      [18, "test", "PageTest/testAfterHtml"],
+      [23, "test", "PageTest/rows"],
+      [24, "test", "PageTest/testSum"],
+    ]);
+  });
+
+  it("ends a line comment at ?> and a class at its closing brace", () => {
+    const source = [
+      "<?php",
+      "class PageTest extends TestCase {",
+      "    public function testStyles() { // styles ?>",
+      "        <style>",
+      "        #id {",
+      "            color: red;",
+      "        }",
+      "        </style>",
+      "    <?PHP # end ?>",
+      "    <p>Don't</p>",
+      "    <?php }",
+      "    // Really? Yes",
+      "    public function testAfterStyles() {}",
+      "}",
+      "final class EmptyTest extends TestCase { use Helpers; }",
+      "interface Named {",
+      "    function testName();",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/PageTest.php"))).toEqual([
+      [1, "suite", "PageTest"],
+      [2, "test", "PageTest/testStyles"],
+      [12, "test", "PageTest/testAfterStyles"],
+      [14, "suite", "EmptyTest"],
+    ]);
   });
 
   it("runs uppercase #[Test] methods even when the method shares the class name", () => {
@@ -929,6 +1508,117 @@ describe("scala test targets", () => {
       [2, "suite", "MUnitTest"],
       [3, "test", "MUnitTest/adds numbers"],
     ]);
+  });
+
+  it("finds the tests of a suite whose heading spans lines", () => {
+    const src = [
+      "package com.acme", // 0
+      "import org.scalatest.funsuite.AnyFunSuite", // 1
+      "class CalcTest", // 2
+      "    extends AnyFunSuite", // 3
+      "    // Shared setup", // 4
+      "    with Matchers", // 5
+      "    with BeforeAndAfterEach {", // 6
+      '  test("adds") {', // 7
+      '    test("inner") {}', // 8
+      "  }", // 9
+      '  test("subs") {}', // 10
+      "}", // 11
+      'test("outside") {}', // 12
+      "class WiredTest(", // 13
+      "    port: Int = { 1 },", // 14
+      ") extends AnyFunSuite", // 15
+      "{", // 16
+      '  test("wired") {}', // 17
+      "}", // 18
+      "class Marker", // 19
+      "", // 20
+      "class IndentedTest", // 21
+      "    extends AnyFunSuite,", // 22
+      "      Matchers:", // 23
+      '  test("indented") {}', // 24
+      'test("dedented") {}', // 25
+    ];
+    const found = detectRunTargets(src.join("\n"), rel);
+    expect(pick(found)).toEqual([
+      [2, "suite", "CalcTest"],
+      [7, "test", "CalcTest/adds"],
+      [10, "test", "CalcTest/subs"],
+      [13, "suite", "WiredTest"],
+      [17, "test", "WiredTest/wired"],
+      [21, "suite", "IndentedTest"],
+      [24, "test", "IndentedTest/indented"],
+    ]);
+    expect(detectRunTargets(src.join("\r\n"), rel)).toEqual(found);
+  });
+
+  it("keeps an indented suite going past the classes nested in it", () => {
+    const src = [
+      "class CalcTest extends AnyFunSuite:", // 0
+      "  @nowarn class Fake extends Service", // 1
+      '  test("adds") {}', // 2
+      "  class Other", // 3
+      "      extends AnyFunSuite:", // 4
+      '    test("nested") {}', // 5
+      "  object Braces extends Service {", // 6
+      "    def run() = {}", // 7
+      "  }", // 8
+      '  test("subs") {}', // 9
+      "class NextTest extends AnyFunSuite:", // 10
+      '  test("next") {}', // 11
+    ].join("\n");
+    expect(pick(detectRunTargets(src, rel))).toEqual([
+      [0, "suite", "CalcTest"],
+      [2, "test", "CalcTest/adds"],
+      [9, "test", "CalcTest/subs"],
+      [10, "suite", "NextTest"],
+      [11, "test", "NextTest/next"],
+    ]);
+  });
+
+  it("reads the framework and JUnit tests of a suite whose heading spans lines", () => {
+    const munit = [
+      "package a",
+      "class WrapTest",
+      "  extends munit.FunSuite",
+      "  with Fixtures {",
+      '  test("x") {}',
+      "}",
+    ];
+    expect(detectRunTargets(munit.join("\n"), rel).map((t) => [t.line, t.scalaFramework])).toEqual([
+      [1, "munit"],
+      [4, "munit"],
+    ]);
+    const junit = [
+      "class WrapTest",
+      "    extends Base",
+      "    with Fixtures {",
+      "  @Test",
+      "  def adds(): Unit = {}",
+      "}",
+    ];
+    expect(detectRunTargets(junit.join("\n"), rel).map((t) => [t.line, t.junit])).toEqual([
+      [0, undefined],
+      [4, true],
+    ]);
+  });
+
+  it("finds suites with annotations on the class's line", () => {
+    for (const annotation of [
+      "@DoNotDiscover",
+      "@RunWith(classOf[JUnitRunner])",
+      '@org.scalatest.Ignore @Tagged("a (b", f(1)) final',
+    ])
+      expect(
+        pick(detectRunTargets(`${annotation} class CalcTest extends AnyFunSuite {\n  test("x") {}\n}`, rel)),
+      ).toEqual([
+        [0, "suite", "CalcTest"],
+        [1, "test", "CalcTest/x"],
+      ]);
+    // Not a suite of its own: only its subclasses run.
+    expect(
+      detectRunTargets('@DoNotDiscover abstract class Base extends AnyFunSuite {\n  test("x") {}\n}', rel),
+    ).toEqual([]);
   });
 
   it("finds JUnit @Test defs and marks them", () => {

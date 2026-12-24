@@ -500,7 +500,7 @@ async function introduce(
 /** Writes `name` over the introduced name's occurrences (the session restored `current` there). */
 export function renameIntroduced(view: EditorView, spans: readonly Span[], current: string, name: string) {
   if (!name || name === current) return;
-  if (!isIdentifier(name) || isKeyword(name)) {
+  if (!isIdentifier(name) || isKeyword(name, docOf(view)?.language)) {
     showHint(view, `'${name}' is not a valid name; kept '${current}'`, { tone: "warning" });
     return;
   }

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, Sdk } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { SettingsPageFocusContext } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
@@ -51,6 +52,7 @@ const { openSettings, useSettingsDialog } = await import("../model/staging");
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const PYTHON_INTERPRETERS_CONTEXT = { pageId: "python.interpreters", scope: "global" } as const;
 const PYTHON_DEPENDENCIES_CONTEXT = { pageId: "python.interpreter", scope: "project" } as const;
+const ADD_FOCUS = { focus: "add", consume: vi.fn() };
 
 const sdk = (path: string, name: string, home: string | null): Sdk => ({
   path,
@@ -115,6 +117,20 @@ afterEach(() => {
 });
 
 describe("Python dependencies page", () => {
+  it("opens the add dialog when the page is opened to add an interpreter", async () => {
+    const base = settings();
+    useProject.setState({ settings: base, project: { root: "/project", name: "backend" } as ProjectInfo });
+    useSettingsDialog.setState({ base, globalBase: base, staged: {}, query: "" });
+    render(
+      <SettingsPageFocusContext.Provider value={ADD_FOCUS}>
+        <PageContext.Provider value={PYTHON_DEPENDENCIES_CONTEXT}>
+          <PythonInterpreterPage />
+        </PageContext.Provider>
+      </SettingsPageFocusContext.Provider>,
+    );
+    await screen.findByRole("button", { name: "Base interpreter" });
+    expect(ADD_FOCUS.consume).toHaveBeenCalled();
+  });
   it("registers an added local environment globally so switching away does not forget it", async () => {
     Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1 } });
     const custom = sdk("/project/.venv-alt/bin/python", "Python 3.12 (backend)", "/project/.venv-alt");

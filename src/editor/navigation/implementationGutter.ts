@@ -13,14 +13,15 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * In library sources only java-analyzer answers automatic inheritor searches, for types
- * and for methods visible in the gutter. Explicit Go to Implementation still answers.
+ * In library sources automatic inheritor searches are answered for Java alone: java-analyzer
+ * has them indexed, and jdtls looks up the declarations visible in the gutter. Explicit Go to
+ * Implementation still answers everywhere.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
-import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
+import { editorsFor, isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
@@ -84,6 +85,7 @@ const MAX_CACHED_DOCS = 32;
 
 export interface DocMarkers {
   doc: Text;
+  library: boolean;
   cache: MarkerCache;
   outline: { items: OutlineItem[]; candidates: MarkerCandidate[] } | null;
   /** `changes` when the cache was started. */
@@ -99,6 +101,34 @@ const docMarkers = new Map<string, DocMarkers>();
 let changes = 0;
 const live = new Set<MarkersPlugin>();
 let watching = false;
+
+/**
+ * Answers about files no editor has open (a supertype's outline and supertypes), kept across
+ * passes until a file changes on disk or a server settles: their text is the disk's. Asked
+ * again, each pass opened and closed every such file on the server, once per pause in typing.
+ */
+const closedFileAnswers = new Map<string, unknown>();
+let closedFileGeneration = 0;
+const MAX_CLOSED_FILE_ANSWERS = 256;
+
+function forgetClosedFileAnswers() {
+  closedFileAnswers.clear();
+  closedFileGeneration++;
+}
+
+function askClosedFile<T>(key: string, path: string, ask: () => Promise<T>): Promise<T> {
+  if (editorsFor(path).length) return ask();
+  if (closedFileAnswers.has(key)) return Promise.resolve(closedFileAnswers.get(key) as T);
+  const generation = closedFileGeneration;
+  return ask().then((answer) => {
+    if (generation === closedFileGeneration && !editorsFor(path).length) {
+      closedFileAnswers.set(key, answer);
+      if (closedFileAnswers.size > MAX_CLOSED_FILE_ANSWERS)
+        closedFileAnswers.delete(closedFileAnswers.keys().next().value!);
+    }
+    return answer;
+  });
+}
 
 /** Build output and tool folders: their changes add no implementations. */
 const OUTPUT_PATH =
@@ -122,6 +152,7 @@ export function watchChanges() {
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
     changes++;
+    forgetClosedFileAnswers();
     // A save of open documents patches their entries instead of refetching the whole graph.
     updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
@@ -131,6 +162,7 @@ export function watchChanges() {
   // Answers (outlines too) given while a server was starting or importing may be incomplete.
   const refreshCaches = () => {
     docMarkers.clear();
+    forgetClosedFileAnswers();
     forgetInheritanceGraph();
     for (const plugin of live) plugin.refreshSoon();
   };
@@ -152,7 +184,10 @@ export function watchChanges() {
 /** The cache for `doc` at `path`: kept while its text and other files are unchanged. */
 export function markersOf(path: string, doc: Text): DocMarkers {
   let entry = docMarkers.get(path);
-  if (!entry || entry.doc !== doc) entry = { doc, cache: emptyCache(), outline: null, changes };
+  // A library source keeps fewer candidates, until its module is linked to the project.
+  const library = isLibrarySource({ path, virtual: false });
+  if (!entry || entry.doc !== doc || entry.library !== library)
+    entry = { doc, library, cache: emptyCache(), outline: null, changes };
   else if (entry.changes !== changes) entry = { ...entry, cache: emptyCache(), changes };
   docMarkers.delete(path);
   docMarkers.set(path, entry);
@@ -184,10 +219,15 @@ export async function outlinedMarkers(
       const library = isLibrarySource(ctx);
       const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
       const indexedMethods = indexed && !stale() && (await usesJavaAnalyzer(ctx.doc));
+      const jdt = ctx.path.startsWith("jdt:");
       if (!stale()) {
         entry.outline = {
           items,
-          candidates: library ? libraryCandidates(candidates, indexed, indexedMethods) : candidates,
+          candidates: !library
+            ? candidates
+            : jdt
+              ? jdtLibraryCandidates(candidates)
+              : libraryCandidates(candidates, indexed, indexedMethods),
         };
       }
     }
@@ -330,7 +370,7 @@ export async function fillMarkers(
   if (subtypes) {
     await Promise.all(
       down.map(async (c, i) => {
-        if (c.method || known.has(c) || (implementations[i]?.length ?? 0)) return;
+        if (c.method || c.viewportInheritors || known.has(c) || (implementations[i]?.length ?? 0)) return;
         try {
           const found = await subtypes(path, { line: c.line, col: c.col });
           implementations[i] = found.map((s) => ({ path: s.path, range: s.selectionRange }));
@@ -1057,6 +1097,14 @@ export function libraryCandidates(
   }));
 }
 
+/**
+ * jdtls's library classes: it answers the visible declarations in one request, from the project
+ * and its dependencies without the JDK. Its type hierarchy requests search the JDK too.
+ */
+export function jdtLibraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
+  return libraryCandidates(candidates, true).map((c) => ({ ...c, viewportInheritors: c.inheritable }));
+}
+
 /** Whether `path` is a library file java-analyzer materialized: it finds inheritors in its index, unlike jdtls. */
 async function indexedLibrarySource(path: string): Promise<boolean> {
   try {
@@ -1119,7 +1167,9 @@ export function markerDeps(
                   if (isUnavailable(e)) cache.unsupported.add("supers");
                   throw e;
                 })
-              : withDocument(path, (doc) => hierarchy(doc, pos, "incoming"));
+              : askClosedFile(`supertypes:${key}`, path, () =>
+                  withDocument(path, (doc) => hierarchy(doc, pos, "incoming")),
+                );
           supertypes.set(key, p);
         }
         return p;
@@ -1139,7 +1189,12 @@ export function markerDeps(
       outline: (path) => {
         let p = outlines.get(path);
         if (!p)
-          outlines.set(path, (p = withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted))));
+          outlines.set(
+            path,
+            (p = askClosedFile(`outline:${path}`, path, () =>
+              withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted)),
+            )),
+          );
         return p;
       },
     },

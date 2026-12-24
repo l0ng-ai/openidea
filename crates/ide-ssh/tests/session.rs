@@ -28,6 +28,7 @@ struct Sshd {
     locked_key: PublicKey,
     key_accepted: bool,
     forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
+    exec_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl server::Server for Sshd {
@@ -85,6 +86,7 @@ impl server::Handler for Sshd {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.exec_log.lock().push(String::from_utf8_lossy(data).into_owned());
         session.channel_success(channel)?;
         session.data(channel, format!("ran: {}", String::from_utf8_lossy(data)).into_bytes())?;
         session.extended_data(channel, 1, b"oops".to_vec())?;
@@ -170,7 +172,7 @@ async fn echo() -> u16 {
     port
 }
 
-async fn sshd() -> u16 {
+async fn sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
     let config = Arc::new(server::Config {
         keys: vec![key("host", None)],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -184,6 +186,7 @@ async fn sshd() -> u16 {
         locked_key: key("locked", Some("pw")).public_key().clone(),
         key_accepted: false,
         forwards: Default::default(),
+        exec_log,
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -196,12 +199,14 @@ struct Env {
     files: SshFiles,
     ssh_port: u16,
     echo_port: u16,
+    exec_log: Arc<Mutex<Vec<String>>>,
 }
 
 async fn env() -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let files = SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
-    Env { files, _tmp: tmp, ssh_port: sshd().await, echo_port: echo().await }
+    let exec_log = Arc::new(Mutex::new(Vec::new()));
+    Env { files, _tmp: tmp, ssh_port: sshd(exec_log.clone()).await, echo_port: echo().await, exec_log }
 }
 
 impl Env {
@@ -789,6 +794,22 @@ async fn upload_reports_a_command_that_stops_reading() {
     assert!(err.message.contains("oops"), "{}", err.message);
 }
 
+/// A failed upload must delete its own `.part` on the host so retries do not accumulate junk.
+#[tokio::test]
+async fn a_failed_upload_removes_its_own_partial_file() {
+    let env = env().await;
+    let session = env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.ok().unwrap();
+    let part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.4242-99.part";
+    let data = b"server binary bytes";
+    let err = session.put(part, data).await.unwrap_err();
+    assert!(err.message.contains("oops"), "{}", err.message);
+    let commands = env.exec_log.lock();
+    assert!(
+        commands.iter().any(|c| c.contains("rm -f") && c.contains("openidea-server.4242-99.part")),
+        "expected rm of the failed upload's .part, got: {commands:?}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn openssh_proxy_command_and_none_authentication() {
@@ -897,6 +918,89 @@ async fn config_port_forwards_follow_the_session() {
     assert!(TcpStream::connect(("127.0.0.1", local)).await.is_err(), "a closed session stops its LocalForward");
 }
 
+/// Echo server that answers every connection with `reply`.
+async fn echo_reply(reply: &'static [u8]) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; reply.len()];
+                if s.read_exact(&mut buf).await.is_ok() {
+                    let _ = s.write_all(reply).await;
+                }
+            });
+        }
+    });
+    port
+}
+
+async fn forwarded_reply(port: u16, expect: &[u8]) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.expect("forwarded port listens");
+    s.write_all(expect).await.unwrap();
+    let mut buf = vec![0u8; expect.len()];
+    s.read_exact(&mut buf).await.unwrap();
+    assert_eq!(buf, expect);
+}
+
+/// Changing a configuration while a holder still has the old session must drop that session's
+/// `LocalForward` so the next connection can bind the same local port on the new host.
+#[tokio::test]
+async fn changing_ssh_config_stops_stale_local_forwards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
+    let new_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
+    let old_echo = echo_reply(b"OLD!").await;
+    let new_echo = echo_reply(b"NEW!").await;
+    let local = free_port();
+    let remote = free_port();
+    let config_path = tmp.path().join("ssh_config");
+    std::fs::write(
+        &config_path,
+        format!(
+            "Host old\n\tHostName 127.0.0.1\n\tPort {old_ssh}\n\tUser coder\n\tStrictHostKeyChecking=no\n\
+             \tUserKnownHostsFile=/dev/null\n\tLocalForward 127.0.0.1:{local} 127.0.0.1:{old_echo}\n\
+             \tRemoteForward {remote} 127.0.0.1:{old_echo}\n\
+             Host new\n\tHostName 127.0.0.1\n\tPort {new_ssh}\n\tUser coder\n\tStrictHostKeyChecking=no\n\
+             \tUserKnownHostsFile=/dev/null\n\tLocalForward 127.0.0.1:{local} 127.0.0.1:{new_echo}\n\
+             \tRemoteForward {remote} 127.0.0.1:{new_echo}\n"
+        ),
+    )
+    .unwrap();
+    let files = SshFiles { known_hosts: tmp.path().join("known_hosts"), config: Some(config_path) };
+    let manager = SshManager::with_files(tmp.path().join("passwords.json"), files);
+    let mut cfg = SshConfiguration {
+        id: "box".into(),
+        host: "old".into(),
+        user: "coder".into(),
+        auth: SshAuth::OpenSsh,
+        ..Default::default()
+    };
+    manager.set_configs(vec![cfg.clone()]);
+
+    let held = manager.session("box").await.expect("connects to the old host");
+    forwarded_reply(local, b"OLD!").await;
+    let dynamic = held.forward_remote(old_echo).await.expect("dynamic RemoteForward");
+    forwarded_reply(dynamic.port, b"OLD!").await;
+
+    cfg.host = "new".into();
+    manager.set_configs(vec![cfg]);
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while TcpStream::connect(("127.0.0.1", local)).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the old LocalForward listener is gone while the holder still has the session");
+    assert!(!held.is_closed(), "a holder still needs the old session");
+    forwarded_reply(dynamic.port, b"OLD!").await;
+
+    let fresh = manager.session("box").await.expect("connects to the new host");
+    forwarded_reply(local, b"NEW!").await;
+    assert!(!fresh.is_closed());
+}
+
 /// A server that only speaks algorithms OpenSSH has retired: SHA-1 key exchange, CBC, SHA-1 MAC.
 async fn legacy_sshd() -> u16 {
     use russh::{Preferred, cipher, kex, mac};
@@ -919,6 +1023,7 @@ async fn legacy_sshd() -> u16 {
         locked_key: key("locked", Some("pw")).public_key().clone(),
         key_accepted: false,
         forwards: Default::default(),
+        exec_log: Arc::new(Mutex::new(Vec::new())),
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;

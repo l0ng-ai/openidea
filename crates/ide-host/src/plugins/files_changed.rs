@@ -85,6 +85,7 @@ pub(super) fn append(events: &mut Vec<WorkbenchEvent>, incoming: Vec<WorkbenchEv
             events.push(event);
         }
     }
+    super::problems_changed::coalesce(events);
 }
 
 impl PluginHost {
@@ -169,7 +170,7 @@ mod tests {
     #[test]
     fn files_changed_stale_admission_cannot_replace_reopened_queue() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         let old = Arc::new(AtomicBool::new(true));
         let new = Arc::new(AtomicBool::new(true));
@@ -217,7 +218,7 @@ mod tests {
     fn files_changed_restarts_after_an_actor_drops_queued_work() {
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         let plugin = host.get("files-events").unwrap();
         let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
@@ -251,7 +252,7 @@ mod tests {
     fn files_changed_actor_mailbox_is_bounded_and_yields_to_commands() {
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         let plugin = host.get("files-events").unwrap();
         let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
@@ -289,7 +290,7 @@ mod tests {
         use std::time::Duration;
         for globs in ["", "other/**", "config/*.yaml"] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let host = files_changed_host(&root);
             let plugin = host.get("files-events").unwrap();
             let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
@@ -342,7 +343,7 @@ mod tests {
         use super::super::Consent;
         use std::time::{Duration, Instant};
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host =
             PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap();
         host.set_workspace(Some(Arc::new(Workspace(root.clone()))));
@@ -369,7 +370,7 @@ mod tests {
         use super::super::Consent;
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host =
             PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap();
         host.set_workspace(Some(Arc::new(Workspace(root.clone()))));
@@ -410,7 +411,7 @@ mod tests {
     fn files_changed_dropped_actor_job_releases_mailbox_before_restart() {
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         let plugin = host.get("files-events").unwrap();
         let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
@@ -566,7 +567,7 @@ mod tests {
     async fn host_shutdown_discards_queued_filesystem_batches() {
         use super::super::Consent;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
         let backend = crate::Host::new(crate::HostConfig::for_test(tmp.path()));
         backend.open_project("main", &root).unwrap();
@@ -591,7 +592,7 @@ mod tests {
         use super::super::{Consent, PluginSource};
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("other")).unwrap();
         let host =
             PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap();
@@ -656,7 +657,7 @@ mod tests {
     fn queued_filter_replacement_and_pause_do_not_activate() {
         use super::super::{Consent, event_paths::PathFilter};
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host =
             PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap();
         host.set_workspace(Some(Arc::new(Workspace(root.clone()))));
@@ -696,7 +697,7 @@ mod tests {
         use super::super::event_paths::PathFilter;
         use std::time::Duration;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         host.shared.subscriptions.lock().set_paths(
             "files-events",
@@ -799,7 +800,7 @@ mod tests {
     fn stale_run_target_registration_rejected_after_generation_bump() {
         use ide_plugin::HostError;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = files_changed_host(&root);
         let dummy = root.join("dummy");
         std::fs::write(&dummy, b"dummy").unwrap();
@@ -842,8 +843,8 @@ mod tests {
     #[test]
     fn project_isolation_and_project_closed_lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
-        let root_a = dunce::canonicalize(tmp.path()).unwrap().join("project_a");
-        let root_b = dunce::canonicalize(tmp.path()).unwrap().join("project_b");
+        let root_a = ide_core::canonicalize(tmp.path()).unwrap().join("project_a");
+        let root_b = ide_core::canonicalize(tmp.path()).unwrap().join("project_b");
         std::fs::create_dir_all(&root_a).unwrap();
         std::fs::create_dir_all(&root_b).unwrap();
         let host = files_changed_host(&root_a);

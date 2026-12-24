@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod application_focus;
 mod built_in_server;
 mod cli;
@@ -13,7 +14,10 @@ mod commands;
 #[cfg(debug_assertions)]
 mod dev;
 mod dictation;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod events;
+mod ipc_trace;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -32,6 +36,7 @@ mod relaunch;
 mod remote_container;
 mod remote_dev;
 mod remote_iroh;
+mod remote_windows;
 mod remote_wsl;
 mod system_notifications;
 
@@ -156,7 +161,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
@@ -200,6 +206,7 @@ pub fn run() {
         if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
     });
     app.invoke_handler(move |request| {
+        ipc_trace::note_command(request.message.command());
         let webview = request.message.webview_ref();
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
@@ -207,7 +214,13 @@ pub fn run() {
             let authorized = match commands::trust_of(command) {
                 Some(trust) => match state.remote_dev.get(label) {
                     Some(connection) => connection.authorize(&state.host.trust, trust),
-                    None => state.host.authorize(webview.label(), trust),
+                    None => {
+                        let args = match request.message.payload() {
+                            tauri::ipc::InvokeBody::Json(args) => args,
+                            tauri::ipc::InvokeBody::Raw(_) => &serde_json::Value::Null,
+                        };
+                        state.host.authorize_call(webview.label(), trust, args)
+                    }
                 },
                 // Tauri's own commands (events, channels, windows, the plugins `lib.rs` adds).
                 None if command.starts_with("plugin:") => Ok(()),
@@ -276,6 +289,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
+        dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
         }
@@ -330,10 +345,13 @@ pub fn run() {
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.
-            if let Some(state) = window.try_state::<AppState>()
-                && let Ok(project) = state.host.project(window.label())
-            {
-                project.agents.unsubscribe(window.label());
+            if let Some(state) = window.try_state::<AppState>() {
+                if let Ok(project) = state.host.project(window.label()) {
+                    project.agents.unsubscribe(window.label());
+                }
+                // Any window can be the one a plugin is asking, an auxiliary one included:
+                // without this its prompt survives the window and the plugin waits forever.
+                state.plugins.forget_client(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
@@ -350,13 +368,20 @@ pub fn run() {
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(w) = window.try_state::<WindowsState>() {
-                        let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
+                        let keep_for_update = state.updates.is_installing();
                         // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
-                        let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
+                        // Read that flag alone: `settings_get` would also query the credential store.
+                        let keep_for_dock = cfg!(target_os = "macos")
+                            && match state.host.project(window.label()) {
+                                Ok(project) => project.settings.read_effective(|s| s.general.close_without_welcome),
+                                Err(_) => {
+                                    state.host.global_settings.read_effective(|s| s.general.close_without_welcome)
+                                }
+                            };
                         w.keep_alive.store(
-                            keep_for_dock || keep_for_automations || keep_for_web,
+                            keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -365,9 +390,8 @@ pub fn run() {
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
                         _ => ide_agent::AgentShutdownReason::WindowClose,
                     };
-                    state.updates.forget_window(window.label());
+                    crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
-                    state.plugins.forget_client(window.label());
                 }
                 tray::sync(window.app_handle());
             }
@@ -414,7 +438,7 @@ pub fn run() {
             tracing::info!(?code, "exit requested");
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
@@ -426,6 +450,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

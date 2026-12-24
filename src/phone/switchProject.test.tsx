@@ -7,6 +7,7 @@ import { provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { projectLocation } from "@/platform/remote";
 import { bootPhone } from "./boot";
 import {
+  canonicalizeWorkspaces,
   emptyCatalog,
   loadCatalog,
   projectAt,
@@ -92,7 +93,6 @@ async function launch() {
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
   const appBtn = await screen.findByRole("button", { name: /Open app on Studio/ });
   fireEvent.click(appBtn);
   const draft = await screen.findByLabelText("Draft");
@@ -175,11 +175,12 @@ it("hides legacy endpoint IDs offline and picks up the desktop alias on Resume w
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
-  expect(await screen.findByText("P2P · lab-dell")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: /Open app/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Open app/ }));
   expect(await screen.findByLabelText("Draft")).toBeVisible();
   expect(reopenOnPhone).toHaveBeenCalledWith(expect.objectContaining({ id: studio.id }), remote);
+  await waitFor(() =>
+    expect(loadCatalog().entries[0]).toMatchObject({ hostName: "lab-dell", key: cached.key, path: remote }),
+  );
   const saved = loadCatalog();
   expect(saved.entries[0]).toMatchObject({ hostName: "lab-dell", key: cached.key, path: remote });
   const older = refreshProjects(saved, desktop, [projectAt(studio, remote)], new Set());
@@ -199,7 +200,6 @@ it("allows retry after workbench startup fails without treating a partially open
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByText("Workbench load failed");
   expect(useActiveWorkspace.getState().current).toBeNull();
@@ -265,10 +265,9 @@ it("keeps the light theme across connection switches and cold relaunch while the
   const first = render(<App />);
   // Fresh install with no saved startup theme follows the OS dark preference.
   expect(document.documentElement.dataset.theme).toBe("dark");
-  fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByLabelText("Draft");
-  expect(document.documentElement.dataset.theme).toBe("light");
+  await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
   await switchToOrbit();
   await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("two"));
   expect(document.documentElement.dataset.theme).toBe("light");
@@ -286,6 +285,54 @@ it("keeps the light theme across connection switches and cold relaunch while the
   bootPhone();
   const Relaunched = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<Relaunched />);
-  await screen.findByRole("button", { name: /Connect to Studio/ });
+  await screen.findByRole("button", { name: /Open app on Studio/ });
   expect(document.documentElement.dataset.theme).toBe("light");
+});
+
+it("deduplicates direct and bridged P2P routes by cryptographic endpoint ID without merging unverified SSH aliases", () => {
+  const peerId = "cd".repeat(32);
+  const directPeer = { id: peerId, name: "Orbit", host: true, transport: "iroh" as const };
+  const sshPeer = { id: "ssh:box", name: "box", host: true, transport: "ssh" as const };
+  const bridgedP2p = {
+    ...projectAt(studio, `iroh://${peerId}/work/checkout-api`),
+    hostName: "Orbit",
+    open: true,
+    pinned: true,
+  };
+  const directP2p = {
+    ...projectAt(directPeer, "/work/checkout-api/", {
+      name: "checkout-api",
+      path: "/work/checkout-api/",
+      branch: "main",
+      openedAtMs: null,
+    }),
+    open: false,
+  };
+  const bridgedSsh = projectAt(studio, "ssh://box/work/api");
+  const directSsh = projectAt(sshPeer, "/work/api");
+  const hosts = [studio, directPeer, sshPeer];
+
+  const collapsed = canonicalizeWorkspaces([bridgedP2p, directP2p, bridgedSsh, directSsh], hosts);
+  expect(collapsed).toHaveLength(3);
+  const p2pGroup = collapsed.find((g) => g.primary.name === "checkout-api")!;
+  expect(p2pGroup.primary).toMatchObject({ hostId: peerId, via: undefined, open: true, pinned: true, branch: "main" });
+  expect(p2pGroup.alternates).toEqual([bridgedP2p]);
+  expect(p2pGroup.openTarget).toBe(bridgedP2p);
+
+  const activeBridged = canonicalizeWorkspaces([bridgedP2p, directP2p], hosts, bridgedP2p);
+  expect(activeBridged).toHaveLength(1);
+  expect(activeBridged[0]!.primary).toMatchObject({ hostId: studio.id, via: "Studio" });
+  expect(activeBridged[0]!.alternates).toEqual([directP2p]);
+});
+
+it("supports quick switching to the previous project via the workbench pill context menu", async () => {
+  await launch();
+  await switchToOrbit();
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("two"));
+  const orbitPill = screen.getByRole("button", { name: /app · Orbit · P2P/ });
+  fireEvent.contextMenu(orbitPill);
+  const quickMenu = await screen.findByRole("dialog", { name: "app" });
+  expect(quickMenu).toBeVisible();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Switch to app" }));
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("one"));
 });

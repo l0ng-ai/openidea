@@ -389,6 +389,10 @@ describe("Debug entry", () => {
     tool: (n) => (n === "zig" ? { path: "/bin/zig", version: "0.17.1" } : null),
     compileDir: "/tmp/openidea-run",
   };
+  const cppEnv: ToolEnv = {
+    tool: (n) => (n === "g++" ? { path: "/bin/g++", version: "15.2.0" } : null),
+    compileDir: "/tmp/openidea-run",
+  };
 
   it("is offered for Maven and Gradle tests, which run with a JDWP agent", () => {
     const mavenTest = config({ kind: "maven", command: "mvn", args: ["test", "-Dtest=A#b"], isTest: true });
@@ -460,6 +464,72 @@ describe("Debug entry", () => {
       /zig test src\/calc\.zig --test-filter 'adds two numbers' --test-no-exec/,
     );
     expect(plan!.debug!.config.args).toEqual([]);
+  });
+
+  it("debug of an edited cc command builds and starts what the user wrote", async () => {
+    mocks.toolEnv.value = () => cppEnv;
+    mocks.read.value = "int main() { return 0; }\n";
+    const saved = config({
+      id: "context:file:src/main.cpp",
+      kind: "cc",
+      command: "mkdir -p /tmp/build && g++ -std=c++20 -g src/main.cpp extra.cpp -o /tmp/build/run && ./run",
+      args: [],
+      cwd: null,
+      debugAdapter: "lldb-dap",
+    });
+    const plan = await compiledDebugPlan(saved);
+    expect(plan?.debug).toBeTruthy();
+    expect(plan!.debug!.build.command).toBe(
+      "mkdir -p /tmp/build && g++ -std=c++20 -g src/main.cpp extra.cpp -o /tmp/build/run",
+    );
+    expect(plan!.debug!.config).toMatchObject({ kind: "native", command: "./run", args: [] });
+  });
+
+  it("debug of an edited cc command on Windows keeps the custom build and target", async () => {
+    mocks.read.value = "int main() { return 0; }\n";
+    mocks.toolEnv.value = () => ({ ...cppEnv, windows: true });
+    const saved = config({
+      id: "context:file:main.cpp",
+      kind: "cc",
+      command: "g++ -std=c++20 -g -Wall -Wextra *.cpp -o run.exe && .\\run.exe",
+      args: [],
+      cwd: null,
+      debugAdapter: "lldb-dap",
+    });
+    const plan = await compiledDebugPlan(saved);
+    expect(plan?.debug).toBeTruthy();
+    expect(plan!.debug!.build.command).toBe("g++ -std=c++20 -g -Wall -Wextra *.cpp -o run.exe");
+    expect(plan!.debug!.config).toMatchObject({ kind: "native", command: ".\\run.exe", args: [] });
+  });
+
+  it("passes the edited run step's arguments to the debugged binary", async () => {
+    mocks.toolEnv.value = () => cppEnv;
+    mocks.read.value = "int main() { return 0; }\n";
+    const command = "g++ -g src/main.cpp -o 'my app' && './my app' --in 'a b.txt' 3";
+    const plan = await compiledDebugPlan(config({ id: "context:file:src/main.cpp", kind: "cc", command, args: [] }));
+    expect(plan!.debug!.config).toMatchObject({ command: "./my app", args: ["--in", "a b.txt", "3"] });
+  });
+
+  it.each(["run.exe", "run", ".\\run"])("starts the built binary cmd finds as %s", async (step) => {
+    mocks.toolEnv.value = () => ({ ...cppEnv, windows: true });
+    mocks.read.value = "int main() { return 0; }\n";
+    const command = `g++ -g *.cpp -o run.exe && ${step}`;
+    const plan = await compiledDebugPlan(config({ id: "context:file:main.cpp", kind: "cc", command, args: [] }));
+    expect(plan!.debug!.config.command).toBe(".\\run.exe");
+  });
+
+  it.each([
+    "g++ -g src/main.cpp -o app && ./app | tee log",
+    "g++ -g src/main.cpp -o app && ./app; echo done",
+    "g++ -g src/main.cpp -o app && DEBUG=1 ./app",
+    "g++ -g src/main.cpp -o app && ./app $HOME",
+    "g++ -g src/main.cpp -o app && echo built",
+    "cd src && g++ -g main.cpp -o app && ./app",
+  ])("an edited command that does more than start the binary keeps the generated plan: %s", async (command) => {
+    mocks.toolEnv.value = () => cppEnv;
+    mocks.read.value = "int main() { return 0; }\n";
+    const plan = await compiledDebugPlan(config({ id: "context:file:src/main.cpp", kind: "cc", command, args: [] }));
+    expect(plan!.debug!.build.command).toMatch(/^mkdir -p \/tmp\/openidea-run && \/bin\/g\+\+ -g -std=c\+\+17/);
   });
 
   it("leaves other configurations alone", async () => {

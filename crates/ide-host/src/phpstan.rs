@@ -533,7 +533,7 @@ fn diagnostics(
     reported: BTreeMap<String, Vec<Message>>,
     local: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Vec<(PathBuf, Vec<Diagnostic>)> {
-    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut messages: BTreeMap<PathBuf, Vec<Message>> = BTreeMap::new();
     for (name, list) in reported {
         let name = name.split(" (in context of ").next().unwrap_or(&name);
@@ -589,7 +589,7 @@ mod tests {
     #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
     async fn a_container_run_target_checks_the_files_and_names_them_here() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -720,7 +720,7 @@ exit(1);
     #[test]
     fn checked_files_get_their_messages_and_clean_files_none() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let (a, t, clean) = (root.join("A.php"), root.join("T.php"), root.join("Clean.php"));
         std::fs::write(&a, "<?php\n\n    echo $é;  \r\n").unwrap();
         std::fs::write(&t, "<?php\n").unwrap();
@@ -785,7 +785,7 @@ exit(1);
         fn new() -> Self {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
-            let base = dunce::canonicalize(dir.path()).unwrap();
+            let base = ide_core::canonicalize(dir.path()).unwrap();
             let root = base.join("project");
             std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
             std::fs::create_dir_all(root.join("src")).unwrap();
@@ -1067,7 +1067,7 @@ exit(1);
     #[test]
     fn wsl_target_builds_wsl_phpstan_command_and_maps_diagnostics_back() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::write(root.join("vendor/bin/phpstan"), "").unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();

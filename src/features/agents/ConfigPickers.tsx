@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import clsx from "clsx";
 import type { AgentConfigOption } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
-import { providerIcon } from "./model";
-import { useTx } from "@/platform/i18n";
+import { tx as text, useTx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
+import { notifications } from "@/workbench/contributions";
 import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
@@ -17,8 +18,9 @@ import {
   modelConfigOptions,
   modeIcon,
   TASK_ONLY_APPROVAL,
+  UNREPORTED_MODEL,
 } from "./composerModel";
-import { togglePinnedModel, useAgents } from "./store";
+import { agentIcon, customModels, setCustomModels, togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
 
 /** Long or multi-provider model catalogs benefit from search and pinning; short lists stay clean. */
@@ -116,6 +118,17 @@ export function configPickerOptions(
     ]),
   ];
 }
+
+/** The search box of a model list that also takes an ID the agent doesn't list. */
+export const typedModelSearch = {
+  searchable: true,
+  searchPlaceholder: "Search or enter a model ID",
+  customOption: (id: string): SelectOption => ({ value: id, label: text`Use "${id}"`, verbatim: true, icon: "plus" }),
+};
+
+/** Lets the search find models by ID as well as by name. */
+export const findableById = (options: SelectOption[]) =>
+  options.map((o) => (o.section ? o : { ...o, keywords: `${o.keywords ?? ""} ${o.value}` }));
 
 function isClientApproval(option: AgentConfigOption): boolean {
   return option.id === TASK_ONLY_APPROVAL || option.id === "openidea.cursor.approval";
@@ -270,6 +283,7 @@ interface ModelRefresh {
 }
 
 interface ConfigPickerProps {
+  provider?: string;
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
@@ -279,16 +293,7 @@ interface ConfigPickerProps {
 
 function composerOptions(config: readonly AgentConfigOption[], draft = false) {
   const options = mainOptions(config);
-  if (draft && !options.some((o) => o.category === "model"))
-    options.unshift({
-      id: "model",
-      name: "Model",
-      category: "model",
-      description: null,
-      current: null,
-      values: [],
-      via: "option",
-    });
+  if (draft && !options.some((o) => o.category === "model")) options.unshift(UNREPORTED_MODEL);
   return options;
 }
 
@@ -300,7 +305,6 @@ export function ComposerConfigPickers({
   extraControls,
   ...props
 }: ConfigPickerProps & {
-  provider?: string;
   agentName: string;
   agentPicker: (phone: boolean) => ReactNode;
   extraControls?: (phone: boolean) => ReactNode;
@@ -311,7 +315,7 @@ export function ComposerConfigPickers({
       <>
         {agentPicker(false)}
         {extraControls?.(false)}
-        <ConfigPickers key={provider} {...props} />
+        <ConfigPickers key={provider} provider={provider} {...props} />
       </>
     );
   return (
@@ -334,9 +338,10 @@ function PhoneConfigPickers({
   agentName,
   agentPicker,
   extraControls,
-}: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
+}: ConfigPickerProps & { agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
+  const icon = useAgents((s) => agentIcon(provider ?? "", s.providers));
   const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
     ...o,
     current: values?.[o.id] ?? o.current,
@@ -362,7 +367,7 @@ function PhoneConfigPickers({
         aria-description={accessName ? tx(accessName) : undefined}
         onClick={() => setOpen(true)}
       >
-        <Icon name={providerIcon(provider ?? "")} size={16} />
+        <Icon name={icon} size={16} />
         <span>{name}</span>
         {access && <Icon name="unlock" size={14} />}
         <Icon name="chevron-down" size={12} />
@@ -384,6 +389,7 @@ function PhoneConfigPickers({
               <span>{settingName(o, tx)}</span>
               {o === model ? (
                 <ModelPicker
+                  provider={provider}
                   model={o}
                   modelValue={o.current}
                   settings={[]}
@@ -410,7 +416,7 @@ function PhoneConfigPickers({
   );
 }
 
-export function ConfigPickers({ config, values, onChange, modelRefresh }: ConfigPickerProps) {
+export function ConfigPickers({ provider, config, values, onChange, modelRefresh }: ConfigPickerProps) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
   const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
@@ -536,6 +542,7 @@ export function ConfigPickers({ config, values, onChange, modelRefresh }: Config
           >
             {o === model && combinedModel ? (
               <ModelPicker
+                provider={provider}
                 model={o}
                 modelValue={valueOf(o)}
                 settings={(tuckedEffort ? [tuckedEffort, ...modelConfigs] : modelConfigs)
@@ -694,12 +701,14 @@ function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof use
 }
 
 function ModelPicker({
+  provider: providerId,
   model,
   modelValue,
   settings,
   onChange,
   modelRefresh,
 }: {
+  provider?: string;
   model: AgentConfigOption;
   modelValue: string | null;
   settings: AgentConfigOption[];
@@ -710,6 +719,8 @@ function ModelPicker({
   // The model chip picks a model; the settings chip next to it holds the model's settings.
   const [open, setOpen] = useState<"models" | "settings" | null>(null);
   const pinnedModels = useAgents((s) => s.pinnedModels);
+  const provider = useAgents((s) => s.providers.find((p) => p.id === providerId));
+  const typedModels = useProject((s) => customModels(provider, s.settings));
   const longList = isLongModelList(model);
   const anchor = useRef<HTMLSpanElement>(null);
   const selectedModel = selected(model, modelValue);
@@ -725,6 +736,23 @@ function ModelPicker({
     if (which === "models") modelRefresh?.onOpen?.();
     setOpen(which);
   };
+
+  const saveTypedModels = (id: string, models: readonly string[], then?: () => void) =>
+    void setCustomModels(id, models).then(then, (e: unknown) =>
+      notifications().notify({ level: "error", title: "Couldn't change the setting", body: String(e) }),
+    );
+  const choose = (value: string) => {
+    setOpen(null);
+    if (provider && typedModels && !model.values.some((v) => v.value === value))
+      saveTypedModels(provider.id, [...typedModels, value], () => onChange(model.id, value));
+    else onChange(model.id, value);
+  };
+
+  const noModels = (
+    <p className={styles.catalogNote} role="status">
+      {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
+    </p>
+  );
 
   const hasSettingsChip = !unavailable && !modelRefresh?.loadingSettings && !!summary;
 
@@ -785,24 +813,29 @@ function ModelPicker({
                 <T>Choose another model before starting.</T>
               </p>
             )}
-            {model.values.length > 0 || !modelRefresh ? (
+            {model.values.length > 0 || !modelRefresh || typedModels ? (
               <SelectListbox
                 aria-label={tx(model.name)}
                 value={modelValue}
-                options={configPickerOptions(model, pinnedModels, false)}
                 searchable={longList}
+                {...(typedModels && typedModelSearch)}
+                options={
+                  typedModels
+                    ? findableById(configPickerOptions(model, pinnedModels, false))
+                    : configPickerOptions(model, pinnedModels, false)
+                }
                 alignDetails
                 listClassName={styles.modelList}
-                onChoose={(v) => {
-                  onChange(model.id, v);
-                  setOpen(null);
-                }}
+                empty={model.values.length === 0 && noModels}
+                onChoose={choose}
                 renderAction={(opt) => {
                   const raw = model.values.find((v) => v.value === opt.value);
                   if (!raw) return null;
                   const pinned = pinnedModels.includes(raw.value);
                   const showPin = longList || pinned;
-                  if (!raw.costCategory && !showPin) return null;
+                  const removable =
+                    provider && typedModels && typedModels.includes(raw.value) && raw.value !== modelValue;
+                  if (!raw.costCategory && !showPin && !removable) return null;
                   return (
                     <>
                       <CostBadge category={raw.costCategory} />
@@ -818,14 +851,28 @@ function ModelPicker({
                           <Icon name="pin" size={12} />
                         </button>
                       )}
+                      {removable && (
+                        <button
+                          type="button"
+                          className={styles.modelRowConfigure}
+                          aria-label={tx("Remove model")}
+                          title={tx("Remove model")}
+                          onClick={() =>
+                            saveTypedModels(
+                              provider.id,
+                              typedModels.filter((id) => id !== raw.value),
+                            )
+                          }
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      )}
                     </>
                   );
                 }}
               />
             ) : (
-              <p className={styles.catalogNote} role="status">
-                {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
-              </p>
+              noModels
             )}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>

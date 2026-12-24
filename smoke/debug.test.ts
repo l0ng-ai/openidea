@@ -93,6 +93,8 @@ interface Case {
   statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
+  /** The exit line the console ends with once the program has finished. */
+  exitLine?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
   memory?: { className: string; instances: number };
   /** JVM languages: a class of the heap snapshot captured there and its instance count. */
@@ -188,6 +190,7 @@ const CASES: Record<string, Case> = {
     tools: ["java-analyzer"],
     settings: { "languageServers.jdtls.enabled": false },
     adapter: "java-analyzer",
+    exitLine: "Process finished with exit code 0",
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
@@ -655,6 +658,10 @@ async function smoke(language: string, c = CASES[language]!) {
   }
   // Every session ends (a JVM that listens again as its debugger detaches may be attached once more).
   await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  if (c.exitLine) {
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    expect(output, shown()).toContain(c.exitLine);
+  }
 }
 
 /** The line of `path` holding `text`, 0-based like every IPC line. */
@@ -764,8 +771,46 @@ async function javaLibraryBreakpoint() {
   await executeAction("debug.stop");
 }
 
+/**
+ * Reload Changed Classes of a method body in a class with lambdas: the JVM takes the new class
+ * only from the compiler of the one it runs (#8773).
+ */
+async function javaHotSwap(delegateBuild: boolean) {
+  const c = CASES.java!;
+  const root = await open({
+    ...c,
+    settings: { ...c.settings, "languages.java.maven.delegateBuild": delegateBuild },
+  });
+  for (const tool of c.tools)
+    // oxlint-disable-next-line no-await-in-loop -- installs share the tools directory and reconfigure language servers; keep them ordered.
+    await install(tool);
+  const path = join(root, c.file);
+  addBreakpoint(path, lineOf(path, "Set a breakpoint here") + 1);
+  await executeAction("run.debugContext", { path, content: readFileSync(path, "utf8") });
+  const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
+  const size = async () => (await evaluate("book.size()", "repl", paused() ?? s)).value;
+  expect(await size(), shown()).toBe("3");
+
+  const book = join(root, "src/main/java/com/example/orders/OrderBook.java");
+  const reload = async (from: string, to: string) => {
+    writeFileSync(book, readFileSync(book, "utf8").replace(from, to));
+    const since = Date.now();
+    await executeAction("debug.reloadChangedClasses");
+    const note = useNotifications.getState().items.find((n) => /reload|Hot Swap/i.test(n.title));
+    console.info(`java: ${note?.title} in ${Date.now() - since} ms (Maven delegation ${delegateBuild})`);
+    return note?.title;
+  };
+  expect(await reload("orders.size();", "orders.size() + 40;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("43");
+  expect(await reload("+ 40;", "+ 50;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("53");
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
+  java: [() => javaHotSwap(false), () => javaHotSwap(true)],
   "java-analyzer": [javaLibraryBreakpoint],
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
   csharp: [

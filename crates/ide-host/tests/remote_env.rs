@@ -47,7 +47,7 @@ fn write(path: &Path, text: &str) {
 #[test]
 fn server_environment_from_login_shell_and_devcontainer() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     // A stand-in login shell that sources `rc`, as an rc file would be.
     let rc = tmp.join("rc");
     let shell = tmp.join("shell");
@@ -217,7 +217,7 @@ fn server_environment_from_login_shell_and_devcontainer() {
     assert!(follows(&sdk_a, "/bin-a"), "{}", child());
     // The settings page reads the SDK again on this event, sent once the new one is in place.
     let told = || {
-        let root = dunce::canonicalize(&android).unwrap();
+        let root = ide_core::canonicalize(&android).unwrap();
         let count =
             |e: &&IdeEvent| matches!(e, IdeEvent::AndroidSdkChanged { root: r } if AsRef::<Path>::as_ref(r) == root);
         events.0.lock().iter().filter(count).count()
@@ -248,6 +248,7 @@ fn server_environment_from_login_shell_and_devcontainer() {
         vec![],
         Some("not-linked".into()),
         ide_host::ops::Channel::new(|_: ide_build::SyncProgress| {}),
+        false,
         false,
     ));
     assert!(synced.is_err());

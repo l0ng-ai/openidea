@@ -10,7 +10,7 @@ use ide_extension::ActivationEvent;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
     ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginsSnapshot,
+    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -25,14 +25,6 @@ use tauri::{AppHandle, Manager, State, Window};
 /// How long `plugin_list` waits for the startup load before answering with what it has.
 const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
-/// `on-startup-finished` fires this long after the installed plugins are loaded.
-const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
-/// How often the marketplace index is read again (revocations).
-const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Longest wait between two [`PluginHost::flush_events`] (a linked plugin's change wakes the
-/// pump earlier); [`PluginHost::tick`] runs every [`TICKS_PER_SUPERVISION`] of them.
-const EVENT_FLUSH: Duration = Duration::from_millis(250);
-const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
 const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
@@ -168,7 +160,10 @@ fn schedule_remote_sync(app: &AppHandle) {
 /// the background (no Wasm is instantiated until an activation event).
 pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host::Host>) -> IdeResult<Arc<PluginHost>> {
     let projects = Arc::downgrade(project_host);
-    let app = app.clone();
+    // The existing event sink owns the desktop reference. An optional input reader only borrows it.
+    let app = Arc::new(app.clone());
+    #[cfg(any(windows, target_os = "macos"))]
+    let input_app = Arc::downgrade(&app);
     let sink = move |client: Option<&str>, event: PluginEvent| {
         if matches!(event, PluginEvent::CommandsChanged)
             && app.try_state::<crate::state::AppState>().is_some_and(|s| !s.remote_dev.all().is_empty())
@@ -201,62 +196,35 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         }
         deliver_filtered(Some(&app), client, event);
     };
-    let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);
-    project_host.set_plugin_host(&host);
-    // Plugin languages join detection, LSP and DAP of every project (forks share the store),
-    // and the syntax of the ones without a built-in grammar comes from their plugin.
-    project_host.languages.attach_plugins(host.language_store().clone());
-    ide_language::set_external_syntax(Some(host.syntax_provider()));
-    ide_run::set_external_detection(Some(host.run_detection()));
-    // Java agents load only on this machine: `openidea-server` installs no source.
-    ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
-    host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
-    // The index published with each release is used until the user picks another one.
-    host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
-    host.set_downloads(project_host.global_settings.effective().tool_downloads);
-    #[cfg(target_os = "macos")]
-    host.set_secret_store(Arc::new(KeychainSecrets));
-    // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
-    #[cfg(not(target_os = "macos"))]
-    host.use_credential_store();
-    ide_host::plugins::set_editor_providers(Some(&host));
     let weak = Arc::downgrade(project_host);
-    host.set_project_policy(Arc::new(move |root| {
-        weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
-    }));
-    let loader = Arc::downgrade(&host);
-    std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
-        let Some(host) = loader.upgrade() else { return };
-        host.load_all();
-        drop(host);
-        std::thread::sleep(STARTUP_FINISHED_DELAY);
-        let Some(host) = loader.upgrade() else { return };
-        host.startup_finished();
-        host.warm_component_cache();
-        let wake = host.event_wake();
-        drop(host);
-        // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
-        // the daily marketplace check (revocations).
-        let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
-        let mut tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-        loop {
-            wake.wait(EVENT_FLUSH);
-            let Some(host) = loader.upgrade() else { return };
-            host.flush_events();
-            if std::time::Instant::now() >= tick_due {
-                tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-                host.tick();
+    let host = ide_host::plugins::construct(ide_host::plugins::PluginHostConfig {
+        plugins_dir: data_dir.join("plugins"),
+        sink: Arc::new(sink),
+        workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
+        secret_store: {
+            #[cfg(target_os = "macos")]
+            {
+                Some(Arc::new(KeychainSecrets))
             }
-            if std::time::Instant::now() >= market_due {
-                market_due = std::time::Instant::now() + MARKET_REFRESH;
-                if host.market_url().is_some()
-                    && let Err(e) = host.refresh_market()
-                {
-                    tracing::info!("plugin marketplace: {e}");
-                }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
             }
-        }
+        },
+        // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
+        use_credential_store: !cfg!(target_os = "macos"),
+        // The official plugins (published with each release) are listed until the user picks another index.
+        default_market_url: Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()),
+        downloads: Some(project_host.global_settings.effective().tool_downloads),
+        project_policy: Some(Arc::new(move |root| {
+            weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
+        })),
+        host_wiring: Some(project_host.clone()),
+        limits: Limits::default(),
+        timing: Default::default(),
     })?;
+    #[cfg(any(windows, target_os = "macos"))]
+    super::input_method::install_reader(input_app, &host);
     Ok(host)
 }
 
@@ -680,6 +648,24 @@ pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> I
     blocking(move || host.download_market_plugin(&id)).await
 }
 
+/// The screenshots of a marketplace plugin, downloaded and checked.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_screenshots(state: State<'_, AppState>, id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.market_screenshots(&id)).await
+}
+
+/// The screenshots of an installed plugin, from its package.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_screenshots(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.installed_screenshots(&plugin_id)).await
+}
+
 /// Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -797,12 +783,58 @@ impl ide_host::plugins::SecretStore for KeychainSecrets {
         }
         .map_err(|e| e.to_string())
     }
+
+    fn names(&self, plugin: &str) -> Vec<String> {
+        keychain_accounts(security_framework::item::ItemSearchOptions::new().service(&Self::service(plugin)))
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl KeychainSecrets {
     fn service(plugin: &str) -> String {
         format!("ai.l0ng.openidea.plugin.{plugin}")
+    }
+}
+
+/// The account names of the passwords `search` matches. Only attributes are read, never a value,
+/// so the keychain doesn't ask for access.
+#[cfg(target_os = "macos")]
+fn keychain_accounts(search: &mut security_framework::item::ItemSearchOptions) -> Vec<String> {
+    use security_framework::item::{ItemClass, Limit};
+    let found = search.class(ItemClass::generic_password()).load_attributes(true).limit(Limit::All).search();
+    let mut names: Vec<String> = match found {
+        Ok(items) => items.iter().filter_map(|i| i.simplify_dict()?.remove("acct")).collect(),
+        // errSecItemNotFound: nothing is stored.
+        Err(e) if e.code() == -25300 => Vec::new(),
+        Err(e) => {
+            tracing::warn!("plugin secrets: the keychain could not be listed: {e}");
+            Vec::new()
+        }
+    };
+    names.sort();
+    names
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_tests {
+    use super::keychain_accounts;
+    use security_framework::item::ItemSearchOptions;
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    #[test]
+    fn the_names_of_a_plugin_s_stored_secrets_are_listed() {
+        // A keychain of its own: the login keychain is not touched.
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = CreateOptions::new().password("test").create(dir.path().join("test.keychain")).unwrap();
+        let names = |service: &str| {
+            keychain_accounts(ItemSearchOptions::new().keychains(std::slice::from_ref(&keychain)).service(service))
+        };
+        assert!(names("one").is_empty());
+        for (service, account) in [("one", "token"), ("one", "accounts/a b"), ("two", "other")] {
+            keychain.set_generic_password(service, account, b"value").unwrap();
+        }
+        assert_eq!(names("one"), ["accounts/a b", "token"]);
+        assert_eq!(names("two"), ["other"]);
     }
 }
 
@@ -843,6 +875,7 @@ ide_command::desktop_domain!(
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
     plugin_preview_install,
@@ -851,6 +884,7 @@ ide_command::desktop_domain!(
     plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
+    plugin_screenshots,
     plugin_secrets,
     plugin_set_capability,
     plugin_set_enabled,

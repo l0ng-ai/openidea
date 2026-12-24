@@ -2,6 +2,7 @@
 //! Shared by IPC commands and project save/delete hooks.
 
 use crate::deploy::{Deployment, FileStamp, SyncEntry, SyncStatus, SyncStep, TransferError, TransferReport, status};
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, ResolvedMapping, posix};
 use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
@@ -17,8 +18,13 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+/// Desktop-installed opener turning a paired iroh P2P host id into a [`RemoteFs`].
+pub type IrohFsOpener = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = IdeResult<RemoteFs>> + Send>> + Send + Sync>;
 
 /// Progress of a transfer: (project-relative path, index, total).
 pub type Progress<'a> = &'a mut (dyn FnMut(&str, usize, usize) + Send);
@@ -48,9 +54,11 @@ pub struct DeploymentRoot {
 
 pub struct RemoteService {
     ssh: Arc<SshManager>,
+    iroh_fs: OnceLock<IrohFsOpener>,
     /// Local copies of remote files, separated by filesystem connection.
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,
+    writes: LocalWrites,
     pub runs: RemoteRuns,
 }
 
@@ -69,13 +77,14 @@ pub fn server(settings: &Settings, id: Option<&str>) -> IdeResult<DeploymentServ
 }
 
 /// The servers automatic upload goes to: the default server, or each server of the default group.
+/// Servers that no longer exist are left out, so a stale default uploads nothing.
 pub fn default_targets(settings: &Settings) -> Vec<String> {
     let d = &settings.deployment;
-    match d.groups.iter().find(|g| g.id == d.default_server) {
-        Some(group) => group.servers.iter().filter(|id| d.servers.iter().any(|s| &s.id == *id)).cloned().collect(),
-        None if d.default_server.is_empty() => Vec::new(),
-        None => vec![d.default_server.clone()],
-    }
+    let ids = match d.groups.iter().find(|g| g.id == d.default_server) {
+        Some(group) => group.servers.as_slice(),
+        None => std::slice::from_ref(&d.default_server),
+    };
+    ids.iter().filter(|id| d.servers.iter().any(|s| &s.id == *id)).cloned().collect()
 }
 
 /// One report for transfers to several servers, failures named after their server.
@@ -112,7 +121,19 @@ pub fn run_target(settings: &Settings, id: &str) -> IdeResult<RunTarget> {
 
 impl RemoteService {
     pub fn new(ssh: Arc<SshManager>, cache: PathBuf) -> Self {
-        Self { ssh, cache, edits: Mutex::default(), runs: RemoteRuns::new() }
+        Self {
+            ssh,
+            iroh_fs: OnceLock::new(),
+            cache,
+            edits: Mutex::default(),
+            writes: LocalWrites::default(),
+            runs: RemoteRuns::new(),
+        }
+    }
+
+    /// Registers the desktop iroh P2P filesystem opener for [`FsConnection::Iroh`].
+    pub fn set_iroh_fs(&self, opener: IrohFsOpener) {
+        let _ = self.iroh_fs.set(opener);
     }
 
     async fn fs(&self, connection: &FsConnection) -> IdeResult<RemoteFs> {
@@ -133,6 +154,15 @@ impl RemoteService {
             FsConnection::Ftp { server, secure, ftp } => {
                 let password = password.or_else(|| self.ssh.password(&ide_ssh::ftp::secret_key(server)));
                 Ok(RemoteFs::Ftp(ide_ssh::ftp::FtpFs::connect(ftp, *secure, password).await?))
+            }
+            FsConnection::Iroh { host } => {
+                if host.is_empty() {
+                    return Err(IdeError::invalid("the connection has no P2P host"));
+                }
+                let opener = self.iroh_fs.get().ok_or_else(|| {
+                    IdeError::unavailable("P2P filesystem access is only available from OpenIDEA Desktop")
+                })?;
+                opener(host).await
             }
         }
     }
@@ -178,6 +208,7 @@ impl RemoteService {
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            writes: Some(&self.writes),
             cancel,
         };
         let out = f(&d).await;
@@ -425,13 +456,62 @@ impl RemoteService {
         if settings.deployment.auto_upload == AutoUpload::Never || targets.is_empty() || !path.starts_with(root) {
             return None;
         }
+        Some(self.upload_to_defaults(settings, root, targets, &[path.to_path_buf()]).await)
+    }
+
+    async fn upload_to_defaults(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        targets: Vec<String>,
+        paths: &[PathBuf],
+    ) -> IdeResult<TransferReport> {
         let mut reports = Vec::new();
         for id in targets {
-            let paths = [path.to_path_buf()];
-            let r = self.upload(settings, root, Some(&id), &paths, CancellationToken::new(), &mut |_, _, _| {}).await;
+            let r = self.upload(settings, root, Some(&id), paths, CancellationToken::new(), &mut |_, _, _| {}).await;
             reports.push((id, r));
         }
-        Some(merge_reports(reports))
+        merge_reports(reports)
+    }
+
+    /// The IDE just saved `path`: the watcher's report of that write is not an external change.
+    pub fn note_saved(&self, path: &Path) {
+        self.writes.finish(path);
+    }
+
+    /// Whether changes made outside the IDE are uploaded (automatic upload set to Always).
+    pub fn uploads_external(settings: &Settings) -> bool {
+        settings.deployment.auto_upload == AutoUpload::Always && !default_targets(settings).is_empty()
+    }
+
+    /// After the files `paths` changed on disk: uploads those the IDE did not write itself. Files
+    /// that change during an upload go together in the next one. `None` when nothing applies.
+    pub async fn on_external(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Option<IdeResult<TransferReport>> {
+        if !Self::uploads_external(settings) {
+            return None;
+        }
+        // A local deployment folder inside the project: its files are uploads themselves.
+        let deployed: Vec<PathBuf> = default_targets(settings)
+            .iter()
+            .filter_map(|id| server(settings, Some(id)).ok())
+            .filter(|server| server.kind == DeploymentType::Local && !server.root_path.is_empty())
+            .map(|server| PathBuf::from(&server.root_path))
+            .filter(|folder| folder != root && folder.starts_with(root))
+            .collect();
+        let changed: Vec<PathBuf> =
+            paths.iter().filter(|path| !deployed.iter().any(|folder| path.starts_with(folder))).cloned().collect();
+        self.writes.add_pending(root, &changed);
+        let _uploading = self.writes.uploading.lock().await;
+        let paths = self.writes.take_pending(root);
+        if paths.is_empty() {
+            return None;
+        }
+        Some(self.upload_to_defaults(settings, root, default_targets(settings), &paths).await)
     }
 
     /// After files were deleted locally: their remote copies too (automatic upload + Delete remote files).
@@ -535,6 +615,7 @@ impl RemoteService {
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
+                        writes: None,
                         cancel: CancellationToken::new(),
                     };
                     let started = std::time::Instant::now();
@@ -808,6 +889,7 @@ fn cache_key(connection: &FsConnection) -> String {
         FsConnection::Local => "local".to_owned(),
         FsConnection::Sftp { ssh } => format!("sftp-{ssh}"),
         FsConnection::Ftp { server, .. } => format!("ftp-{server}"),
+        FsConnection::Iroh { host } => format!("iroh-{host}"),
     }
 }
 

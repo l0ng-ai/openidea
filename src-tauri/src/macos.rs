@@ -108,6 +108,11 @@ pub fn shown_tab(window: &WebviewWindow, members: &[WebviewWindow]) -> bool {
     })
 }
 
+/// Whether `window` is on the desktop (Space) shown now. Main thread only.
+pub(crate) fn on_active_space(window: &WebviewWindow) -> bool {
+    native(window).is_some_and(|w| w.isOnActiveSpace())
+}
+
 pub(crate) fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     match (a.tabGroup(), b.tabGroup()) {
         (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),

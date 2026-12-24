@@ -11,6 +11,7 @@ import {
   pythonStepSnippet,
   type PythonFramework,
 } from "./pythonSteps";
+import type { GherkinDialect } from "@/platform/gherkinDialects";
 
 /**
  * A step definition: the pattern literal of a `Given` / `When` / `Then` / `Step` call, or of a
@@ -45,15 +46,85 @@ const DEFINE = /\b(?:Given|When|Then|And|But|Step|defineStep)\s*(?:<[^<>()]*>\s*
 /** The step definitions of a script; `path` tells a Python file from the others. */
 export function stepDefinitions(text: string, path = ""): StepDefinition[] {
   if (/\.py$/i.test(path)) return pythonStepDefinitions(text);
+  const kotlin = /\.kts?$/i.test(path);
   const out: StepDefinition[] = [];
+  let comments: Comment[] | undefined;
   for (const m of text.matchAll(DEFINE)) {
     const at = m.index + m[0].length;
-    const literal = readLiteral(text, at);
+    const literal = readPattern(text, at, kotlin);
     if (!literal) continue;
+    comments ??= commentsOf(text, kotlin);
+    if (comments.some((c) => c.from <= m.index && m.index < c.to)) continue;
     const regexp = literal.regexp ?? stringPattern(literal.value);
-    if (regexp) out.push({ from: at, to: literal.end, source: literal.value, regexp });
+    if (regexp) out.push({ from: at, to: literal.end, source: literal.value.replaceAll(UNKNOWN, "…"), regexp });
   }
   return out;
+}
+
+interface Comment {
+  from: number;
+  to: number;
+}
+
+/** A comment, what can hold a comment's opening without being one, or a brace. */
+const tokenOf = (tripleQuoted: string) =>
+  new RegExp(
+    [
+      String.raw`\/\/[^\n]*`,
+      String.raw`\/\*[^]*?\*\/`,
+      tripleQuoted,
+      String.raw`"(?:[^"\\\n]|\\[^])*"`,
+      String.raw`'(?:[^'\\\n]|\\[^])*'`,
+      // A regular expression literal, where a division can't be.
+      String.raw`(?:[(,=:[!&|?;+]|=>|\breturn\b)\s*\/(?![/*])(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/`,
+      "[`{}]",
+    ].join("|"),
+    "g",
+  );
+const TOKEN = tokenOf(String.raw`"""(?:[^\\]|\\[^])*?"""`);
+/** Kotlin's raw strings have no escapes. */
+const KOTLIN_TOKEN = tokenOf(String.raw`"""[^]*?"{3,}`);
+/** Template text up to its closing backtick or the next substitution. */
+const TEMPLATE_TEXT = /(?:[^`\\$]|\\[^]|\$(?!\{))*(`|\$\{)/y;
+
+/**
+ * The comments of a JavaScript, TypeScript, Java or Kotlin file. One right after a word, quote or
+ * other operator is left out: it may be JSX text (`src/*`, `http://…`) or part of a regular
+ * expression, and a definition must not vanish for it.
+ */
+function commentsOf(text: string, kotlin: boolean): Comment[] {
+  const pattern = kotlin ? KOTLIN_TOKEN : TOKEN;
+  const out: Comment[] = [];
+  // The braces open inside each template substitution being read.
+  const substitutions: number[] = [];
+  let at = 0;
+  const templateText = () => {
+    TEMPLATE_TEXT.lastIndex = at;
+    const m = TEMPLATE_TEXT.exec(text);
+    if (!m) return;
+    at = TEMPLATE_TEXT.lastIndex;
+    if (m[1] === "${") substitutions.push(0);
+  };
+  for (;;) {
+    pattern.lastIndex = at;
+    const m = pattern.exec(text);
+    if (!m) return out;
+    const token = m[0];
+    at = m.index + token.length;
+    const top = substitutions.length - 1;
+    if (token === "`") templateText();
+    else if (token === "{" && top >= 0) substitutions[top]!++;
+    else if (token === "}" && top >= 0) {
+      if (substitutions[top]! > 0) substitutions[top]!--;
+      else {
+        substitutions.pop();
+        templateText();
+      }
+    } else if (token.startsWith("//") || token.startsWith("/*")) {
+      if (/^[\s;{}(),]?$/.test(text.charAt(m.index - 1))) out.push({ from: m.index, to: at });
+      else at = m.index + 2;
+    }
+  }
 }
 
 /**
@@ -62,16 +133,76 @@ export function stepDefinitions(text: string, path = ""): StepDefinition[] {
  * else a Cucumber expression.
  */
 function stringPattern(value: string): RegExp | null {
-  if (!value.startsWith("^") && !value.endsWith("$")) return expressionRegExp(value);
+  if (!value.startsWith("^") && !value.endsWith("$")) return expressionRegExp(value.replaceAll(UNKNOWN, "{}"));
   try {
-    return new RegExp(value);
+    return new RegExp(value.replaceAll(UNKNOWN, ".*"));
   } catch {
     return null;
   }
 }
 
+interface Literal {
+  value: string;
+  end: number;
+  regexp?: RegExp;
+}
+
+/** Stands in a pattern for a joined part that isn't a literal, such as a constant: it matches anything. */
+const UNKNOWN = "\uFFFC";
+const OPERAND = /[\w$.]+/y;
+const GAP = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+const PLUS = new RegExp(String.raw`${GAP}\+${GAP}`, "y");
+
+/** The literal at `at`, or the strings joined with `+` there. */
+function readPattern(text: string, at: number, kotlin: boolean): Literal | null {
+  const first = readLiteral(text, at, kotlin);
+  if (!first || first.regexp) return first;
+  let { value, end } = first;
+  for (;;) {
+    PLUS.lastIndex = end;
+    if (!PLUS.test(text)) return { value, end };
+    const next = readLiteral(text, PLUS.lastIndex, kotlin);
+    if (next && !next.regexp) {
+      value += next.value;
+      end = next.end;
+      continue;
+    }
+    value += UNKNOWN;
+    OPERAND.lastIndex = PLUS.lastIndex;
+    if (!OPERAND.test(text)) return { value, end };
+    end = OPERAND.lastIndex;
+  }
+}
+
+/** A `"""` string at `at`: Kotlin's raw string (without templates) or Java's text block. */
+function readTripleQuoted(text: string, at: number, kotlin: boolean): Literal | null {
+  if (kotlin) {
+    // Quotes right before the closing ones belong to the string.
+    const m = /"""([^]*?"*)"""(?!")/y;
+    m.lastIndex = at;
+    const value = m.exec(text)?.[1];
+    return value === undefined || /\$[\w{]/.test(value) ? null : { value, end: m.lastIndex };
+  }
+  const block = /"""[ \t\f]*\r?\n((?:[^\\]|\\[^])*?)"""/y;
+  block.lastIndex = at;
+  const body = block.exec(text)?.[1];
+  if (body === undefined) return null;
+  const lines = body.split(/\r?\n/);
+  // The closing quotes' line counts for the indentation even when it is blank.
+  const indents = lines
+    .filter((line, i) => line.trim() || i === lines.length - 1)
+    .map((line) => line.length - line.trimStart().length);
+  const indent = Math.min(...indents);
+  const value = lines
+    .map((line) => line.slice(indent).trimEnd())
+    .join("\n")
+    .replace(/\\([^])/g, (escape, c: string) => (c === "\n" ? "" : c === '"' || c === "\\" ? c : escape));
+  return { value, end: block.lastIndex };
+}
+
 /** A string, template (without substitutions) or regular expression literal at `at`. */
-function readLiteral(text: string, at: number): { value: string; end: number; regexp?: RegExp } | null {
+function readLiteral(text: string, at: number, kotlin: boolean): Literal | null {
+  if (text.startsWith('"""', at)) return readTripleQuoted(text, at, kotlin);
   const quote = text[at];
   if (quote === "'" || quote === '"' || quote === "`") {
     let value = "";
@@ -174,35 +305,17 @@ export function expressionRegExp(expression: string): RegExp | null {
   }
 }
 
-/** A spoken language's Gherkin keywords; step keywords keep their trailing space (`Given `, but `假如`). */
-export interface GherkinDialect {
-  given: string[];
-  when: string[];
-  then: string[];
-  and: string[];
-  but: string[];
-  /** Feature, Rule, Background, Scenario and Scenario Outline keywords (before their `:`). */
-  blocks: string[];
-  examples: string[];
-}
-
 export const ENGLISH: GherkinDialect = {
   given: ["Given "],
   when: ["When "],
   then: ["Then "],
   and: ["And "],
   but: ["But "],
-  blocks: [
-    "Scenario Outline",
-    "Scenario Template",
-    "Background",
-    "Business Need",
-    "Feature",
-    "Ability",
-    "Scenario",
-    "Example",
-    "Rule",
-  ],
+  features: ["Feature", "Business Need", "Ability"],
+  rules: ["Rule"],
+  backgrounds: ["Background"],
+  scenarios: ["Example", "Scenario"],
+  outlines: ["Scenario Outline", "Scenario Template"],
   examples: ["Examples", "Scenarios"],
 };
 
@@ -235,10 +348,27 @@ function stepKeywords(dialect: GherkinDialect): Array<{ keyword: string; type: F
 
 const keywordCache = new WeakMap<GherkinDialect, ReturnType<typeof stepKeywords>>();
 
+/** The cells of a `| a | b |` row, with `\|` and `\\` unescaped; other backslashes stay as written. */
+function tableCells(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  for (const m of row.matchAll(/\\([|\\])|[^|\\]+|[|\\]/g)) {
+    if (m[0] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += m[1] ?? m[0];
+  }
+  if (cell.trim()) cells.push(cell.trim());
+  // Nothing precedes the opening pipe.
+  return cells.slice(1);
+}
+
 /** The steps of a feature file in `dialect`, placeholders filled from each outline's first example. */
 export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): FeatureStep[] {
   let keywords = keywordCache.get(dialect);
   if (!keywords) keywordCache.set(dialect, (keywords = stepKeywords(dialect)));
+  const { examples: exampleKeywords, features, rules, backgrounds, scenarios, outlines } = dialect;
+  const sections = [...exampleKeywords, ...features, ...rules, ...backgrounds, ...scenarios, ...outlines];
   const out: FeatureStep[] = [];
   let outline: FeatureStep[] = [];
   let header: string[] | null = null;
@@ -258,19 +388,16 @@ export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): F
       continue;
     }
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("@")) continue;
-    const block = [...dialect.examples, ...dialect.blocks].find((k) => trimmed.startsWith(`${k}:`));
+    const block = sections.find((k) => trimmed.startsWith(`${k}:`));
     if (block !== undefined) {
-      examples = dialect.examples.includes(block);
+      examples = exampleKeywords.includes(block);
       if (!examples) outline = [];
       header = null;
       continue;
     }
     if (trimmed.startsWith("|")) {
       if (!examples) continue;
-      const cells = trimmed
-        .replace(/^\||\|$/g, "")
-        .split("|")
-        .map((c) => c.trim());
+      const cells = tableCells(trimmed);
       if (!header) header = cells;
       else if (header.length) {
         const values = new Map(header.map((h, i) => [h, cells[i] ?? ""]));

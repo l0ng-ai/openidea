@@ -26,12 +26,16 @@ import {
 } from "@/editor/api";
 import {
   clearProjectViewLead,
+  clearTextEditorWrapperOverrides,
+  defaultTextEditorWrapperFor,
   getFileDecoration,
+  moveTextEditorWrapperOverrides,
   notifications,
   openFileExternally,
   opensExternally,
+  pruneClosedOptionWrapperOverrides,
+  registerEditorKind,
   resolveFileEditor,
-  textEditorWrapperFor,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -46,6 +50,7 @@ import {
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { featuresReady, featuresReadyNow } from "@/platform/startupReadiness";
 import { useLineNumberOptions } from "./cm/lineNumberOptions";
 import { restoreMaximizedToolWindow } from "@/workbench/toolwindows/store";
 import { ask, confirm } from "@/workbench/messages";
@@ -59,6 +64,7 @@ import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
+import { FileLoading } from "./view/FileLoading";
 import {
   activateTab,
   adjacentPane,
@@ -145,6 +151,13 @@ import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 // paths are `/`-separated, so use that form for tab identity as well.
 export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
+
+/** A file's tab while the IDE asks which editor shows it, when that takes a moment (a busy remote host). */
+export const FILE_LOADING_KIND = "file-loading";
+const loadingKey = (path: string) => `${FILE_LOADING_KIND}:${ipcPath(path)}`;
+const loadingInput = (path: string): EditorInput => ({ kind: FILE_LOADING_KIND, key: loadingKey(path), path });
+/** How long the editor choice may take before the file gets a loading tab. */
+const LOADING_TAB_AFTER_MS = 150;
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */
 export interface VirtualInputData {
@@ -392,6 +405,7 @@ export class EditorController implements SlotHost {
   private closeSession: EditorCloseSession | null = null;
   private closeCommitted = false;
   private projectGeneration = 0;
+  private restoreRequest = 0;
   private replacingProject = false;
   private admissionGeneration = 0;
   private openSequence = 0;
@@ -421,6 +435,15 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(
+      registerEditorKind({
+        kind: FILE_LOADING_KIND,
+        component: FileLoading,
+        title: (input) => basename(input.path ?? ""),
+        icon: (input) => fileIconName(input.path ?? ""),
+        canNavigate: () => false,
+      }),
+    );
     this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
@@ -558,6 +581,7 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
+          clearTextEditorWrapperOverrides();
           this.projectTransition = Promise.all([
             this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
             ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
@@ -584,6 +608,8 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    if (this.manager.backend.onExcludedDirsChanged)
+      this.disposers.push(this.manager.backend.onExcludedDirsChanged((e) => void this.onExcludedDirsChanged(e.dirs)));
     // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
     this.disposers.push(
       onFilesMoved((moves) => {
@@ -591,6 +617,7 @@ export class EditorController implements SlotHost {
         this.nav.movePaths(moved);
         this.vimNav.movePaths(moved);
         this.edits.movePaths(moved);
+        moveTextEditorWrapperOverrides(moved);
       }),
     );
     if (this.manager.backend.onDiskConflict)
@@ -650,6 +677,7 @@ export class EditorController implements SlotHost {
     this.slots.clear();
     this.lastTextTabId = null;
     clearBreadcrumbOverrides();
+    clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -674,8 +702,24 @@ export class EditorController implements SlotHost {
 
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
-    for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    const nextFilePaths = new Set<string>();
+    for (const p of Object.values(next.panes)) {
+      for (const t of p.tabs) {
+        live.add(t.id);
+        if (t.input.kind === "file" && t.input.path) nextFilePaths.add(ipcPath(t.input.path));
+      }
+    }
+    const closedFilePaths = new Set<string>();
+    for (const p of Object.values(prev.panes)) {
+      for (const t of p.tabs) {
+        if (t.input.kind === "file" && t.input.path) {
+          const key = ipcPath(t.input.path);
+          if (!nextFilePaths.has(key)) closedFilePaths.add(key);
+        }
+      }
+    }
     pruneBreadcrumbOverrides(live);
+    pruneClosedOptionWrapperOverrides(closedFilePaths);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
@@ -754,7 +798,7 @@ export class EditorController implements SlotHost {
         if (
           tab.input.kind === "image" &&
           path &&
-          textEditorWrapperFor(wrappers, path) &&
+          defaultTextEditorWrapperFor(wrappers, path) &&
           !pane.tabs.some((other) => other.id !== tab.id && other.input.key === fileKey(path))
         ) {
           paneChanged = true;
@@ -782,6 +826,13 @@ export class EditorController implements SlotHost {
     clearTimeout(this.sessionTimer);
     const root = this.sessionRoot;
     if (!root) return;
+    // Editor kinds register with their features; a save before they are all in would drop their tabs.
+    if (!featuresReadyNow()) {
+      void featuresReady().then(() => {
+        if (this.sessionRoot === root) this.saveSession();
+      });
+      return;
+    }
     if (this.forgottenSessions.has(root)) {
       storeSession(root, null);
       return;
@@ -834,6 +885,13 @@ export class EditorController implements SlotHost {
   async restoreSession(root: string) {
     // The project window owns the saved layout; a lightweight window shows what it was opened for.
     if (auxiliaryWindow()) return;
+    const request = ++this.restoreRequest;
+    const generation = this.projectGeneration;
+    // Tabs of every editor kind restore, so wait until the deferred features registered them.
+    if (!featuresReadyNow()) {
+      await featuresReady();
+      if (request !== this.restoreRequest || generation !== this.projectGeneration) return;
+    }
     this.sessionRoot = root;
     // A window close dropped this session: the next open starts from the tabs opened now.
     if (this.forgottenSessions.delete(root)) return;
@@ -1433,7 +1491,27 @@ export class EditorController implements SlotHost {
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
       const kept = this.manager.get(path)?.getMeta().dirty;
       if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
-      const viewer = await resolveFileEditor(path);
+      const resolving = resolveFileEditor(path);
+      // Opens into another pane or a new split place their tab themselves.
+      const placed = o.edge || o.beside || o.side || o.pane;
+      const loading = !kept && !placed && (await this.showLoadingTab(path, resolving, o, generation));
+      let viewer: FileEditorResolution | null;
+      try {
+        viewer = await resolving;
+      } catch (e) {
+        if (loading) this.settleLoadingTab(path, null);
+        throw e;
+      }
+      if (loading) {
+        // Superseded by another open: a text tab still takes the loading tab's place; a viewer,
+        // which holds resources only an admitted open keeps, does not.
+        const current = this.isCurrentOpening(generation);
+        const target = viewer ? (current ? viewer.input : null) : fileInput(path);
+        if (!this.settleLoadingTab(path, target) || !current) {
+          await viewer?.rollback();
+          return;
+        }
+      }
       if (viewer) {
         const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
@@ -1445,6 +1523,47 @@ export class EditorController implements SlotHost {
       }
     }
     await this.admitInput(fileInput(path), o, generation);
+  }
+
+  /**
+   * Gives `path` a loading tab when choosing its editor takes longer than {@link LOADING_TAB_AFTER_MS}
+   * (the server is busy): the click shows at once, and a second click on the file finds the tab.
+   */
+  private async showLoadingTab(
+    path: string,
+    resolving: Promise<FileEditorResolution | null>,
+    o: OpenOptions,
+    generation: OpenRequest,
+  ): Promise<boolean> {
+    const slow = await Promise.race([
+      resolving.then(
+        () => false,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOADING_TAB_AFTER_MS)),
+    ]);
+    if (!slow || !this.isCurrentOpening(generation)) return false;
+    try {
+      await this.admitInput(loadingInput(path), o, generation);
+    } catch {
+      return false;
+    }
+    return !!findTab(useTabs.getState(), loadingKey(path));
+  }
+
+  /**
+   * Puts `input` in place of `path`'s loading tab, keeping its position, pin and preview state;
+   * `null` closes it. False when the loading tab is gone: the user closed it, so the open stops.
+   */
+  private settleLoadingTab(path: string, input: EditorInput | null): boolean {
+    const s = useTabs.getState();
+    const found = findTab(s, loadingKey(path));
+    if (!found) return false;
+    useTabs.setState(
+      input ? replaceTab(s, found.paneId, found.tab.id, input).state : closeTab(s, found.paneId, found.tab.id),
+      true,
+    );
+    return true;
   }
 
   /** Says once per project that JDK classes open from another Java version than the one chosen in the tree. */
@@ -2550,7 +2669,21 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          await slot.model.save("explicit");
+          const model = slot.model;
+          // Moving the tab is no request to save over a file another program changed since it was
+          // edited: the move stops, and the user decides (Load Changes from Disk, or save over it).
+          if (!(await model.save("explicit", { keepDiskChanges: true }))) {
+            notifications().notify({
+              level: "warning",
+              title: t("app.window.openFailed", { name: basename(path) }),
+              body: tx(
+                "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.",
+              ),
+              key: `app.open:${path}`,
+              userInitiated: true,
+            });
+            return false;
+          }
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
@@ -2621,6 +2754,21 @@ export class EditorController implements SlotHost {
       },
       { clearHistory: true },
     );
+  }
+
+  /** Only the folders are reported, a build changes thousands of files in them: look for the open files there. */
+  private async onExcludedDirsChanged(dirs: string[]) {
+    const { isMissing } = this.manager.backend;
+    if (!isMissing) return;
+    const open = new Set<string>();
+    for (const pane of Object.values(useTabs.getState().panes))
+      for (const { input } of pane.tabs) {
+        const { path } = input;
+        // Not the entries of an archive (`lib.jar!/A.class`), which are no files on disk.
+        if (path && !path.includes("!/") && dirs.some((dir) => path.startsWith(`${dir}/`))) open.add(path);
+      }
+    const missing = await Promise.all([...open].map(async (path) => ((await isMissing(path)) ? path : null)));
+    this.onFilesRemoved(missing.filter((path) => path !== null));
   }
 
   private onFilesRemoved(removed: string[]) {

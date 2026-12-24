@@ -21,6 +21,7 @@ import {
   contentTabKey,
   handleContentTabReplyText,
   openPluginDiffRequest,
+  openPluginReviewDiff,
   registerContentTabSender,
 } from "../views/contentTab";
 
@@ -292,13 +293,90 @@ describe("plugin-backed content editor tabs", () => {
       const sides = { left: "a\nb\n", right: "a\nb\nc\nd\n", fileName: "src/review.ts" };
       openPluginDiffRequest({ ...sides, at: { line: 2, side: "right" } }, 10);
       openPluginDiffRequest({ ...sides, at: { line: 40, side: "left" } }, 10);
+      openPluginDiffRequest(
+        { left: "a\nb\nc\nd\n", right: null, fileName: "src/gone.ts", at: { line: 2, side: "left" } },
+        10,
+      );
       openPluginDiffRequest({ ...sides, at: { line: -1, side: "right" } }, 10);
       openPluginDiffRequest({ ...sides, at: { line: 1, side: "middle" } }, 10);
       expect(diffs.map((d) => [d.line, d.lineSide])).toEqual([
         [2, "right"],
         [2, "left"],
+        [2, "right"],
         [undefined, undefined],
         [undefined, undefined],
+      ]);
+    } finally {
+      unregisterDiff();
+    }
+  });
+
+  it("scrolls a plugin review diff to the line open-review-diff-at names, including deleted files and clamping", async () => {
+    const diffs: { line?: number; lineSide?: string; context?: unknown }[] = [];
+    const unregisterDiff = registerActions([
+      { id: "vcs.openDiff", title: "Open Diff", run: ({ arg }) => void diffs.push(arg as never) },
+    ]);
+    const review = { canComment: true, threads: [] };
+    const twoSided = { left: "a\nb\n", right: "a\nb\nc\nd\n", leftLabel: null, rightLabel: null, title: null };
+    const deleted = { left: "a\r\nb\r\nc\r\nd", right: null, leftLabel: null, rightLabel: null, title: null };
+    const added = { left: null, right: "x\ny\nz", leftLabel: null, rightLabel: null, title: null };
+    try {
+      await openPluginReviewDiff({
+        session: "rev-0",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+      });
+      await openPluginReviewDiff({
+        session: "rev-1",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+        at: { line: 3, side: "right" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-2",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+        at: { line: 99, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-3",
+        path: "src/deleted.ts",
+        diff: deleted,
+        review,
+        at: { line: 2, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-4",
+        path: "src/deleted.ts",
+        diff: deleted,
+        review,
+        at: { line: 50, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-5",
+        path: "src/added.ts",
+        diff: added,
+        review,
+        at: { line: 1, side: "right" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-6",
+        path: "src/added.ts",
+        diff: added,
+        review,
+        at: { line: 5, side: "left" },
+      });
+      expect(diffs.map((d) => [d.line, d.lineSide, !!d.context])).toEqual([
+        [undefined, undefined, true],
+        [3, "right", true],
+        [2, "left", true],
+        [2, "right", true],
+        [3, "right", true],
+        [1, "right", true],
+        [0, "right", true],
       ]);
     } finally {
       unregisterDiff();

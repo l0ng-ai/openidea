@@ -23,6 +23,7 @@ import {
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
+import { listingLibraries, useProjectRoots } from "@/platform/projectRoots";
 import {
   isMaterializedJavaCandidate,
   requestLibrarySourceOrigin,
@@ -210,6 +211,9 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
     readOnly: true,
     children: sortedGroups(groups).map((g) => ({
       label: SDK_KINDS.has(g.kind) ? `< ${g.name} >` : g.name,
+      // A JDK's full version and home, as `17.0.9+9 · C:\…\jdk-17.0.9+9` (the whole text on hover).
+      ...(g.detail ? { detail: g.detail } : {}),
+      ...(g.detail && g.note ? { note: g.note } : {}),
       icon: GROUP_ICONS[g.kind] ?? "library",
       children: g.roots.map((r) => ({
         label: r.name,
@@ -294,6 +298,7 @@ export function activate(): () => void {
   /** The project whose libraries are shown (and `settled`). */
   let shownFor: string | null = null;
   const clear = () => {
+    useProjectRoots.setState({ librariesListed: false });
     disposeRoot();
     disposeReadOnly();
     disposeRoot = disposeReadOnly = () => {};
@@ -358,12 +363,14 @@ export function activate(): () => void {
       const reported = new Set(collected.map((g) => g.kind));
       show(mergeLibraryGroups([...collected, ...settled.filter((g) => !reported.has(g.kind))]));
     };
+    const listed = listingLibraries();
     const current = (request = nextRequestId());
     call(commands.sdkProjectLibraries(current, channel))
       .then((groups) => {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        listed();
         showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {

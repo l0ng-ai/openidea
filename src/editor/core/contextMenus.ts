@@ -17,11 +17,13 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { gitMenuItems, menuGroupItems, useContributions, vcsMenuLabel } from "@/workbench/contributions";
 import { pasteEditorClipboard } from "./cm/clipboard";
+import { renderedDocAtTarget } from "./cm/renderedDocs";
 import { documentLifecycle } from "./model/customDocuments";
 import { useDocMeta } from "./model/document";
 import type { EditorSlot } from "./model/slot";
 import { paneIds, reopenClosed, type SplitEdge, type Tab, type TabsState } from "./model/tabs";
 import { openCopyPathChooser } from "./copyPathChooser";
+import { isJsonLanguage } from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { isMaximizedInSplit } from "./splitSizes";
 
@@ -54,13 +56,23 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
   e.preventDefault();
   const view = slot.view;
   if (!view) return;
-  // Right-click outside the selection moves the caret, like IDEA.
-  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+  // Right-click outside the selection moves the caret, like IDEA. A right-click on a
+  // rendered doc comment leaves the caret where it is (else it would show its source).
+  const renderedDoc = e.target instanceof Node && view.dom.contains(e.target) ? renderedDocAtTarget(e.target) : null;
+  const pos = renderedDoc ? null : view.posAtCoords({ x: e.clientX, y: e.clientY });
   if (pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
     view.dispatch({ selection: EditorSelection.cursor(pos) });
   const hasSel = !view.state.selection.main.empty;
   const caretLine = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
   const { first, last } = selectedLines(view.state);
+  const renderedDocItems = renderedDoc
+    ? menuGroupItems("renderedDoc", {
+        paths: [slot.model.path],
+        text: view.state.doc.toString(),
+        line: caretLine,
+        renderedDoc,
+      })
+    : [];
   const hoverItems: MenuItem[] = hoverActionsAt(slot.model.doc, caretLine).map(({ plugin, action }) => ({
     label: action.label,
     verbatim: true,
@@ -81,6 +93,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
   });
   const items: MenuItem[] = [
     { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    ...(renderedDocItems.length ? ([{ kind: "separator" }, ...renderedDocItems] as MenuItem[]) : []),
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
     { kind: "separator" },
     // Like IDEA, Cut / Copy only with a selection.
@@ -121,6 +134,9 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "editor.copyPathWithLineNumber" },
         { kind: "action", action: "editor.copyAbsolutePathWithLineNumber" },
         { kind: "action", action: "editor.copyReference" },
+        ...(isJsonLanguage(slot.model.getMeta().language)
+          ? ([{ kind: "action", action: "editor.copyJsonPointer" }] as MenuItem[])
+          : []),
         // A virtual document's `path` is not a file to point an agent at.
         ...(slot.model.virtual || isVirtualUri(slot.model.path)
           ? []
@@ -199,6 +215,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "refactor.pushMembersDown" },
         { kind: "separator" },
         { kind: "action", action: "refactor.safeDelete" },
+        { kind: "action", action: "refactor.invertBoolean" },
       ],
     },
     { kind: "action", action: "code.generate", label: "Generate…" },
@@ -260,7 +277,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
     run();
   };
   return [
-    { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void host.closeTab(paneId, tab.id) },
+    { label: "Close", shortcutAction: "editor.closeTab", run: () => void host.closeTab(paneId, tab.id) },
     { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void host.closeOthers(paneId, tab.id) },
     { label: "Close All Tabs", run: () => void host.closeAll(paneId) },
     { label: "Close Unmodified Tabs", run: () => void host.closeUnmodified(paneId) },

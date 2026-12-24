@@ -39,6 +39,7 @@ import { isLibraryPath } from "@/editor/api";
 import {
   EDITOR_TAB_MIME,
   acceptsEditorDrop,
+  clearProjectViewLead,
   dropOnEditor,
   editorDropAllowsSplit,
   leaveEditorDrop,
@@ -208,6 +209,7 @@ export function EditorAreaView() {
           return;
         }
         setContext("editorFocus", true);
+        clearProjectViewLead();
         if (useTabs.getState().activePane !== paneId) ctrl.focusPane(paneId);
         ctrl.publishContext();
       }),
@@ -374,7 +376,14 @@ function useTitleHints(): Map<string, string> {
       return out.sort();
     }),
   );
-  const labels = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabTitle ?? basename(p))));
+  const labels = useFileDecorations(
+    useShallow(() =>
+      paths.map((p) => {
+        const decoration = getFileDecoration(p);
+        return decoration?.tabTitle ?? decoration?.pluginTabTitle ?? basename(p);
+      }),
+    ),
+  );
   return useMemo(() => {
     const byPath = new Map(paths.map((p, i) => [p, labels[i]!]));
     return disambiguateTitles(paths, (p) => byPath.get(p) ?? basename(p));
@@ -448,6 +457,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
   const multiPane = useTabs((s) => s.layout.kind === "split");
   const kinds = useContributions((s) => s.editorKinds);
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
+  const wrapperOverrides = useTextEditorWrappers((s) => s.overrides);
   const titleRevision = useEditorTabTitles((s) => s.revision);
   const tintRevision = useEditorTabTints((s) => s.revision);
   const tabs = useMemo(() => pane?.tabs ?? [], [pane]);
@@ -458,7 +468,17 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
   const dirty = tabs.map((tab, i) => inputDirty(tab.input, kinds) ?? textDirty[i] ?? false);
   const colors = useFileDecorations(useShallow(() => paths.map((p) => (p ? (getFileDecoration(p)?.color ?? "") : ""))));
   const tints = useFileDecorations(useShallow(() => paths.map((p) => (p ? (getFileDecoration(p)?.tint ?? "") : ""))));
-  const tabLabels = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabTitle)));
+  const tabLabels = useFileDecorations(
+    useShallow(() =>
+      paths.map((p) => {
+        const decoration = getFileDecoration(p);
+        return decoration?.tabTitle ?? decoration?.pluginTabTitle;
+      }),
+    ),
+  );
+  const pluginTabTooltips = useFileDecorations(
+    useShallow(() => paths.map((p) => getFileDecoration(p)?.pluginTabTooltip)),
+  );
   const tabIcons = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabIcon)));
   const errors = useFileDecorations(useShallow(() => paths.map((p) => !!p && !!getFileDecoration(p)?.error)));
   const fileColors = useFileColors("editorTabs");
@@ -581,7 +601,11 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
         // A decoration-tinted tab keeps the full `--tint-strength`; only the softer file
         // colour drops to `--file-tint-strength`, so a table matches its console.
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
-        tooltip: originTooltip ?? virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
+        tooltip:
+          originTooltip ??
+          virtualTooltip(t.input) ??
+          pluginTabTooltips[i] ??
+          (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: (
           <>
             {libraryReadOnly && <Icon name="lock" size={10} className={styles.readOnlyLock} label={tx("Read-only")} />}
@@ -610,6 +634,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
     errors,
     tints,
     tabLabels,
+    pluginTabTooltips,
     tabIcons,
     origins,
     readOnlyTabs,
@@ -703,10 +728,11 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
 
   if (!pane) return null;
   const active = pane.tabs.find((t) => t.id === pane.active) ?? null;
-  const kept = keptTabs(pane.tabs, pane.mru, kinds, wrappers);
+  const kept = keptTabs(pane.tabs, pane.mru, kinds, wrappers, wrapperOverrides);
 
   const onFocus = () => {
     setContext("editorFocus", true);
+    clearProjectViewLead();
     if (!isActivePane) ctrl.focusPane(paneId);
     ctrl.publishContext();
   };
@@ -877,9 +903,10 @@ const PaneContent = memo(function PaneContent({
   const shown = usePaneShown();
   const crumbs = !useDistractionFree((s) => s.active) && shown;
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
+  const wrapperOverrides = useTextEditorWrappers((s) => s.overrides);
   if (isTextInput(tab.input)) {
     const virtual = tab.input.kind === "virtual" ? virtualData(tab.input) : undefined;
-    const wrapper = wrapperForInput(wrappers, tab.input);
+    const wrapper = wrapperForInput(wrappers, wrapperOverrides, tab.input);
     const host = shown && <TextEditorHost key={tab.id} tabId={tab.id} />;
     const findBar = shown && <FindBar paneId={paneId} />;
     return (
@@ -902,7 +929,7 @@ const PaneContent = memo(function PaneContent({
         )}
         {wrapper ? (
           <wrapper.component
-            key={tab.id}
+            key={`${tab.id}:${wrapper.id}`}
             path={tab.input.path}
             tabId={tab.id}
             actionsInTabs={tabsVisible && !!wrapper.tabActions}
@@ -940,11 +967,13 @@ function keptTabs(
   mru: string[],
   kinds: Map<string, EditorKindContribution>,
   wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
+  overrides: Readonly<Record<string, string>>,
 ): Tab[] {
   const recent = mru
     .map((id) => tabs.find((t) => t.id === id))
     .filter(
-      (t): t is Tab => !!t && (!!kinds.get(t.input.kind)?.keepAlive || !!wrapperForInput(wrappers, t.input)?.keepAlive),
+      (t): t is Tab =>
+        !!t && (!!kinds.get(t.input.kind)?.keepAlive || !!wrapperForInput(wrappers, overrides, t.input)?.keepAlive),
     )
     .slice(0, KEPT_TABS);
   // In tab order, so switching tabs doesn't move their DOM (which would lose scroll offsets).
@@ -990,6 +1019,7 @@ function EditorSurface({
       data-editor-focus={shown && !isTextInput(tab.input) ? "" : undefined}
       tabIndex={-1}
       aria-hidden={shown ? undefined : true}
+      data-kept-hidden={shown ? undefined : ""}
     >
       <EditorTabIdProvider value={tab.id}>
         <EditorShownProvider value={shown}>{children}</EditorShownProvider>
@@ -1010,7 +1040,8 @@ const KindEditor = memo(function KindEditor({ input }: { input: EditorInput }) {
 function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const ctrl = editorController();
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
-  const LayoutActions = wrapperForInput(wrappers, tab.input)?.tabActions;
+  const wrapperOverrides = useTextEditorWrappers((s) => s.overrides);
+  const LayoutActions = wrapperForInput(wrappers, wrapperOverrides, tab.input)?.tabActions;
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
@@ -1094,8 +1125,12 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   );
 }
 
-function wrapperForInput(wrappers: ReadonlyMap<string, TextEditorWrapperContribution>, input: EditorInput) {
+function wrapperForInput(
+  wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
+  overrides: Readonly<Record<string, string>>,
+  input: EditorInput,
+) {
   if (input.path && (input.kind === "file" || input.kind === "virtual")) {
-    return textEditorWrapperFor(wrappers, input.path, input.kind === "virtual");
+    return textEditorWrapperFor(wrappers, input.path, input.kind === "virtual", overrides);
   }
 }

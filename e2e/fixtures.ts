@@ -17,7 +17,8 @@ const bootWorkbench = async (page: Page) => {
 
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
-  // so without this they silently become Ctrl on the Linux CI.
+  // so without this they silently become Ctrl on the Linux CI. Press them as `Meta+…`: `ControlOrMeta` follows
+  // the host, so it is only for the browser's own shortcuts, like copying a selection.
   page: async ({ page }, provide) => {
     await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
     await provide(page);
@@ -45,6 +46,19 @@ export const testWindows = base.extend<{ workbench: Page }>({
 });
 
 export { expect };
+
+/** Single-finger gestures for Chromium's touch emulation. */
+export async function finger(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+  return {
+    down: (x: number, y?: number) => send("touchStart", x, y),
+    move: (x: number, y?: number) => send("touchMove", x, y),
+    up: () => send("touchEnd"),
+    cancel: () => send("touchCancel"),
+  };
+}
 
 /** A translating phone sheet can round the two edges of a touch target independently. */
 export async function waitForPhoneSheetLayout(page: Page) {

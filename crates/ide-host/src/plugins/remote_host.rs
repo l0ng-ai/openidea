@@ -163,7 +163,7 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
-        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review, .. } => {
             return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
                 .then_some(event);
         }
@@ -231,6 +231,9 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::LineMarkersChanged { .. }
+            | PluginEvent::TabTitleProvidersChanged
+            | PluginEvent::TabTitlesChanged { .. }
+            | PluginEvent::RenderedDocsChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
@@ -282,12 +285,22 @@ impl PluginHost {
                 let files = self.package_files(p).ok()?;
                 let digest = package_digest(p.dir(), &files).ok()?;
                 let granted = p.meta.lock().granted.iter().map(ToString::to_string).collect();
-                let enabled = self.is_enabled_for_key(p.id(), project_key)
-                    && !plan.blocked.contains_key(p.id())
-                    && matches!(p.status(), super::PluginStatus::Active | super::PluginStatus::Inactive);
+                let enabled = self.runs_remotely(p, project_key, &plan);
                 Some(RemotePackage { id: p.id().to_owned(), digest, granted, enabled })
             })
             .collect()
+    }
+
+    /// Whether `plugin` is on in remote project `project_key`, whose dependencies are `plan`.
+    fn runs_remotely(
+        &self,
+        plugin: &super::LoadedPlugin,
+        project_key: Option<&str>,
+        plan: &ide_extension::Plan,
+    ) -> bool {
+        self.is_enabled_for_key(plugin.id(), project_key)
+            && !plan.blocked.contains_key(plugin.id())
+            && matches!(plugin.status(), super::PluginStatus::Active | super::PluginStatus::Inactive)
     }
 
     /// The files of a package for [`SYNC_PACKAGES`], the manifest first.
@@ -304,11 +317,12 @@ impl PluginHost {
             .collect()
     }
 
-    /// A plugin a server may act for: one [`remote_packages`](Self::remote_packages) sends, and
-    /// enabled. A server may name any plugin, so this is checked on every request it makes.
-    fn remote_plugin(&self, id: &str) -> Result<Arc<super::LoadedPlugin>, String> {
+    /// A plugin the server of remote project `project_key` may act for: one
+    /// [`remote_packages_for`](Self::remote_packages_for) sends as enabled. A server may name any
+    /// plugin, so this is checked on every request it makes.
+    fn remote_plugin(&self, id: &str, project_key: Option<&str>) -> Result<Arc<super::LoadedPlugin>, String> {
         let plugin = self.get(id).map_err(|e| e.message)?;
-        if !synced(&plugin) || !matches!(plugin.status(), super::PluginStatus::Active | super::PluginStatus::Inactive) {
+        if !synced(&plugin) || !self.runs_remotely(&plugin, project_key, &self.project_dependency_plan(project_key)) {
             return Err("plugin not available remotely".into());
         }
         Ok(plugin)
@@ -316,12 +330,16 @@ impl PluginHost {
 
     /// A secret a plugin declares, for its remote instance (`plugin_secret`): only with a current
     /// `secrets` grant, as a request header on this machine needs.
-    pub fn declared_secret(&self, id: &str, name: &str) -> Option<String> {
-        let plugin = self.remote_plugin(id).ok()?;
+    pub fn declared_secret(&self, project_key: Option<&str>, id: &str, name: &str) -> Option<String> {
+        let plugin = self.remote_plugin(id, project_key).ok()?;
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return None;
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            name,
+        ) {
             return None;
         }
         let store = self.shared.secrets.read().clone();
@@ -382,6 +400,13 @@ impl SecretStore for ClientSecrets {
         };
         answer.map_err(|_| "desktop timed out".to_owned())?.map_err(|e| e.to_string())?
     }
+
+    /// The desktop's keychain has no enumeration request; writes are capped
+    /// there (`remote_secret_write`), so an empty list only skips the local
+    /// pre-check.
+    fn names(&self, _plugin: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl RemotePlugins {
@@ -413,7 +438,6 @@ impl RemotePlugins {
         ide_language::set_external_syntax(Some(host.syntax_provider()));
         ide_run::set_external_detection(Some(host.run_detection()));
         host.load_all();
-        host.startup_finished();
         spawn_supervision(&host)?;
         Ok(Arc::new(Self { host, incoming: data_dir.join(INCOMING_DIR), sync: Mutex::new(()) }))
     }
@@ -555,10 +579,16 @@ impl RemotePlugins {
     }
 }
 
+/// Starts the plugins that activate at startup, then delivers events and supervises. On its own
+/// thread: a plugin's host calls block on the runtime, which a runtime thread must not do, and a
+/// slow one must not keep the server from getting ready.
 fn spawn_supervision(host: &Arc<PluginHost>) -> IdeResult<()> {
     let wake = host.event_wake();
     let host = Arc::downgrade(host);
     std::thread::Builder::new().name("remote-plugins".into()).spawn(move || {
+        if let Some(host) = host.upgrade() {
+            host.startup_finished();
+        }
         let mut tick_due = Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
         loop {
             wake.wait(EVENT_FLUSH);
@@ -670,23 +700,40 @@ impl super::auth::Service for ClientLoopbacks {
 
 impl PluginHost {
     /// A remote instance may mutate only declared secrets with a current grant.
-    pub fn remote_secret_write(&self, request: SecretWrite) -> Result<(), String> {
-        let plugin = self.remote_plugin(&request.plugin)?;
+    pub fn remote_secret_write(&self, project_key: Option<&str>, request: SecretWrite) -> Result<(), String> {
+        let plugin = self.remote_plugin(&request.plugin, project_key)?;
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return Err("secrets capability not granted".into());
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == request.name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            &request.name,
+        ) {
             return Err("undeclared secret".into());
         }
-        if request.value.as_ref().is_some_and(|v| v.len() > 64 << 10) {
+        let value = request.value.as_deref();
+        if value.is_some_and(|v| v.len() > 64 << 10) {
             return Err("secret value too long".into());
         }
-        self.shared.secrets.read().set(plugin.id(), &request.name, request.value.as_deref())
+        let store = self.shared.secrets.read().clone();
+        if value.is_some() && store.get(plugin.id(), &request.name).is_none() {
+            let count = store.names(plugin.id()).len();
+            if count >= super::MAX_SECRETS_PER_PLUGIN {
+                return Err(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN));
+            }
+        }
+        store.set(plugin.id(), &request.name, value)
     }
     /// Serves a connected remote instance using this connection's actual window.
-    pub fn remote_auth(&self, window: &str, request: AuthRequest) -> Result<serde_json::Value, ide_plugin::HostError> {
+    pub fn remote_auth(
+        &self,
+        project_key: Option<&str>,
+        window: &str,
+        request: AuthRequest,
+    ) -> Result<serde_json::Value, ide_plugin::HostError> {
         if matches!(&request.operation, AuthOperation::Begin { .. } | AuthOperation::Wait { .. }) {
-            self.remote_plugin(&request.plugin).map_err(ide_plugin::HostError::NotFound)?;
+            self.remote_plugin(&request.plugin, project_key).map_err(ide_plugin::HostError::NotFound)?;
         }
         let owner = format!("remote:{window}:{}", request.plugin);
         let service = self.shared.loopbacks.read().clone();
@@ -771,8 +818,15 @@ mod tests {
             diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
             path: "src/main.rs".into(),
             review: ide_plugin::DiffReview::default(),
+            at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
         };
-        assert!(forwarded(&event));
+        assert!(matches!(
+            sanitize_forwarded(event.clone()),
+            Some(PluginEvent::OpenReviewDiff {
+                at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
+                ..
+            })
+        ));
         if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
             *session = "../bad".into();
         }

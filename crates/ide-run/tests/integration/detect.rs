@@ -637,6 +637,60 @@ fn nested_go_modules_keep_their_working_directories() {
     assert_eq!(test.cwd.as_deref(), Some(Path::new("services/backend/api")));
 }
 
+#[test]
+fn go_modules_below_source_trees_and_nested_services_keep_their_own_configs() {
+    let dir = project(&[
+        ("shared/go.mod", "module example.com/shared\n"),
+        ("services/team/notes/api/go.mod", "module example.com/api\n"),
+        ("services/team/notes/api/cmd/server/main.go", "package main\nfunc main() {}\n"),
+        ("services/team/notes/api/src/plugins/a/b/c/go.mod", "module example.com/nested\n"),
+        ("src/example.com/org/services/mail/go.mod", "module example.com/mail\n"),
+        ("src/example.com/org/services/mail/main.go", "package main\nfunc main() {}\n"),
+        ("src/example.com/org/excluded/a/go.mod", "module example.com/excluded\n"),
+        ("services/team/notes/api/vendor/ignored/go.mod", "module ignored\n"),
+        ("services/team/notes/api/.hidden/go.mod", "module ignored\n"),
+    ]);
+    let configs = ide_run::detect_with_cmake_skipping(dir.path(), None, &Default::default(), &[], &|path| {
+        path.ends_with("excluded")
+    });
+    assert_eq!(
+        ids(&configs),
+        [
+            "go:run:server:services/team/notes/api",
+            "go:test:services/team/notes/api",
+            "go:test:services/team/notes/api/src/plugins/a/b/c",
+            "go:test:shared",
+            "go:run:src/example.com/org/services/mail",
+            "go:test:src/example.com/org/services/mail",
+        ]
+    );
+    let run = find(&configs, "go:run:server:services/team/notes/api");
+    assert_eq!(cmdline(run), "go run ./cmd/server");
+    assert_eq!(run.cwd.as_deref(), Some(Path::new("services/team/notes/api")));
+    assert_eq!(run.debug_adapter.as_deref(), Some("delve"));
+}
+
+#[test]
+fn go_discovery_finds_a_deep_module_without_any_shallow_go_files() {
+    let dir = project(&[("org/app/backend/api/v2/go.mod", "module example.com/api/v2\n")]);
+    assert_eq!(ids(&detect(dir.path())), ["go:test:org/app/backend/api/v2"]);
+}
+
+#[test]
+fn go_commands_belong_to_the_nearest_module_and_respect_exclusions() {
+    let dir = project(&[
+        ("go.mod", "module example.com/root\n"),
+        ("cmd/worker/go.mod", "module example.com/worker\n"),
+        ("cmd/worker/main.go", "package main\nfunc main() {}\n"),
+        ("cmd/excluded/main.go", "package main\nfunc main() {}\n"),
+    ]);
+    let configs = ide_run::detect_with_cmake_skipping(dir.path(), None, &Default::default(), &[], &|path| {
+        path.ends_with("excluded")
+    });
+    assert_eq!(ids(&configs), ["go:test", "go:run:cmd/worker", "go:test:cmd/worker"]);
+    assert_eq!(cmdline(find(&configs, "go:run:cmd/worker")), "go run .");
+}
+
 #[cfg(unix)]
 #[test]
 fn nested_go_discovery_does_not_follow_symlinks() {
@@ -1148,7 +1202,7 @@ fn go_work_external_member_has_a_plain_absolute_working_directory() {
     let configs = detect(&dir.path().join("workspace"));
     let run = configs.iter().find(|c| c.kind == "go" && !c.is_test).unwrap();
     let cwd = run.cwd.as_deref().unwrap();
-    assert_eq!(cwd, dunce::canonicalize(dir.path().join("external")).unwrap());
+    assert_eq!(cwd, ide_core::canonicalize(dir.path().join("external")).unwrap());
     assert!(cwd.is_absolute());
     assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
 }
@@ -1447,6 +1501,7 @@ fn all_builtin_families_find_independent_nested_projects_and_keep_owners() {
         ("Makefile", "test:\n\techo ok", "make"),
         ("justfile", "test:\n    echo ok", "just"),
         ("project.godot", "[application]\nrun/main_scene=\"res://main.tscn\"", "godot"),
+        ("gleam.toml", "name = \"demo\"", "gleam"),
     ];
     for (marker, text, kind) in cases {
         let dir = project(&[
@@ -1541,6 +1596,60 @@ fn mix_projects() {
 
     let dir = project(&[("mix.exs", "defp deps do\n  [{:phoenix, \"~> 1.7\"}]\nend\n")]);
     assert_eq!(cmdline(&detect(dir.path())[0]), "iex -S mix phx.server");
+}
+
+#[test]
+fn gleam_projects_run_the_main_module_and_the_tests() {
+    let main = "import gleam/io\n\npub fn main() {\n  io.println(\"hi\")\n}\n";
+    let dir = project(&[("gleam.toml", "name = \"app\"\nversion = \"1.0.0\"\n"), ("src/app.gleam", main)]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["gleam:run", "gleam:test"]);
+    assert_eq!((c[0].name.as_str(), c[0].kind.as_str(), cmdline(&c[0]).as_str()), ("gleam run", "gleam", "gleam run"));
+    assert_eq!(c[0].extras.params.get("source").map(String::as_str), Some("src/app.gleam"));
+    assert!(!c[0].is_test);
+    assert_eq!((c[1].name.as_str(), cmdline(&c[1]).as_str()), ("gleam test", "gleam test"));
+    assert!(c[1].is_test);
+
+    let library = "pub fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n";
+    let commented = "// pub fn main() {\n//   todo\n// }\n";
+    for files in [
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", library)][..],
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", commented)],
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", library), ("src/other.gleam", main)],
+        &[("gleam.toml", "version = \"1.0.0\"\n"), ("src/app.gleam", main)],
+        &[("gleam.toml", "name = \"app\n"), ("src/app.gleam", main)],
+    ] {
+        assert_eq!(ids(&detect(project(files).path())), ["gleam:test"], "{files:?}");
+    }
+}
+
+#[test]
+fn nested_gleam_projects_are_named_by_folder() {
+    let dir = project(&[
+        ("mise.toml", "[tools]\nerlang = \"27.3.2\"\n"),
+        ("lasagna/gleam.toml", "name = \"lasagna\"\n"),
+        ("lasagna/src/lasagna.gleam", "pub fn alarm() -> String {\n  \"Ding!\"\n}\n"),
+        ("lasagna/build/packages/gleeunit/gleam.toml", "name = \"gleeunit\"\n"),
+        ("accumulate/gleam.toml", "name = \"accumulate\"\n"),
+        ("rna-transcription/gleam.toml", "name = \"rna_transcription\"\n"),
+        ("rna-transcription/src/rna_transcription.gleam", "pub fn main() {\n  Nil\n}\n"),
+    ]);
+    let c = detect(dir.path());
+    let names: Vec<_> = c.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "accumulate: gleam test",
+            "lasagna: gleam test",
+            "rna-transcription: gleam run",
+            "rna-transcription: gleam test"
+        ]
+    );
+    assert_eq!(find(&c, "gleam:test:lasagna").cwd.as_deref(), Some(Path::new("lasagna")));
+    assert_eq!(find(&c, "gleam:test:accumulate").cwd.as_deref(), Some(Path::new("accumulate")));
+    let run = find(&c, "gleam:run:rna-transcription");
+    assert_eq!(run.cwd.as_deref(), Some(Path::new("rna-transcription")));
+    assert_eq!(run.extras.params.get("source").map(String::as_str), Some("src/rna_transcription.gleam"));
 }
 
 #[test]

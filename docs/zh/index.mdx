@@ -63,7 +63,10 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
     项目赞助商
   </h2>
   <div className="oi-sponsor-row">
-    <img src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+    <span className="oi-sponsor-logo">
+      <img className="oi-sponsor-logo-light" src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+      <img className="oi-sponsor-logo-dark" src="/images/hualong-dark.png" alt="" width="64" height="64" noZoom />
+    </span>
     <div>
       <h3>华龙算力</h3>
       <p>提供 Codex、DeepSeek 和 Claude 模型的 API 中转服务。</p>

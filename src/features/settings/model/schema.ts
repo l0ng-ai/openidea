@@ -6,10 +6,12 @@
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
+import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
+import { validateCustomFileTypes, type CustomFileTypes } from "@/platform/customFileTypes";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
 import type {
   AgentSettings,
@@ -49,6 +51,15 @@ import {
 } from "./behaviorSchema";
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import { DEFAULT_REMOTE_IDLE_MINUTES, validRemoteIdleMinutes } from "@/platform/remoteIdle";
+import {
+  COLOR_MAPPINGS,
+  COLOR_MAPPING_SCOPES,
+  DEFAULT_COLOR_BOOLEAN_COLUMNS,
+  DEFAULT_COLOR_MAPPING,
+  DEFAULT_COLOR_MAPPING_SCOPE,
+  type ColorMapping,
+  type ColorMappingScope,
+} from "@/platform/tableColorMapping";
 import { validateSqlDialectSettings } from "@/platform/sqlDialectSettings";
 
 /** Agents › IDE MCP Server › Port: its default (`ide-core::settings::DEFAULT_MCP_PORT`) and range. */
@@ -58,6 +69,7 @@ export const MCP_PORT_LIMITS = { min: 1, max: 65535 };
 export const MCP_BACKGROUND_IDLE_LIMITS = { min: 0, max: 1440 };
 export const MCP_BACKGROUND_PROJECT_LIMITS = { min: 1, max: 32 };
 export const MCP_BACKGROUND_MODES = ["off", "trusted", "listed"] as const;
+export const MCP_TOOL_PROFILES = ["all", "ideOnly"] as const;
 /** Agents › IDE MCP Server › Listen address: its default (`ide-core::settings::DEFAULT_MCP_ADDRESS`). */
 export const DEFAULT_MCP_ADDRESS = "127.0.0.1";
 
@@ -98,8 +110,18 @@ export interface ValidSettings extends WorkflowSettings {
   /** Languages & Frameworks › JSON Schema Mappings. */
   jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
-  /** Database › Query Execution. */
+  /** Appearance & Behavior › Quick Lists (global). */
+  quickLists: QuickListValid[];
+  /** Database › Data Editor and Viewer and Query Execution. */
   database: ReturnType<typeof validateSqlDialectSettings> & {
+    /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+    alternateRowColors: boolean;
+    /** Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+    tableColorMapping: ColorMapping;
+    /** The range a value is placed in for Table Color Mapping. */
+    tableColorMappingScope: ColorMappingScope;
+    /** Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+    colorBooleanColumns: boolean;
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
     resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
@@ -141,6 +163,8 @@ export interface ValidSettings extends WorkflowSettings {
     localHistoryMaxMb: number;
     /** File Types: the user's patterns per language id. */
     fileTypes: FileTypeAssociations;
+    /** File types the user defined, by language id. */
+    customFileTypes: CustomFileTypes;
     /** Override File Type: file → language id (project scope). */
     fileTypeOverrides: Record<string, string>;
     /** Files opened in associated applications: file-name patterns. */
@@ -212,6 +236,10 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundProjectLimit: number;
     /** Exposed IDE Tools turned off: neither listed to clients nor run. */
     disabledTools: string[];
+    /** Built-in tool preset exposed before per-tool `disabledTools` overrides. */
+    toolProfile: (typeof MCP_TOOL_PROFILES)[number];
+    /** Hide optional tool groups whose backing features are absent from the project. */
+    contextualTools: boolean;
   };
 }
 
@@ -245,6 +273,7 @@ type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
 const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
   backend: "git",
   repository: "",
+  repositoryFolder: "",
   webdavUrl: "",
   webdavUsername: "",
   webdavPassword: "",
@@ -264,7 +293,12 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   scopes: [],
   jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
+  quickLists: [],
   database: {
+    alternateRowColors: false,
+    tableColorMapping: DEFAULT_COLOR_MAPPING,
+    tableColorMappingScope: DEFAULT_COLOR_MAPPING_SCOPE,
+    colorBooleanColumns: DEFAULT_COLOR_BOOLEAN_COLUMNS,
     inEditorResults: false,
     outputDestination: "databaseOutput",
     resolutionScopes: [],
@@ -303,6 +337,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     localHistoryDays: 5,
     localHistoryMaxMb: 512,
     fileTypes: {},
+    customFileTypes: {},
     fileTypeOverrides: {},
     associatedApplications: ["*.xlsx", "*.xls", "*.docx", "*.doc", "*.pptx", "*.ppt", "*.pdf"],
   },
@@ -343,6 +378,8 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
     disabledTools: [],
+    toolProfile: "all",
+    contextualTools: false,
   },
   webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
@@ -370,6 +407,11 @@ const stringMap = (v: unknown): Record<string, string> =>
 /** Agent id → option id → value, keeping only string values. */
 function agentDefaults(v: unknown): Record<string, Record<string, string>> {
   return Object.fromEntries(Object.entries(obj(v)).map(([agent, options]) => [agent, stringMap(options)]));
+}
+
+/** Agent id → model IDs typed in for it. */
+function agentCustomModels(v: unknown): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(obj(v)).map(([agent, models]) => [agent, stringList(models)]));
 }
 
 function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
@@ -551,8 +593,17 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     scopes: validateScopes(root.scopes),
     jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
+    quickLists: validateQuickLists(root.quickLists),
     database: {
       ...validateSqlDialectSettings(root.database),
+      alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
+      tableColorMapping: oneOf(obj(root.database).tableColorMapping, COLOR_MAPPINGS, d.database.tableColorMapping),
+      tableColorMappingScope: oneOf(
+        obj(root.database).tableColorMappingScope,
+        COLOR_MAPPING_SCOPES,
+        d.database.tableColorMappingScope,
+      ),
+      colorBooleanColumns: bool(obj(root.database).colorBooleanColumns, d.database.colorBooleanColumns),
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
       outputDestination:
         obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,
@@ -608,6 +659,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       localHistoryDays: num(f.localHistoryDays, d.files.localHistoryDays, LIMITS.localHistoryDays, true),
       localHistoryMaxMb: num(f.localHistoryMaxMb, d.files.localHistoryMaxMb, LIMITS.localHistoryMaxMb, true),
       fileTypes: validateFileTypes(f.fileTypes),
+      customFileTypes: validateCustomFileTypes(f.customFileTypes),
       fileTypeOverrides: validateFileTypeOverrides(f.fileTypeOverrides),
       associatedApplications: Array.isArray(f.associatedApplications)
         ? stringList(f.associatedApplications)
@@ -665,6 +717,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showWorkTime: bool(agents.showWorkTime, d.agents.showWorkTime),
       showUsageLimits: bool(agents.showUsageLimits, d.agents.showUsageLimits),
       showCost: bool(agents.showCost, d.agents.showCost),
+      showClaudeStatusLine: bool(agents.showClaudeStatusLine, d.agents.showClaudeStatusLine),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
       optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),
@@ -689,6 +742,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       expandToolOutput: bool(agents.expandToolOutput, d.agents.expandToolOutput),
       sendWith: oneOf(agents.sendWith, ["enter", "modEnter"] as const, d.agents.sendWith),
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
+      attachOpenFile: bool(agents.attachOpenFile, d.agents.attachOpenFile),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
       networkRetryWindow: oneOf(
         agents.networkRetryWindow,
@@ -703,6 +757,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
       defaults: agentDefaults(agents.defaults),
+      customModels: agentCustomModels(agents.customModels),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),
@@ -728,6 +783,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       ),
       backgroundProjectPaths: [...new Set(stringList(obj(root.mcpServer).backgroundProjectPaths))],
       disabledTools: [...new Set(stringList(obj(root.mcpServer).disabledTools))],
+      toolProfile: oneOf(obj(root.mcpServer).toolProfile, MCP_TOOL_PROFILES, d.mcpServer.toolProfile),
+      contextualTools: bool(obj(root.mcpServer).contextualTools, d.mcpServer.contextualTools),
       backgroundIdleMinutes: num(
         obj(root.mcpServer).backgroundIdleMinutes,
         d.mcpServer.backgroundIdleMinutes,

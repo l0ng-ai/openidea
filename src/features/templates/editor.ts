@@ -6,6 +6,8 @@
 import {
   closeCompletion,
   completionStatus,
+  hasNextSnippetField,
+  hasPrevSnippetField,
   nextSnippetField,
   pickedCompletion,
   prevSnippetField,
@@ -16,9 +18,19 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+  type Line,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, executeActionQuietly, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   activeEditor,
@@ -37,6 +49,7 @@ import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor
 import {
   bodyFromText,
   calledFunctions,
+  dedentSelection,
   expandTemplate,
   applicableTemplates,
   usesSelection,
@@ -55,11 +68,20 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { expandEmmetAtCaret } from "./emmet/editor";
-import { hasEmmet, loadEmmet } from "./emmet/model";
+import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
+import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
+import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
 import { readClipboardPlainText } from "@/platform/clipboard";
-import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
+import {
+  applySnippet,
+  escapeSnippet,
+  hasLinkedSnippetField,
+  nextLiveSnippetField,
+  snippetFieldMoved,
+} from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
+import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
 
@@ -223,13 +245,26 @@ const unlessLookup =
   (view) =>
     completionStatus(view.state) === "active" ? false : cmd(view);
 
+/** Whether a linked or CodeMirror snippet is active with fields still to visit. */
+function snippetActive(state: EditorState): boolean {
+  return (
+    hasNextSnippetField(state) ||
+    hasPrevSnippetField(state) ||
+    hasLinkedSnippetField(state, 1) ||
+    hasLinkedSnippetField(state, -1)
+  );
+}
+
 /**
  * Whether the active snippet came from a live template or Emmet, where Enter moves to the
  * next field. A completion's snippet (an LSP `<tag>$1</tag>$0`) keeps Enter for new lines.
  */
 const templateSnippet = StateField.define<boolean>({
   create: () => false,
-  update: (value, tr) => (snippetFieldMoved(tr) === 0 && tr.docChanged ? !tr.annotation(pickedCompletion) : value),
+  update: (value, tr) => {
+    if (!snippetActive(tr.state)) return false;
+    return snippetFieldMoved(tr) === 0 && tr.docChanged ? !tr.annotation(pickedCompletion) : value;
+  },
 });
 
 /** Tab moves to the next field; Enter too in templates (the lookup's while it is open). */
@@ -395,9 +430,41 @@ function liveTemplateOptions(
   };
 }
 
+/** Postfix templates applicable at `pos` as lookup items replacing the key after the dot. */
+function postfixLookupOptions(state: EditorState, pos: number): CompletionResult | null {
+  const found = postfixAt(state, pos);
+  if (!found || !found.templates.length) return null;
+  const { target } = found;
+  return {
+    from: target.dot + 1,
+    options: found.templates.map((t) => ({
+      label: t.key,
+      typeText: t.description,
+      type: "snippet",
+      preferExact: true,
+      boost: target.key !== "" && t.key === target.key ? 5 : -5,
+      apply: (view: EditorView) => {
+        const now = findPostfixTarget(
+          view.state,
+          view.state.selection.main.head,
+          view.state.facet(templateDoc).language,
+        );
+        applyPostfix(view, t, now ? { ...now, end: view.state.selection.main.head } : target);
+      },
+    })),
+    validFor: /^\w*$/,
+  };
+}
+
 const templateLookupSource: CompletionSource = ({ state, pos }) => {
   const word = wordBefore(state, pos);
-  const prefix = word && state.sliceDoc(word.from - 1, word.from) !== "." ? word : null;
+  const afterDot = word ? state.sliceDoc(word.from - 1, word.from) === "." : state.sliceDoc(pos - 1, pos) === ".";
+  // After a dot the postfix templates that fit the expression are the ones that apply.
+  if (afterDot) {
+    const postfix = postfixLookupOptions(state, pos);
+    if (postfix) return postfix;
+  }
+  const prefix = word && !afterDot ? word : null;
   return liveTemplateOptions(state, pos, prefix);
 };
 
@@ -456,12 +523,51 @@ export async function surroundTarget(
   }
 }
 
+/** The end of the Ruby heredocs opened on `line` (their text follows the statement), or the line's end. */
+function heredocsEnd(doc: Text, line: Line): number {
+  let end = line;
+  // Strings and comments are matched first, so that a `<<` in them doesn't count.
+  const tokens =
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:^|\s)#.*|<<([~-]?)(?:(["'`])(.+?)\2|([\p{L}_][\p{L}\p{N}_]*))/gu;
+  for (const [, dash, , quoted, bare] of line.text.matchAll(tokens)) {
+    const id = quoted ?? bare;
+    if (!id) continue;
+    for (let n = end.number + 1; n <= doc.lines; n++) {
+      const next = doc.line(n);
+      if ((dash ? next.text.trimStart() : next.text) !== id) continue;
+      end = next;
+      break;
+    }
+  }
+  return end.to;
+}
+
 export const CONFIGURE_TEMPLATES_KEY = "\u0000configure";
+const EMMET_KEY = "\u0000emmet";
+
+/** Wraps `from..to` with the abbreviation the user enters. */
+async function surroundWithEmmet(view: EditorView, from: number, to: number, indent: string, syntax: EmmetSyntax) {
+  const { doc } = view.state;
+  const text = dedentSelection(view.state.sliceDoc(from, to), indent).join("\n");
+  // The prompt checks what is typed with the engine.
+  await loadEmmet();
+  const abbreviation = await promptAbbreviation({
+    title: "Surround with Emmet",
+    label: tx("Abbreviation, e.g."),
+    example: "ul>li*",
+    valid: (value) => wrapWithAbbreviation(value, text, syntax) !== null,
+  });
+  view.focus();
+  const wrapped = abbreviation && wrapWithAbbreviation(abbreviation, text, syntax);
+  if (!wrapped || view.state.doc !== doc || view.state.readOnly) return;
+  view.dispatch({ selection: EditorSelection.range(from, to) });
+  applySnippet(view, [{ from, to, snippet: `${wrapped}\${0}` }]);
+}
 
 /**
  * ⌥⌘T: wraps the selection (or, without one, `target` — the statement at the
  * caret — or the current line). As in IDEA the popup lists the language's
- * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates
+ * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates, Emmet in markup
  * and "Configure Live Templates…".
  */
 export function surroundWith(
@@ -487,13 +593,33 @@ export function surroundWith(
   const indent = /^[ \t]*/.exec(first.text)![0];
   if (from - first.from <= indent.length) from = first.from + indent.length;
   while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
-  const selection = state.sliceDoc(from, to);
-  const last = state.doc.lineAt(to);
+  let last = state.doc.lineAt(to);
   const lines = !selected || (from === first.from + indent.length && !state.sliceDoc(to, last.to).trim());
+  if (lines && language === "ruby") {
+    const end = heredocsEnd(state.doc, last);
+    if (end > last.to) to = end;
+    last = state.doc.lineAt(to);
+  }
+  const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
-  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline });
-  const entries = surroundEntries(surrounders, templates);
-  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...templates].map((x) => [x.id, x]));
+  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
+  const emmet =
+    useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;
+  const wrappers: LiveTemplate[] = emmet
+    ? [
+        ...templates,
+        {
+          id: EMMET_KEY,
+          group: "",
+          abbrev: "Emmet",
+          description: tx("Surround with an Emmet abbreviation"),
+          body: "",
+          contexts: [],
+        },
+      ]
+    : templates;
+  const entries = surroundEntries(surrounders, wrappers);
+  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...wrappers].map((x) => [x.id, x]));
   const items: ChooserItem[] = [];
   for (const e of entries) {
     if (e.kind === "template" && !templatesOnly && !items.some((i) => i.section))
@@ -529,6 +655,10 @@ export function surroundWith(
       }
       const t = byId.get(item.key);
       if (!t || view.state.sliceDoc(from, to) !== selection) return;
+      if (emmet && item.key === EMMET_KEY) {
+        void surroundWithEmmet(view, from, to, indent, emmet);
+        return;
+      }
       view.dispatch({ selection: EditorSelection.range(from, to) });
       void expandInto(view, t, from, to, { selection, selectionIndent: indent });
     },
@@ -570,7 +700,10 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
   const withAction = !!t.action && !!getAction(t.action) && !diffPane;
   const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
-    const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
+    // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
+    const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
+    const text = c.text.replaceAll(`\n${indent}`, `\n${/^([ \t]*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
+    const expr = t.wrapCompound && isCompound(c.text) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
     if (withAction) {
@@ -593,7 +726,8 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       })();
       return;
     }
-    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr }, expression: c.text });
+    const values = t.values?.(text, { state: view.state, pos: c.from });
+    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr, ...values }, expression: c.text });
   };
   if (candidates.length <= 1) {
     if (candidates[0]) run(candidates[0]);
@@ -628,7 +762,8 @@ async function runPostfixAction(
   const insert = statement && !/^[ \t]*;/.test(after) ? ";" : "";
   view.dispatch({ changes: { from: dot, to: end, insert }, selection: EditorSelection.range(from, dot) });
   markPostfixIntroduce(view);
-  if (await executeAction(action)) return true;
+  // Part of the expansion: a recorded macro has the key that expanded it and must not run this again.
+  if (await executeActionQuietly(action)) return true;
   // The action didn't run (unavailable / cancelled): don't leak the marker into a later introduce.
   consumePostfixIntroduce(view);
   if (insert)
@@ -640,7 +775,7 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   const settings = usePostfixSettings.getState();
   if (!settings.enabled || state.selection.ranges.length > 1) return null;
   const { language } = state.facet(templateDoc);
-  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom);
+  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom, settings.overrides);
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;
@@ -701,9 +836,15 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 // ---------------------------------------------------------------------------
 // Extension
 
+/** Expands Emmet only when it is enabled and `key` is the chosen expansion key. */
+function expandEmmetOnKey(view: EditorView, language: string, key: EmmetExpandKey): boolean {
+  if (view.state.readOnly || useEmmetSettings.getState().expandKey !== key) return false;
+  return expandEmmetAtCaret(view, language);
+}
+
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
-  if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
+  if (hasEmmet(ctx.language) && useEmmetSettings.getState().enabled) void loadEmmet().catch(() => {});
   if (isTauri()) void loadUserName();
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
@@ -725,12 +866,19 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
       keymap.of([
         { key: "Enter", run: unlessLookup(nextLiveSnippetField) },
         {
+          key: "Enter",
+          run: (view) => {
+            if (completionStatus(view.state) === "active" || snippetActive(view.state)) return false;
+            return expandEmmetOnKey(view, ctx.language, "Enter");
+          },
+        },
+        {
           key: "Tab",
           run: (view) => {
             if (view.state.readOnly || completionStatus(view.state) === "active") return false;
             if (expandPostfixAtCaret(view)) return true;
             if (useLiveTemplateOptions.getState().expandWithTab && expandLiveTemplateAtCaret(view)) return true;
-            return expandEmmetAtCaret(view, ctx.language);
+            return expandEmmetOnKey(view, ctx.language, "Tab");
           },
         },
       ]),

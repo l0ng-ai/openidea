@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockWindows } from "@tauri-apps/api/mocks";
-import type { Branch } from "@/bindings";
+import type { Branch, Commit } from "@/bindings";
 import { registerAction } from "@/platform/actions";
 import { clearContext, getContext, setContext } from "@/platform/context";
 import { resolveMenuItems } from "@/ui/Menu";
@@ -10,6 +10,8 @@ import {
   registerGitBranchAction,
 } from "@/workbench/gitActions";
 import { branchMenu, inRepo, mergedBranchMenu } from "../branchMenu";
+import { commitMenu } from "../log/commitMenu";
+import type { RepoCommit } from "../multiRoot";
 import { openGitRevisionComparison } from "../operations";
 import { useCompareTool } from "../compareTool";
 import { useVcs } from "../store";
@@ -87,7 +89,7 @@ describe("Git plugin branch menus", () => {
       const local = { ...remote, name: branch.name, remote: false, current: true };
       const menu = mergedBranchMenu(local, branch, [first, second, svn], branch.name, [
         { repo: first, branch: local },
-        { repo: second, branch: { ...local, name: "another-branch" } },
+        { repo: second, branch: local },
       ]);
       const item = menu.find((i) => i.kind === "action" && i.action === id);
       resolveMenuItems(item ? [item] : [])[0]?.run?.();
@@ -116,6 +118,164 @@ describe("Git plugin branch menus", () => {
       offContext();
       if (previous === undefined) clearContext("vcsKind");
       else setContext("vcsKind", previous);
+    }
+  });
+});
+
+function makeCommit(id: string, summary: string, extra: Partial<RepoCommit> = {}): RepoCommit {
+  return {
+    id,
+    shortId: id.slice(0, 8),
+    parents: [],
+    refs: [],
+    author: "Alice",
+    email: "alice@example.com",
+    timeMs: 0,
+    summary,
+    message: summary,
+    ...extra,
+  };
+}
+
+describe("Git plugin commit log menus (git.log.context)", () => {
+  const hashA = "a".repeat(40);
+  const hashB = "b".repeat(40);
+  const hashC = "c".repeat(40);
+
+  it("passes selected commits in display order across Git repositories, including File History", async () => {
+    useVcs.setState({ roots: [first, second, svn], repo: svn, kinds: { [svn]: "subversion" } });
+    const previous = getContext().vcsKind;
+    setContext("vcsKind", "subversion");
+    const offContext = installVcsArgContext();
+    const run = vi.fn();
+    const offAction = registerAction({ id, title: "Export Patch", when: "vcsKind == git", run });
+    const offMenu = registerGitBranchAction("git.log.context", {
+      id,
+      pluginId: "acme.patcher",
+      title: "Export Patch",
+      when: "vcsKind == git",
+    });
+    try {
+      const newest = makeCommit(hashA.toUpperCase(), "feat: newest", { repo: second });
+      const older = makeCommit(hashB, "fix: older", { repo: first });
+      const menu = commitMenu(newest, [newest, older], "/work/another/src/app.ts");
+      const item = menu.find((i) => i.kind === "action" && i.action === id);
+      expect(item).toMatchObject({ verbatim: true, label: "Export Patch" });
+      resolveMenuItems(item ? [item] : [])[0]?.run?.();
+      await vi.waitFor(() =>
+        expect(run).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ctx: expect.objectContaining({ vcsKind: "git" }),
+            arg: {
+              gitAction: {
+                repositories: [second, first],
+                branch: null,
+                commits: [
+                  { repository: second, hash: hashA, subject: "feat: newest" },
+                  { repository: first, hash: hashB, subject: "fix: older" },
+                ],
+              },
+            },
+          }),
+        ),
+      );
+
+      // Right-clicking a commit outside the active multi-selection targets only that commit.
+      run.mockClear();
+      const clicked = makeCommit(hashC, "chore: single", { repo: first });
+      const singleItem = commitMenu(clicked, [newest, older]).find((i) => i.kind === "action" && i.action === id);
+      resolveMenuItems(singleItem ? [singleItem] : [])[0]?.run?.();
+      await vi.waitFor(() =>
+        expect(run).toHaveBeenCalledWith(
+          expect.objectContaining({
+            arg: {
+              gitAction: {
+                repositories: [first],
+                branch: null,
+                commits: [{ repository: first, hash: hashC, subject: "chore: single" }],
+              },
+            },
+          }),
+        ),
+      );
+    } finally {
+      offMenu();
+      offAction();
+      offContext();
+      if (previous === undefined) clearContext("vcsKind");
+      else setContext("vcsKind", previous);
+    }
+  });
+
+  it("groups entries of one plugin under submenu, flattens a single visible entry, and isolates plugins", () => {
+    useVcs.setState({ roots: [first], repo: first });
+    const disposers = [
+      registerAction({ id: "plugin.a.one", title: "Export Zip", run: vi.fn() }),
+      registerAction({ id: "plugin.a.two", title: "Preview Patch", run: vi.fn() }),
+      registerAction({ id: "plugin.b.one", title: "Other Export", run: vi.fn() }),
+      registerAction({ id: "plugin.b.hidden", title: "Hidden Export", run: vi.fn() }),
+      registerGitBranchAction("git.log.context", {
+        id: "plugin.a.one",
+        pluginId: "a",
+        title: "Export Zip",
+        submenu: "PatchExport",
+      }),
+      registerGitBranchAction("git.log.context", {
+        id: "plugin.a.two",
+        pluginId: "a",
+        title: "Preview Patch",
+        submenu: "PatchExport",
+      }),
+      registerGitBranchAction("git.log.context", {
+        id: "plugin.b.one",
+        pluginId: "b",
+        title: "Other Export",
+        submenu: "PatchExport",
+      }),
+      registerGitBranchAction("git.log.context", {
+        id: "plugin.b.hidden",
+        pluginId: "b",
+        title: "Hidden Export",
+        submenu: "PatchExport",
+        when: "false",
+      }),
+    ];
+    try {
+      const c: Commit = makeCommit(hashA, "feat: commit");
+      const menu = commitMenu(c);
+      const groupA = menu.find((i) => i.kind === "item" && i.label === "PatchExport");
+      expect(
+        groupA && "submenu" in groupA ? groupA.submenu?.map((s) => ("label" in s ? s.label : null)) : null,
+      ).toEqual(["Export Zip", "Preview Patch"]);
+      // Plugin B has only one visible entry in "PatchExport", so it flattens to a plain top-level item.
+      expect(menu.some((i) => i.kind === "action" && i.action === "plugin.b.one" && i.label === "Other Export")).toBe(
+        true,
+      );
+      expect(menu.some((i) => i.kind === "action" && i.action === "plugin.b.hidden")).toBe(false);
+    } finally {
+      disposers.forEach((off) => off());
+    }
+  });
+
+  it("hides git.log.context entries for Subversion revisions, mixed Git+SVN selections, and read-only external logs", () => {
+    useVcs.setState({ roots: [first, svn], repo: first, kinds: { [svn]: "subversion" } });
+    const offAction = registerAction({ id, title: "Export Patch", run: vi.fn() });
+    const offMenu = registerGitBranchAction("git.log.context", { id, pluginId: "acme.patcher", title: "Export Patch" });
+    try {
+      const gitCommit = makeCommit(hashA, "git commit", { repo: first });
+      const svnCommit = makeCommit("r123", "svn revision", { repo: svn });
+      const readOnlyCommit = makeCommit(hashB, "external commit", { repo: first, readOnly: true });
+      expect(commitMenu(svnCommit).some((i) => i.kind === "action" && i.action === id)).toBe(false);
+      expect(commitMenu(gitCommit, [gitCommit, svnCommit]).some((i) => i.kind === "action" && i.action === id)).toBe(
+        false,
+      );
+      expect(commitMenu(readOnlyCommit).some((i) => i.kind === "action" && i.action === id)).toBe(false);
+      expect(
+        commitMenu(gitCommit, [gitCommit, readOnlyCommit]).some((i) => i.kind === "action" && i.action === id),
+      ).toBe(false);
+    } finally {
+      offMenu();
+      offAction();
     }
   });
 });

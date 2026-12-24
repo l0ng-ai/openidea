@@ -38,7 +38,8 @@ export function PhoneHeader({ task, head }: Scope) {
   const tx = useTx();
   const { workspace, select } = useContext(PhoneSession)!;
   const swarm = useSwarm(task.swarm?.swarmId);
-  const provider = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
+  const providers = useAgents((s) => s.providers);
+  const provider = providers.find((p) => p.id === task.provider)?.name ?? task.provider;
   const { branch, host, remote } = execution(task, swarm, workspace, head);
   const [expanded, setExpanded] = useState(!!task.swarm && task.swarm.member !== "coordinator");
   const members = swarm?.members.filter((m) => !m.removed && m.task);
@@ -46,7 +47,7 @@ export function PhoneHeader({ task, head }: Scope) {
   return (
     <div className={styles.environment}>
       <div className={styles.facts}>
-        <Icon name={agentIcon(task.provider)} size={16} />
+        <Icon name={agentIcon(task.provider, providers)} size={16} />
         <span>{provider}</span>
         {branch && (
           <>
@@ -77,7 +78,7 @@ export function PhoneHeader({ task, head }: Scope) {
                   className={clsx(styles.row, task.id === row.id && styles.selected)}
                   onClick={() => select({ task: row.id })}
                 >
-                  <Icon name={agentIcon(row.provider)} />
+                  <Icon name={agentIcon(row.provider, providers)} />
                   <span className={styles.rowText}>
                     <span className={styles.rowTitle}>{row.title}</span>
                     <span className={styles.rowDetail}>

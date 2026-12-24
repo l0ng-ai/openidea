@@ -31,6 +31,8 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/semantic-tokens/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover-append/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/rendered-doc/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/editor-tab-title/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/diagnostics/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/inlay-hints/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/language-features/dist/plugin.wasm"),
@@ -157,15 +159,16 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.23.0",
         "1.24.0",
         "1.25.0",
+        "1.26.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.26.0"), &host).unwrap_err();
-    assert!(newer.contains("1.26") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.27.0"), &host).unwrap_err();
+    assert!(newer.contains("1.27") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.25 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.26 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());
@@ -225,6 +228,21 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
     // A plugin that does not export the optional world stays valid.
     let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
     assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
+}
+
+#[test]
+fn the_ai_completion_component_exports_the_optional_inline_suggestions_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/ai-completion/dist/plugin.wasm");
+    let list = format!("openidea:plugin/inline-suggestions-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&list)), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/inline-suggestions-provider")));
 }
 
 #[test]

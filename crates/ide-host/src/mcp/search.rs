@@ -6,17 +6,19 @@
 //! the editor (one per character except emoji and other astral characters).
 
 use crate::mcp::page::{OFFSET, Page};
-use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
+use crate::mcp::tool::{Call, Output, Param, ParamType, Tool, shown};
 use crate::mcp::util::{INDEXING_PARTIAL_RESULT_REASON, MEDIUM_TIMEOUT};
+use crate::ops::fs::DirFilter;
 use crate::ops::search::SearchEvent;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ide_core::{CancellationToken, IdeError, IdeResult, Location, Range};
 use ide_search::{FileMask, FileMatches, SearchQuery, SearchScope, SearchSummary};
-use ide_vfs::EntryKind;
 use parking_lot::Mutex;
+use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -349,12 +351,55 @@ pub(crate) struct PathScope {
     masks: Option<(Vec<String>, Vec<String>)>,
     /// The folders the included globs lie in, `None` when one may match anywhere (`**/a.rs`).
     roots: Option<Vec<PathBuf>>,
+    /// Set when only `root` is meant: a project attached to the window's, which reaches the window's
+    /// other projects by these absolute globs only, or one in Restricted Mode, which reaches none.
+    elsewhere: Option<GlobSet>,
 }
 
 impl PathScope {
     pub(crate) fn of(call: &Call) -> IdeResult<Self> {
-        let attached = if call.project().is_trusted() { call.project().content_roots() } else { Vec::new() };
-        Self::new(call.root(), &attached, &call.str_list("paths")?)
+        let (content, patterns) = (call.content_roots(), call.str_list("paths")?);
+        if call.is_attached() {
+            return Self::attached(
+                call.root(),
+                &content,
+                &patterns,
+                &crate::ops::search::shown_as(call.window_root(), call.root()),
+            );
+        }
+        let mut scope = Self::new(call.root(), &content, &patterns)?;
+        if !call.is_trusted() {
+            scope.elsewhere = Some(GlobSet::empty());
+        }
+        Ok(scope)
+    }
+
+    /// The scope of a call for the project at `root` attached to the window's, which Find in
+    /// Files shows as `prefix`.
+    fn attached(root: &Path, content: &[PathBuf], patterns: &[String], prefix: &str) -> IdeResult<Self> {
+        let mut scope = Self::new(root, content, patterns)?;
+        let mut elsewhere = GlobSetBuilder::new();
+        let mut folders = vec![root.to_path_buf()];
+        for raw in patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && !p.starts_with('!')) {
+            let glob = normalize_glob(raw, root, content)?;
+            if is_absolute_pattern(&glob) {
+                folders.extend(glob_folder(&glob, root));
+                elsewhere.add(build_glob(&glob)?);
+                // A folder is named with the files below it, as in `new`.
+                elsewhere.add(build_glob(&format!("{}/**", glob.trim_end_matches('/')))?);
+            }
+        }
+        scope.elsewhere = Some(elsewhere.build().map_err(|e| IdeError::invalid(format!("Invalid glob pattern: {e}")))?);
+        // Masks go by the window's project. Those of a call that leaves the attached one, or whose
+        // name reads as a glob, are applied afterwards.
+        let plain = folders.len() == 1 && index_of_glob_char(prefix).is_none() && !prefix.contains([',', '!']);
+        scope.masks = scope.masks.filter(|_| plain).map(|(include, exclude)| {
+            let below = |masks: Vec<String>| masks.into_iter().map(|m| format!("{prefix}/{m}")).collect();
+            (below(include), below(exclude))
+        });
+        // A glob that may match anywhere is meant below `root`.
+        scope.roots.get_or_insert(folders);
+        Ok(scope)
     }
 
     /// `attached`: the content roots, whose files outside `root` the globs name by absolute path.
@@ -404,16 +449,34 @@ impl PathScope {
             exclude: build(exclude)?,
             masks: maskable.then_some((include_masks, exclude_masks)),
             roots: (has_include && !anywhere).then_some(roots),
+            elsewhere: None,
         })
     }
 
+    /// Whether every path is in.
     pub(crate) fn is_all(&self) -> bool {
+        self.is_unset() && self.elsewhere.is_none()
+    }
+
+    /// Whether the call named no `paths`: what a language server finds from a place in the project
+    /// then stays whole, wherever it lies.
+    pub(crate) fn is_unset(&self) -> bool {
         self.include.is_none() && self.exclude.is_empty()
+    }
+
+    /// What Find in Files searches for it.
+    fn search_scope(&self) -> SearchScope {
+        match &self.elsewhere {
+            Some(elsewhere) if elsewhere.is_empty() => SearchScope::Directory { path: self.root.clone().into() },
+            _ => SearchScope::Project,
+        }
     }
 
     /// `path` is project-relative with `/` (absolute outside the project).
     pub(crate) fn matches(&self, path: &str) -> bool {
-        self.include.as_ref().is_none_or(|s| s.is_match(path)) && !self.exclude.is_match(path)
+        self.elsewhere.as_ref().is_none_or(|s| !is_absolute_pattern(path) || s.is_match(path))
+            && self.include.as_ref().is_none_or(|s| s.is_match(path))
+            && !self.exclude.is_match(path)
     }
 
     pub(crate) fn matches_path(&self, path: &Path) -> bool {
@@ -433,11 +496,6 @@ impl PathScope {
     pub(crate) fn roots(&self) -> Option<&[PathBuf]> {
         self.roots.as_deref()
     }
-}
-
-/// `path` as the tools give it: relative to `root` with `/`, absolute (with `/`) outside it.
-fn shown(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 /// The folder a normalized glob lies in (the whole segments before its first glob character),
@@ -520,7 +578,7 @@ fn normalize_path_pattern(pattern: &str, root: &Path, attached: &[PathBuf]) -> I
     let suffix = pattern[prefix_len..].trim_start_matches('/');
     let Some(relative) = relative_to_root(root, &absolute) else {
         // A project attached outside the project goes by its absolute path, as its files do.
-        let absolute = dunce::canonicalize(&absolute).unwrap_or(absolute);
+        let absolute = ide_core::canonicalize(&absolute).unwrap_or(absolute);
         if !attached.iter().any(|r| absolute.starts_with(r)) {
             return Err(outside());
         }
@@ -540,9 +598,9 @@ fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
     let rel = match path.strip_prefix(root) {
         Ok(rel) => rel.to_path_buf(),
         Err(_) => {
-            let canon_root = dunce::canonicalize(root).ok()?;
+            let canon_root = ide_core::canonicalize(root).ok()?;
             let existing = path.ancestors().find(|a| a.exists())?;
-            let real = dunce::canonicalize(existing).ok()?.join(path.strip_prefix(existing).ok()?);
+            let real = ide_core::canonicalize(existing).ok()?.join(path.strip_prefix(existing).ok()?);
             real.strip_prefix(&canon_root).ok()?.to_path_buf()
         }
     };
@@ -647,7 +705,7 @@ async fn text_search(call: Call, is_regex: bool) -> IdeResult<Output> {
         whole_word: false,
         include,
         exclude,
-        scope: SearchScope::Project,
+        scope: scope.search_scope(),
         max_matches,
         context: Default::default(),
         include_excluded: call.flag("includeExcluded", false)?,
@@ -843,12 +901,14 @@ async fn file_search(call: Call) -> IdeResult<Output> {
     let (page, limit) = page(&call, DEFAULT_LIMIT)?;
     let scope = PathScope::of(&call)?;
     let include_excluded = call.flag("includeExcluded", false)?;
+    let root = call.root().to_path_buf();
+    let project = call.project().clone();
+    let content = call.content_roots();
+    let normalized_q = normalize_glob(&q, &root, &content)?;
     let glob = GlobSetBuilder::new()
-        .add(build_glob(&normalize_glob(&q, call.root(), &[])?)?)
+        .add(build_glob(&normalized_q)?)
         .build()
         .map_err(|_| IdeError::invalid(format!("Invalid glob pattern: {q}")))?;
-    let root = call.root().to_path_buf();
-    let content = if call.project().is_trusted() { call.project().content_roots() } else { Vec::new() };
     // Where a folder's exclusions are matched from: the content root holding it, or the project.
     let base_of =
         |dir: &Path| content.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).cloned();
@@ -870,37 +930,81 @@ async fn file_search(call: Call) -> IdeResult<Output> {
             .map(|r| (r.clone(), r))
             .collect(),
     };
-    // Ignored names and "Exclude files" patterns, which `read_dir` does not flag, by walked root.
-    let mut excludes = Vec::new();
-    if !include_excluded {
-        for (_, base) in &roots {
-            if !excludes.iter().any(|(b, _)| b == base) {
-                excludes.push((base.clone(), FileMask::new(&[], &call.project().search_excludes_in(base))?));
-            }
-        }
-    }
+    let query_folder = glob_folder(&normalized_q, &root);
     let host = call.host();
-    let walk = Walk {
-        host: host.clone(),
-        window: call.window().to_owned(),
-        root,
-        include_excluded,
-        excludes,
-        glob,
-        scope,
-        limit,
-        cancel: call.cancel.clone(),
-        deadline: Instant::now() + MEDIUM_TIMEOUT,
-        timed_out: Cell::new(false),
-    };
+    let cancel = call.cancel.clone();
     let (paths, more, timed_out) = host
         .blocking(move || {
+            // Precompile per-root `DirFilter` (same ignore/exclude rules as `ops::fs::fs_read_dir`)
+            // and `FileMask` once per root instead of per directory.
+            let mut dir_filters = Vec::new();
+            let mut excludes = Vec::new();
+            if !include_excluded {
+                let mut filter_roots = vec![project.root.clone()];
+                for r in project.attached_roots() {
+                    if !filter_roots.contains(&r) {
+                        filter_roots.push(r);
+                    }
+                }
+                for (dir, _) in &roots {
+                    if project.root_of(dir) == project.root
+                        && !dir.starts_with(project.watcher.root())
+                        && !filter_roots.contains(dir)
+                    {
+                        filter_roots.push(dir.clone());
+                    }
+                }
+                dir_filters = filter_roots
+                    .into_iter()
+                    .map(|r| {
+                        let filter = DirFilter::for_dir(&project, &r);
+                        (r, filter)
+                    })
+                    .collect();
+                let mut mask_bases = vec![root.clone()];
+                for r in &content {
+                    if !mask_bases.contains(r) {
+                        mask_bases.push(r.clone());
+                    }
+                }
+                for (_, base) in &roots {
+                    if !mask_bases.contains(base) {
+                        mask_bases.push(base.clone());
+                    }
+                }
+                for base in mask_bases {
+                    excludes.push((base.clone(), FileMask::new(&[], &project.search_excludes_in(&base))?));
+                }
+            }
+            let walk = Walk {
+                root,
+                include_excluded,
+                dir_filters,
+                excludes,
+                glob,
+                scope,
+                cancel,
+                deadline: Instant::now() + MEDIUM_TIMEOUT,
+            };
+            let roots = match query_folder {
+                Some(ref folder) => walk.narrow_roots(roots, folder, &content),
+                None => roots,
+            };
             let mut found = Vec::new();
-            let more = roots.iter().any(|(dir, base)| walk.dir(dir, base, &mut found));
+            let mut stop = WalkStop::Done;
+            for (dir, base) in &roots {
+                let remaining = limit.saturating_sub(found.len());
+                let (part, part_stop) = walk.walk_dir(dir, base, remaining);
+                found.extend(part);
+                if part_stop != WalkStop::Done {
+                    stop = part_stop;
+                    break;
+                }
+            }
             if walk.cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
-            Ok((found, more, walk.timed_out.get()))
+            Ok((found, stop != WalkStop::Done, stop == WalkStop::TimedOut))
         })
         .await?;
     let mut items: Vec<SearchItem> =
@@ -910,72 +1014,247 @@ async fn file_search(call: Call) -> IdeResult<Output> {
     Output::json(SearchResult { items, more, next_offset, partial_result_reason })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkStop {
+    Done,
+    Limit,
+    TimedOut,
+}
+
+enum WalkEntry {
+    Dir(PathBuf),
+    File(String),
+}
+
 struct Walk {
-    host: Arc<crate::Host>,
-    window: String,
     root: PathBuf,
     include_excluded: bool,
+    dir_filters: Vec<(PathBuf, DirFilter)>,
     excludes: Vec<(PathBuf, FileMask)>,
     glob: GlobSet,
     scope: PathScope,
-    limit: usize,
     cancel: CancellationToken,
     deadline: Instant,
-    timed_out: Cell<bool>,
 }
 
 impl Walk {
-    /// Collects matching files under `dir` (inside the walked root `base`) depth first in
-    /// name order; true when it stopped early: more than `limit` match or the time ran out.
-    fn dir(&self, dir: &Path, base: &Path, found: &mut Vec<String>) -> bool {
-        let Ok(mut entries) = tokio::runtime::Handle::current().block_on(crate::ops::fs::fs_read_dir(
-            &self.host,
-            &self.window,
-            dir.to_path_buf(),
-        )) else {
-            return false;
-        };
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        for entry in entries {
-            if self.cancel.is_cancelled() {
-                return false;
-            }
-            if Instant::now() >= self.deadline {
-                self.timed_out.set(true);
-                return true;
-            }
-            if entry.name == ".git" || (!self.include_excluded && (entry.ignored || entry.excluded)) {
-                continue;
-            }
-            let Ok(in_base) = entry.path.strip_prefix(base) else { continue };
-            let in_base = in_base.to_string_lossy().replace('\\', "/");
-            let mask = self.excludes.iter().find(|(b, _)| b == base).map(|(_, m)| m);
-            if mask.is_some_and(|m| !m.matches(&in_base) || (entry.kind == EntryKind::Dir && m.excludes_dir(&in_base)))
+    fn filter_for(&self, dir: &Path) -> Option<&DirFilter> {
+        if self.include_excluded {
+            return None;
+        }
+        self.dir_filters
+            .iter()
+            .filter(|(r, _)| dir.starts_with(r))
+            .max_by_key(|(r, _)| r.components().count())
+            .map(|(_, f)| f)
+    }
+
+    fn mask_for(&self, base: &Path) -> Option<&FileMask> {
+        self.excludes.iter().find(|(b, _)| b == base).map(|(_, m)| m)
+    }
+
+    /// Narrows initial walk roots using the literal directory prefix of `q`, verifying every
+    /// skipped intermediate segment against `.git`, symlinks, `DirFilter`, and `FileMask` so
+    /// narrowing produces the exact same result set as walking from each root.
+    fn narrow_roots(
+        &self,
+        roots: Vec<(PathBuf, PathBuf)>,
+        folder: &Path,
+        content: &[PathBuf],
+    ) -> Vec<(PathBuf, PathBuf)> {
+        let base_of =
+            |dir: &Path| content.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).cloned();
+        let mut out = Vec::new();
+        for (dir, base) in roots {
+            let candidate = if folder.starts_with(&dir) {
+                let new_base = base_of(folder).unwrap_or_else(|| base.clone());
+                self.resolve_narrowed_dir(&dir, folder, &new_base).map(|d| (d, new_base))
+            } else if dir.starts_with(folder) {
+                Some((dir, base))
+            } else {
+                None
+            };
+            if let Some(pair) = candidate
+                && !out.contains(&pair)
             {
-                continue;
-            }
-            match entry.kind {
-                // Symlinked directories are not followed (they may loop).
-                EntryKind::Dir => {
-                    if self.dir(&entry.path, base, found) {
-                        return true;
-                    }
-                }
-                EntryKind::File => {
-                    // Files of content roots outside the project go by absolute path, with `/` as elsewhere.
-                    let path = relative_to_root(&self.root, &entry.path)
-                        .unwrap_or_else(|| entry.path.to_string_lossy().replace('\\', "/"));
-                    if self.glob.is_match(&path) && self.scope.matches(&path) {
-                        if found.len() == self.limit {
-                            return true;
-                        }
-                        found.push(path);
-                    }
-                }
-                _ => {}
+                out.push(pair);
             }
         }
-        false
+        out
+    }
+
+    /// Validates that `folder` below `dir` is reachable without crossing symlinks, `.git`, or
+    /// ignored/excluded ancestors, and resolves exact on-disk casing on case-insensitive volumes.
+    fn resolve_narrowed_dir(&self, dir: &Path, folder: &Path, base: &Path) -> Option<PathBuf> {
+        let rel = folder.strip_prefix(dir).ok()?;
+        if rel.as_os_str().is_empty() {
+            return dir.is_dir().then(|| dir.to_path_buf());
+        }
+        let mut probe = dir.to_path_buf();
+        for comp in rel.components() {
+            probe.push(comp);
+            let meta = std::fs::symlink_metadata(&probe).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+        }
+        // Preserve on-disk casing (macOS / Windows) while keeping `dir`'s prefix intact.
+        let cased = match (dunce::canonicalize(dir), dunce::canonicalize(&probe)) {
+            (Ok(cd), Ok(cf)) => cf.strip_prefix(&cd).map(|r| dir.join(r)).unwrap_or(probe),
+            _ => probe,
+        };
+        let cased_rel = cased.strip_prefix(dir).ok()?;
+        let mask = self.mask_for(base);
+        let mut cur = dir.to_path_buf();
+        for comp in cased_rel.components() {
+            if comp.as_os_str() == ".git" {
+                return None;
+            }
+            cur.push(comp);
+            if !self.include_excluded {
+                if cur != base && self.filter_for(&cur).is_some_and(|f| f.is_ignored_or_excluded(&cur, true)) {
+                    return None;
+                }
+                if let Ok(in_base) = cur.strip_prefix(base)
+                    && !in_base.as_os_str().is_empty()
+                {
+                    let in_base = in_base.to_string_lossy().replace('\\', "/");
+                    if mask.is_some_and(|m| !m.matches(&in_base) || m.excludes_dir(&in_base)) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(cased)
+    }
+
+    /// Collects up to `limit` matching files under `dir` (inside walked root `base`) in exact
+    /// depth-first entry-name order, parallelizing sibling directories with `rayon`.
+    fn walk_dir(&self, dir: &Path, base: &Path, limit: usize) -> (Vec<String>, WalkStop) {
+        if self.cancel.is_cancelled() {
+            return (Vec::new(), WalkStop::Done);
+        }
+        if Instant::now() >= self.deadline {
+            return (Vec::new(), WalkStop::TimedOut);
+        }
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return (Vec::new(), WalkStop::Done);
+        };
+        let filter = self.filter_for(dir);
+        let mask = self.mask_for(base);
+        let mut seen: HashSet<OsString> = HashSet::new();
+        let mut entries: Vec<(String, WalkEntry)> = Vec::new();
+        let mut dir_count = 0usize;
+        for entry in read {
+            if self.cancel.is_cancelled() {
+                return (Vec::new(), WalkStop::Done);
+            }
+            if Instant::now() >= self.deadline {
+                return (Vec::new(), WalkStop::TimedOut);
+            }
+            let Ok(entry) = entry else { continue };
+            let os_name = entry.file_name();
+            if !seen.insert(os_name.clone()) {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            // Symlinks (including symlinked directories, which may loop) are skipped, as in `fs_read_dir` walk.
+            if ft.is_symlink() {
+                continue;
+            }
+            let is_dir = ft.is_dir();
+            let name = os_name.to_string_lossy().into_owned();
+            if name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if is_dir {
+                if filter.is_some_and(|f| f.is_ignored_or_excluded(&path, true)) {
+                    continue;
+                }
+                let Ok(in_base) = path.strip_prefix(base) else { continue };
+                if let Some(mask) = mask {
+                    let in_base = in_base.to_string_lossy().replace('\\', "/");
+                    if !mask.matches(&in_base) || mask.excludes_dir(&in_base) {
+                        continue;
+                    }
+                }
+                dir_count += 1;
+                entries.push((name, WalkEntry::Dir(path)));
+            } else {
+                // Match the cheap in-memory globs before consulting `DirFilter` / `FileMask` so
+                // non-matching files skip ignore-rule locking altogether.
+                // Files of content roots outside the project go by absolute path, with `/` as elsewhere.
+                let shown =
+                    relative_to_root(&self.root, &path).unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+                if !self.glob.is_match(&shown) || !self.scope.matches(&shown) {
+                    continue;
+                }
+                if filter.is_some_and(|f| f.is_ignored_or_excluded(&path, false)) {
+                    continue;
+                }
+                let Ok(in_base) = path.strip_prefix(base) else { continue };
+                if let Some(mask) = mask {
+                    let in_base = in_base.to_string_lossy().replace('\\', "/");
+                    if !mask.matches(&in_base) {
+                        continue;
+                    }
+                }
+                entries.push((name, WalkEntry::File(shown)));
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        if dir_count <= 1 {
+            let mut found = Vec::new();
+            for (_, entry) in entries {
+                match entry {
+                    WalkEntry::Dir(sub) => {
+                        let remaining = limit.saturating_sub(found.len());
+                        let (part, stop) = self.walk_dir(&sub, base, remaining);
+                        found.extend(part);
+                        if stop != WalkStop::Done {
+                            return (found, stop);
+                        }
+                    }
+                    WalkEntry::File(shown) => {
+                        if found.len() == limit {
+                            return (found, WalkStop::Limit);
+                        }
+                        found.push(shown);
+                    }
+                }
+            }
+            return (found, WalkStop::Done);
+        }
+
+        // Process sibling entries in parallel chunks so dense matches in large folders
+        // (e.g. `node_modules` with `includeExcluded: true`) stop promptly while sparse
+        // searches still saturate all cores, preserving exact depth-first entry order.
+        const PARALLEL_CHUNK: usize = 32;
+        let mut found = Vec::new();
+        for chunk in entries.chunks(PARALLEL_CHUNK) {
+            let remaining = limit.saturating_sub(found.len());
+            let parts: Vec<(Vec<String>, WalkStop)> = chunk
+                .par_iter()
+                .map(|(_, entry)| match entry {
+                    WalkEntry::Dir(sub) => self.walk_dir(sub, base, remaining),
+                    WalkEntry::File(shown) => (vec![shown.clone()], WalkStop::Done),
+                })
+                .collect();
+            for (mut part, stop) in parts {
+                let remaining = limit.saturating_sub(found.len());
+                if part.len() > remaining {
+                    found.extend(part.drain(..remaining));
+                    return (found, WalkStop::Limit);
+                }
+                found.extend(part);
+                if stop != WalkStop::Done {
+                    return (found, stop);
+                }
+            }
+        }
+        (found, WalkStop::Done)
     }
 }
 
@@ -1024,9 +1303,9 @@ async fn symbol_search(call: Call) -> IdeResult<Output> {
         let budget = MEDIUM_TIMEOUT.saturating_sub(started.elapsed());
         let (symbols, out_of_time) = workspace_symbols(&call, &q, budget).await;
         timed_out = out_of_time;
-        let mut roots = if project.is_trusted() { project.content_roots() } else { Vec::new() };
-        if project.is_trusted() {
-            roots.extend(crate::mcp::tool::attached_projects(call.root()));
+        let mut roots = call.content_roots();
+        if call.is_trusted() {
+            roots.extend(crate::mcp::tool::attached_projects(call.window_root()));
         }
         for (name, container, location) in symbols {
             let path = location.uri.clone().unwrap_or_else(|| call.display(&location.path));
@@ -1103,7 +1382,7 @@ mod tests {
 
     fn root() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("subdir1/nested")).unwrap();
         (dir, root)
     }
@@ -1221,7 +1500,7 @@ mod tests {
         assert_eq!(roots(&["subdir1/**", "**/*.rs"]), None);
         assert_eq!(roots(&["!**/*.md"]), None);
 
-        let attached = dunce::canonicalize(dir.path()).unwrap().join("attached");
+        let attached = ide_core::canonicalize(dir.path()).unwrap().join("attached");
         std::fs::create_dir_all(attached.join("src")).unwrap();
         let shown = attached.to_string_lossy().replace('\\', "/");
         let s = PathScope::new(&root, std::slice::from_ref(&attached), &[format!("{shown}/src/**")]).unwrap();

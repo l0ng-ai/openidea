@@ -18,7 +18,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_history_is_readable_and_never_becomes_a_write_target() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     let external = base.join("external");
     std::fs::create_dir_all(&root).unwrap();
@@ -114,7 +114,7 @@ async fn external_history_is_readable_and_never_becomes_a_write_target() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revision_images_use_the_selected_git_blob_and_window() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("repo");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-b", "main"]);

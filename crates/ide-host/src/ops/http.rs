@@ -3,21 +3,83 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{HistoryEntry, HttpExchange};
-use std::path::PathBuf;
+use ide_http::{EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
+use std::path::{Path, PathBuf};
 
 use super::blocking;
 
-/// The root of the window's project, when one is open.
-fn root(host: &Host, window: &str) -> Option<PathBuf> {
-    host.project(window).ok().map(|p| p.root.clone())
+struct EnvContext {
+    project_root: Option<PathBuf>,
+    mount_root: Option<PathBuf>,
+}
+
+/// Bounding roots for `file`: the open project root, plus the containing scratch mount
+/// (`<data>/scratches`) or attached content root when `file` lives inside one outside the project.
+fn env_context(host: &Host, window: &str, file: Option<&Path>) -> EnvContext {
+    let project = host.project(window).ok();
+    let project_root = project.as_ref().map(|p| p.root.clone());
+    let Some(file) = file else {
+        return EnvContext { project_root, mount_root: None };
+    };
+    let scratches = host.data_dir.join("scratches");
+    if ide_http::env::contains_file(&scratches, file) {
+        return EnvContext { project_root, mount_root: Some(scratches) };
+    }
+    if project_root.as_deref().is_some_and(|root| ide_http::env::contains_file(root, file)) {
+        return EnvContext { project_root, mount_root: None };
+    }
+    let mount_root = project
+        .as_ref()
+        .filter(|p| p.is_trusted())
+        .into_iter()
+        .flat_map(|p| p.content_roots())
+        .filter(|root| ide_http::env::contains_file(root, file))
+        .max_by_key(|root| root.components().count());
+    EnvContext { project_root, mount_root }
+}
+
+/// Environment sources discovered for `path` (from its folder up to the containing scratch mount
+/// or project root), ordered nearest first.
+#[command(trust = trusted)]
+pub async fn http_environment_sources(
+    host: &Host,
+    window: &str,
+    path: Option<IpcPath>,
+) -> IdeResult<Vec<HttpEnvironmentSource>> {
+    let ctx = env_context(host, window, path.as_deref());
+    blocking(move || {
+        Ok(ide_http::environment_sources(
+            path.as_deref(),
+            EnvSearch {
+                project_root: ctx.project_root.as_deref(),
+                mount_root: ctx.mount_root.as_deref(),
+                env_dir: None,
+            },
+        ))
+    })
+    .await
 }
 
 /// Environment names from the `http-client(.private).env.json` files that apply to `path`.
 #[command(trust = trusted)]
-pub async fn http_environments(host: &Host, window: &str, path: Option<IpcPath>) -> IdeResult<Vec<String>> {
-    let root = root(host, window);
-    blocking(move || ide_http::environments(path.as_deref(), root.as_deref())).await
+pub async fn http_environments(
+    host: &Host,
+    window: &str,
+    path: Option<IpcPath>,
+    #[default] env_dir: Option<IpcPath>,
+) -> IdeResult<Vec<String>> {
+    let ctx = env_context(host, window, path.as_deref());
+    blocking(move || {
+        ide_http::environments_for(
+            path.as_deref(),
+            EnvSearch {
+                project_root: ctx.project_root.as_deref(),
+                mount_root: ctx.mount_root.as_deref(),
+                env_dir: env_dir.as_deref(),
+            },
+        )
+    })
+    .await
 }
 
 /// Sends request `index` of `text` (the editor buffer of `path`) and records
@@ -34,16 +96,21 @@ pub async fn http_execute(
     env: Option<String>,
     env_path: Option<IpcPath>,
     overrides: Vec<(String, String)>,
+    #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<HttpExchange> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let root = project.root.clone();
+    let ctx = env_context(host, window, env_path.as_deref().or(path.as_deref()));
     let globals = project.http_globals.lock().clone();
     let path_prepare = path.clone();
     let env_path_prepare = env_path;
+    let env_dir_prepare = env_dir;
     let overrides_prepare = overrides;
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
+    let cookies = project.http_cookies.clone();
+    let cookies_prepare = cookies.clone();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
         let prepared = blocking(move || {
@@ -56,13 +123,16 @@ pub async fn http_execute(
                     env: env.as_deref(),
                     overrides: &overrides_prepare,
                     env_file: env_path_prepare.as_deref(),
+                    env_mount: ctx.mount_root.as_deref(),
+                    env_dir: env_dir_prepare.as_deref(),
+                    cookies: Some(&cookies_prepare),
                 },
                 &globals_prepare,
                 &cancel_prepare,
             )
         })
         .await?;
-        ide_http::execute_prepared(prepared, path.as_deref(), &globals, &cancel).await
+        ide_http::execute_prepared(prepared, path.as_deref(), &globals, Some(cookies), &cancel).await
     }
     .await;
     host.end_request(request);
@@ -79,18 +149,47 @@ pub async fn http_execute(
 }
 
 #[command(trust = trusted)]
-pub fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
-    Ok(host.project(window)?.http_history.list())
+pub async fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || Ok(history.list())).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
-    host.project(window)?.http_history.get(&id)
+pub async fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.get(&id)).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
-    host.project(window)?.http_history.clear()
+pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.clear()).await
+}
+
+/// The project's cookie jar: cookies kept between requests, oldest first.
+#[command(trust = trusted)]
+pub async fn http_cookies(host: &Host, window: &str) -> IdeResult<Vec<HttpCookie>> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || Ok(cookies.list())).await
+}
+
+/// Deletes the cookie `name` of `domain` and `path` from the project's cookie jar.
+#[command(trust = trusted)]
+pub async fn http_cookie_delete(
+    host: &Host,
+    window: &str,
+    name: String,
+    domain: String,
+    path: String,
+) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.remove(&name, &domain, &path)).await
+}
+
+#[command(trust = trusted)]
+pub async fn http_cookies_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.clear()).await
 }
 
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
@@ -103,12 +202,26 @@ pub async fn http_curl(
     text: String,
     index: u32,
     env: Option<String>,
+    #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<String> {
-    let root = root(host, window);
-    let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let ctx = env_context(host, window, path.as_deref());
+    let project = host.project(window).ok();
+    let globals = project.as_ref().map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let cookies = project.map(|p| p.http_cookies.clone());
     blocking(move || {
         ide_http::curl(
-            &ide_http::RunInput::new(&text, index, path.as_deref(), root.as_deref(), env.as_deref()),
+            &ide_http::RunInput {
+                text: &text,
+                index,
+                file: path.as_deref(),
+                root: ctx.project_root.as_deref(),
+                env: env.as_deref(),
+                overrides: &[],
+                env_file: None,
+                env_mount: ctx.mount_root.as_deref(),
+                env_dir: env_dir.as_deref(),
+                cookies: cookies.as_ref(),
+            },
             &globals,
         )
     })
@@ -116,11 +229,29 @@ pub async fn http_curl(
 }
 
 /// The environment file for the request file `path` (`is_private`: the private one): the nearest
-/// existing one, else a new one next to it.
+/// existing one, else a new one next to it (or in `env_dir` when selected).
 #[command(trust = trusted)]
-pub async fn http_environment_file(host: &Host, window: &str, path: IpcPath, is_private: bool) -> IdeResult<IpcPath> {
-    let root = root(host, window);
-    blocking(move || ide_http::env::environment_file(&path, root.as_deref(), is_private).map(IpcPath::from)).await
+pub async fn http_environment_file(
+    host: &Host,
+    window: &str,
+    path: IpcPath,
+    is_private: bool,
+    #[default] env_dir: Option<IpcPath>,
+) -> IdeResult<IpcPath> {
+    let ctx = env_context(host, window, Some(path.as_ref()));
+    blocking(move || {
+        ide_http::env::environment_file_for(
+            &path,
+            EnvSearch {
+                project_root: ctx.project_root.as_deref(),
+                mount_root: ctx.mount_root.as_deref(),
+                env_dir: env_dir.as_deref(),
+            },
+            is_private,
+        )
+        .map(IpcPath::from)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -151,10 +282,20 @@ mod tests {
         std::fs::write(&file, &text).unwrap();
         let host = Host::new(HostConfig::for_test(tmp.path()));
         host.open_project("main", &root).unwrap();
-        let exchange =
-            http_execute(&host, "main", RequestId::next(), Some(file.as_path().into()), text, 0, None, None, vec![])
-                .await
-                .unwrap();
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(exchange.response.as_ref().map(|response| response.status), Some(200));
         let globals = host.project("main").unwrap().http_globals.lock().clone();
         assert_eq!(globals.get("fromPre").map(String::as_str), Some("1"));
@@ -174,7 +315,7 @@ mod tests {
         host.open_project("main", &root).unwrap();
         let path = Some(file.as_path().into());
         let error =
-            http_execute(&host, "main", RequestId::next(), path, text, 0, None, None, vec![]).await.unwrap_err();
+            http_execute(&host, "main", RequestId::next(), path, text, 0, None, None, vec![], None).await.unwrap_err();
         assert!(error.message.contains("no key"), "{}", error.message);
         let project = host.project("main").unwrap();
         assert!(project.http_history.list().is_empty());
@@ -237,6 +378,7 @@ mod tests {
             Some("dev".into()),
             Some(env_file.as_path().into()),
             vec![],
+            None,
         )
         .await
         .unwrap();
@@ -264,10 +406,172 @@ mod tests {
             None,
             None,
             vec![("host".into(), "override.test".into())],
+            None,
         )
         .await
         .unwrap();
         assert_eq!(exchange.request.url, "https://override.test.invalid/x");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nested_scratch_folder_discovers_sources_and_uses_selected_source_across_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        std::fs::create_dir_all(&root).unwrap();
+        host.open_project("main", &root).unwrap();
+
+        let scratches = host.data_dir.join("scratches");
+        let requests = scratches.join("requests");
+        let orders = requests.join("orders");
+        let billing = requests.join("billing");
+        std::fs::create_dir_all(&orders).unwrap();
+        std::fs::create_dir_all(&billing).unwrap();
+        std::fs::write(host.data_dir.join("http-client.env.json"), r#"{"outside":{"host":"outside.test"}}"#).unwrap();
+        std::fs::write(billing.join("http-client.env.json"), r#"{"billing":{"host":"billing.test"}}"#).unwrap();
+        std::fs::write(requests.join("http-client.env.json"), r#"{"dev":{"host":"shared.invalid"}}"#).unwrap();
+        std::fs::write(requests.join("http-client.private.env.json"), r#"{"dev":{"token":"shared-secret"}}"#).unwrap();
+        std::fs::write(orders.join("http-client.env.json"), r#"{"dev":{"host":"orders.invalid"}}"#).unwrap();
+        let list = orders.join("list.http");
+        let text = "GET https://{{host}}/orders\n".to_owned();
+        std::fs::write(&list, &text).unwrap();
+        let token_text = "GET https://{{host}}/orders\nAuthorization: Bearer {{token}}\n".to_owned();
+
+        // 1. Discovers nearest-first sources inside the scratch mount only.
+        let sources = http_environment_sources(&host, "main", Some(list.as_path().into())).await.unwrap();
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["requests/orders/http-client.env.json", "requests/http-client.env.json"]);
+
+        // 2. Default (no env_dir): uses `orders` without mixing `requests` private overrides.
+        let default_curl =
+            http_curl(&host, "main", Some(list.as_path().into()), text.clone(), 0, Some("dev".into()), None)
+                .await
+                .unwrap();
+        assert!(default_curl.contains("orders.invalid"), "{default_curl}");
+        let mixed_err =
+            http_curl(&host, "main", Some(list.as_path().into()), token_text.clone(), 0, Some("dev".into()), None)
+                .await
+                .unwrap_err();
+        assert!(mixed_err.message.contains("token"), "{}", mixed_err.message);
+
+        // 3. Explicit selection (`requests`): Run, Copy as cURL, variable navigation, and run steps all use `requests`.
+        let selected = Some(requests.as_path().into());
+        let shared_curl = http_curl(
+            &host,
+            "main",
+            Some(list.as_path().into()),
+            token_text.clone(),
+            0,
+            Some("dev".into()),
+            selected.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(shared_curl.contains("shared.invalid"), "{shared_curl}");
+        assert!(shared_curl.contains("shared-secret"), "{shared_curl}");
+
+        let defs = http_variable_definitions(
+            &host,
+            "main",
+            list.as_path().into(),
+            "host".into(),
+            Some("dev".into()),
+            selected.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].path.0, requests.join("http-client.env.json"));
+
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(list.as_path().into()),
+            token_text,
+            0,
+            Some("dev".into()),
+            None,
+            vec![],
+            selected.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(exchange.request.url.contains("shared.invalid"), "{}", exchange.request.url);
+        assert!(
+            exchange
+                .request
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.contains("shared-secret")),
+            "{:?}",
+            exchange.request.headers
+        );
+
+        // `run ./step.http` inside the scratch mount stays bounded by the scratch mount and respects selected env_dir.
+        let step_file = orders.join("step.http");
+        std::fs::write(&step_file, "GET https://{{host}}/step\n").unwrap();
+        let steps = http_run_steps(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(list.as_path().into()),
+            "run ./step.http\n".into(),
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(steps.len(), 1);
+        let step_exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(steps[0].file.clone()),
+            steps[0].text.clone(),
+            steps[0].index,
+            Some("dev".into()),
+            Some(list.as_path().into()),
+            steps[0].overrides.clone(),
+            selected,
+        )
+        .await
+        .unwrap();
+        assert!(step_exchange.request.url.contains("shared.invalid"), "{}", step_exchange.request.url);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attached_content_root_mount_bounds_environment_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let external = tmp.path().join("external");
+        let mount = external.join("mounted-scratches");
+        let requests = mount.join("requests");
+        let orders = requests.join("orders");
+        for dir in [&project, &orders] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(external.join("http-client.env.json"), r#"{"outside":{"host":"outside.invalid"}}"#).unwrap();
+        std::fs::write(requests.join("http-client.env.json"), r#"{"dev":{"host":"shared.invalid"}}"#).unwrap();
+        std::fs::write(orders.join("http-client.env.json"), r#"{"dev":{"host":"orders.invalid"}}"#).unwrap();
+        let list = orders.join("list.http");
+        std::fs::write(&list, "GET https://{{host}}/orders\n").unwrap();
+
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.trust.decide(&project, true, false).unwrap();
+        host.open_project("main", &project).unwrap();
+        host.project("main")
+            .unwrap()
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "projectStructure.contentRoots",
+                serde_json::json!([mount.to_string_lossy()]),
+            )
+            .unwrap();
+
+        let sources = http_environment_sources(&host, "main", Some(list.as_path().into())).await.unwrap();
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["requests/orders/http-client.env.json", "requests/http-client.env.json"]);
     }
 }
 
@@ -281,9 +585,22 @@ pub async fn http_variable_definitions(
     path: IpcPath,
     name: String,
     env: Option<String>,
+    #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<Vec<Location>> {
-    let root = root(host, window);
-    blocking(move || Ok(ide_http::env::variable_definitions(&path, root.as_deref(), &name, env.as_deref()))).await
+    let ctx = env_context(host, window, Some(path.as_ref()));
+    blocking(move || {
+        Ok(ide_http::env::variable_definitions_for(
+            &path,
+            EnvSearch {
+                project_root: ctx.project_root.as_deref(),
+                mount_root: ctx.mount_root.as_deref(),
+                env_dir: env_dir.as_deref(),
+            },
+            &name,
+            env.as_deref(),
+        ))
+    })
+    .await
 }
 
 /// Expands the `run` directive at `index` into the requests it sends. Does not send them.
@@ -297,7 +614,8 @@ pub async fn http_run_steps(
     text: String,
     index: u32,
 ) -> IdeResult<Vec<ide_http::RunStep>> {
-    let root = root(host, window);
+    let ctx = env_context(host, window, path.as_deref());
+    let root = ctx.mount_root.or(ctx.project_root);
     let cancel = host.begin_request(request);
     let result =
         blocking(move || ide_http::resolve_run_cancellable(path.as_deref(), &text, index, root.as_deref(), &cancel))
@@ -306,14 +624,32 @@ pub async fn http_run_steps(
     result
 }
 
+/// The requests of an `.http` file (gutter run icons, Run All).
+#[command(trust = trusted)]
+pub fn http_requests(text: String) -> IdeResult<Vec<HttpRequestBlock>> {
+    ide_http::parse::requests(&text)
+}
+
+/// A pasted `curl …` command as `.http` request text; `None` when it isn't one.
+#[command(trust = trusted)]
+pub fn http_from_curl(command: String) -> Option<String> {
+    ide_http::curl::from_curl(&command)
+}
+
 ide_command::domain!(
-    http: http_curl,
+    http: http_cookie_delete,
+    http_cookies,
+    http_cookies_clear,
+    http_curl,
     http_environment_file,
+    http_environment_sources,
     http_environments,
     http_execute,
+    http_from_curl,
     http_history,
     http_history_clear,
     http_history_get,
+    http_requests,
     http_run_steps,
     http_variable_definitions,
 );

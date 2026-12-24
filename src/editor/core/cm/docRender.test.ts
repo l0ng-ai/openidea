@@ -124,6 +124,23 @@ describe("extractInlineTags", () => {
     expect(root.querySelector("code")?.textContent).toBe("Bar");
   });
 
+  it.each(["javascript:alert(1)", "java\tscript:alert(1)"])(
+    "does not make a link target out of a tag's text that the sanitizer would refuse (%j)",
+    (target) => {
+      const { text, html } = extractInlineTags(`<a href="{@literal ${target}}">x</a>`);
+      const root = document.createElement("div");
+      root.innerHTML = restoreInlineTags(markdownToSafeHtml(text), html);
+      expect(root.querySelector("a")?.hasAttribute("href")).toBe(false);
+    },
+  );
+
+  it("keeps a text attribute whose tag text looks like a scheme", () => {
+    const { text, html } = extractInlineTags(`<a href="https://example.com" title="{@code Foo}: bar">x</a>`);
+    const root = document.createElement("div");
+    root.innerHTML = restoreInlineTags(markdownToSafeHtml(text), html);
+    expect(root.querySelector("a")?.getAttribute("title")).toBe("Foo: bar");
+  });
+
   it("keeps a code span out of the Markdown, so a_b_c is not italicised", () => {
     const { text } = extractInlineTags("{@code a_b_c}");
     expect(text).not.toContain("a_b_c");
@@ -196,5 +213,39 @@ describe("renderDoc", () => {
 
   it("renders a tagless comment", () => {
     expect(renderDoc("/** Just prose. */", "block", markdown)?.description).toBe("<p>Just prose.</p>");
+  });
+});
+
+describe("inline link tags", () => {
+  it("marks a {@link} target for navigation", () => {
+    const { html } = extractInlineTags("{@link baseColor}");
+    expect(html[0]).toBe('<code class="cm-openidea-docLink" data-doc-link-target="baseColor">baseColor</code>');
+  });
+
+  it("keeps the label on the element and the target in the attribute", () => {
+    const { html } = extractInlineTags("{@link baseColor default color}");
+    expect(html[0]).toContain('data-doc-link-target="baseColor"');
+    expect(html[0]).toContain(">default color</code>");
+  });
+
+  it("carries a qualified or member target verbatim", () => {
+    const { html } = extractInlineTags("{@link com.x.Bar#baz(int)}");
+    expect(html[0]).toContain('data-doc-link-target="com.x.Bar#baz(int)"');
+  });
+
+  it.each([
+    ["Foo#bar(int, long) the label", "Foo#bar(int, long)", "the label"],
+    ["Foo#bar(int, long)", "Foo#bar(int, long)", "Foo#bar(int, long)"],
+    ["baseColor | default color", "baseColor", "default color"],
+    ["baseColor|default color", "baseColor", "default color"],
+  ])("tells the target of {@link %s} from its label", (body, target, label) => {
+    expect(extractInlineTags(`{@link ${body}}`).html[0]).toBe(
+      `<code class="cm-openidea-docLink" data-doc-link-target="${target}">${label}</code>`,
+    );
+  });
+
+  it("leaves {@code} and {@value} unlinked", () => {
+    const { html } = extractInlineTags("{@code a_b}{@value MAX}");
+    expect(html.join("")).not.toContain("data-doc-link-target");
   });
 });

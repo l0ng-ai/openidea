@@ -29,6 +29,8 @@ import type {
   PluginEditor,
   PluginEndpoint,
   PluginSearchPage,
+  PickerAction,
+  PickerPage,
   RequestId,
   PluginEvent,
   PluginInfo,
@@ -127,6 +129,7 @@ export interface PluginsBackend {
   viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
+  pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
@@ -213,6 +216,8 @@ export interface PluginsBackend {
   /** The bytes of a file on this machine, at most 64 MiB (a web custom editor's `document.bytes`). */
   readFileBytes(path: string): Promise<Uint8Array>;
   readFileRange(path: string, offset: number, length: number): Promise<{ total: number; data: Uint8Array }>;
+  /** The language id the text editor would use for the file. */
+  fileLanguage(path: string): Promise<string>;
   /** Which of a plugin's declared secrets are stored (values never come back). */
   secrets(pluginId: string): Promise<PluginSecretState[]>;
   /** Stores a secret (`null` removes it). */
@@ -345,6 +350,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
   },
+  pickerAction: (promptId, action) => call(commands.pluginPickerAction(promptId, action)),
   answerPrompt: async (promptId, answer) => {
     await commands.pluginAnswerPrompt(promptId, answer);
   },
@@ -453,6 +459,7 @@ export const tauriPluginsBackend: PluginsBackend = {
     const { total, data } = await call(commands.fsReadRange(path, offset, length));
     return { total, data: fromBase64(data) };
   },
+  fileLanguage: (path) => call(commands.fsLanguage(path)),
   secrets: (pluginId) => call(commands.pluginSecrets(pluginId)),
   setSecret: async (pluginId, name, value) => {
     await call(commands.pluginSetSecret(pluginId, name, value));
@@ -836,6 +843,7 @@ export function createMemoryPluginsBackend(
     viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
+    pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
     marketUrl: async () => marketUrl,
@@ -904,6 +912,7 @@ export function createMemoryPluginsBackend(
     readFileRange: async () => {
       throw new IpcError({ kind: "unavailable", message: "reading the document needs the desktop app" });
     },
+    fileLanguage: async () => "plaintext",
     secrets: async (pluginId) =>
       [...secrets.entries()]
         .filter(([k]) => k.startsWith(`${pluginId}/`))

@@ -27,6 +27,8 @@ export interface ListPopupItem {
   icon?: string;
   /** Inspection fix, independent of the icon chosen for its severity. */
   quickFix?: boolean;
+  /** Whether this fix repairs an error (red bulb); unset: judged by the caret line. */
+  errorFix?: boolean;
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
@@ -61,6 +63,8 @@ export interface DocEntry {
   source?: () => Promise<Location | null>;
   /** Trusted external documentation supplied by the language, never parsed from Markdown. */
   externalUrl?: string;
+  /** The statement that imports the documented symbol, resolved on demand. */
+  importStatement?: () => Promise<string | null>;
 }
 
 export interface DefinitionTarget {
@@ -84,7 +88,8 @@ export interface ReformatOptions {
 export type LspPopup =
   | {
       kind: "importsOnPaste";
-      imports: string[];
+      /** Imports with the same `choice` are candidates for one name: at most one is selected. */
+      imports: { title: string; choice: number | null }[];
       onApply: (selected: number[]) => void;
       onClose: () => void;
     }

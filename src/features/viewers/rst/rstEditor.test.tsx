@@ -152,7 +152,7 @@ describe("reStructuredText editor", () => {
     await show();
     expect(openExternalUrl).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("site"));
-    expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/");
+    expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/", { allowHandlers: true });
   });
 
   it("says why there is no preview, and renders again as the source is typed", async () => {

@@ -91,10 +91,12 @@ fn safe_icon(icon: PluginIcon) -> Option<PluginIcon> {
     Some(PluginIcon { light: clean(icon.light)?, dark: icon.dark.and_then(clean) })
 }
 
-/// Paths an index suggests a plugin for, as the UI may look them up: relative,
-/// inside the project, and few.
+/// What an index suggests a plugin for, as the UI may look it up: paths that are
+/// relative and inside the project, or `*.<extension>`; and few.
 fn safe_suggestions(paths: Vec<String>) -> Vec<String> {
     let ok = |p: &String| {
+        // `*.pio`: any indexed file with that last extension.
+        let p = p.strip_prefix("*.").filter(|ext| !ext.contains(['.', '/'])).unwrap_or(p);
         !p.is_empty()
             && p.len() <= 128
             && !p.starts_with('/')
@@ -208,6 +210,10 @@ fn read_index(url: &str) -> IdeResult<Index> {
             None => {
                 for e in &mut index.plugins {
                     e.download = resolve(&url, &e.download);
+                    e.screenshots = e.screenshots.take().and_then(|mut s| {
+                        s.download = resolve(&url, &s.download);
+                        reachable_from(&url, &s.download).then_some(s)
+                    });
                 }
                 // Judged here, against where this index was read: the address in use may be
                 // an index on this machine that moved to it.
@@ -719,7 +725,7 @@ pub(super) fn read_signature(dir: &Path) -> Option<PackageSignature> {
 /// A mirror is a third party: when one fails, that failure is its own and the official host
 /// below still gets its turn. The official host is the last candidate, so its failure is the
 /// download's: returned as it is when nothing came before it, else with the mirrors' reasons.
-fn try_sources<T>(
+pub(super) fn try_sources<T>(
     candidates: &[mirror::Candidate],
     mut attempt: impl FnMut(usize, &mirror::Candidate) -> IdeResult<T>,
 ) -> IdeResult<(T, usize)> {
@@ -757,9 +763,11 @@ mod tests {
 
     #[test]
     fn suggestions_stay_inside_the_project() {
-        let paths = ["pom.xml", "config/routes.rb", "/etc/passwd", "../x", "a//b", "C:x", "*.php", ""];
+        let paths = ["pom.xml", "config/routes.rb", "/etc/passwd", "../x", "a//b", "C:x", "src/*.php", ""];
         assert_eq!(safe_suggestions(paths.iter().map(|p| p.to_string()).collect()), ["pom.xml", "config/routes.rb"]);
         assert_eq!(safe_suggestions(vec!["a".into(); 20]).len(), MAX_SUGGESTIONS);
+        let patterns = ["*.pio", "*.", "*", "*.tar.gz", "src/*.pio", "*.a/b", "**.pio", "*.p?o"];
+        assert_eq!(safe_suggestions(patterns.iter().map(|p| p.to_string()).collect()), ["*.pio"]);
     }
 
     #[test]

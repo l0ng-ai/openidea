@@ -1,6 +1,7 @@
 //! Protocol flow against an in-memory fake adapter.
 
 mod exception_classes;
+mod hot_swap;
 mod jvm_inspect;
 mod stream_trace;
 
@@ -121,6 +122,8 @@ async fn windows_stop_releases_the_debuggees_port_before_returning() {
 struct Script {
     /// Send a `runInTerminal` reverse request when `launch` arrives.
     run_in_terminal: Option<Vec<String>>,
+    /// This long after `launch`, send `exited` with this code (when set), then `terminated`.
+    end_after_launch: Option<(Duration, Option<i32>)>,
     /// Make Evaluate return array references so Java statement assignment can address them.
     java_assignment_values: bool,
     /// Continue thread 1 while the request is in flight and wait for the test to release the reply.
@@ -142,7 +145,8 @@ struct Script {
     /// while it shuts down).
     output_after_terminate: bool,
     /// Send `terminated` when the program whose pid was reported is gone, without `exited`
-    /// (java-debug after the IDE signals the JVM).
+    /// (java-debug after the IDE signals the JVM). Unix only: the script polls the pid with `kill`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     terminated_when_debuggee_exits: bool,
     /// Advertise `supportsTerminateRequest` (java-debug does not, so Stop signals the program).
     supports_terminate: bool,
@@ -230,6 +234,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            end_after_launch: None,
             java_assignment_values: false,
             java_resume_during_request: None,
             unbound_breakpoints: false,
@@ -372,6 +377,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsDataBreakpoints": true,
                         "supportsStepInTargetsRequest": true,
                         "supportsRestartFrame": true,
+                        "supportsGotoTargetsRequest": !unity,
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
@@ -416,6 +422,23 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     send!(
                         json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "cwd": std::env::temp_dir()}})
                     );
+                }
+                if let Some((delay, exit_code)) = script.end_after_launch {
+                    let w = w.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let mut events = Vec::new();
+                        if let Some(code) = exit_code {
+                            events.push(
+                                json!({"type": "event", "seq": 999_997, "event": "exited", "body": {"exitCode": code}}),
+                            );
+                        }
+                        events.push(json!({"type": "event", "seq": 999_998, "event": "terminated"}));
+                        for event in events {
+                            let _ = framing::write_message(&mut *w.lock().await, &serde_json::to_vec(&event).unwrap())
+                                .await;
+                        }
+                    });
                 }
                 if script.start_debugging && msg["arguments"]["isChild"] != true {
                     let arguments = script.child_request.clone().unwrap_or_else(
@@ -466,6 +489,19 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
             "restartFrame" => {
                 ok!(msg, Value::Null);
                 send!(json!({"type": "event", "event": "stopped", "body": {"reason": "restart", "threadId": 1}}));
+            }
+            // Line 99 has no code, line 98 is one the adapter refuses to jump to.
+            "gotoTargets" => {
+                let line = msg["arguments"]["line"].as_i64().unwrap();
+                let targets = if line == 99 { json!([]) } else { json!([{"id": line, "label": "here", "line": line}]) };
+                ok!(msg, json!({"targets": targets}));
+            }
+            "goto" if msg["arguments"]["targetId"] == 98 => send!(
+                json!({"type": "response", "request_seq": msg["seq"], "command": "goto", "success": false, "message": "can't jump into the middle of a block"})
+            ),
+            "goto" => {
+                ok!(msg, Value::Null);
+                send!(json!({"type": "event", "event": "stopped", "body": {"reason": "goto", "threadId": 1}}));
             }
             "next" if script.refuse_next => {
                 send!(
@@ -923,7 +959,7 @@ fn config() -> LaunchConfig {
 }
 
 fn bp(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1045,7 +1081,9 @@ async fn full_protocol_flow() {
     let path = PathBuf::from("/p/a.py");
     let disabled = Breakpoint { enabled: false, ..bp(2) };
     let cond = Breakpoint { condition: Some("x > 1".into()), ..bp(7) };
-    let states = h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond]).await.unwrap();
+    let thread = Breakpoint { suspend_thread: true, ..bp(9) };
+    let states =
+        h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond, thread]).await.unwrap();
     assert!(states.iter().all(|s| !s.verified), "no session yet");
 
     let id = h.start(config()).await.unwrap();
@@ -1072,8 +1110,11 @@ async fn full_protocol_flow() {
     assert_eq!(launch["arguments"]["cwd"], "/p");
     let sb = h.request("setBreakpoints");
     assert_eq!(sb["arguments"]["source"]["path"], "/p/a.py");
-    // 0-based → 1-based, disabled omitted, condition passed through.
-    assert_eq!(sb["arguments"]["breakpoints"], json!([{"line": 5}, {"line": 8, "condition": "x > 1"}]));
+    // 0-based → 1-based, disabled omitted, condition and thread-only suspension passed through.
+    assert_eq!(
+        sb["arguments"]["breakpoints"],
+        json!([{"line": 5}, {"line": 8, "condition": "x > 1"}, {"line": 10, "suspendPolicy": "thread"}])
+    );
     assert_eq!(h.request("setExceptionBreakpoints")["arguments"]["filters"], json!(["uncaught"]), "defaults");
 
     match h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await {
@@ -1234,6 +1275,63 @@ async fn run_in_terminal_spawns_debuggee() {
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
 }
 
+#[cfg(unix)]
+fn exits(h: &Harness) -> Vec<(i32, Option<i32>)> {
+    h.events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event: DebugEvent::Exited { code, signal }, .. } => Some((*code, *signal)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// java-analyzer runs the JVM through `runInTerminal` and sends only `terminated` when it ends:
+/// the console reports the program's real exit code, as the Run console does (#11802).
+#[cfg(unix)]
+#[tokio::test]
+async fn run_in_terminal_program_exit_is_reported_without_exited_event() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "exit 3".into()]),
+        end_after_launch: Some((Duration::from_millis(300), None)),
+        ..Script::default()
+    });
+    h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(3, None)]);
+}
+
+/// Stop: java-analyzer's `terminate` ends the JVM with exit code 0 and the adapter sends
+/// `terminated`, possibly before the program has been reaped.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_reports_run_in_terminal_program_exit() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "sleep 0.5; exit 0".into()]),
+        ..Script::default()
+    });
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
+    h.manager.stop(id).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(0, None)]);
+}
+
+/// An adapter that reports the exit itself (CodeLLDB) gets no second exit line.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_in_terminal_program_exit_is_not_reported_twice() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "exit 0".into()]),
+        end_after_launch: Some((Duration::from_millis(300), Some(3))),
+        ..Script::default()
+    });
+    h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(3, None)]);
+}
+
 /// The debug console answers a terminal's cursor position query: ConPTY asks one before it runs
 /// the program at all (Windows debuggees never started), and programs that lay out a prompt ask too.
 #[tokio::test]
@@ -1377,6 +1475,72 @@ async fn run_in_terminal_program_reads_typed_input() {
     assert!(!output.contains('\r'), "{output:?}");
     h.manager.stop(session).await.unwrap();
     assert!(h.manager.send_input(session, "x\n").is_err());
+}
+
+/// A JVM's lines reach the console as it writes them, not wrapped at a pseudo-terminal's width
+/// (#12072); standard error keeps its own stream and typed input is shown.
+#[tokio::test]
+async fn java_analyzer_program_runs_on_pipes() {
+    let long = "x".repeat(600);
+    #[cfg(unix)]
+    let program: Vec<String> =
+        vec!["sh".into(), "-c".into(), format!("echo {long}; echo oops >&2; read name; echo \"hello $name\"")];
+    #[cfg(windows)]
+    let program: Vec<String> = vec![
+        "powershell".into(),
+        "-NoProfile".into(),
+        "-Command".into(),
+        format!(
+            "[Console]::Out.WriteLine('{long}'); [Console]::Error.WriteLine('oops'); \
+             $name = [Console]::In.ReadLine(); [Console]::Out.WriteLine('hello ' + $name)"
+        ),
+    ];
+    let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
+    let session = h.start(LaunchConfig { adapter: crate::adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
+    // The program may write a line in several pieces.
+    let stdout = || {
+        let events = h.events.lock();
+        events
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "stdout" => {
+                    Some(output.as_str())
+                }
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    // The fake adapter prints to stdout too, at any time.
+    let wait_stdout = async |text: &str| {
+        for _ in 0..500 {
+            if stdout().contains(text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{text:?} not printed; got {:?}", h.events.lock());
+    };
+    wait_stdout(&format!("{long}\n")).await;
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stderr" && output == "oops\n"),
+    )
+    .await;
+    h.manager.send_input(session, "Bob\n").unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "input" && output == "Bob\n"))
+        .await;
+    wait_stdout("hello Bob\n").await;
+    h.manager.stop(session).await.unwrap();
+}
+
+#[test]
+fn java_stream_encoding_is_the_one_the_jvm_uses() {
+    use crate::session::java_stream_encoding;
+    let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let argv = v(&["java", "-Dstdout.encoding=UTF-8", "-Dstdout.encoding=GBK", "-Dsun.stderr.encoding=Big5", "a.Main"]);
+    assert_eq!(java_stream_encoding(&argv, "stdout"), Some("GBK"));
+    assert_eq!(java_stream_encoding(&argv, "stderr"), Some("Big5"));
+    assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
 }
 
 #[cfg(unix)]
@@ -2476,6 +2640,43 @@ async fn smart_step_into_and_reset_frame() {
 }
 
 #[tokio::test]
+async fn set_next_statement_moves_the_execution_point() {
+    let h = harness(Script::default());
+    let path = PathBuf::from("/p/a.py");
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(h.manager.capabilities(id).unwrap().goto_targets);
+
+    h.manager.set_next_statement(id, 1, path.clone(), 9).await.unwrap();
+    assert_eq!(
+        h.request("gotoTargets")["arguments"],
+        json!({"source": {"path": "/p/a.py", "name": "a.py"}, "line": 10})
+    );
+    assert_eq!(requests(&h, "goto"), [json!({"threadId": 1, "targetId": 10})]);
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "goto")).await;
+    assert!(!h.commands().contains(&"continue".to_owned()));
+
+    let none = h.manager.set_next_statement(id, 1, path.clone(), 98).await.unwrap_err();
+    assert!(none.message.contains("line 99"), "{}", none.message);
+    assert_eq!(requests(&h, "goto").len(), 1, "no target, nothing to go to");
+
+    let refused = h.manager.set_next_statement(id, 1, path, 97).await.unwrap_err();
+    assert!(refused.message.contains("middle of a block"), "{}", refused.message);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_next_statement_is_not_offered_for_codelldb() {
+    let h = harness(Script::default());
+    let id = h.start(LaunchConfig { adapter: "codelldb".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(!h.manager.capabilities(id).unwrap().goto_targets);
+    h.manager.set_next_statement(id, 1, PathBuf::from("/p/a.rs"), 9).await.unwrap_err();
+    assert!(!h.commands().contains(&"gotoTargets".to_owned()));
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
 async fn force_stepping_suspends_breakpoints_until_the_next_stop() {
     let h = harness(Script::default());
     let a = PathBuf::from("/p/a.py");
@@ -2702,6 +2903,7 @@ fn godot_registry(port: u16, command: &str, args: &[&str]) -> Arc<LanguageRegist
         framework_files: Vec::new(),
         formatter: None,
         scratch_template: None,
+        injections: false,
         rainbow_brackets: Default::default(),
         editing: Default::default(),
         tree_sitter: None,
@@ -2801,7 +3003,14 @@ async fn godot_gets_resolved_paths() {
         godot_registry(1, "godot", &[]),
         Arc::new(FakeLauncher { log: log.clone(), script: Script::default() }),
     );
-    let bp = Breakpoint { line: 0, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let bp = Breakpoint {
+        line: 0,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     manager.set_breakpoints("main", link.join("player.gd"), vec![bp]).await.unwrap();
     let id = manager.start(godot_launch(&link), owner).await.unwrap();
     let sent = log.lock().iter().find(|m| m["command"] == "setBreakpoints").cloned().unwrap();
@@ -3257,6 +3466,100 @@ async fn stop_kills_a_program_suspended_at_a_breakpoint_at_once() {
     while !exited.load(Ordering::Acquire) {
         assert!(Instant::now() < deadline, "the suspended program was left running");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn core_dump_config() -> LaunchConfig {
+    LaunchConfig {
+        adapter: "delve".into(),
+        program: Some("/p/app".into()),
+        env: BTreeMap::new(),
+        extra_json: Some(r#"{"mode": "core", "coreFilePath": "/p/core"}"#.into()),
+        ..config()
+    }
+}
+
+/// Delve reports the pid of the crashed program, which another process has here by now.
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_core_dump_leaves_the_process_with_its_pid_alone() {
+    let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let h = harness(Script { debuggee_pid: Some(other.id()), supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert_eq!(h.manager.debuggee_pid(id).unwrap(), None);
+    h.manager.stop(id).await.unwrap();
+    assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+    tokio::time::sleep(Duration::from_millis(200)).await; // a signalled process takes a moment to end
+    let alive = other.try_wait().unwrap().is_none();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(alive, "Stop killed an unrelated process");
+}
+
+#[tokio::test]
+async fn a_core_dump_stops_as_one() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Stopped { reason, description: None, thread_id: 1, .. } if reason == "core dump"),
+    )
+    .await;
+    let launch = h.request("launch");
+    assert_eq!(launch["arguments"]["mode"], "core");
+    assert_eq!(launch["arguments"]["coreFilePath"], "/p/core");
+    assert!(h.manager.capabilities(id).unwrap().core_dump);
+
+    // Other Delve sessions keep the reason they report.
+    let h = harness(Script::default());
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    let id = h.start(exec).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "breakpoint")).await;
+    assert!(!h.manager.capabilities(id).unwrap().core_dump);
+}
+
+#[tokio::test]
+async fn a_core_dump_leaves_breakpoints_to_the_sessions_that_run() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let path = PathBuf::from("/p/main.go");
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3)]).await.unwrap();
+    let id = h.start(core_dump_config()).await.unwrap();
+    let caps = h.manager.capabilities(id).unwrap();
+    assert!(!caps.function_breakpoints && !caps.data_breakpoints && !caps.set_value);
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3), bp(5)]).await.unwrap();
+    assert!(!h.commands().iter().any(|c| c == "setBreakpoints" || c == "setExceptionBreakpoints"));
+    assert!(h.manager.breakpoint_states(&path).iter().all(|s| !s.verified && s.message.is_none()));
+
+    // The core dump is the window's first session, yet the next one decides what the gutter shows.
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    h.start(exec).await.unwrap();
+    // The fake adapter moves the first one on its own.
+    assert!(h.manager.breakpoint_states(&path)[1].verified);
+    let states = h.manager.set_breakpoints("main", path.clone(), vec![bp(7)]).await.unwrap();
+    assert!(states[0].verified);
+}
+
+#[test]
+fn core_dump_frames_say_what_is_missing_and_what_is_the_runtimes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mine = file.path().to_string_lossy();
+    let frame =
+        |name: &str, path: &str| frame_from(&json!({"id": 1, "name": name, "line": 1, "source": {"path": path}}));
+    // Built in place, and with `-trimpath`.
+    for go_src in ["/opt/go/src/", ""] {
+        let mut frames = vec![
+            frame("runtime.raise", &format!("{go_src}runtime/sys_linux_arm64.s")),
+            frame("maps.fatal", &format!("{go_src}runtime/panic.go")),
+            frame("maps.(*Map).Delete", &format!("{go_src}internal/runtime/maps/map.go")),
+            frame("runtime.serve", "/app/src/runtime/serve.go"),
+            frame("main.main", &mine),
+            frame_from(&json!({"id": 1, "name": "main.asm", "line": 0})),
+        ];
+        annotate_core_dump_frames(&mut frames);
+        let hints: Vec<_> = frames.iter().map(|f| f.presentation_hint.as_deref()).collect();
+        assert_eq!(hints, [Some("subtle"), Some("subtle"), Some("subtle"), None, None, None]);
+        let missing: Vec<_> = frames.iter().map(|f| f.missing_source.as_deref()).collect();
+        assert_eq!(missing, [Some("file"), Some("file"), Some("file"), Some("file"), None, None]);
     }
 }
 

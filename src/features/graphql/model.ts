@@ -12,17 +12,27 @@ import { tx } from "@/platform/i18n";
 
 export const SCHEMA_EXTENSIONS = ["graphql", "graphqls", "gql"];
 
-/** graphql-config file names, most specific first (as `languages/graphql.toml` root markers). */
+/** graphql-config file names; the first is the one "Add Schema Configuration" creates. */
 export const CONFIG_NAMES = [
   "graphql.config.yml",
   "graphql.config.yaml",
   "graphql.config.json",
   "graphql.config.js",
+  "graphql.config.cjs",
+  "graphql.config.mjs",
   "graphql.config.ts",
+  "graphql.config.cts",
+  "graphql.config.mts",
   ".graphqlrc",
   ".graphqlrc.yml",
   ".graphqlrc.yaml",
   ".graphqlrc.json",
+  ".graphqlrc.js",
+  ".graphqlrc.cjs",
+  ".graphqlrc.mjs",
+  ".graphqlrc.ts",
+  ".graphqlrc.cts",
+  ".graphqlrc.mts",
 ];
 
 /** Written by "Add Schema Configuration" (IDEA's template). */
@@ -127,8 +137,9 @@ export function parseYaml(text: string): Value {
         out.push(block(indent + 1));
       } else if (keyOf(rest)) {
         // "- key: value" opens a map whose further keys are indented past the dash.
-        lines[i] = { indent: indent + 2, text: rest };
-        out.push(map(indent + 2));
+        const inner = indent + line.text.length - rest.length;
+        lines[i] = { indent: inner, text: rest };
+        out.push(map(inner));
       } else {
         i++;
         out.push(scalar(rest));
@@ -143,7 +154,10 @@ export function parseYaml(text: string): Value {
       const kv = keyOf(line.text);
       if (!kv) break;
       i++;
-      out[kv.key] = kv.value ? scalar(kv.value) : block(indent + 1);
+      const next = lines[i];
+      // The dashes of a key's list may line up with the key itself.
+      const aligned = next?.indent === indent && isItem(next.text);
+      out[kv.key] = kv.value ? scalar(kv.value) : aligned ? list(indent) : block(indent + 1);
     }
     return out;
   }
@@ -164,7 +178,8 @@ function stripComment(line: string): string {
 }
 
 function keyOf(text: string): { key: string; value: string } | null {
-  const m = /^("[^"]*"|'[^']*'|[^\s:'"][^:]*?)\s*:(?:\s+(.*))?$/.exec(text);
+  // Only a colon before a space or the line's end closes a plain key: `https://api.dev/graphql:`.
+  const m = /^("[^"]*"|'[^']*'|[^\s:'"](?:[^:]|:(?=\S))*?)\s*:(?:\s+(.*))?$/.exec(text);
   return m ? { key: unquote(m[1] ?? ""), value: m[2]?.trim() ?? "" } : null;
 }
 
@@ -184,7 +199,8 @@ function asStrings(v: unknown): string[] {
   if (typeof v === "string") return v ? [v] : [];
   if (Array.isArray(v)) return v.flatMap(asStrings);
   // `schema: { "https://api/graphql": { headers } }`: the pointer is the key.
-  if (v && typeof v === "object") return Object.keys(v);
+  // Bare words after it are its options, written level with it: `headers`.
+  if (v && typeof v === "object") return Object.keys(v).filter((key, i) => i === 0 || !/^\w+$/.test(key));
   return [];
 }
 
@@ -209,7 +225,7 @@ function asEndpoints(v: unknown): Endpoint[] {
 export function parseConfig(name: string, text: string): GraphQLConfig {
   const variables = [...new Set([...text.matchAll(ENV_VARIABLE)].map((m) => m[1] ?? ""))];
   const empty = { schema: [], endpoints: [], variables };
-  if (/\.(js|ts)$/.test(name)) return { ...empty, dynamic: true };
+  if (/\.[cm]?[jt]s$/.test(name)) return { ...empty, dynamic: true };
   let data: unknown;
   try {
     data = name.endsWith(".json") || /^\s*\{/.test(text) ? JSON.parse(text) : parseYaml(text);
@@ -267,7 +283,8 @@ export function endpointLines(name: string, text: string): Array<{ endpoint: str
   if (section < 0) return [];
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return endpoints.flatMap(({ name: endpoint }) => {
-    const key = new RegExp(`^\\s*["']?${escape(endpoint)}["']?\\s*:`);
+    const plain = escape(endpoint);
+    const key = new RegExp(`^\\s*(?:(["'])${plain}\\1\\s*:|${plain}\\s*:(?=\\s|$))`);
     const at = lines.findIndex((l, i) => i > section && key.test(l));
     return at < 0 ? [] : [{ endpoint, line: at }];
   });
@@ -317,7 +334,43 @@ const DEFINITION =
 /** Comments and strings blanked out, offsets kept (so positions still match `text`). */
 function codeOnly(text: string): string {
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
-  return text.replace(/"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, blank);
+  return text.replace(/"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, blank);
+}
+
+/** The offset after the bracket closing the one at `open`, or -1 while it is still being typed. */
+function closeOf(code: string, open: number): number {
+  const closers: string[] = [];
+  for (let i = open; i < code.length; i++) {
+    const c = code.charAt(i);
+    if (c === "(") closers.push(")");
+    else if (c === "[") closers.push("]");
+    else if (c === "{") closers.push("}");
+    else if (")]}".includes(c)) {
+      if (closers.pop() !== c) return -1;
+      if (!closers.length) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * `code` with applied directives and object and list default values blanked out: their names are
+ * not types. Commas (ignored by GraphQL) keep the words around them apart, unlike spaces.
+ */
+function withoutValues(code: string): string {
+  let out = "";
+  let from = 0;
+  for (const m of code.matchAll(/(\bdirective[ \t]+)?@[ \t]*\w+(\s*\()?|=\s*[[{]/g)) {
+    if (m.index < from || m[1]) continue;
+    const end = m.index + m[0].length;
+    const bracket = m[2] !== undefined || m[0].startsWith("=");
+    const close = bracket ? closeOf(code, end - 1) : end;
+    if (close < 0 && !m[2]) continue;
+    const to = close < 0 ? end - m[2]!.length : close;
+    out += code.slice(from, m.index) + code.slice(m.index, to).replace(/[^\n]/g, ",");
+    from = to;
+  }
+  return out + code.slice(from);
 }
 
 /** The body of the `{ … }` block starting at `open`, or "" when there is none. */
@@ -328,7 +381,7 @@ function blockAt(code: string, open: number): { body: string; start: number } {
 
 /** Definitions and type references of a schema file (a light parse, enough for discovery). */
 export function analyzeSchema(text: string): Pick<SchemaFile, "stats" | "defined" | "references"> {
-  const code = codeOnly(text);
+  const code = withoutValues(codeOnly(text));
   const lineStarts = [0];
   for (let i = 0; i < code.length; i++) if (code[i] === "\n") lineStarts.push(i + 1);
   const position = (offset: number) => {
@@ -441,8 +494,9 @@ export function discoverSchemas(
       },
     ];
   }
+  // A config that can be read goes before one that is code: the first in a folder supplies its endpoints.
   return [...configs]
-    .sort((a, b) => a.path.localeCompare(b.path))
+    .sort((a, b) => Number(a.config.dynamic) - Number(b.config.dynamic) || a.path.localeCompare(b.path))
     .map(({ path, config }) => {
       const dir = path.slice(0, path.lastIndexOf("/")) || "/";
       const globs = config.schema.filter((p) => !isUrl(p)).map(globToRegExp);

@@ -13,7 +13,7 @@ import {
 import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
-import { applicationConfig, jvmModuleDir, jvmTestConfig } from "./application";
+import { applicationConfig, junitRunnerConfig, jvmModuleDir, jvmTestConfig } from "./application";
 import { frameworkFor } from "./testing";
 import { rerunFailedConfig } from "./testing/rerun";
 import { buildRows } from "./ConfigChooser";
@@ -69,6 +69,35 @@ describe("scanJvmTargets (Java)", () => {
       [],
     );
     expect(pick("class B {\n  void main() {}\n}", "B.java")).toEqual([[1, "main", "B", null, false]]);
+  });
+
+  it.each([
+    "String args[]",
+    "String args [ ]",
+    "final String args[]",
+    "java.lang.String args[]",
+    "final @NotNull String[] args",
+    "@NotNull final String... args",
+    '@org.acme.Named(value = {"a", "b"}, of = @Of(1)) String[] args',
+    "String @NonNull [] args",
+    "String @NonNull ... args",
+  ])("runs a Java main declared with (%s)", (params) => {
+    expect(pick(`class A {\n  public static void main(${params}) {}\n}`, "A.java")).toEqual([
+      [1, "main", "A", null, false],
+    ]);
+  });
+
+  it.each([
+    "String args",
+    "@Named({}) String args",
+    "String[] args[]",
+    "String[]... args",
+    "String[][] args",
+    "String args[], int count",
+    "String[] args, int count",
+    "Strings args[]",
+  ])("does not run a Java main declared with (%s)", (params) => {
+    expect(pick(`class A {\n  public static void main(${params}) {}\n}`, "A.java")).toEqual([]);
   });
 
   it("a Java 25 compact source file's top-level main runs the file's implicit class", () => {
@@ -180,6 +209,27 @@ describe("firstTopLevelType", () => {
 });
 
 describe("scanJvmTargets (Kotlin)", () => {
+  it.each([
+    "vararg args: String",
+    "vararg args: kotlin.String",
+    "vararg args: String,",
+    "args: Array<String>,",
+    '@Suppress("UNUSED_PARAMETER") args: Array<String>',
+    '@Suppress("unused") vararg args: String',
+  ])("runs a Kotlin main declared with (%s)", (params) => {
+    expect(pick(`fun main(${params}) {}`, "src/main/kotlin/app.kt", true)).toEqual([[0, "main", "AppKt", null, false]]);
+    expect(pick(`object Cli {\n  @JvmStatic fun main(${params}) {}\n}`, "Cli.kt", true)).toEqual([
+      [1, "main", "Cli", null, false],
+    ]);
+  });
+
+  it.each(["args: String", "vararg args: Int", "vararg args: Array<String>", "vararg args: String, count: Int"])(
+    "does not run a Kotlin main declared with (%s)",
+    (params) => {
+      expect(pick(`fun main(${params}) {}`, "src/main/kotlin/app.kt", true)).toEqual([]);
+    },
+  );
+
   it("top-level main runs the file facade, objects and companions with @JvmStatic", () => {
     expect(pick("package app\n\nfun main(args: Array<String>) {}", "src/main/kotlin/app/server.kt", true)).toEqual([
       [2, "main", "app.ServerKt", null, false],
@@ -1017,6 +1067,23 @@ describe("temporary configurations", () => {
     expect(useRun.getState().temporary).toEqual([]);
     const fresh = adoptTemporary(applicationConfig({ className: "a.Other" }, "app/src/main/java/a/Other.java"));
     expect(useRun.getState().temporary).toEqual([fresh.id]);
+  });
+
+  it("run the test asked for, not a saved test of the same module (they share the runner)", () => {
+    const savedTest = {
+      ...junitRunnerConfig("a.ArithTest", "div", "app/src/test/java/a/ArithTest.java", []),
+      detected: false,
+    };
+    useRun.setState({ configs: [savedTest] });
+    const other = adoptTemporary(junitRunnerConfig("a.TextTest", "trim", "app/src/test/java/a/TextTest.java", []));
+    expect(other.id).not.toBe(savedTest.id);
+    expect(other.args.at(-1)).toBe("a.TextTest#trim");
+    expect(useRun.getState().temporary).toEqual([other.id]);
+    // The same test still reuses the saved configuration, whatever its id.
+    useRun.setState({ configs: [{ ...savedTest, id: "user:div", name: "Mine" }], temporary: [] });
+    expect(adoptTemporary(junitRunnerConfig("a.ArithTest", "div", "app/src/test/java/a/ArithTest.java", [])).name).toBe(
+      "Mine",
+    );
   });
 
   it("offer Save in the chooser while selected", async () => {

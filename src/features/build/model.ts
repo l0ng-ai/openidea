@@ -23,6 +23,21 @@ export function outputLines(text: string): string[] {
   return parts;
 }
 
+/** Console lines parsed from one streamed chunk (step command, process output, …). */
+export function linesFromOutputText(text: string, kind: ConsoleLine["kind"], cwd?: string): ConsoleLine[] {
+  return outputLines(text).map((t) => ({
+    text: t.replace(/\r$/, ""),
+    kind,
+    ...(cwd !== undefined ? { cwd } : {}),
+  }));
+}
+
+/** Appends pre-parsed lines with the console cap (one `concat`, at most one `slice`). */
+export function appendConsoleLines(lines: ConsoleLine[], toAdd: ConsoleLine[]): ConsoleLine[] {
+  const next = lines.concat(toAdd);
+  return next.length > MAX_CONSOLE_LINES ? next.slice(next.length - MAX_CONSOLE_LINES) : next;
+}
+
 /**
  * Appends streamed text (one or more `\n`-terminated lines) to `lines`.
  * `cwd` is the running step's directory (a step may append several chunks).
@@ -33,11 +48,7 @@ export function appendOutput(
   kind: ConsoleLine["kind"],
   cwd?: string,
 ): ConsoleLine[] {
-  const parts = outputLines(text);
-  const next = lines.concat(
-    parts.map((t) => ({ text: t.replace(/\r$/, ""), kind, ...(cwd !== undefined ? { cwd } : {}) })),
-  );
-  return next.length > MAX_CONSOLE_LINES ? next.slice(next.length - MAX_CONSOLE_LINES) : next;
+  return appendConsoleLines(lines, linesFromOutputText(text, kind, cwd));
 }
 
 export type BuildNode =

@@ -56,6 +56,7 @@ const backend = vi.hoisted(() => ({
   stream: vi.fn(),
   cancel: vi.fn(),
   connected: vi.fn(),
+  completion: vi.fn(),
   schemas: vi.fn(),
   statements: vi.fn(),
   explain: vi.fn(),
@@ -77,6 +78,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbExecuteStream: backend.stream,
       cancelRequest: backend.cancel,
       dbConnected: backend.connected,
+      dbCompletion: backend.completion,
       dbSchemas: backend.schemas,
       dbStatements: backend.statements,
       dbExplain: backend.explain,
@@ -158,6 +160,10 @@ beforeEach(() => {
   backend.stream.mockReset().mockImplementation(streamExecution(backend.execute));
   backend.cancel.mockResolvedValue(undefined);
   backend.connected.mockResolvedValue({ status: "ok", data: ["pg"] });
+  backend.completion.mockResolvedValue({
+    status: "ok",
+    data: { defaultSchema: "public", tables: [], foreignKeys: [] },
+  });
   backend.schemas.mockResolvedValue({ status: "ok", data: ["main"] });
   backend.statements.mockImplementation((_id: unknown, text: string) =>
     Promise.resolve({ status: "ok", data: [{ from: 0, to: text.length, text }] }),
@@ -552,6 +558,173 @@ describe("editable result grid", () => {
   });
 });
 
+describe("pasting Copy as INSERT into result rows", () => {
+  const paste = (text: string) => fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => text } });
+  const submit = async () => {
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  };
+
+  it("maps columns by name into an added row without submitting it", async () => {
+    show("SELECT * FROM users u", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
+    paste("INSERT INTO public.users (name, id) VALUES ('O''Hara, Jr.', 3);");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: "3" })).toBeTruthy();
+    expect(screen.getByRole("gridcell", { name: "O'Hara, Jr." })).toBeTruthy();
+    await submit();
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "O'Hara, Jr." },
+        ],
+      },
+    ]);
+  });
+
+  it("uses the table target queryTable exports for a schema-qualified query", async () => {
+    show("SELECT * FROM s2.users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
+    const wrongTable = "INSERT INTO public.users (id, name) VALUES (6, 'Bad');";
+    paste(wrongTable);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: wrongTable })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "6" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    paste("INSERT INTO s2.users (id, name) VALUES (7, 'Cara');");
+    await submit();
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "s2", "users", [
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "7" },
+          { column: "name", value: "Cara" },
+        ],
+      },
+    ]);
+  });
+
+  it("falls back to the normal grid paste for another table, malformed statements and empty lists", async () => {
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    for (const text of [
+      "INSERT INTO public.other (id, name) VALUES (9, 'Bad');",
+      "INSERT INTO other.users (id, name) VALUES (9, 'Bad');",
+      "INSERT INTO public.users (id, bogus) VALUES (9, 'Bad');",
+      "INSERT INTO public.users (id, name) VALUES (9);",
+      "INSERT INTO public.users (id, name) VALUES (9, 'Bad');\nINSERT INTO public.users (id, name) VALUES (10, 'Bad');",
+      "INSERT INTO public.users (id, name) VALUES (9, 'unterminated);",
+      "INSERT INTO public.users (id, name) VALUES (9, 'Bad')",
+      "INSERT INTO public.users () VALUES ();",
+    ]) {
+      fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+      paste(text);
+      const firstLine = text.split("\n")[0]!;
+      expect(screen.getByRole("gridcell", { name: firstLine })).toBeTruthy();
+      expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+      expect(backend.applyEdits).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste("INSERT INTO public.users (name) VALUES ('Cara');");
+    await submit();
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "insert", values: [{ column: "name", value: "Cara" }] },
+    ]);
+  });
+
+  it.each([
+    [
+      "aliased",
+      "SELECT id, name AS n FROM users",
+      [{ name: "id" }, { name: "n" }],
+      "INSERT INTO public.users (id, n) VALUES (3, 'Cara');",
+    ],
+    [
+      "computed",
+      "SELECT id, lower(name) AS lower_name FROM users",
+      [{ name: "id" }, { name: "lower_name" }],
+      "INSERT INTO public.users (id, lower_name) VALUES (3, 'cara');",
+    ],
+  ])(
+    "falls back to the normal grid paste for an unwritable %s column without partial writes",
+    async (_label, text, cols, bad) => {
+      show(text, cols, [["1", "Ann"]]);
+      await act(async () => render(<ResultsView />));
+      fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
+      paste(bad);
+      expect(backend.applyEdits).not.toHaveBeenCalled();
+      expect(screen.getByRole("gridcell", { name: bad })).toBeTruthy();
+      expect(screen.queryByRole("gridcell", { name: "3" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "Cara" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "cara" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+      paste("INSERT INTO public.users (id) VALUES (4);");
+      await submit();
+      expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+        { kind: "insert", values: [{ column: "id", value: "4" }] },
+      ]);
+    },
+  );
+
+  it("does not offer or accept INSERT paste when result column names are ambiguous", async () => {
+    show(
+      "SELECT id, name, name FROM users",
+      [{ name: "id" }, { name: "name" }, { name: "name" }],
+      [["1", "Ann", "Ann"]],
+    );
+    await act(async () => render(<ResultsView />));
+    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    paste("INSERT INTO public.users (id, name) VALUES (9, 'Bad');");
+    expect(screen.getAllByRole("gridcell", { name: "Ann" })).toHaveLength(2);
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the normal grid paste in an existing result row", async () => {
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.mouseUp(window);
+    const text = "INSERT INTO public.users (id, name) VALUES (9, 'Bad');";
+    paste(text);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: text })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    await submit();
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: text }] },
+    ]);
+  });
+
+  it("does not paste INSERT into a read-only result", async () => {
+    show(
+      "SELECT u.id, u.name FROM users u JOIN users x ON u.id = x.id",
+      [{ name: "id" }, { name: "name" }],
+      [["1", "Ann"]],
+    );
+    await act(async () => render(<ResultsView />));
+    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.mouseUp(window);
+    paste("INSERT INTO public.users (id, name) VALUES (9, 'Bad');");
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+});
+
 describe("SQL copied from a result", () => {
   it.each([
     ["postgres", "SELECT * FROM users", undefined, "public.users"],
@@ -758,6 +931,12 @@ describe("read-only results with a reason", () => {
       [{ name: "name" }],
       [["Ann"]],
       "Read-only: the result has no primary key of public.users.",
+    ],
+    [
+      "SELECT name, users.* FROM users",
+      [{ name: "name" }, { name: "id" }, { name: "name" }],
+      [["Ann", "1", "Annie"]],
+      "Read-only: the result has several columns with the same name.",
     ],
   ])("explains %s", async (text, columns, rows, expected) => {
     show(text, columns, rows);
@@ -1740,5 +1919,88 @@ describe("a console request in flight", () => {
       await pending;
     });
     expect(screen.queryByText(/Executing/)).toBeNull();
+  });
+
+  it("does not block console execution on cold completion metadata", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    backend.completion.mockImplementation(() => new Promise(() => {}));
+    useDatabase.setState({
+      sources: [{ id: "ch", name: "ClickHouse", driver: "clickhouse", readOnly: true }],
+      completion: {},
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "ch" },
+      consoleSchemas: {},
+    });
+    await act(async () => render(<ResultsView />));
+    await act(async () => {
+      await executeConsole("console.sql", "SHOW CREATE TABLE default.events", 0, 32);
+    });
+    expect(backend.completion).not.toHaveBeenCalled();
+    expect(backend.execute).toHaveBeenCalledWith(
+      expect.any(Number),
+      "ch",
+      [{ from: 0, to: 32, text: "SHOW CREATE TABLE default.events" }],
+      0,
+      500,
+      null,
+      expect.any(Number),
+      "console.sql",
+      null,
+    );
+  });
+
+  it("stops immediately when cancelled while loading default completion metadata", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    backend.completion.mockImplementation(() => new Promise(() => {}));
+    useDatabase.setState({
+      completion: {},
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "pg" },
+      consoleSchemas: {},
+    });
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT 1", 0, 8);
+      await vi.waitFor(() => expect(backend.completion).toHaveBeenCalledOnce());
+    });
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+      await pending;
+    });
+    expect(backend.cancel).toHaveBeenCalledTimes(1);
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(useDatabase.getState().running["console.sql"]).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("stops immediately when cancelled while waiting on console session setup", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "pg" },
+    });
+    backend.setConsoleManualCommit.mockImplementation(() => new Promise(() => {}));
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT 1", 0, 8);
+      await vi.waitFor(() => expect(backend.setConsoleManualCommit).toHaveBeenCalled());
+    });
+    expect(useDatabase.getState().running["console.sql"]).toBeTypeOf("number");
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+      await pending;
+    });
+    expect(backend.cancel).toHaveBeenCalledTimes(1);
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(useDatabase.getState().running["console.sql"]).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 });

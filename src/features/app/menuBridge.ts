@@ -21,12 +21,14 @@ import {
   useKeymap,
 } from "@/platform/keymap";
 import { auxiliaryWindow } from "@/platform/auxWindow";
+import { isPowerSaveMode } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { syncRemoteRecentMenu } from "@/platform/remote";
 import { useContributions, useMenuSlotItems, useStandaloneEditor } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { usePresentationMode } from "@/workbench/presentationMode";
 import { useFullscreen } from "@/workbench/zenMode";
 import { javaFileNameOf, menuLabelParams } from "@/workbench/menuLabels";
 import { orderStatusItems } from "@/workbench/StatusBar";
@@ -105,29 +107,69 @@ export function menuAccelerator(binding: string): string | undefined {
   return NATIVE_KEY.test(stroke.split("+").pop()!) ? stroke : undefined;
 }
 
-export function buildMenuConfig(os: HostOs): MenuConfig {
-  const labels: Record<string, string> = {};
-  // Per-window state some labels follow (View › Appearance › Enter / Exit Distraction Free Mode).
-  const params = menuLabelParams(os);
-  for (const key of keysWithPrefix("menu.")) labels[key] = t(key, params);
-  labels["menu.layout.applyNamed"] = tx("Apply");
-  labels["menu.layout.restoreNamed"] = tx("Restore");
-  labels["menu.layout.saveNamed"] = tx("Save Changes");
-  labels["menu.layout.renameNamed"] = tx("Rename…");
-  labels["menu.layout.deleteNamed"] = tx("Delete…");
+let cachedBindingPairs: Array<[string, string]> | null = null;
+let cachedAccelerators: Record<string, string> | null = null;
+
+function menuAccelerators(): Record<string, string> {
+  const pairs = effectiveBindings();
+  if (cachedAccelerators && pairs === cachedBindingPairs) return cachedAccelerators;
   const accelerators: Record<string, string> = {};
   const seen = new Set<string>();
-  for (const [, id] of effectiveBindings()) {
+  for (const [, id] of pairs) {
     if (seen.has(id)) continue;
     seen.add(id);
     const first = primaryKeyBinding(id);
     const accelerator = first && menuAccelerator(first);
     if (accelerator) accelerators[id] = accelerator;
   }
+  cachedBindingPairs = pairs;
+  cachedAccelerators = accelerators;
+  return accelerators;
+}
+
+let cachedLabelLocale = "";
+let cachedLabelMessages: unknown = null;
+let cachedLabelTexts: unknown = null;
+let cachedStaticLabels: Record<string, string> | null = null;
+let cachedDynamicLabelKeys: string[] = [];
+
+function menuLabels(os: HostOs): Record<string, string> {
+  const { locale, messages, texts } = useI18n.getState();
+  if (
+    !cachedStaticLabels ||
+    locale !== cachedLabelLocale ||
+    messages !== cachedLabelMessages ||
+    texts !== cachedLabelTexts
+  ) {
+    const staticLabels: Record<string, string> = {};
+    const dynamicKeys: string[] = [];
+    for (const key of keysWithPrefix("menu.")) {
+      const raw = messages[key];
+      if (!raw || raw.includes("{")) dynamicKeys.push(key);
+      else staticLabels[key] = t(key);
+    }
+    staticLabels["menu.layout.applyNamed"] = tx("Apply");
+    staticLabels["menu.layout.restoreNamed"] = tx("Restore");
+    staticLabels["menu.layout.saveNamed"] = tx("Save Changes");
+    staticLabels["menu.layout.renameNamed"] = tx("Rename…");
+    staticLabels["menu.layout.deleteNamed"] = tx("Delete…");
+    cachedLabelLocale = locale;
+    cachedLabelMessages = messages;
+    cachedLabelTexts = texts;
+    cachedStaticLabels = staticLabels;
+    cachedDynamicLabelKeys = dynamicKeys;
+  }
+  const params = menuLabelParams(os);
+  const labels: Record<string, string> = { ...cachedStaticLabels };
+  for (const key of cachedDynamicLabelKeys) labels[key] = t(key, params);
+  return labels;
+}
+
+export function buildMenuConfig(os: HostOs): MenuConfig {
   return {
     locale: useI18n.getState().locale,
-    labels,
-    accelerators,
+    labels: menuLabels(os),
+    accelerators: menuAccelerators(),
     dynamic: dynamicMenuItems(),
     checked: toggledActions(),
     hidden: hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present),
@@ -214,11 +256,20 @@ export function installMenuBridge(): () => void {
   let unlisten: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const push = () => {
+  let lastConfig = "";
+  let forceConfigure = false;
+  const push = (force = false) => {
+    forceConfigure ||= force;
     clearTimeout(timer);
     timer = setTimeout(() => {
       void hostOs().then((os) => {
-        if (!disposed) void commands.menuConfigure(buildMenuConfig(os));
+        if (disposed) return;
+        const config = buildMenuConfig(os);
+        const key = JSON.stringify(config);
+        if (!forceConfigure && key === lastConfig) return;
+        forceConfigure = false;
+        lastConfig = key;
+        void commands.menuConfigure(config);
       });
     }, 50);
   };
@@ -273,10 +324,10 @@ export function installMenuBridge(): () => void {
     })
     .catch(() => {});
 
-  push();
+  push(true);
   syncRemoteRecentMenu();
   const onFocus = () => {
-    push();
+    push(true);
     pushEnablement(true);
   };
   // The menu bar is shared. A focused window re-pushes labels that can differ per window.
@@ -289,10 +340,11 @@ export function installMenuBridge(): () => void {
     useI18n.subscribe((s, prev) => {
       if (s.messages !== prev.messages) push();
     }),
-    useKeymap.subscribe(push),
+    useKeymap.subscribe(() => push()),
     useDistractionFree.subscribe((s, prev) => {
       if (s.active !== prev.active) push();
     }),
+    usePresentationMode.subscribe(() => push()),
     // View › Appearance › Enter / Exit Zen Mode also follows full screen.
     useFullscreen.subscribe((s, prev) => {
       if (s.on !== prev.on && useDistractionFree.getState().active) push();
@@ -304,8 +356,8 @@ export function installMenuBridge(): () => void {
     useContributions.subscribe((s, prev) => {
       if (s.toolWindows !== prev.toolWindows || s.statusItems !== prev.statusItems) push();
     }),
-    useToolWindowLayouts.subscribe(push),
-    useMenuSlotItems.subscribe(push),
+    useToolWindowLayouts.subscribe(() => push()),
+    useMenuSlotItems.subscribe(() => push()),
     useContextKeys.subscribe((s, prev) => {
       pushEnablement();
       if (javaFileNameOf(s.editorPath) !== javaFileNameOf(prev.editorPath)) push();
@@ -315,13 +367,20 @@ export function installMenuBridge(): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project !== prev.project) void commands.menuRefresh();
       if (s.lightEdit !== prev.lightEdit) push();
-      // View › Appearance check marks and Status Bar Widgets.
-      if (s.settings?.appearance !== prev.settings?.appearance) push();
+      // View › Appearance check marks, Status Bar Widgets and File › Power Save Mode.
+      if (
+        s.settings?.appearance !== prev.settings?.appearance ||
+        isPowerSaveMode(s.settings) !== isPowerSaveMode(prev.settings)
+      )
+        push();
     }),
     // Settings › Git › Enable Git integration shows or hides the Git menu.
-    onWorkflowSettingsChange((w) => w.vcs.git.enabled, push),
+    onWorkflowSettingsChange(
+      (w) => w.vcs.git.enabled,
+      () => push(),
+    ),
     // A working copy of another system keeps it while Git integration is off.
-    useOtherVcsRoots.subscribe(push),
+    useOtherVcsRoots.subscribe(() => push()),
   ];
   return () => {
     disposed = true;

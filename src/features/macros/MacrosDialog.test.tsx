@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MessagesHost } from "@/workbench/messages";
 import { MacrosDialogHost, showEditMacros } from "./MacrosDialog";
-import { _reloadMacros, saveMacro, useMacros, type MacroStep } from "./model";
+import { _reloadMacros, saveMacro, STORAGE_KEY, syncMacrosFromStorage, useMacros, type MacroStep } from "./model";
 
 const typed: MacroStep = { kind: "text", text: "hello" };
 const enter: MacroStep = { kind: "key", key: "Enter" };
@@ -72,5 +72,25 @@ describe("Edit Macros", () => {
     expect(steps()).toEqual(["Press Enter", 'Type "hello"']);
     fireEvent.click(removeStep());
     expect(useMacros.getState().saved).toEqual([{ name: "Second", steps: [typed] }]);
+  });
+
+  it("stays on the selected macro when another window deletes one above it", () => {
+    const stopSync = syncMacrosFromStorage();
+    fireEvent.mouseDown(screen.getByRole("option", { name: "Second" }));
+    act(() => {
+      const saved = [
+        { name: "Second", steps: [enter, typed] },
+        { name: "Third", steps: [again] },
+      ];
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ last: null, saved }));
+      window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+    });
+    expect(steps()).toEqual(["Press Enter", 'Type "hello"']);
+    fireEvent.click(removeStep());
+    expect(useMacros.getState().saved).toEqual([
+      { name: "Second", steps: [typed] },
+      { name: "Third", steps: [again] },
+    ]);
+    stopSync();
   });
 });

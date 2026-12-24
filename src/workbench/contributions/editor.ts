@@ -3,6 +3,8 @@ import { createContext, useContext, useEffect, useRef, type ComponentType, type 
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
 import type { DragData } from "@/ui/pointerDrag";
+import { call, commands, type FileProbe } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { create } from "zustand";
 
 export interface EditorInput {
@@ -14,6 +16,16 @@ export interface EditorInput {
   path?: string;
   data?: unknown;
 }
+
+/** A logical path for the active editor in place of its file system path. */
+export interface EditorNavigationSegment {
+  label: string;
+  icon?: string;
+  run(): void;
+}
+export const useEditorNavigation = create<{ trail: { inputKey: string; segments: EditorNavigationSegment[] } | null }>(
+  () => ({ trail: null }),
+);
 
 /** Editor tab types other than text files: diff viewer, settings, welcome… */
 export interface EditorKindContribution {
@@ -43,6 +55,8 @@ export interface EditorKindContribution {
    * `data` must be plain JSON). The editor closes tabs whose target is gone itself.
    */
   restorable?: boolean;
+  /** Its open tabs are listed in Recent Files (⌘E) next to the files, e.g. agent sessions. */
+  listedInRecent?: boolean;
   /** Can remain visible in a window without a project (for example, an external Git log). */
   standalone?: boolean;
   /**
@@ -172,6 +186,30 @@ export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
 
+export interface EditorOutlineNode {
+  id: string;
+  label: string;
+  detail?: string;
+  children: EditorOutlineNode[];
+}
+
+export interface EditorOutline {
+  nodes: EditorOutlineNode[];
+  /** Shows `id`; `focus` is false while selecting to autoscroll, true (the default) on explicit activation. */
+  navigate: (id: string, focus?: boolean) => void;
+}
+
+export const useEditorOutlines = create<{ byTab: ReadonlyMap<string, EditorOutline> }>(() => ({ byTab: new Map() }));
+
+export function setEditorOutline(tabId: string, outline: EditorOutline | null) {
+  useEditorOutlines.setState(({ byTab }) => {
+    const next = new Map(byTab);
+    if (outline) next.set(tabId, outline);
+    else next.delete(tabId);
+    return { byTab: next };
+  });
+}
+
 // Split panes can share the same input, while each tab has its own view state.
 const viewTitles = new Map<string, { input: EditorInput; title: string }>();
 
@@ -201,6 +239,11 @@ export function registerEditorTabViewTitle(tabId: string, input: EditorInput, ti
 export interface FileEditorResolutionContext {
   /** Commit is synchronous: no close/project transition may interleave with tab insertion. */
   onAdmission(commit: () => void, rollback: () => Promise<void>): void;
+  /**
+   * Probes `path` once per resolution (and shares an in-flight probe across concurrent opens
+   * without caching settled results across subsequent opens).
+   */
+  probe(): Promise<FileProbe>;
 }
 
 export interface FileEditorResolution {
@@ -267,9 +310,32 @@ export function firstFileEditorCandidate(path: string): string | undefined {
   return fileEditorCandidates(path).next().value?.id;
 }
 
+/** First provider with an explicit path matcher claiming `path` (excludes catch-all content probers). */
+export function firstMatchedFileEditorCandidate(path: string): string | undefined {
+  for (const provider of fileEditorCandidates(path)) {
+    if (provider.matches) return provider.id;
+  }
+  return undefined;
+}
+
+const inFlightFileProbes = new Map<string, Promise<FileProbe>>();
+
+function sharedFileProbe(path: string): Promise<FileProbe> {
+  let pending = inFlightFileProbes.get(path);
+  if (!pending) {
+    pending = call(commands.fsProbe(path)).finally(() => {
+      if (inFlightFileProbes.get(path) === pending) inFlightFileProbes.delete(path);
+    });
+    inFlightFileProbes.set(path, pending);
+  }
+  return pending;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
   const providers = fileEditorCandidates(path);
+  let resolvedProbe: Promise<FileProbe> | undefined;
+  const probe = () => (resolvedProbe ??= sharedFileProbe(path));
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -287,6 +353,7 @@ export async function resolveFileEditor(path: string): Promise<FileEditorResolut
       // oxlint-disable-next-line no-await-in-loop -- providers are asked in order; the first to resolve wins and acquires resources
       const input = await p.resolve(path, {
         onAdmission: (commit, release) => acquisitions.push({ commit, rollback: release }),
+        probe,
       });
       if (input)
         return {
@@ -379,9 +446,17 @@ export async function openFileExternally(path: string): Promise<boolean> {
 export interface TextEditorWrapperContribution {
   keepAlive?: boolean;
   id: string;
-  /** Yields to any other wrapper matching the file (a plugin's editor for `*.diagram.svg`). */
+  /** Human-readable name shown in "Open With" when multiple wrappers or custom editors match a file. */
+  title?: string;
+  /** True when `title` is already a verbatim display name (e.g. a plugin title) rather than a catalog key. */
+  verbatimTitle?: boolean;
+  /** Yields to any other wrapper matching the file (e.g. built-in previews yielding to plugin custom editors). */
   fallback?: boolean;
+  /** Active only when explicitly selected via "Open With" (e.g. `priority = "option"` split/preview custom editors). */
+  optionOnly?: boolean;
   matches(path: string): boolean;
+  /** Narrower path filter for listing this fallback wrapper in "Open With" (defaults to `matches`). */
+  matchesOpenWith?(path: string): boolean;
   matchesVirtual?(uri: string): boolean;
   component: ComponentType<{ path: string; tabId: string; children: ReactNode; actionsInTabs?: boolean }>;
   /** Layout controls in the tab strip; the wrapper supplies a floating fallback when tabs are hidden. */
@@ -389,10 +464,17 @@ export interface TextEditorWrapperContribution {
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
   findBarInSource?: boolean;
+  /** Called after the user explicitly chooses this wrapper via "Open With" and its tab is open/focused. */
+  onSelected?(path: string): void;
 }
 
-export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
+export const useTextEditorWrappers = create<{
+  wrappers: Map<string, TextEditorWrapperContribution>;
+  /** Per-path wrapper override chosen via "Open With" (keyed by `ipcPath(path)`). */
+  overrides: Record<string, string>;
+}>(() => ({
   wrappers: new Map(),
+  overrides: {},
 }));
 
 export function registerTextEditorWrapper(w: TextEditorWrapperContribution): () => void {
@@ -406,18 +488,90 @@ export function registerTextEditorWrapper(w: TextEditorWrapperContribution): () 
     });
 }
 
-export function textEditorWrapperFor(
+export function setTextEditorWrapperOverride(path: string, wrapperId: string | null): void {
+  const key = ipcPath(path);
+  useTextEditorWrappers.setState((s) => {
+    if (wrapperId === null) {
+      if (!(key in s.overrides)) return s;
+      const overrides = { ...s.overrides };
+      delete overrides[key];
+      return { overrides };
+    }
+    if (s.overrides[key] === wrapperId) return s;
+    return { overrides: { ...s.overrides, [key]: wrapperId } };
+  });
+}
+
+export function clearTextEditorWrapperOverrides(): void {
+  useTextEditorWrappers.setState((s) => (Object.keys(s.overrides).length ? { overrides: {} } : s));
+}
+
+/** Drops `optionOnly` or unregistered overrides for file paths that just closed their last text tab. */
+export function pruneClosedOptionWrapperOverrides(closedFilePaths: ReadonlySet<string>): void {
+  if (!closedFilePaths.size) return;
+  useTextEditorWrappers.setState((s) => {
+    const entries = Object.entries(s.overrides);
+    if (!entries.length) return s;
+    let changed = false;
+    const overrides: Record<string, string> = {};
+    for (const [key, wrapperId] of entries) {
+      const wrapper = s.wrappers.get(wrapperId);
+      if (closedFilePaths.has(key) && (!wrapper || wrapper.optionOnly)) {
+        changed = true;
+      } else {
+        overrides[key] = wrapperId;
+      }
+    }
+    return changed ? { overrides } : s;
+  });
+}
+
+export function moveTextEditorWrapperOverrides(move: (path: string) => string | null): void {
+  useTextEditorWrappers.setState((s) => {
+    const entries = Object.entries(s.overrides);
+    if (!entries.length) return s;
+    let changed = false;
+    const overrides: Record<string, string> = {};
+    for (const [key, wrapperId] of entries) {
+      const next = move(key);
+      if (next && ipcPath(next) !== key) {
+        overrides[ipcPath(next)] = wrapperId;
+        changed = true;
+      } else {
+        overrides[key] = wrapperId;
+      }
+    }
+    return changed ? { overrides } : s;
+  });
+}
+
+/** The wrapper chosen automatically for `path`, ignoring any per-file "Open With" override. */
+export function defaultTextEditorWrapperFor(
   wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
   path: string,
   virtual = false,
 ): TextEditorWrapperContribution | undefined {
   let fallback: TextEditorWrapperContribution | undefined;
   for (const w of wrappers.values()) {
-    if (!(virtual ? w.matchesVirtual?.(path) : w.matches(path))) continue;
+    if (w.optionOnly || !(virtual ? w.matchesVirtual?.(path) : w.matches(path))) continue;
     if (!w.fallback) return w;
     fallback ??= w;
   }
   return fallback;
+}
+
+export function textEditorWrapperFor(
+  wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
+  path: string,
+  virtual = false,
+  overrides: Readonly<Record<string, string>> = useTextEditorWrappers.getState().overrides,
+): TextEditorWrapperContribution | undefined {
+  const overrideId = overrides[ipcPath(path)];
+  if (overrideId) {
+    const chosen = wrappers.get(overrideId);
+    if (chosen && (virtual ? chosen.matchesVirtual?.(path) : chosen.matches(path))) return chosen;
+  }
+  return defaultTextEditorWrapperFor(wrappers, path, virtual);
 }
 
 /**
@@ -615,6 +769,8 @@ export interface EditorService {
   maximizeActiveSplit?(): boolean;
   /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
   restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
+  /** Releases cached detached views of hidden editor tabs while preserving their state. */
+  releaseCaches?(): void;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */

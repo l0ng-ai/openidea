@@ -35,6 +35,8 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
   class {
     /** The composition text the IME displays, from the last `compositionupdate`. */
     composition = "";
+    /** The last commit as it was typed. */
+    typed: string | undefined;
     /** A key went down during this composition; dictation composes without any. */
     keyTyped = false;
     /** A `'` key went down during this composition: its `'` was typed, not inserted by the IME. */
@@ -42,9 +44,19 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
     /** Between `compositionstart` and `compositionend`. */
     active = false;
     timer: ReturnType<typeof setTimeout> | undefined;
-    constructor(readonly view: EditorView) {}
+    constructor(readonly view: EditorView) {
+      // Capture on the editor root: a Vim Insert-mode boundary can stop the event before
+      // CodeMirror's handlers while the input method still owns the composition.
+      view.dom.addEventListener("keydown", this.onKeyDown, true);
+    }
+    onKeyDown = (e: KeyboardEvent) => {
+      if (!this.active) return;
+      this.keyTyped = true;
+      if (isQuoteKey(e)) this.quoteTyped = true;
+    };
     destroy() {
       clearTimeout(this.timer);
+      this.view.dom.removeEventListener("keydown", this.onKeyDown, true);
     }
   },
   {
@@ -55,11 +67,6 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
         this.quoteTyped = false;
         this.active = true;
       },
-      keydown(e) {
-        if (!this.active) return;
-        this.keyTyped = true;
-        if (isQuoteKey(e)) this.quoteTyped = true;
-      },
       compositionupdate(e) {
         this.composition = e.data;
       },
@@ -69,6 +76,7 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
           keyTyped: this.keyTyped,
           quoteTyped: this.quoteTyped,
         });
+        this.typed = typed;
         this.composition = "";
         this.keyTyped = false;
         this.quoteTyped = false;

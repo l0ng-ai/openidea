@@ -1,20 +1,28 @@
 /** Pure breakpoint list operations (0-based lines). */
 import type { ChangeDesc, Text } from "@codemirror/state";
 import type { Breakpoint } from "@/platform/ipc";
+import type { LineMark } from "@/platform/lineMark";
 
-export interface BreakpointEntry {
+/** A `lost` one is kept apart (`BreakpointState.lost`). */
+export interface BreakpointEntry extends LineMark {
   id: string;
-  line: number;
   enabled: boolean;
   condition: string | null;
+  /** A DAP log template (`text {expression}`): breakpoints from older versions and the MCP tool. */
   logMessage: string | null;
+  /** "Evaluate and log": one expression evaluated on every hit (it may assign), its value logged. */
+  logExpression?: string | null;
   hitCondition: string | null;
   /** Temporary line breakpoint (⌥⇧⌘F8): removed after the first hit. */
   temporary?: boolean;
   /** `false`: the breakpoint never suspends (IDEA's "Suspend" unchecked). Absent means it suspends. */
   suspend?: boolean;
+  /** IDEA's "Suspend: Thread": only the thread that hits it stops. Absent means "All". */
+  suspendPolicy?: "thread";
   /** Log the IDEA-style "Breakpoint reached at file:line" message on every hit. */
   logHit?: boolean;
+  /** The user's note, shown in the Breakpoints dialog (IDEA's Edit Description). */
+  description?: string;
 }
 
 export interface BreakpointStatus {
@@ -43,8 +51,16 @@ export function makeBreakpoint(
     hitCondition: props.hitCondition ?? null,
     ...(props.temporary ? { temporary: true } : {}),
     ...(props.suspend === false ? { suspend: false } : {}),
+    ...(props.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
     ...(props.logHit ? { logHit: true } : {}),
+    ...(props.logExpression ? { logExpression: props.logExpression } : {}),
+    ...(props.description ? { description: props.description } : {}),
   };
+}
+
+/** A description is only shown: the debugger isn't sent the breakpoints again for it (hit counts could restart). */
+export function changesDebugger(patch: object): boolean {
+  return Object.keys(patch).some((key) => key !== "description");
 }
 
 export function suspends(b: BreakpointEntry): boolean {
@@ -56,12 +72,17 @@ export function hitMessage(path: string, line: number): string {
   return `Breakpoint reached at ${path.split(/[\\/]/).pop() ?? path}:${line + 1}`;
 }
 
-/** What a hit logs: the hit message and/or the "Evaluate and log" template, one per line. */
+/**
+ * What a hit logs, one per line, as DAP log templates: the hit message, the log template and the
+ * "Evaluate and log" expression (as `{expression}`).
+ */
 export function logParts(b: BreakpointEntry, path: string): string[] {
   const parts: string[] = [];
   if (b.logHit) parts.push(hitMessage(path, b.line));
   const msg = b.logMessage?.trim();
   if (msg) parts.push(msg);
+  const expr = b.logExpression?.trim();
+  if (expr) parts.push(`{${expr}}`);
   return parts;
 }
 
@@ -97,7 +118,13 @@ export function toggleLine(list: readonly BreakpointEntry[], line: number): Brea
 
 /** True when the breakpoint has a condition, hit condition or logs something. */
 export function isConditional(b: BreakpointEntry): boolean {
-  return !!(b.condition?.trim() || b.hitCondition?.trim() || b.logMessage?.trim() || b.logHit);
+  return !!(
+    b.condition?.trim() ||
+    b.hitCondition?.trim() ||
+    b.logMessage?.trim() ||
+    b.logExpression?.trim() ||
+    b.logHit
+  );
 }
 
 /**
@@ -143,6 +170,7 @@ export function toBackend(list: readonly BreakpointEntry[], muted: boolean, path
       condition: b.condition?.trim() || null,
       hitCondition: b.hitCondition?.trim() || null,
       logMessage: log,
+      ...(b.suspendPolicy === "thread" ? { suspendThread: true } : {}),
       enabled: b.enabled && !muted && (suspends(b) || log != null),
     };
   });
@@ -158,10 +186,13 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       x.enabled === y.enabled &&
       x.condition === y.condition &&
       x.logMessage === y.logMessage &&
+      (x.logExpression ?? null) === (y.logExpression ?? null) &&
       x.hitCondition === y.hitCondition &&
       !!x.temporary === !!y.temporary &&
       suspends(x) === suspends(y) &&
-      !!x.logHit === !!y.logHit
+      x.suspendPolicy === y.suspendPolicy &&
+      !!x.logHit === !!y.logHit &&
+      (x.description ?? "") === (y.description ?? "")
     );
   });
 }

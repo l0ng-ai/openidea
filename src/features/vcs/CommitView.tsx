@@ -5,16 +5,9 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
+import { isImeKey } from "@/platform/ime";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
-import {
-  bindingsFor,
-  formatBinding,
-  isMacHost,
-  macStroke,
-  normalizeBinding,
-  shortcutLabel,
-  strokeOf,
-} from "@/platform/keymap";
+import { formatBinding, hostBinding, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   useCallback,
   useEffect,
@@ -109,6 +102,7 @@ import { AmendTargetMenu } from "./AmendTargetMenu";
 import { useChangeModules } from "./changeModules";
 import { changeTreeKey, loadCollapsed, saveCollapsed } from "./changeTreeState";
 import { commitChanges, deleteFiles } from "./changeOps";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
 import { DEFAULT_LIST_NAME, dialogListChecks, inDialogList, useChangelists, withListDefaults } from "./changelists";
@@ -182,7 +176,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
-import { ShelfPanel, loadShelves, useShelf } from "./shelf";
+import { ShelfPanel, syncShelves, useShelf } from "./shelf";
 import {
   annotateLabel,
   existsOnDisk,
@@ -206,13 +200,6 @@ import styles from "./CommitView.module.css";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
-/** The menu label of project.delete's key, or none when it is unbound. */
-function deleteShortcut(): string | undefined {
-  const keys = bindingsFor("project.delete");
-  const key = isMacHost() && keys.includes("Backspace") ? "Backspace" : keys[0];
-  return key ? formatBinding(key) : undefined;
-}
-
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
@@ -245,9 +232,10 @@ export function useStashTabCounts(available: boolean) {
     };
   }, [available, roots, version]);
   const shelfCount = useShelf((s) => s.shelves.length);
+  // An update or checkout can shelve the local changes: the Shelf tab shows up with them.
   useEffect(() => {
-    if (available) void loadShelves().catch(() => undefined);
-  }, [available]);
+    if (available) void syncShelves().catch(() => undefined);
+  }, [available, version]);
   return { stashCount: available ? stashCount : 0, shelfCount };
 }
 
@@ -350,11 +338,18 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
   return entries.join(" · ");
 }
 
+/**
+ * Staged Changes rows open their staged version only with the staging area on. View Options ›
+ * Group By Staging State lists them without it, and there they open the working file.
+ */
+const opensStagedVersion = (node: ChangeNode) => node.group === "staged" && stagingAreaOn();
+
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
   else if (node.files[0]?.dir) return;
-  else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
+  else if (opensStagedVersion(node)) void executeAction("vcs.showStagedVersion", node.path);
+  else if (node.files[0] && !onDisk(node.files[0])) return;
   else void editorService().openFile(node.path, { focus: true });
 }
 
@@ -375,9 +370,10 @@ export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
   };
   for (const node of nodes) {
     if (node.group === "ignored") continue;
-    const staged = node.group === "staged";
+    const staged = opensStagedVersion(node);
     if (node.type === "file") {
-      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+      const path = staged && node.kind !== "deleted" && !node.files[0]?.dir ? node.path : onDiskFilePath(node);
+      if (path) push(path, staged);
     } else {
       for (const file of node.files) {
         if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
@@ -782,6 +778,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      data-row-action=""
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -898,7 +895,10 @@ function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
  * (issue #1599).
  */
 function ChangesPanel() {
-  const included = useIncludedCount();
+  const commit = useCommitRunner(useIncludedCount());
+  // After Fixup… / Squash Into…, the second button is Commit and Rebase.
+  const fixup = useCommit((s) => !!pendingFixup(s.message, s.fixupTarget));
+  const runner = { ...commit, canPush: commit.canPush && !fixup };
   const preview = useCommit((s) => s.commitDiffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const selectionKey = useCommit((s) => (s.selectionKeys.length === 1 ? s.selectionKeys[0] : null));
@@ -923,11 +923,11 @@ function ChangesPanel() {
       <SplitPanel id="commit" defaultSize="62%" minSize="20%">
         <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
           <SplitPanel id="changes" defaultSize="62%" minSize="20%" className={styles.changesPanel}>
-            <ChangesTree mode="commit" amended={amended} />
+            <ChangesTree mode="commit" amended={amended} runner={runner} />
           </SplitPanel>
           <SplitHandle />
           <SplitPanel id="message" defaultSize="38%" minSize="120px">
-            <CommitPanel included={included} />
+            <CommitPanel runner={runner} />
           </SplitPanel>
         </SplitGroup>
       </SplitPanel>
@@ -1018,9 +1018,10 @@ const changeDragSources = new WeakMap<DragData, readonly ChangeNode[]>();
 interface ChangesTreeProps {
   mode: "commit" | "local" | "dialog";
   amended?: ChangeNode | null;
+  runner?: CommitRunner;
 }
 
-function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
+function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
   const statusLoaded = useVcs((s) => s.statusLoaded);
@@ -1062,6 +1063,8 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const phone = useFormFactor((s) => s.formFactor === "phone");
+  // A clipped row breaks out on hover to show its whole content, so long-hover tooltips get in the way.
+  const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
   // The modal dialog's tree publishes its own selection; the shared store may hold
@@ -1232,11 +1235,15 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
     const { status: st, root: r } = useVcs.getState();
-    const cur = withListDefaults(st, r ?? "", useChangelists.getState().state, useCommit.getState().checks);
+    const { checks: own, dialogList: chosen } = useCommit.getState();
+    const lists = useChangelists.getState().state;
+    // The list chosen in the Commit dialog is included by default, active or not.
+    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
+    const next = withListDefaults(others, r ?? "", lists, own);
+    const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
     const target = agg.on === files.length && !agg.indeterminate ? "none" : "all";
-    const next = new Map(cur);
     for (const f of files)
       next.set(f.path, files.length === 1 ? toggledCheck(checkOf(f, cur, includeByDefault)) : target);
     useCommit.setState({ checks: next });
@@ -1369,6 +1376,15 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
       <div
         className={styles.treeWrap}
         data-changes-tree={mode}
+        onKeyDownCapture={(e) => {
+          if (!runner || e.key !== "Enter" || e.defaultPrevented || isImeKey(e.nativeEvent)) return;
+          const stroke = strokeOf(e.nativeEvent);
+          const push = stroke === normalizeBinding(hostBinding("Alt+Meta+Enter"));
+          if (!push && stroke !== hostBinding("Meta+Enter")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat && (push ? runner.canPush : runner.canCommit)) void runner.run(push);
+        }}
         onKeyDown={(e) => {
           if (e.defaultPrevented) return;
           if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
@@ -1407,7 +1423,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
             // binding is Delete only; macOS also binds Backspace (its delete key).
             // When speed search is active the Tree consumes Backspace first (bubble
             // reaches us only if the Tree left it unhandled, e.g. empty query).
-            const deleteHit = !!stroke && bindingsFor("project.delete").some((b) => normalizeBinding(b) === stroke);
+            const deleteHit = isDeleteStroke(e.nativeEvent);
             if (deleteHit) {
               const nodes = selectedNodes();
               const group = nodes.find((x) => x.type === "group" && x.changelist);
@@ -1427,8 +1443,10 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
       >
         <Tree<ChangeNode>
           handleRef={treeRef}
-          horizontalScroll={!phone}
-          showPhoneMenu={() => true}
+          horizontalScroll={expandOnHover}
+          flushRows
+          expandOnHover={expandOnHover}
+          rowActionSelector="[data-row-action]"
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}
@@ -1469,14 +1487,15 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
             if (!node) return;
+            const owner = (e.target as Element).closest("[data-changes-tree]");
             if (node.type === "group" && node.changelist) {
-              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files));
+              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
             }
             const nodes = [...sel]
               .map((k) => byKey.get(k))
               .filter((n): n is ChangeNode => !!n && (n.group === "amend") === (node.group === "amend"));
-            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }));
+            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }), { owner });
           }}
           aria-label="Changes"
           empty={
@@ -1502,8 +1521,8 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                   n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
-                {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
-                {...(repo && tooltipAttrs(n.label, undefined, true))}
+                {...(!expandOnHover && n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
+                {...(!expandOnHover && repo && tooltipAttrs(n.label, undefined, true))}
               >
                 {/* Speed-search matches light up as you type (IDEA's speed search);
                     without a query the plain text keeps the row's original DOM. */}
@@ -1597,7 +1616,8 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                 )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
-                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
+                data-no-tooltip={expandOnHover ? "" : undefined}
+                data-tooltip-clipped={!expandOnHover && n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark
@@ -1748,9 +1768,10 @@ export function wrapAtMargin(text: string, caret: number, limit: number): { text
 export interface CommitRunner {
   /** Commit was asked for without a message: reported at the field. */
   emptyError: boolean;
-  clearEmptyError: () => void;
   /** Whether the Commit buttons are enabled. */
   canCommit: boolean;
+  /** Whether Commit and Push… is enabled. */
+  canPush: boolean;
   run: (push: boolean, rebaseFixup?: boolean) => Promise<void>;
 }
 
@@ -1762,9 +1783,18 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const amend = useCommit((s) => s.amend);
   const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
+  const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const [emptyError, setEmptyError] = useState(false);
+  // The message also changes outside the field: history, Amend, a finished commit.
+  useEffect(
+    () =>
+      useCommit.subscribe((s, previous) => {
+        if (s.message !== previous.message) setEmptyError(false);
+      }),
+    [],
+  );
   const busy = useCommit((s) => !!s.operation);
-  const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
+  const loadingAmend = useCommit((s) => s.amend && (s.amendLoading || s.amendPreview?.status === "loading"));
   const scope = useStagedRepositoryScope();
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
@@ -1778,18 +1808,15 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     if (fixup && !committed.some((entry) => entry.continuedApply)) void rebaseAfterFixup(fixup);
     else if (push) void pushAfterCommit(committed);
   };
-  return {
-    emptyError,
-    clearEmptyError: () => setEmptyError(false),
-    canCommit:
-      hasAvailableRepo &&
-      hasRepository &&
-      (included > 0 || amend || merging) &&
-      !busy &&
-      !loadingAmend &&
-      (!amend || git),
-    run,
-  };
+  const canCommit =
+    hasAvailableRepo &&
+    hasRepository &&
+    (included > 0 || amend || merging) &&
+    !busy &&
+    !loadingAmend &&
+    (!amend || git);
+  // A Subversion commit already is on the server: there is nothing to push.
+  return { emptyError, canCommit, canPush: canCommit && git && !remoteBusy, run };
 }
 
 /** Amend, message history and the message field with its inspections and failed checks. */
@@ -1854,10 +1881,7 @@ export function CommitMessageField({
     message,
     field,
     fieldAnchor,
-    onApplied: (nextMessage) => {
-      useCommit.setState({ message: nextMessage });
-      runner.clearEmptyError();
-    },
+    onApplied: (nextMessage) => useCommit.setState({ message: nextMessage }),
   });
 
   return (
@@ -1961,7 +1985,6 @@ export function CommitMessageField({
               ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
               : null;
           useCommit.setState({ message: wrapped?.text ?? text });
-          runner.clearEmptyError();
           if (wrapped)
             view.dispatch({
               changes: { from: 0, to: view.state.doc.length, insert: wrapped.text },
@@ -1979,7 +2002,7 @@ export function CommitMessageField({
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
-            if (runner.canCommit) void runner.run(e.altKey);
+            if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);
             return true;
           }
           return false;
@@ -2090,18 +2113,16 @@ export function commitLabel(amend: boolean, problems: boolean, all = false, perf
 export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push…" : "Commit and Push…");
 
 /** The message and the Commit buttons of the Commit tool window. */
-function CommitPanel({ included }: { included: number }) {
+function CommitPanel({ runner }: { runner: CommitRunner }) {
   const git = useCommitTargetsGit();
   const perforce = usePerforce();
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
   const optionsRef = useRef<HTMLButtonElement>(null);
   const authorRef = useRef<HTMLButtonElement>(null);
   const [optionsOpen, setOptionsOpen] = useState<"options" | "author" | null>(null);
-  const runner = useCommitRunner(included);
   const legend = commitLegend(useIncludedFiles());
   const { canCommit } = runner;
   // After Fixup… / Squash Into…, the second button commits and autosquashes the target.
@@ -2151,7 +2172,12 @@ function CommitPanel({ included }: { included: number }) {
         </div>
       )}
       <div className={styles.commitActions}>
-        <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
+        <Button
+          variant="primary"
+          disabled={!canCommit}
+          onClick={() => void runner.run(false)}
+          title={formatBinding(hostBinding("Meta+Enter"))}
+        >
           <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
@@ -2170,9 +2196,9 @@ function CommitPanel({ included }: { included: number }) {
           git && (
             <Button
               className={styles.pushButton}
-              disabled={!canCommit || !!remoteBusy}
+              disabled={!runner.canPush}
               onClick={() => void runner.run(true)}
-              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+              title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >
               <span>
                 <T>{commitAndPushLabel(amend)}</T>

@@ -5,6 +5,7 @@
  */
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { registerActions } from "@/platform/actions";
+import { syncDocumentationSettingsFromStorage } from "@/platform/documentationSettings";
 import { logError } from "@/platform/errorLog";
 import { isImeKey } from "@/platform/ime";
 import { commands } from "@/platform/ipc";
@@ -36,7 +37,12 @@ import {
   useSettingsDialog,
 } from "./model/staging";
 import { trackRuntimeSettings } from "./runtime";
-import { installActionProxies, installEditorProxy } from "./window/bridge";
+import {
+  installActionProxies,
+  installEditorProxy,
+  installNotificationForwarder,
+  installTaskForwarder,
+} from "./window/bridge";
 
 /** Same event as `windows::LAUNCH_EVENT`: a pending launch (page) is waiting. */
 const LAUNCH_EVENT = "openidea://launch";
@@ -192,7 +198,8 @@ export function activateSettingsWindow(parent: string): () => void {
   })();
   bootstrap.catch((e) => logError("settings window startup failed", e));
   const disposers = [
-    trackRuntimeSettings(),
+    trackRuntimeSettings({ registerQuickLists: false }),
+    syncDocumentationSettingsFromStorage(),
     trackIconThemePages(),
     unloadBuiltinPages,
     registerActions(settingsActions((page, newProjects) => relaunchSettings({ page, newProjects: !!newProjects }))),
@@ -206,6 +213,8 @@ export function activateSettingsWindow(parent: string): () => void {
     installHistoryShortcuts(),
     installActionProxies(parent),
     installEditorProxy(parent),
+    installNotificationForwarder(parent),
+    installTaskForwarder(parent),
     listenLaunch(bootstrap),
     installWindowKeys(),
     useSettingsDialog.subscribe((s, prev) => {

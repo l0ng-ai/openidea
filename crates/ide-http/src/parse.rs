@@ -4,6 +4,10 @@
 //! @host = example.com          # file variable
 //! ### Get user                 # separator; the rest of the line names the request
 //! # @name getUser              # explicit name
+//! # @no-cookie-jar             # do not save the cookies it receives
+//! # @no-redirect               # return a redirect instead of following it
+//! # @timeout 600               # seconds without data from the server (or `100 ms`, `2 m`)
+//! # @connection-timeout 10     # the same for connecting
 //! GET https://{{host}}/users/1
 //! Accept: application/json
 //!
@@ -42,6 +46,14 @@ pub struct HttpRequestBlock {
     pub end_line: u32,
     /// `"request"` or `"run"`.
     pub kind: String,
+    /// First and last line (0-based, inclusive) of an inline-only body; absent when empty, non-contiguous, or containing `< file` includes.
+    #[serde(default)]
+    pub body_start_line: Option<u32>,
+    #[serde(default)]
+    pub body_end_line: Option<u32>,
+    /// Value of the first `Content-Type` header as written (variables not substituted).
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 /// A body line: literal text or `< path` (file contents).
@@ -69,6 +81,13 @@ pub struct RawRequest {
     /// `< {% … %}` and `< path` above the request line, in file order.
     pub pre_scripts: Vec<Script>,
     pub handlers: Vec<Script>,
+    /// `# @no-cookie-jar` above the request line.
+    pub no_cookie_jar: bool,
+    /// `# @no-redirect` above the request line.
+    pub no_redirect: bool,
+    /// Values of `# @timeout` and `# @connection-timeout` above the request line, as written.
+    pub timeout: Option<String>,
+    pub connection_timeout: Option<String>,
 }
 
 /// `import path` as written. `line` is 0-based.
@@ -132,13 +151,27 @@ fn is_comment(line: &str) -> bool {
     t.starts_with('#') || t.starts_with("//")
 }
 
-/// `# @name foo` / `// @name foo` / `# @name=foo`.
-fn name_tag(line: &str) -> Option<String> {
+/// A comment's text, without its `#` or `//`.
+fn comment_text(line: &str) -> Option<&str> {
     let t = line.trim_start();
-    let rest = t.strip_prefix('#').or_else(|| t.strip_prefix("//"))?.trim_start();
-    let rest = rest.strip_prefix("@name")?;
-    let name = rest.trim_start_matches([' ', '\t', '=']).trim();
-    (!name.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| name.to_owned())
+    t.strip_prefix('#').or_else(|| t.strip_prefix("//")).map(str::trim_start)
+}
+
+/// Whether `line` is `# @tag` / `// @tag`, a note after it allowed.
+fn has_tag(line: &str, tag: &str) -> bool {
+    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some(tag)
+}
+
+/// The value of `# @name foo` / `// @name foo` / `# @name=foo`.
+fn tag_value(line: &str, tag: &str) -> Option<String> {
+    let rest = comment_text(line)?.strip_prefix(tag)?;
+    let value = rest.trim_start_matches([' ', '\t', '=']).trim();
+    (!value.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| value.to_owned())
+}
+
+/// The value of `# @timeout 5 s`. Words (`# @timeout is set by the gateway`) are a plain comment.
+fn timeout_tag(line: &str, tag: &str) -> Option<String> {
+    tag_value(line, tag).filter(|value| !value.starts_with(char::is_alphabetic))
 }
 
 /// `@name = value` (file variable).
@@ -312,6 +345,10 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         // pre-request scripts. Lines inside `< {% … %}` are script text, not a
         // request line, `@var`, `# @name`, `import`, or `run`.
         let mut pre_scripts = Vec::new();
+        let mut no_cookie_jar = false;
+        let mut no_redirect = false;
+        let mut timeout = None;
+        let mut connection_timeout = None;
         let mut request = None;
         let mut script_line = None;
         let first_entry = file.entries.len();
@@ -341,8 +378,16 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                 i += 1;
                 continue;
             }
-            if let Some(n) = name_tag(line) {
+            if let Some(n) = tag_value(line, "@name") {
                 name = Some(n);
+            } else if has_tag(line, "@no-cookie-jar") {
+                no_cookie_jar = true;
+            } else if has_tag(line, "@no-redirect") {
+                no_redirect = true;
+            } else if let Some(value) = timeout_tag(line, "@timeout") {
+                timeout = Some(value);
+            } else if let Some(value) = timeout_tag(line, "@connection-timeout") {
+                connection_timeout = Some(value);
             } else if let Some(v) = file_variable(line) {
                 file.variables.push(v);
             } else if line.trim().is_empty() || is_comment(line) {
@@ -366,6 +411,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                         start_line: line_no,
                         end_line: line_no,
                         kind: "run".to_owned(),
+                        body_start_line: None,
+                        body_end_line: None,
+                        content_type: None,
                     },
                     target: parsed.target,
                     overrides: parsed.overrides,
@@ -449,7 +497,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         }
         let body_start = i.min(lines.len());
         let mut body_imports = Vec::new();
-        let (body, more_handlers) =
+        let ParsedBody { parts: body, inline_lines, handlers: more_handlers } =
             body_and_handlers(&lines[body_start..], start + body_start as u32, &mut body_imports, cancel)?;
         if block_index > 0 {
             file.misplaced_imports.extend(
@@ -465,6 +513,11 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         while last > req_idx + 1 && lines[last - 1].trim().is_empty() {
             last -= 1;
         }
+        let content_type = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone());
+        let (body_start_line, body_end_line) = match inline_lines {
+            Some((s, e)) => (Some(s), Some(e)),
+            None => (None, None),
+        };
         let index = file.entries.len() as u32;
         file.entries.push(Entry::Request(RawRequest {
             block: HttpRequestBlock {
@@ -476,11 +529,18 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                 start_line,
                 end_line: start + last.saturating_sub(1) as u32,
                 kind: "request".to_owned(),
+                body_start_line,
+                body_end_line,
+                content_type,
             },
             headers,
             body,
             pre_scripts,
             handlers,
+            no_cookie_jar,
+            no_redirect,
+            timeout,
+            connection_timeout,
         }));
     }
     Ok(file)
@@ -547,6 +607,18 @@ pub(crate) fn is_http_ext(path: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("http") || ext.eq_ignore_ascii_case("rest"))
+}
+
+/// Whether every line of `text` stays text in a request's body: none starts the next request, names
+/// a file or opens a script.
+pub(crate) fn is_body_text(text: &str) -> bool {
+    text.lines().all(|line| {
+        let t = line.trim_start();
+        !(is_separator(line)
+            || ["< ", "> ", "<>", ">>"].iter().any(|&prefix| t.starts_with(prefix))
+            || is_inline_open(line, '<')
+            || is_inline_open(line, '>'))
+    })
 }
 
 /// `< {%` or `> {%` at the start of `line` (leading whitespace ignored).
@@ -631,15 +703,22 @@ fn take_inline(lines: &[&str], at: &mut usize, marker: char) -> String {
     trim_handler_source(&source)
 }
 
-/// Body parts and response handlers. `imports` receives the lines that read as an `import`
-/// directive (offset into `lines`, path); they stay in the body.
+struct ParsedBody {
+    parts: Vec<BodyPart>,
+    inline_lines: Option<(u32, u32)>,
+    handlers: Vec<Script>,
+}
+
+/// Body parts, inline-only contiguous line range `(start, end)` (0-based, inclusive), and response
+/// handlers. `imports` receives the lines that read as an `import` directive (offset into `lines`,
+/// path); they stay in the body.
 fn body_and_handlers(
     lines: &[&str],
     first: u32,
     imports: &mut Vec<(usize, String)>,
     cancel: &CancellationToken,
-) -> IdeResult<(Vec<BodyPart>, Vec<Script>)> {
-    let mut out = Vec::new();
+) -> IdeResult<ParsedBody> {
+    let mut out: Vec<(u32, BodyPart)> = Vec::new();
     let mut handlers = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -673,19 +752,28 @@ fn body_and_handlers(
         if let Some(path) = import_directive(l) {
             imports.push((i, path));
         }
+        let line_no = first + i as u32;
         if let Some(path) = t.strip_prefix("< ") {
-            out.push(BodyPart::File(path.trim().to_owned()));
+            out.push((line_no, BodyPart::File(path.trim().to_owned())));
         } else {
-            out.push(BodyPart::Text(l.to_owned()));
+            out.push((line_no, BodyPart::Text(l.to_owned())));
         }
         i += 1;
     }
-    while matches!(out.last(), Some(BodyPart::Text(t)) if t.trim().is_empty()) {
+    while matches!(out.last(), Some((_, BodyPart::Text(t))) if t.trim().is_empty()) {
         out.pop();
     }
-    let leading = out.iter().take_while(|part| matches!(part,BodyPart::Text(t) if t.trim().is_empty())).count();
+    let leading = out.iter().take_while(|(_, part)| matches!(part, BodyPart::Text(t) if t.trim().is_empty())).count();
     out.drain(..leading);
-    Ok((out, handlers))
+    let inline_range = if !out.is_empty() && out.iter().all(|(_, p)| matches!(p, BodyPart::Text(_))) {
+        let start = out.first().unwrap().0;
+        let end = out.last().unwrap().0;
+        (end - start + 1 == out.len() as u32).then_some((start, end))
+    } else {
+        None
+    };
+    let parts = out.into_iter().map(|(_, p)| p).collect();
+    Ok(ParsedBody { parts, inline_lines: inline_range, handlers })
 }
 
 fn trim_handler_source(source: &str) -> String {
@@ -1152,5 +1240,90 @@ https://example.com/health
         let err = super::parse("< {%\nclient.log(1)\n%}\nrun #login\n").unwrap_err();
         assert!(err.message.contains("pre-request script has no request below it"), "{}", err.message);
         assert!(err.message.contains("line 1"), "{}", err.message);
+    }
+
+    #[test]
+    fn request_blocks_report_inline_body_line_range_and_written_content_type() {
+        let text = [
+            "POST https://example.test/one",
+            "Content-Type: application/json; charset={{charset}}",
+            "",
+            "",
+            "{",
+            r#"  "name": "alice""#,
+            "}",
+            "",
+            "> {%",
+            r#"  client.test("ok", function() {});"#,
+            "%}",
+            "",
+            "### Headerless JSON",
+            "POST https://example.test/two",
+            "",
+            r#"{"id": 1}"#,
+            "",
+            "### File include body has no inline range",
+            "POST https://example.test/file",
+            "Content-Type: application/json",
+            "",
+            "< ./payload.json",
+            "",
+            "### Interleaved script inside body has no contiguous range",
+            "POST https://example.test/interleaved",
+            "Content-Type: application/json",
+            "",
+            "{",
+            "> {% client.log(1); %}",
+            r#"  "a": 1"#,
+            "}",
+            "",
+            "### Multipart keeps written Content-Type",
+            "POST https://example.test/upload",
+            "content-type: multipart/form-data; boundary=WebAppBoundary",
+            "",
+            "--WebAppBoundary",
+            "Content-Disposition: form-data; name=\"field\"",
+            "",
+            "value",
+            "--WebAppBoundary--",
+            "",
+            "### Run directive has no body or Content-Type",
+            "run #login",
+        ]
+        .join("\n");
+
+        let blocks = requests(&text).unwrap();
+        assert_eq!(blocks.len(), 6);
+
+        // Request 0: inline JSON with leading/trailing blank lines trimmed and handler script excluded.
+        assert_eq!(blocks[0].body_start_line, Some(4));
+        assert_eq!(blocks[0].body_end_line, Some(6));
+        assert_eq!(blocks[0].content_type.as_deref(), Some("application/json; charset={{charset}}"));
+
+        // Request 1: headerless single-line JSON body.
+        assert_eq!(blocks[1].body_start_line, Some(15));
+        assert_eq!(blocks[1].body_end_line, Some(15));
+        assert_eq!(blocks[1].content_type, None);
+
+        // Request 2: `< file` include omits body range while keeping Content-Type.
+        assert_eq!(blocks[2].body_start_line, None);
+        assert_eq!(blocks[2].body_end_line, None);
+        assert_eq!(blocks[2].content_type.as_deref(), Some("application/json"));
+
+        // Request 3: script interleaved inside body omits body range.
+        assert_eq!(blocks[3].body_start_line, None);
+        assert_eq!(blocks[3].body_end_line, None);
+        assert_eq!(blocks[3].content_type.as_deref(), Some("application/json"));
+
+        // Request 4: multipart reports its Content-Type as written (case-insensitive header match).
+        assert_eq!(blocks[4].body_start_line, Some(36));
+        assert_eq!(blocks[4].body_end_line, Some(40));
+        assert_eq!(blocks[4].content_type.as_deref(), Some("multipart/form-data; boundary=WebAppBoundary"));
+
+        // Entry 5: `run` directive has no body or Content-Type.
+        assert_eq!(blocks[5].kind, "run");
+        assert_eq!(blocks[5].body_start_line, None);
+        assert_eq!(blocks[5].body_end_line, None);
+        assert_eq!(blocks[5].content_type, None);
     }
 }

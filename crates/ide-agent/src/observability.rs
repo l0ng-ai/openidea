@@ -9,9 +9,9 @@
 
 use crate::model::{
     AgentCost, AgentEntry, AgentMemoryCatalog, AgentMemoryKind, AgentMemoryOp, AgentMemorySource, AgentPluginCatalog,
-    AgentPluginEcosystem, AgentPluginRef, AgentSkillMode, AgentSkillSource, AgentSkillState, AgentSubagentStatus,
-    AgentTask, AgentTokens, AgentToolAttribution, AgentToolCategory, AgentToolStatus, AttributionConfidence,
-    McpInvocationRecord, McpScope, McpServer,
+    AgentPluginEcosystem, AgentPluginRef, AgentSkillMode, AgentSkillSource, AgentSkillState, AgentStatus,
+    AgentSubagentStatus, AgentTask, AgentTokens, AgentToolAttribution, AgentToolCategory, AgentToolStatus,
+    AttributionConfidence, McpInvocationRecord, McpScope, McpServer,
 };
 use ide_core::IpcPath;
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,38 @@ pub struct SubagentUsageSummary {
     pub turn_index: u32,
 }
 
+/// The tokens of the selected turns, summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenTotals {
+    /// Everything the model read, the cached part included.
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    /// Turns without counts, but the running one: the totals leave them out.
+    pub missing_turns: u32,
+}
+
+impl TokenTotals {
+    /// `None` when no turn has counts.
+    fn of<'a>(turns: impl Iterator<Item = &'a TurnUsageSummary>, running: Option<u32>) -> Option<Self> {
+        let (mut totals, mut counted) = (Self::default(), false);
+        for turn in turns {
+            match &turn.tokens {
+                Some(t) => {
+                    counted = true;
+                    totals.input += u64::from(t.input);
+                    totals.cached += u64::from(t.cached);
+                    totals.output += u64::from(t.output);
+                }
+                None if running == Some(turn.turn_index) => {}
+                None => totals.missing_turns += 1,
+            }
+        }
+        counted.then_some(totals)
+    }
+}
+
 /// Top-level KPI counters for the selected scope.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -336,6 +368,9 @@ pub struct SessionObservabilityKpis {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub cost: Option<AgentCost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tokens: Option<TokenTotals>,
 }
 
 /// Full Level 1 observability report for one task session (or scoped turn/subagent).
@@ -982,8 +1017,9 @@ fn lexical_path_key(path: &Path) -> String {
 /// Resolves a catalog path once (indexing both its lexical spelling and canonical symlink target).
 fn catalog_path_keys(path: &Path) -> [String; 2] {
     let lexical = lexical_path_key(path);
-    let canonical =
-        dunce::canonicalize(path).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| lexical.clone());
+    let canonical = ide_core::canonicalize(path)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| lexical.clone());
     [lexical, canonical]
 }
 
@@ -1953,6 +1989,18 @@ pub fn build_session_report(
         .sum();
     let server_verified_ide_mcp_calls = scoped_calls.iter().filter(|c| c.server_verified).count() as u32;
 
+    // A turn cut off by a restart has no end either: only the last one of a busy task runs.
+    let busy = matches!(task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput);
+    let running = turns_meta.last().filter(|t| busy && t.ended_ms.is_none()).map(|t| t.turn_index);
+    let tokens = match &scope {
+        ObservabilityScope::Session => TokenTotals::of(turns_meta.iter(), running),
+        ObservabilityScope::Turn { turn } => {
+            TokenTotals::of(turns_meta.iter().filter(|t| t.turn_index == *turn), running)
+        }
+        // A subagent's tokens are part of its turn's.
+        ObservabilityScope::Subagent { .. } => None,
+    };
+
     let kpis = SessionObservabilityKpis {
         duration_ms,
         model_ms,
@@ -1971,6 +2019,7 @@ pub fn build_session_report(
         context_used_tokens: task.usage.as_ref().map(|u| u.used),
         context_max_tokens: task.usage.as_ref().map(|u| u.size),
         cost: task.usage.as_ref().and_then(|u| u.cost.as_deref().cloned()),
+        tokens,
     };
 
     SessionObservabilityReport {
@@ -2918,6 +2967,7 @@ mod tests {
 
     fn sample_task(id: &str, provider: &str) -> AgentTask {
         AgentTask {
+            turn_ended: false,
             project_root: None,
             id: id.into(),
             title: format!("Task {id}"),
@@ -3154,6 +3204,7 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                     turn_tokens: Some(AgentTokens { input: 2000, cached: 500, output: 800 }),
                     turn_diffs: Vec::new(),
                 },
@@ -3169,6 +3220,8 @@ mod tests {
                     started_ms: Some(1_001_000.0),
                     ended_ms: Some(1_002_200.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__dengliu_kubernetes__inspect_resource".into(),
@@ -3193,6 +3246,8 @@ mod tests {
                     started_ms: Some(1_003_000.0),
                     ended_ms: Some(1_003_150.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "Read".into(),
@@ -3213,6 +3268,8 @@ mod tests {
                     started_ms: Some(1_004_000.0),
                     ended_ms: Some(1_005_000.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__github__get_pr".into(),
@@ -3380,6 +3437,7 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
         }];
@@ -3396,6 +3454,8 @@ mod tests {
                 started_ms: Some(1_000.0 + f64::from(i) * 20.0),
                 ended_ms: Some(1_010.0 + f64::from(i) * 20.0),
                 command: None,
+                raw_command: None,
+                compaction: None,
                 description: None,
                 attribution: Some(Box::new(AgentToolAttribution {
                     raw_name: "Read".into(),
@@ -3418,6 +3478,7 @@ mod tests {
                 steered: false,
                 recovery: None,
                 retry_attempt: None,
+                turn_summary: None,
                 turn_tokens: None,
                 turn_diffs: Vec::new(),
             },
@@ -3433,6 +3494,8 @@ mod tests {
                 started_ms: Some(3_000.0),
                 ended_ms: Some(3_500.0),
                 command: None,
+                raw_command: None,
+                compaction: None,
                 description: None,
                 attribution: Some(Box::new(AgentToolAttribution {
                     raw_name: "Read".into(),
@@ -3478,7 +3541,7 @@ mod tests {
     #[test]
     fn turn_scope_isolates_calls_and_subagent_spans() {
         let catalog = sample_catalog();
-        let snap = TaskObservabilitySnapshot {
+        let mut snap = TaskObservabilitySnapshot {
             task: sample_task("t2", "claude"),
             entries: vec![
                 AgentEntry::User {
@@ -3490,7 +3553,8 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
-                    turn_tokens: None,
+                    turn_summary: None,
+                    turn_tokens: Some(AgentTokens { input: u32::MAX, cached: 500, output: 800 }),
                     turn_diffs: Vec::new(),
                 },
                 AgentEntry::Tool {
@@ -3505,6 +3569,8 @@ mod tests {
                     started_ms: Some(1_100.0),
                     ended_ms: Some(1_200.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3517,7 +3583,8 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
-                    turn_tokens: None,
+                    turn_summary: None,
+                    turn_tokens: Some(AgentTokens { input: 2000, cached: 100, output: 20 }),
                     turn_diffs: Vec::new(),
                 },
                 AgentEntry::Subagent {
@@ -3550,6 +3617,8 @@ mod tests {
                     started_ms: Some(3_200.0),
                     ended_ms: Some(3_600.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__github__list_prs".into(),
@@ -3576,6 +3645,27 @@ mod tests {
         let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_1".into() });
         assert_eq!(sub.kpis.total_calls, 1);
         assert_eq!(sub.kpis.mcp_calls, 1);
+
+        let totals = |input, cached, output, missing_turns| Some(TokenTotals { input, cached, output, missing_turns });
+        assert_eq!(t1.kpis.tokens, totals(u64::from(u32::MAX), 500, 800, 0));
+        assert_eq!(t2.kpis.tokens, totals(2000, 100, 20, 0));
+        assert_eq!(sub.kpis.tokens, None);
+        let session = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        assert_eq!(session.kpis.tokens, totals(u64::from(u32::MAX) + 2000, 600, 820, 0));
+
+        // A turn without counts is missing, also one that was cut off; the running one is not.
+        let mut second_without = |status: AgentStatus, done: Option<f64>| {
+            let AgentEntry::User { turn_tokens, done_ms, .. } = &mut snap.entries[2] else { unreachable!() };
+            (*turn_tokens, *done_ms, snap.task.status) = (None, done, status);
+            build_session_report(&snap, &catalog, ObservabilityScope::Session).kpis.tokens.map(|t| t.missing_turns)
+        };
+        assert_eq!(second_without(AgentStatus::Ready, Some(5_000.0)), Some(1));
+        assert_eq!(second_without(AgentStatus::Ready, None), Some(1));
+        assert_eq!(second_without(AgentStatus::NeedsInput, Some(5_000.0)), Some(1));
+        assert_eq!(second_without(AgentStatus::Running, None), Some(0));
+        let AgentEntry::User { turn_tokens, .. } = &mut snap.entries[0] else { unreachable!() };
+        *turn_tokens = None;
+        assert_eq!(build_session_report(&snap, &catalog, ObservabilityScope::Session).kpis.tokens, None);
     }
 
     #[test]
@@ -3613,6 +3703,7 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
                 },
@@ -3628,6 +3719,8 @@ mod tests {
                     started_ms: Some(1_000.0),
                     ended_ms: Some(7_000.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3643,6 +3736,8 @@ mod tests {
                     started_ms: Some(2_000.0),
                     ended_ms: Some(8_000.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__dengliu_kubernetes__inspect_resource".into(),
@@ -3677,6 +3772,7 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
                 },
@@ -3715,6 +3811,8 @@ mod tests {
                         started_ms: Some(2_100.0),
                         ended_ms: Some(2_400.0),
                         command: None,
+                        raw_command: None,
+                        compaction: None,
                         description: None,
                         attribution: None,
                     }],
@@ -3772,6 +3870,7 @@ mod tests {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
                 },
@@ -3789,6 +3888,8 @@ mod tests {
                     started_ms: Some(1_100.0),
                     ended_ms: Some(2_500.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__read_file".into(),
@@ -3811,6 +3912,8 @@ mod tests {
                     started_ms: Some(1_500.0),
                     ended_ms: Some(1_700.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__read_file".into(),
@@ -3834,6 +3937,8 @@ mod tests {
                     started_ms: Some(2_600.0),
                     ended_ms: Some(2_900.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3854,6 +3959,8 @@ mod tests {
                     started_ms: Some(1_200.0),
                     ended_ms: Some(1_300.0),
                     command: None,
+                    raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 }],

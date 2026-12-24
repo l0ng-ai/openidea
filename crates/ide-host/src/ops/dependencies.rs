@@ -64,7 +64,7 @@ pub(crate) struct MavenCentralArtifacts {
 }
 impl DependencyVersionSource for MavenCentralArtifacts {
     fn id(&self) -> &'static str {
-        "maven-central-artifacts"
+        "maven-central-artifacts-v2"
     }
 
     fn cache_key(&self, prefix: &str) -> Option<String> {
@@ -77,7 +77,33 @@ impl DependencyVersionSource for MavenCentralArtifacts {
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let text =
             ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(1024 * 1024), cancel)?;
-        maven::parse_search_artifacts(&text).ok_or_else(|| IdeError::internal("invalid search response"))
+        let entries = maven::parse_search_artifacts_with_versions(&text)
+            .ok_or_else(|| IdeError::internal("invalid search response"))?;
+        Ok(entries.into_iter().map(|(a, v)| maven::encode_artifact_version(&a, v.as_deref())).collect())
+    }
+}
+
+/// Artifacts across all groups matching a typed `artifactId` prefix, from the same endpoint
+/// (for completing `<artifactId>` before `<groupId>` is filled).
+pub(crate) struct MavenCentralArtifactsByName;
+impl DependencyVersionSource for MavenCentralArtifactsByName {
+    fn id(&self) -> &'static str {
+        "maven-central-artifacts-by-name"
+    }
+
+    fn cache_key(&self, prefix: &str) -> Option<String> {
+        Some(hashed_key(self.id(), prefix))
+    }
+
+    fn fetch(&self, prefix: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        let url =
+            maven::artifacts_by_prefix_url(prefix).ok_or_else(|| IdeError::internal("invalid artifact prefix"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text =
+            ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(1024 * 1024), cancel)?;
+        let entries = maven::parse_search_artifact_entries(&text, prefix)
+            .ok_or_else(|| IdeError::internal("invalid search response"))?;
+        Ok(entries.iter().map(maven::encode_artifact_entry).collect())
     }
 }
 
@@ -397,7 +423,12 @@ impl DependencyVersionSource for GoModules {
 #[path = "dependencies/go_tests.rs"]
 mod go_tests;
 
-fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+/// The workspace member `path` is in, else the project, with its settings.
+pub(crate) fn go_project(
+    project: &crate::Project,
+    config_dir: &Path,
+    path: &Path,
+) -> IdeResult<(PathBuf, ide_core::settings::Settings)> {
     let member = ide_workspace::workspace::Workspace::load(&project.root)?.and_then(|workspace| {
         workspace
             .projects
@@ -409,7 +440,11 @@ fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeRes
         Some(root) => ide_workspace::SettingsStore::load(config_dir, Some(root)).effective(),
         None => project.settings.effective(),
     };
-    let root = member.unwrap_or_else(|| project.root.clone());
+    Ok((member.unwrap_or_else(|| project.root.clone()), settings))
+}
+
+fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+    let (root, settings) = go_project(project, config_dir, path)?;
     let mut env = BTreeMap::new();
     ide_sdk::go::configure_environment(&root, &settings, &mut env);
     Ok(GoModules { root, env })
@@ -645,7 +680,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_uses_synced_document_cache_and_cursor_filter_without_network() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let text = "# 中文 😀\n[dependencies]\ntokio = { version = \"0.2\", features = [\"full\"] }\nserde = \"1.0.100\"\nlocal = { path = \"../x\", version = \"0.2\" }\n";
@@ -685,7 +720,7 @@ mod tests {
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        let base_dir = dunce::canonicalize(temp.path()).unwrap();
+        let base_dir = ide_core::canonicalize(temp.path()).unwrap();
         let root = base_dir.join("project");
         std::fs::create_dir(&root).unwrap();
         let status = std::process::Command::new(base)
@@ -774,7 +809,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gradle_catalog_checks_shared_versions_and_filters_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -825,7 +860,7 @@ localRepository = "{}"
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn package_json_completes_the_version_at_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let text = "{\n  \"devDependencies\": { \"@types/node\": \"^20\" }\n}\n";

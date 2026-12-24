@@ -1,25 +1,87 @@
-import { ChangeSet, EditorState, Prec, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, Prec, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, getIndentUnit, indentString } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 
-const LANGUAGES = new Set(["java", "kotlin", "javascript", "typescript", "python", "rust", "go", "c", "cpp"]);
-const JS = new Set(["javascript", "typescript"]);
+/** Files where `name="…"` may be a JSX attribute, which has no escapes, even if the tree shows a string. */
+const JSX = new Set(["javascriptreact", "typescriptreact"]);
+const JS = new Set([...JSX, "javascript", "typescript"]);
+const LANGUAGES = new Set([...JS, "java", "kotlin", "python", "rust", "go", "c", "cpp", "csharp", "swift"]);
+const BYTE_LANGUAGES = new Set(["go", "c", "cpp"]);
+const BYTE_ESCAPE = /^\\[x0-7]/;
 
 interface PlainString {
   quote: string;
   language: string;
   /** `\/` is an escape: a JavaScript string, not one of a language embedded in a template literal. */
   slash: boolean;
+  /** `\xC3` and `\303` are bytes of UTF-8 text, not code points. */
+  bytes: boolean;
+  /** Indentation of the following lines when a multi-line paste becomes a `+` concatenation, else null. */
+  splitIndent: string | null;
+}
+
+/** Marks a paste whose lines are indented already, such as one split into a `+` concatenation. */
+export const indentedPaste = Annotation.define<boolean>();
+
+/**
+ * JavaScript nodes where `"a" + "b"` can stand for a string: anywhere in the node (""), or only
+ * after the given child (a property's value, not its name).
+ */
+const CONCAT_PARENTS: Record<string, string> = {
+  VariableDeclaration: "",
+  AssignmentExpression: "",
+  ArgList: "",
+  ArrayExpression: "",
+  ParenthesizedExpression: "",
+  ConditionalExpression: "",
+  SequenceExpression: "",
+  ArrowFunction: "",
+  ReturnStatement: "",
+  ThrowStatement: "",
+  YieldExpression: "",
+  CaseLabel: "",
+  ParamList: "",
+  ArrayPattern: "",
+  Interpolation: "",
+  JSXEscape: "",
+  Property: ":",
+  PropertyDeclaration: "Equals",
+  PatternProperty: "Equals",
+  MemberExpression: "[",
+  ExportDeclaration: "default",
+};
+
+/** Characters after a string that show how the expression goes on (`.split(…)`, `* 2`, `as const`). */
+const LOOKAHEAD = 1000;
+
+/** Whether a string can become `"a" + "b"` without parentheses and keep the meaning of the code. */
+function concatenable(state: EditorState, { from, to }: SyntaxNode): boolean {
+  // A tree parsed only up to the caret ends there, hiding what follows the string.
+  const tree = ensureSyntaxTree(state, Math.min(to + LOOKAHEAD, state.doc.length), 50);
+  let node = tree?.resolveInner(from, 1);
+  while (node && node.name !== "String") node = node.parent ?? undefined;
+  const parent = node?.from === from && node.to === to ? node.parent : null;
+  if (!parent) return false;
+  if (parent.name === "BinaryExpression") {
+    const op = parent.getChild("ArithOp");
+    return op ? state.sliceDoc(op.from, op.to) === "+" : !!(parent.getChild("CompareOp") ?? parent.getChild("LogicOp"));
+  }
+  const after = CONCAT_PARENTS[parent.name];
+  if (!after) return after === "";
+  const child = parent.getChild(after);
+  return !!child && child.from < from;
 }
 
 function readEscape(text: string, at: number, language: string, slash = false): { end: number; value: string } {
   const rest = text.slice(at + 1);
   const ch = rest[0];
   const basic: Record<string, string> = { n: "\n", r: "\r", t: "\t", "\\": "\\", '"': '"', "'": "'" };
-  if (language !== "rust") basic.b = "\b";
-  if (!["kotlin", "rust"].includes(language)) basic.f = "\f";
-  if (["python", "go", "c", "cpp"].includes(language)) basic.a = "\x07";
-  if (!["java", "kotlin", "rust"].includes(language)) basic.v = "\v";
+  if (!["rust", "swift"].includes(language)) basic.b = "\b";
+  if (!["kotlin", "rust", "swift"].includes(language)) basic.f = "\f";
+  if (["python", "go", "c", "cpp", "csharp"].includes(language)) basic.a = "\x07";
+  if (!["java", "kotlin", "rust", "swift"].includes(language)) basic.v = "\v";
+  if (language === "csharp") basic.e = "\x1b";
   if (slash) basic["/"] = "/";
   if (language === "kotlin") basic.$ = "$";
   if (language === "java") basic.s = " ";
@@ -29,19 +91,25 @@ function readEscape(text: string, at: number, language: string, slash = false): 
   let radix = 16;
   if (ch === "u") {
     if (language === "rust") numeric = /^u\{([\da-fA-F][\da-fA-F_]{0,6})\}/.exec(rest);
+    else if (language === "swift") numeric = /^u\{([\da-fA-F]{1,8})\}/.exec(rest);
     else if (JS.has(language)) numeric = /^u\{([\da-fA-F]+)\}/.exec(rest);
-    if (!numeric && language !== "rust")
+    if (!numeric && !["rust", "swift"].includes(language))
       numeric = (language === "java" ? /^u+([\da-fA-F]{4})/ : /^u([\da-fA-F]{4})/).exec(rest);
-  } else if (ch === "U" && ["python", "go", "c", "cpp"].includes(language)) {
+  } else if (ch === "U" && ["python", "go", "c", "cpp", "csharp"].includes(language)) {
     numeric = /^U([\da-fA-F]{8})/.exec(rest);
-  } else if (ch === "x" && !["java", "kotlin"].includes(language)) {
-    numeric = (language === "c" || language === "cpp" ? /^x([\da-fA-F]+)/ : /^x([\da-fA-F]{2})/).exec(rest);
+  } else if (ch === "x" && !["java", "kotlin", "swift"].includes(language)) {
+    if (language === "c" || language === "cpp") numeric = /^x([\da-fA-F]+)/.exec(rest);
+    else if (language === "csharp") numeric = /^x([\da-fA-F]{1,4})/.exec(rest);
+    else numeric = /^x([\da-fA-F]{2})/.exec(rest);
   } else if (ch && /[0-7]/.test(ch)) {
     radix = 8;
     if (["python", "c", "cpp"].includes(language)) numeric = /^([0-7]{1,3})/.exec(rest);
     else if (language === "java") numeric = /^([0-3][0-7]{0,2}|[4-7][0-7]?)/.exec(rest);
     else if (language === "go") numeric = /^([0-7]{3})/.exec(rest);
-    else if (ch === "0" && (language === "rust" || (JS.has(language) && !/\d/.test(rest[1] ?? ""))))
+    else if (
+      ch === "0" &&
+      (["rust", "csharp", "swift"].includes(language) || (JS.has(language) && !/\d/.test(rest[1] ?? "")))
+    )
       return { end: at + 2, value: "\0" };
   }
   if (numeric) {
@@ -49,17 +117,72 @@ function readEscape(text: string, at: number, language: string, slash = false): 
     const scalar = !(value >= 0xd800 && value <= 0xdfff);
     const valid =
       value <= 0x10ffff &&
-      (!(language === "rust" || language === "go") || scalar) &&
+      (!["rust", "go", "swift"].includes(language) || scalar) &&
       !(language === "rust" && ch === "x" && value > 0x7f) &&
       !(language === "go" && radix === 8 && value > 0xff);
     if (valid) return { end: at + 1 + numeric[0].length, value: String.fromCodePoint(value) };
   }
-  if (ch === "\n" && !["java", "kotlin", "go"].includes(language)) {
+  if (ch === "\n" && !["java", "kotlin", "go", "csharp", "swift"].includes(language)) {
     const whitespace = language === "rust" ? /^\n\s*/.exec(rest)![0] : "\n";
     return { end: at + 1 + whitespace.length, value: "" };
   }
   const end = Math.min(at + 2, text.length);
   return { end, value: text.slice(at, end) };
+}
+
+/** The character whose UTF-8 bytes are written as escapes from `at`; bytes that form none stay as written. */
+function readBytes(text: string, at: number, language: string): { end: number; value: string } {
+  const bytes: number[] = [];
+  let end = at;
+  let length = 1;
+  while (bytes.length < length && BYTE_ESCAPE.test(text.slice(end, end + 2))) {
+    const escape = readEscape(text, end, language);
+    // An invalid escape comes back as its source text, longer than one character.
+    if (escape.value.length > 1 || escape.value > "\xff") break;
+    const byte = escape.value.charCodeAt(0);
+    if (!bytes.length) length = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    bytes.push(byte);
+    end = escape.end;
+  }
+  try {
+    if (bytes.length)
+      return { end, value: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)) };
+  } catch {
+    // Not UTF-8.
+  }
+  end = readEscape(text, at, language).end;
+  return { end, value: text.slice(at, end) };
+}
+
+/** Whether an `L`, `u` or `U` prefix on another part of a C concatenation makes this part wide too. */
+function wideConcatenation(state: EditorState, { parent }: SyntaxNode): boolean {
+  if (parent?.name !== "ConcatenatedString") return false;
+  for (let part = parent.firstChild; part; part = part.nextSibling)
+    if (/^[LuU]R?"/.test(state.sliceDoc(part.from, part.from + 3))) return true;
+  return false;
+}
+
+/** Whether a C# or Swift token that looks like a plain string is a part of another literal or of a directive. */
+function partOfOtherLiteral(state: EditorState, node: SyntaxNode, language: string): boolean {
+  const line = state.doc.lineAt(node.from);
+  const before = line.text.slice(0, node.from - line.from);
+  // A line of a multi-line string is a token of its own, with its indentation.
+  if (!before) return true;
+  if (language === "swift") {
+    // The mode doesn't know #"raw"# strings and /regular expressions/: it reads their quotes as strings.
+    // A string after one of them on the same line is left alone too.
+    let code = "";
+    let end = node.from;
+    for (let n = node.prevSibling; n && n.from >= line.from; n = n.prevSibling) {
+      if (n.name !== "string") continue;
+      code = `""${state.sliceDoc(n.to, end)}${code}`;
+      end = n.from;
+    }
+    return /#["/]|(^|[\s=(,:;[{])\/[^\s/*]/.test(`${state.sliceDoc(line.from, end)}${code}"`);
+  }
+  const previous = node.prevSibling;
+  // `#line 1 "path"` has no escapes; `{x}"…"` goes on after an interpolation.
+  return /^\s*#/.test(before) || (previous?.name === "templateDelimiter" && previous.to === node.from);
 }
 
 function plainStringAt(state: EditorState, from: number, to: number, language: string): PlainString | null {
@@ -78,6 +201,9 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
         to > node.to - 1
       )
         return null;
+      // Markup without a closing tag yet, or with type arguments (`<Foo<T> name="…">`), parses as plain code.
+      if (JSX.has(language) && /[\w$:-]=$/.test(state.sliceDoc(Math.max(0, node.from - 2), node.from))) return null;
+      if ((language === "csharp" || language === "swift") && partOfOtherLiteral(state, node, language)) return null;
       // Stream modes may merge adjacent tokens. Only accept one complete literal,
       // and never split an existing escape sequence at either selection boundary.
       for (let i = 1; i < text.length - 1; i++) {
@@ -90,7 +216,13 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
       }
       let embedded = false;
       for (let n = node.parent; n; n = n.parent) if (n.type.isTop && n.parent) embedded = true;
-      return { quote, language, slash: JS.has(language) && !embedded };
+      const js = JS.has(language) && !embedded;
+      const splitIndent =
+        js && concatenable(state, node)
+          ? /^\s*/.exec(state.doc.lineAt(from).text)![0] + indentString(state, getIndentUnit(state))
+          : null;
+      const bytes = BYTE_LANGUAGES.has(language) && !wideConcatenation(state, node);
+      return { quote, language, slash: js, bytes, splitIndent };
     }
     if (!node.parent) return null;
     node = node.parent;
@@ -99,14 +231,15 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
 
 function escapeText(text: string, literal: PlainString): string {
   // oxlint-disable-next-line no-control-regex -- pasted control characters need literal escapes
-  return text.replace(/[\\"'\n\r\t\x00-\x1f\u2028\u2029$]/g, (ch) => {
+  return text.replace(/[\\"'\n\r\t\x00-\x1f\x85\u2028\u2029$]/g, (ch) => {
     if (ch === "\\" || ch === literal.quote || (ch === "$" && literal.language === "kotlin")) return `\\${ch}`;
     if (ch === "\n") return "\\n";
     if (ch === "\r") return "\\r";
     if (ch === "\t") return "\\t";
     const code = ch.charCodeAt(0);
-    if (code < 32 || (JS.has(literal.language) && code >= 0x2028)) {
-      if (literal.language === "rust") return `\\u{${code.toString(16)}}`;
+    const lineBreak = literal.language === "csharp" ? code >= 0x85 : JS.has(literal.language) && code >= 0x2028;
+    if (code < 32 || lineBreak) {
+      if (literal.language === "rust" || literal.language === "swift") return `\\u{${code.toString(16)}}`;
       if (literal.language === "c" || literal.language === "cpp") return `\\${code.toString(8).padStart(3, "0")}`;
       return `\\u${code.toString(16).padStart(4, "0")}`;
     }
@@ -114,12 +247,25 @@ function escapeText(text: string, literal: PlainString): string {
   });
 }
 
+/** The escaped text; several lines are joined with `+` where the literal allows it, as in IDEA. */
+function pastedText(text: string, literal: PlainString): string {
+  const { quote, splitIndent } = literal;
+  if (splitIndent === null || !text) return escapeText(text, literal);
+  // A trailing line break stays in the last string instead of adding an empty one.
+  return text
+    .match(/[^\n]*\n|[^\n]+$/g)!
+    .map((line) => escapeText(line, literal))
+    .join(`${quote} +\n${splitIndent}${quote}`);
+}
+
 function unescapeText(text: string, literal: PlainString): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "\\") out += text[i];
     else {
-      const escape = readEscape(text, i, literal.language, literal.slash);
+      const { language, slash } = literal;
+      const isByte = literal.bytes && BYTE_ESCAPE.test(text.slice(i, i + 2));
+      const escape = isByte ? readBytes(text, i, language) : readEscape(text, i, language, slash);
       out += escape.value;
       i = escape.end - 1;
     }
@@ -137,8 +283,9 @@ export function stringClipboard(language: string | undefined): Extension {
         const state = tr.startState;
         const literals = state.selection.ranges.map((r) => plainStringAt(state, r.from, r.to, language));
         if (literals.some((literal) => !literal)) return tr;
-        const corrections: { from: number; to: number; insert: string }[] = [];
+        const corrections: { from: number; to: number; insert: Text }[] = [];
         let valid = true;
+        let split = false;
         tr.changes.iterChanges((from, to, fromB, toB, inserted) => {
           const index = state.selection.ranges.findIndex((r) => r.from === from && r.to === to);
           if (index < 0) {
@@ -146,12 +293,15 @@ export function stringClipboard(language: string | undefined): Extension {
             return;
           }
           const text = inserted.toString();
-          const escaped = escapeText(text, literals[index]!);
-          if (escaped !== text) corrections.push({ from: fromB, to: toB, insert: escaped });
+          const escaped = pastedText(text, literals[index]!);
+          const insert = Text.of(escaped.split("\n"));
+          split ||= insert.lines > 1;
+          if (escaped !== text) corrections.push({ from: fromB, to: toB, insert });
         });
         if (!valid || !corrections.length) return tr;
-        const changes = ChangeSet.of(corrections, tr.newDoc.length, state.lineBreak);
-        return [tr, { changes, selection: tr.newSelection.map(changes, 1), sequential: true }];
+        const changes = ChangeSet.of(corrections, tr.newDoc.length);
+        const annotations = split ? indentedPaste.of(true) : undefined;
+        return [tr, { changes, selection: tr.newSelection.map(changes, 1), annotations, sequential: true }];
       }),
     ),
     EditorView.clipboardOutputFilter.of((text, state) => {

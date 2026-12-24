@@ -100,7 +100,7 @@ fn configured_here(build: &Path, root: &Path) -> bool {
     }) else {
         return false;
     };
-    match (dunce::canonicalize(Path::new(home.trim())), dunce::canonicalize(root)) {
+    match (ide_core::canonicalize(Path::new(home.trim())), ide_core::canonicalize(root)) {
         (Ok(home), Ok(root)) => home == root,
         _ => false,
     }

@@ -14,6 +14,7 @@ type PhpStyle =
   | "parameter"
   | "promotedProperty"
   | "this"
+  | "variable"
   | "namedArgument"
   | "metadata"
   | "attributeBracket"
@@ -89,6 +90,8 @@ function variableStyle(node: SyntaxNode, doc: Text): PhpStyle | undefined {
   if (parent?.name === "ClassMemberName" && parent.parent?.name === "ScopedExpression") return "staticField";
   if (parent?.name === "VariableDeclarator" && parent.parent?.name === "PropertyDeclaration")
     return parent.parent.getChild("static") ? "staticField" : "field";
+  // The grammar tags the receiver of `$a->b` like a property; it is a variable, as in `$a = 1`.
+  if (parent?.name === "MemberExpression" && parent.firstChild?.from === node.from) return "variable";
   return undefined;
 }
 

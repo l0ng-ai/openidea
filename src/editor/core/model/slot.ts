@@ -104,6 +104,11 @@ function tooltipHostElement(): HTMLElement {
   return tooltipHost;
 }
 
+/** Destroys all detached background views, keeping their EditorState. */
+export function releaseKeptViews(): number {
+  return EditorSlot.releaseKeptViews();
+}
+
 export class EditorSlot {
   private stored: EditorState;
   private historyTarget: WorkspaceHistoryTarget;
@@ -315,9 +320,10 @@ export class EditorSlot {
       this.kept = null;
       keptSlots.splice(keptSlots.indexOf(this), 1);
       parent.appendChild(kept.dom);
-      // Detached, it lost its scroll offset.
-      kept.scrollDOM.scrollTop = this.scrollPos.top;
-      kept.scrollDOM.scrollLeft = this.scrollPos.left;
+      // Detached, it lost its scroll offset. A zero offset needs no restore: writing scrollTop
+      // forces a layout of the reattached editor even when it stays at the top.
+      if (this.scrollPos.top) kept.scrollDOM.scrollTop = this.scrollPos.top;
+      if (this.scrollPos.left) kept.scrollDOM.scrollLeft = this.scrollPos.left;
       view = this.view = kept;
       this.syncContributions();
       // Plugins that skipped work while it was hidden catch up.
@@ -361,6 +367,13 @@ export class EditorSlot {
     this.tooltipLayer?.remove();
     keptSlots.push(this);
     if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+  }
+
+  /** Destroys every hidden tab's detached view while preserving its EditorState. */
+  static releaseKeptViews(): number {
+    const count = keptSlots.length;
+    while (keptSlots.length) keptSlots[0]!.release();
+    return count;
   }
 
   /** Destroys the kept view, keeping its state. */

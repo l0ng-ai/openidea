@@ -25,7 +25,7 @@ impl Harness {
 
     fn for_host(local_desktop: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.txt"), "old text\nneedle needle\n").unwrap();
         std::fs::write(root.join("src/b.txt"), "needle\n").unwrap();
@@ -403,6 +403,96 @@ async fn restricted_projects_have_only_read_tools_and_remote_projects_explain_th
     assert!(!registry.projects().contains(&PathBuf::from("/remote/project")));
 }
 
+/// Folders outside the project that its own settings name are read once it is trusted, not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_does_not_reach_the_folders_its_settings_name() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for (file, text) in [
+        ("marker.rs", "pub fn outside_marker_symbol() {}\n"),
+        (".env", "outside_marker_symbol\n"),
+        ("pom.xml", "<project/>"),
+        ("settings.gradle", ""),
+        ("build.sbt", ""),
+    ] {
+        std::fs::write(outside.join(file), text).unwrap();
+    }
+    let folder = |file: &str| outside.join(file).to_string_lossy().replace('\\', "/");
+    for (i, settings) in [
+        format!("[projectStructure]\ncontentRoots = ['{}']\n", folder("")),
+        format!("[projectStructure]\ndependencies = ['{}']\n", folder("")),
+        format!("[languages.java.maven]\nlinkedProjects = ['{}']\n", folder("pom.xml")),
+        "[languages.java.gradle]\nlinkedProjects = ['../outside']\n".to_owned(),
+        format!("[languages.sbt]\nlinkedProjects = ['{}']\n", folder("").trim_end_matches('/')),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (window, root) = (format!("w{i}"), base.join(format!("named{i}")));
+        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        std::fs::write(root.join("inside.rs"), "pub fn inside_marker_symbol() {}\n").unwrap();
+        std::fs::write(root.join(".openidea/settings.toml"), &settings).unwrap();
+        let project = h.host.open_project(&window, &root).unwrap();
+        assert!(!project.is_trusted());
+        assert!(project.content_roots().is_empty(), "{settings}");
+        let search = |tool: &'static str| {
+            let (host, root) = (h.host.clone(), root.clone());
+            async move {
+                let args = json!({"q": "marker_symbol", "includeExcluded": tool == "search_text"});
+                tokio::task::spawn_blocking(move || {
+                    Registry::new(host).call(&root, tool, &args.to_string(), CancellationToken::new())
+                })
+                .await
+                .unwrap()
+                .map_err(|_| ())
+                .unwrap()
+            }
+        };
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && !found.contains("outside"), "{settings}: {found}");
+
+        h.host.set_project_trust(&root, true, false).await.unwrap();
+        assert_eq!(project.content_roots(), std::slice::from_ref(&outside), "{settings}");
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && found.contains("outside/marker.rs"), "{settings}: {found}");
+    }
+}
+
+/// An attached project shows in the window, but its files are not the restricted project's to search.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_searches_only_its_own_folder() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let (root, attached) = (base.join("primary"), base.join("beside"));
+    for dir in [&root, &attached] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "pub fn beside_marker() {}\n").unwrap();
+    }
+    ide_workspace::workspace::Workspace::attach(&root, "primary", vec![root.clone(), attached.clone()]).unwrap();
+    let project = h.host.open_project("primary", &root).unwrap();
+    assert_eq!(project.content_roots(), [attached]);
+    for tool in ["search_text", "search_symbol"] {
+        let mut found = String::new();
+        for _ in 0..200 {
+            let (host, root) = (h.host.clone(), root.clone());
+            found = tokio::task::spawn_blocking(move || {
+                Registry::new(host).call(&root, tool, r#"{"q":"beside_marker"}"#, CancellationToken::new())
+            })
+            .await
+            .unwrap()
+            .map_err(|_| ())
+            .unwrap();
+            if found.contains("a.rs") && !project.index.status().indexing {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(found.contains("\"a.rs\"") && !found.contains("beside/a.rs"), "{tool}: {found}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn project_path_argument_routes_to_another_open_project() {
     let h = Harness::new();
@@ -431,7 +521,7 @@ async fn project_path_argument_routes_to_another_open_project() {
 async fn trusted_attached_projects_are_writable_and_reach_the_window_they_are_attached_in() {
     let h = Harness::new();
     h.trust().await;
-    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let base = ide_core::canonicalize(h.tmp.path()).unwrap();
     let (attached, untrusted, other) = (base.join("attached"), base.join("untrusted"), base.join("other"));
     for dir in [&attached, &untrusted, &other] {
         std::fs::create_dir_all(dir).unwrap();
@@ -463,23 +553,251 @@ async fn trusted_attached_projects_are_writable_and_reach_the_window_they_are_at
         assert!(!dir.join("x.txt").exists());
     }
 
-    // A `projectPath` naming the attached project reaches the window it is attached in.
-    let registry = Registry::new(h.host.clone());
-    assert!(registry.projects().contains(&attached));
-    let read = tokio::task::spawn_blocking(move || {
-        registry.call(&attached, "read_file", &json!({"file_path": "src/b.txt"}).to_string(), CancellationToken::new())
+    // A `projectPath` naming the attached project works in it, not in the project it is attached to.
+    assert!(Registry::new(h.host.clone()).projects().contains(&attached));
+    assert!(
+        h.call_at(&attached, "read_file", json!({"file_path": "new.txt"})).await.unwrap().starts_with("L1: patched")
+    );
+    let missing = h.call_at(&attached, "read_file", json!({"file_path": "src/b.txt"})).await.unwrap_err();
+    assert!(missing.contains("doesn't exist"), "{missing}");
+}
+
+/// A git repository at `dir` with `files`, none of them committed.
+fn repository_with(dir: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(dir).unwrap();
+    assert!(std::process::Command::new("git").current_dir(dir).args(["init", "-q"]).status().unwrap().success());
+    for (file, text) in files {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// Attaches a project outside the open one and one its `.gitignore` leaves out (where git
+/// worktrees often are), and has `check` call tools with each as `projectPath`. All three hold
+/// the same paths with different texts, so a call that lands in the wrong one shows.
+async fn with_attached_projects<F: Future<Output = ()>>(check: impl Fn(Arc<Harness>, PathBuf) -> F) {
+    for place in ["../app", ".wt/feature"] {
+        let h = Arc::new(Harness::new());
+        repository_with(&h.root, &[(".gitignore", ".wt/\n"), ("src/lib.rs", "pub fn marker_main() {}\n")]);
+        let attached = h.root.join(place);
+        repository_with(&attached, &[("src/lib.rs", "pub fn marker_attached() {}\n"), ("docs/a.txt", "marker\n")]);
+        let attached = ide_core::canonicalize(&attached).unwrap();
+        h.trust().await;
+        h.host.trust.decide(&attached, true, false).unwrap();
+        ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+        let project = h.host.project("main").unwrap();
+        assert!(project.index.wait_idle(std::time::Duration::from_secs(10)));
+        project.refresh_repositories();
+        check(h, attached).await;
+    }
+}
+
+fn field<'a>(items: &'a Value, name: &str) -> Vec<&'a str> {
+    items.as_array().map(|items| items.iter().map(|i| i[name].as_str().unwrap()).collect()).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_reads_and_searches_it() {
+    with_attached_projects(|h, attached| async move {
+        let at = |name: &'static str, args: Value| {
+            let (h, attached) = (h.clone(), attached.clone());
+            async move { serde_json::from_str::<Value>(&h.call_at(&attached, name, args).await.unwrap()).unwrap() }
+        };
+        let roots = at("get_workspace_roots", json!({})).await;
+        assert_eq!(roots, json!({ "projectRoot": attached, "roots": [attached, h.root] }));
+        let read = h.call_at(&attached, "read_file", json!({"file_path": "src/lib.rs"})).await.unwrap();
+        assert!(read.starts_with("L1: pub fn marker_attached"), "{read}");
+        let tree = at("list_directory_tree", json!({"directoryPath": "."})).await;
+        assert!(tree["tree"].as_str().unwrap().starts_with(&attached.display().to_string()), "{tree}");
+
+        // Paths are relative to it and the project it is attached to stays out, unless `paths` names it.
+        for args in [json!({"q": "marker"}), json!({"q": "marker", "includeExcluded": true})] {
+            let text = at("search_text", args).await;
+            assert_eq!(field(&text["items"], "filePath"), ["docs/a.txt", "src/lib.rs"], "{text}");
+        }
+        let text = at("search_text", json!({"q": "marker", "paths": ["src/**"]})).await;
+        assert_eq!(field(&text["items"], "lineText"), ["pub fn marker_attached() {}"], "{text}");
+        let text = at("search_text", json!({"q": "marker", "paths": ["*.txt", "!src/**"]})).await;
+        assert_eq!(field(&text["items"], "filePath"), ["docs/a.txt"], "{text}");
+        let main = h.root.to_string_lossy().replace('\\', "/");
+        let text = at("search_text", json!({"q": "marker", "paths": [format!("{main}/src/**")]})).await;
+        assert_eq!(field(&text["items"], "filePath"), [format!("{main}/src/lib.rs")], "{text}");
+        let files = at("search_file", json!({"q": "*.rs"})).await;
+        assert_eq!(field(&files["items"], "filePath"), ["src/lib.rs"], "{files}");
+        let symbols = at("search_symbol", json!({"q": "marker"})).await;
+        assert_eq!(field(&symbols["items"], "name"), ["marker_attached"], "{symbols}");
+        assert_eq!(field(&symbols["items"], "filePath"), ["src/lib.rs"], "{symbols}");
+
+        // The project it is attached to answers as before.
+        let read = h.call("read_file", json!({"file_path": "src/lib.rs"})).await;
+        assert!(read.starts_with("L1: pub fn marker_main"), "{read}");
     })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(read.starts_with("L1: needle"), "{read}");
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_changes_only_it() {
+    with_attached_projects(|h, attached| async move {
+        let patch = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-pub fn marker_attached() {}\n+pub fn changed() {}\n*** End Patch";
+        let output = h.call_at(&attached, "apply_patch", json!({"input": patch})).await.unwrap();
+        assert!(output.starts_with("1 out of 1"), "{output}");
+        h.call_at(&attached, "create_new_file", json!({"pathInProject": "src/new.rs", "text": "new"})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(attached.join("src/lib.rs")).unwrap(), "pub fn changed() {}\n");
+        assert_eq!(std::fs::read_to_string(attached.join("src/new.rs")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(h.root.join("src/lib.rs")).unwrap(), "pub fn marker_main() {}\n");
+        assert!(!h.root.join("src/new.rs").exists());
+
+        // An absolute path still names a file of the other project, as it does the other way round.
+        let file = h.root.join("src/named.rs");
+        h.call_at(&attached, "create_new_file", json!({"pathInProject": file, "text": "named"})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "named");
+        let outside = h.tmp.path().join("elsewhere.txt");
+        let refused = h.call_at(&attached, "create_new_file", json!({"pathInProject": outside})).await.unwrap_err();
+        assert!(refused.contains("outside"), "{refused}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_selects_its_repository() {
+    with_attached_projects(|h, attached| async move {
+        let status = h.call_at(&attached, "git_status", json!({})).await.unwrap();
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(field(&status["repositories"], "repositoryPathRelativeToProject"), [""], "{status}");
+        let entries = &status["repositories"][0]["entries"];
+        assert_eq!(field(entries, "pathRelativeToRepository"), ["docs/a.txt", "src/lib.rs"], "{status}");
+        let repositories = h.call_at(&attached, "get_repositories", json!({})).await.unwrap();
+        let repositories: Value = serde_json::from_str(&repositories).unwrap();
+        assert_eq!(field(&repositories["roots"], "pathRelativeToProject"), [""], "{repositories}");
+
+        let git = std::process::Command::new("git").current_dir(&attached).args(["add", "-N", "."]).status().unwrap();
+        assert!(git.success());
+        let diff = h.call_at(&attached, "git_diff", json!({"filePath": "src/lib.rs"})).await.unwrap();
+        assert!(diff.contains("+pub fn marker_attached"), "{diff}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_runs_commands_in_it() {
+    with_attached_projects(|h, attached| async move {
+        h.set("runWithoutConfirmation", json!(true));
+        h.host.mcp_requests.set_ready("main", true);
+        for (args, expected) in [
+            (json!({"name": "here", "command": "echo"}), attached.clone()),
+            (json!({"name": "below", "command": "echo", "workingDirectory": "src"}), attached.join("src")),
+        ] {
+            let call = h.call_at(&attached, "run_command", args);
+            let window = async {
+                let (id, request) = h.request_in("main").await;
+                h.host.mcp_requests.answer("main", id, false, Some("not started".into())).unwrap();
+                request
+            };
+            let (answer, request) = tokio::join!(call, window);
+            assert!(answer.unwrap_err().contains("not started"));
+            let McpUiRequest::AgentRun { cwd, .. } = request else { panic!("{request:?}") };
+            assert_eq!(cwd, expected);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_configurations_of_an_attached_project_are_its_own() {
+    with_attached_projects(|h, attached| async move {
+        for (dir, name) in [(&h.root, "main"), (&attached, "app")] {
+            std::fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"))
+                .unwrap();
+            std::fs::write(dir.join("src/lib.rs"), format!("#[test]\nfn {name}_works() {{}}\n")).unwrap();
+        }
+        let configs = h.call_at(&attached, "get_run_configurations", json!({})).await.unwrap();
+        let configs: Value = serde_json::from_str(&configs).unwrap();
+        let directories = field(&configs["configurations"], "workingDirectory");
+        assert!(!directories.is_empty() && directories.iter().all(|d| d.is_empty()), "{configs}");
+
+        // A run point starts in the attached project, and a name of the other project's is unknown.
+        h.host.mcp_requests.set_ready("main", true);
+        let run = h.call_at(&attached, "execute_run_configuration", json!({"filePath": "src/lib.rs", "line": 2}));
+        let window = async {
+            let (id, request) = h.request_in("main").await;
+            h.host.mcp_requests.answer("main", id, false, None).unwrap();
+            request
+        };
+        let (denied, request) = tokio::join!(run, window);
+        assert!(denied.unwrap_err().contains("denied"));
+        let McpUiRequest::Confirm { project, detail, .. } = request else { panic!("{request:?}") };
+        assert_eq!(project, ide_core::ipc_path::to_ipc(&attached));
+        let detail = detail.unwrap();
+        assert!(detail.contains("app_works") && !detail.contains("\nin "), "{detail}");
+        let all = h.json("get_run_configurations", json!({"limit": 1000})).await;
+        let runs_in_main = |c: &&Value| c["workingDirectory"].as_str().unwrap_or_default().is_empty();
+        let main = all["configurations"].as_array().unwrap().iter().find(runs_in_main).unwrap();
+        let name = json!({"configurationName": main["name"]});
+        let unknown = h.call_at(&attached, "execute_run_configuration", name).await.unwrap_err();
+        assert!(unknown.contains("not found"), "{unknown}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_project_of_an_attached_project_builds_it_alone() {
+    with_attached_projects(|h, attached| async move {
+        for (dir, name) in [(&h.root, "main"), (&attached, "app")] {
+            let manifest =
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n");
+            std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), format!("pub fn f() {{ missing_in_{name}(); }}\n")).unwrap();
+        }
+        h.set("runWithoutConfirmation", json!(true));
+        h.host.mcp_requests.set_ready("main", true);
+        let built = h.call_at(&attached, "build_project", json!({"timeout": 120_000})).await.unwrap();
+        assert!(built.contains("missing_in_app") && !built.contains("missing_in_main"), "{built}");
+        let built: Value = serde_json::from_str(&built).unwrap();
+        assert_eq!(built["isSuccess"], false);
+        assert_eq!(built["problems"][0]["file"], "src/lib.rs", "{built}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_attached_project_does_not_borrow_the_trust_of_its_window() {
+    let h = Harness::new();
+    h.trust().await;
+    let attached = h.root.parent().unwrap().join("app");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::write(attached.join("src/b.txt"), "attached\n").unwrap();
+    let projects = vec![h.root.clone(), attached.clone()];
+    ide_workspace::workspace::Workspace::attach(&h.root, "project", projects).unwrap();
+    assert!(h.host.project("main").unwrap().is_trusted());
+
+    let tools = Registry::new(h.host.clone()).tools(&attached).unwrap();
+    assert!(tools.iter().all(|t| t.read_only), "only read tools are listed");
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    for (tool, args) in [
+        ("create_new_file", json!({"pathInProject": "x.txt", "text": "no"})),
+        ("create_new_file", json!({"pathInProject": h.root.join("x.txt"), "text": "no"})),
+        ("run_command", json!({"name": "check", "command": "echo"})),
+    ] {
+        let refused = h.call_at(&attached, tool, args).await.unwrap_err();
+        assert!(refused.contains("Restricted Mode"), "{tool}: {refused}");
+    }
+    assert!(!attached.join("x.txt").exists() && !h.root.join("x.txt").exists());
+
+    // It reads its own files, and those of no other project.
+    let read = h.call_at(&attached, "read_file", json!({"file_path": "src/b.txt"})).await.unwrap();
+    assert!(read.starts_with("L1: attached"), "{read}");
+    let main = h.call_at(&attached, "read_file", json!({"file_path": h.root.join("src/b.txt")})).await.unwrap_err();
+    assert!(main.contains("outside"), "{main}");
+    let check = h.call_at(&attached, "check_files", json!({"filePaths": ["src/b.txt"]})).await.unwrap();
+    assert!(check.contains("\"untrusted\""), "{check}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_of_a_project_attached_outside_go_by_their_absolute_path_everywhere() {
     let h = Harness::new();
     h.trust().await;
-    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached");
+    let attached = ide_core::canonicalize(h.tmp.path()).unwrap().join("attached");
     std::fs::create_dir_all(attached.join("src")).unwrap();
     std::fs::write(attached.join("src/lib.rs"), "pub fn attached_marker() {}\n").unwrap();
     let git = std::process::Command::new("git").current_dir(&attached).args(["init", "-q"]).status().unwrap();
@@ -747,6 +1065,35 @@ async fn git_status_and_diff_on_a_temporary_repository() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn git_log_filter_paths_are_resolved_inside_the_project() {
+    let h = Harness::new();
+    h.trust().await;
+    let filter = || {
+        h.events.lock().unwrap().iter().rev().find_map(|(_, e)| match e {
+            IdeEvent::VcsLogFilterChanged { root, branches, paths } => {
+                Some((root.clone(), branches.clone(), paths.clone()))
+            }
+            _ => None,
+        })
+    };
+    let applied =
+        h.json("set_git_log_filter", json!({"branches":["main"],"paths":["src", ".", h.root.join("src/a.txt")]})).await;
+    assert_eq!(applied, json!({"branches":["main"],"paths":["src", "", "src/a.txt"]}));
+    let (root, branches, paths) = filter().unwrap();
+    assert_eq!(root.as_ref(), h.root.as_path());
+    assert_eq!(branches, Some(vec!["main".to_owned()]));
+    let paths: Vec<PathBuf> = paths.unwrap().iter().map(|p| p.to_path_buf()).collect();
+    assert_eq!(paths, vec![h.root.join("src"), h.root.clone(), h.root.join("src/a.txt")]);
+
+    // Clearing one filter leaves the other out of the event.
+    h.json("set_git_log_filter", json!({"paths":[]})).await;
+    assert_eq!(filter().map(|(_, b, p)| (b, p.map(|p| p.len()))), Some((None, Some(0))));
+
+    assert!(h.error("set_git_log_filter", json!({"paths":["../elsewhere"]})).await.contains("outside the project"));
+    assert!(h.error("set_git_log_filter", json!({})).await.contains("pass `branches`, `paths`, or both"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn paths_limit_the_query_tools_to_folders() {
     let h = Harness::new();
     std::fs::create_dir_all(h.root.join("lib")).unwrap();
@@ -919,6 +1266,250 @@ async fn paths_reach_an_attached_worktree_the_repository_ignores() {
     assert_eq!(items.iter().filter(|i| i["filePath"] == ".wt/feature/src/b.txt").count(), 1, "{all}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn search_file_matches_fs_read_dir_for_ignored_names_excluded_folders_and_gitignore() {
+    let h = Harness::new();
+    h.trust().await;
+    let git = |dir: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&h.root, &["init"]);
+    std::fs::write(h.root.join(".gitignore"), "ignored_dir/\n*.log\n").unwrap();
+    std::fs::write(h.root.join(".ignore"), "extra_ignored.txt\n").unwrap();
+
+    // Normal files, Settings › File Types ignored names (`*.pyc`, `node_modules`), excluded folder
+    // not in `.gitignore`, `.gitignore`/`.ignore` entries, and a nested Git repository.
+    std::fs::create_dir_all(h.root.join("pkg")).unwrap();
+    std::fs::write(h.root.join("pkg/keep.py"), "x = 1\n").unwrap();
+    std::fs::write(h.root.join("pkg/cache.pyc"), "bin\n").unwrap();
+    std::fs::create_dir_all(h.root.join("node_modules/dep")).unwrap();
+    std::fs::write(h.root.join("node_modules/dep/index.js"), "export {}\n").unwrap();
+    std::fs::create_dir_all(h.root.join("generated/sub")).unwrap();
+    std::fs::write(h.root.join("generated/sub/out.txt"), "gen\n").unwrap();
+    std::fs::create_dir_all(h.root.join("ignored_dir")).unwrap();
+    std::fs::write(h.root.join("ignored_dir/secret.txt"), "secret\n").unwrap();
+    std::fs::write(h.root.join("src/ignored.log"), "log\n").unwrap();
+    std::fs::write(h.root.join("extra_ignored.txt"), "ripgrep-ignore\n").unwrap();
+    std::fs::create_dir_all(h.root.join("nested_repo")).unwrap();
+    git(&h.root.join("nested_repo"), &["init"]);
+    std::fs::write(h.root.join("nested_repo/.gitignore"), "*.tmp\n").unwrap();
+    std::fs::write(h.root.join("nested_repo/local.tmp"), "tmp\n").unwrap();
+    std::fs::write(h.root.join("nested_repo/ok.txt"), "ok\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(h.root.join("src"), h.root.join("link_dir")).unwrap();
+
+    // Settings › File Types ignored names + excluded folder not listed in `.gitignore`.
+    ide_host::ops::project::set_settings(
+        &h.host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "files.ignoredNames",
+        r#"["*.pyc", "node_modules"]"#,
+    )
+    .unwrap();
+    ide_host::ops::project::set_settings(
+        &h.host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.excluded",
+        r#"["generated"]"#,
+    )
+    .unwrap();
+
+    // Attached external project with its own `.gitignore` and excluded folder.
+    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached_ext");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::create_dir_all(attached.join("ignored_ext")).unwrap();
+    std::fs::create_dir_all(attached.join("gen_ext")).unwrap();
+    git(&attached, &["init"]);
+    std::fs::write(attached.join(".gitignore"), "ignored_ext/\n").unwrap();
+    std::fs::write(attached.join("src/lib.rs"), "pub fn ext() {}\n").unwrap();
+    std::fs::write(attached.join("ignored_ext/drop.rs"), "fn drop() {}\n").unwrap();
+    std::fs::write(attached.join("gen_ext/drop.txt"), "gen\n").unwrap();
+    std::fs::create_dir_all(attached.join(".openidea")).unwrap();
+    std::fs::write(attached.join(".openidea/settings.toml"), "[projectStructure]\nexcluded = [\"gen_ext\"]\n").unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    // Attaching writes `workspace.json` and its ignore rule; the tree applies the rule once the
+    // watcher has heard of it, `search_file` at once.
+    let ignored = async || {
+        let entries = ide_host::ops::fs::fs_read_dir(&h.host, "main", h.root.join(".openidea")).await.unwrap();
+        entries.iter().any(|e| e.name == "workspace.json" && e.ignored)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !ignored().await {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workspace.json is ignored");
+    let attached_shown = |rel: &str| attached.join(rel).to_string_lossy().replace('\\', "/");
+
+    // Reference walk using `ops::fs::fs_read_dir` + `FileMask` (the exact source of truth).
+    fn reference_walk_dir<'a>(
+        host: &'a Arc<ide_host::Host>,
+        root: &'a Path,
+        dir: PathBuf,
+        base: &'a Path,
+        include_excluded: bool,
+        mask: Option<&'a ide_search::FileMask>,
+        out: &'a mut Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+        Box::pin(async move {
+            let mut entries = ide_host::ops::fs::fs_read_dir(host, "main", dir).await.unwrap();
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            for entry in entries {
+                if entry.name == ".git" || (!include_excluded && (entry.ignored || entry.excluded)) {
+                    continue;
+                }
+                let Ok(in_base) = entry.path.strip_prefix(base) else { continue };
+                let in_base = in_base.to_string_lossy().replace('\\', "/");
+                if mask.is_some_and(|m| {
+                    !m.matches(&in_base) || (entry.kind == ide_vfs::EntryKind::Dir && m.excludes_dir(&in_base))
+                }) {
+                    continue;
+                }
+                match entry.kind {
+                    ide_vfs::EntryKind::Dir => {
+                        reference_walk_dir(host, root, entry.path.0, base, include_excluded, mask, out).await;
+                    }
+                    ide_vfs::EntryKind::File => {
+                        let shown = entry
+                            .path
+                            .0
+                            .strip_prefix(root)
+                            .map(|r| r.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| entry.path.0.to_string_lossy().replace('\\', "/"));
+                        out.push(shown);
+                    }
+                    ide_vfs::EntryKind::Symlink => {}
+                }
+            }
+        })
+    }
+
+    let items_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|i| i["filePath"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let project = h.host.project("main").unwrap();
+    let walk_roots = vec![h.root.clone(), attached.clone()];
+    for include_excluded in [false, true] {
+        let mut expected = Vec::new();
+        for base in &walk_roots {
+            let mask = if include_excluded {
+                None
+            } else {
+                Some(ide_search::FileMask::new(&[], &project.search_excludes_in(base)).unwrap())
+            };
+            reference_walk_dir(&h.host, &h.root, base.clone(), base, include_excluded, mask.as_ref(), &mut expected)
+                .await;
+        }
+        let actual =
+            items_of(&h.json("search_file", json!({"q":"**/*","includeExcluded":include_excluded,"limit":500})).await);
+        assert_eq!(actual, expected, "parity mismatch for includeExcluded={include_excluded}");
+
+        if !include_excluded {
+            assert!(actual.contains(&"pkg/keep.py".to_owned()), "{actual:?}");
+            assert!(actual.contains(&"nested_repo/ok.txt".to_owned()), "{actual:?}");
+            assert!(actual.contains(&attached_shown("src/lib.rs")), "{actual:?}");
+            for absent in [
+                "pkg/cache.pyc".to_owned(),
+                "node_modules/dep/index.js".to_owned(),
+                "generated/sub/out.txt".to_owned(),
+                "ignored_dir/secret.txt".to_owned(),
+                "src/ignored.log".to_owned(),
+                "extra_ignored.txt".to_owned(),
+                "nested_repo/local.tmp".to_owned(),
+                attached_shown("ignored_ext/drop.rs"),
+                attached_shown("gen_ext/drop.txt"),
+            ] {
+                assert!(!actual.contains(&absent), "{absent} should be excluded: {actual:?}");
+            }
+            // Paging slices match the exact reference order.
+            let page2 = items_of(&h.json("search_file", json!({"q":"**/*","limit":2,"offset":2})).await);
+            assert_eq!(page2, expected[2..4]);
+        } else {
+            assert!(actual.contains(&"pkg/cache.pyc".to_owned()), "{actual:?}");
+            assert!(actual.contains(&"node_modules/dep/index.js".to_owned()), "{actual:?}");
+            assert!(actual.contains(&"generated/sub/out.txt".to_owned()), "{actual:?}");
+            assert!(actual.contains(&"ignored_dir/secret.txt".to_owned()), "{actual:?}");
+        }
+    }
+
+    // Prefix-narrowed queries obey the same exclusions, `.git` skip, and symlink skip.
+    assert!(items_of(&h.json("search_file", json!({"q":"generated/**/*.txt"})).await).is_empty());
+    assert_eq!(
+        items_of(&h.json("search_file", json!({"q":"generated/**/*.txt","includeExcluded":true})).await),
+        ["generated/sub/out.txt"]
+    );
+    assert!(items_of(&h.json("search_file", json!({"q":"ignored_dir/**/*.txt"})).await).is_empty());
+    assert!(items_of(&h.json("search_file", json!({"q":"node_modules/**/*.js"})).await).is_empty());
+    assert!(items_of(&h.json("search_file", json!({"q":".git/**","includeExcluded":true})).await).is_empty());
+    #[cfg(unix)]
+    assert!(items_of(&h.json("search_file", json!({"q":"link_dir/**","includeExcluded":true})).await).is_empty());
+
+    // Absolute query targeting an attached project narrows directly to it and respects its ignores.
+    let ext_src = format!("{}/src/*.rs", attached_shown("").trim_end_matches('/'));
+    assert_eq!(items_of(&h.json("search_file", json!({"q": ext_src})).await), [attached_shown("src/lib.rs")]);
+    let ext_ignored = format!("{}/ignored_ext/*.rs", attached_shown("").trim_end_matches('/'));
+    assert!(items_of(&h.json("search_file", json!({"q": ext_ignored})).await).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_file_respects_trust_rules_and_prefix_narrowing() {
+    let h = Harness::new();
+    // Do NOT trust the project yet: an external content root configured by the project is ignored.
+    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("untrusted_attached");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::write(attached.join("src/ext.rs"), "pub fn ext() {}\n").unwrap();
+    std::fs::create_dir_all(h.root.join("MixedCase")).unwrap();
+    std::fs::write(h.root.join("MixedCase/Item.rs"), "pub fn item() {}\n").unwrap();
+    ide_host::ops::project::set_settings(
+        &h.host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.contentRoots",
+        &json!([attached]).to_string(),
+    )
+    .unwrap();
+
+    let items_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|i| i["filePath"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let ext_shown = attached.join("src/ext.rs").to_string_lossy().replace('\\', "/");
+    let ext_glob = format!("{}/src/*.rs", attached.to_string_lossy().replace('\\', "/"));
+
+    // Untrusted: external content root is neither walked nor accepted in `q`.
+    assert!(!items_of(&h.json("search_file", json!({"q":"**/*.rs"})).await).contains(&ext_shown));
+    let err = h.error("search_file", json!({"q": ext_glob})).await;
+    assert!(err.contains("outside of the project directory"), "{err}");
+
+    // Trusted: external content root is included and directly reachable via absolute `q`.
+    h.trust().await;
+    assert!(items_of(&h.json("search_file", json!({"q":"**/*.rs"})).await).contains(&ext_shown));
+    assert_eq!(items_of(&h.json("search_file", json!({"q": ext_glob})).await), [ext_shown]);
+
+    // Prefix narrowing: exact file, non-existent prefix, and on-disk casing preservation.
+    assert_eq!(items_of(&h.json("search_file", json!({"q":"src/a.txt"})).await), ["src/a.txt"]);
+    assert!(items_of(&h.json("search_file", json!({"q":"does/not/exist/**/*.rs"})).await).is_empty());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    assert_eq!(items_of(&h.json("search_file", json!({"q":"mixedcase/*.rs"})).await), ["MixedCase/Item.rs"]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn reformat_uses_the_formatter_chain_and_preserves_a_dirty_buffer() {
@@ -987,7 +1578,8 @@ async fn reformat_runs_laravel_pint_with_the_configured_file() {
     let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
     assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
     let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
-    let on_save = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None };
+    let on_save =
+        ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None, lsp_only: false };
     let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
     assert!(edits.is_empty(), "{edits:?}");
 }
@@ -1286,6 +1878,25 @@ async fn brave_mode_runs_tools_without_asking_only_from_the_global_settings() {
     .unwrap();
     assert!(!format!("{result:?}").contains("denied"), "{result:?}");
     assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_files_reports_the_managed_vue_release_missing_from_the_project() {
+    let h = Harness::new();
+    std::fs::write(h.root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    std::fs::write(h.root.join("src/App.vue"), "<template><div /></template>").unwrap();
+    h.trust().await;
+
+    let result = h.json("check_files", json!({"filePaths": ["src/App.vue"], "timeout": 5000})).await;
+    let vue = result["files"][0]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "vue-language-server")
+        .expect("Vue language server");
+    assert_eq!(vue["status"], "missing", "{vue}");
+    let message = vue["message"].as_str().unwrap();
+    assert!(message.contains("3.0.x") && !message.contains("npm i -g"), "{message}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1800,9 +2411,18 @@ struct CallServer {
     cancelled: tokio::sync::Notify,
     release: std::sync::mpsc::SyncSender<()>,
     wait: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    peers: std::sync::Mutex<Vec<ide_jsonrpc::Peer>>,
+    /// Loads again when it is asked for the symbols of a file.
+    symbols_reload: std::sync::atomic::AtomicBool,
 }
 
 impl CallServer {
+    /// Says whether it is loading the project, as rust-analyzer does.
+    fn report_loading(&self, loading: bool) {
+        for peer in &*self.peers.lock().unwrap() {
+            peer.notify("experimental/serverStatus", json!({"health":"ok","quiescent":!loading})).unwrap();
+        }
+    }
     fn wait_for_cancel(&self) -> Value {
         self.started.notify_one();
         if self.wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
@@ -1873,6 +2493,9 @@ impl ide_jsonrpc::Handler for CallServer {
                 "callHierarchyProvider": true,
                 "typeHierarchyProvider": self.type_hierarchy,
                 "implementationProvider": true,
+                "referencesProvider": true,
+                "renameProvider": true,
+                "hoverProvider": true,
                 "documentSymbolProvider": true,
             }}),
             "textDocument/implementation" if p["position"] == json!({"line":0,"character":13}) => {
@@ -1988,6 +2611,9 @@ impl ide_jsonrpc::Handler for CallServer {
                 json!([self.call("show", "to", &[(2, 4, 8)]), self.call("price", "to", &[(1, 12, 17)])])
             }
             "textDocument/documentSymbol" if p["textDocument"]["uri"] == self.uri("src/main.rs") => {
+                if self.symbols_reload.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.report_loading(true);
+                }
                 let symbol = |name| {
                     let item = self.item(name);
                     json!({"name":name,"kind":12,"range":item["range"],"selectionRange":item["selectionRange"]})
@@ -2023,13 +2649,15 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
         cancelled: Default::default(),
         release,
         wait: std::sync::Mutex::new(wait),
+        peers: Default::default(),
+        symbols_reload: Default::default(),
     });
     let server = calls.clone();
     let accept = tokio::spawn(async move {
-        let mut peers = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             let (r, w) = stream.into_split();
-            peers.push(ide_jsonrpc::Peer::connect(r, w, server.clone()));
+            let peer = ide_jsonrpc::Peer::connect(r, w, server.clone());
+            server.peers.lock().unwrap().push(peer);
         }
     });
     let cfg: ide_language::LanguageServerConfig =
@@ -2038,6 +2666,77 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
         if language.as_str() == "rust" { vec![cfg.clone()] } else { Vec::new() }
     }));
     (h, accept, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_language_server_that_is_still_loading_fails_the_call_instead_of_finding_nothing() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let nothing = json!({"filePath":"src/lib.rs","line":3,"column":2});
+    assert_eq!(h.json("find_implementations", nothing.clone()).await, json!({"items":[],"total":0}), "loaded");
+    server.report_loading(true);
+    let at = json!({"filePath":"src/lib.rs","line":1,"column":8});
+    let rename = json!({"pathInProject":"src/lib.rs","symbolName":"price","newName":"cost","line":1,"column":8});
+    for (tool, args) in [
+        ("find_implementations", &nothing),
+        ("find_references", &at),
+        ("get_call_hierarchy", &at),
+        ("get_type_hierarchy", &at),
+        ("get_symbol_info", &at),
+        ("rename_refactoring", &rename),
+    ] {
+        let mut args = args.clone();
+        args["timeout"] = json!(500);
+        let error = h.error(tool, args).await;
+        assert!(error.starts_with("calls is still starting or indexing after"), "{tool}: {error}");
+        assert!(error.contains("search_text") && error.contains("check_files"), "{tool}: {error}");
+    }
+    assert_eq!(std::fs::read_to_string(h.root.join("src/lib.rs")).unwrap(), LIB_RS);
+    // A call that allows for it waits, and answers once the project is loaded.
+    let found = h.json("find_implementations", json!({"filePath":"src/lib.rs","line":1,"column":14,"timeout":10000}));
+    let loaded = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        server.report_loading(false);
+    };
+    let (found, ()) = tokio::join!(found, loaded);
+    assert_eq!(found["total"], 1, "{found}");
+    // Without a server for the file the reason is another one, and nothing is waited for.
+    let error = h.error("find_references", json!({"filePath":"src/a.txt","line":1,"column":1})).await;
+    assert!(error.contains("no running language server"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_project_waits_for_its_language_server_too() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let attached = h.root.parent().unwrap().join("app");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::write(attached.join("src/lib.rs"), LIB_RS).unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    let at = |timeout: u64| json!({"filePath":"src/lib.rs","line":1,"column":14,"timeout":timeout});
+    let found = h.call_at(&attached, "find_implementations", at(10_000)).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&found).unwrap()["total"], 1, "{found}");
+    server.report_loading(true);
+    let error = h.call_at(&attached, "find_implementations", at(500)).await.unwrap_err();
+    assert!(error.starts_with("calls is still starting or indexing after"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_hierarchy_that_asks_twice_ends_within_one_timeout() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let in_body = |timeout: u64| json!({"filePath":"src/main.rs","line":3,"column":13,"timeout":timeout});
+    assert_eq!(h.json("get_call_hierarchy", in_body(10_000)).await["root"]["name"], "main", "loaded");
+    // Most of the time passes before the first answer, then the server loads again.
+    server.report_loading(true);
+    server.symbols_reload.store(true, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let loaded = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        server.report_loading(false);
+    };
+    let (error, ()) = tokio::join!(h.error("get_call_hierarchy", in_body(2000)), loaded);
+    let took = started.elapsed();
+    assert!(error.contains("after 2.") && error.contains("search_text"), "{error}");
+    assert!((2000..3000).contains(&took.as_millis()), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2700,12 +3399,15 @@ async fn tools_fed_by_a_window_say_that_a_background_project_has_none() {
     for (tool, args, hint) in [
         ("get_all_open_file_paths", json!({}), ""),
         ("get_current_file", json!({}), ""),
-        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Use check_files for diagnostics."),
-        ("get_project_problems", json!({}), " Use check_files for diagnostics."),
+        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Or use check_files for diagnostics."),
+        ("get_project_problems", json!({}), " Or use check_files for diagnostics."),
     ] {
         let error = h.call_at(&inventory, tool, args).await.unwrap_err();
         let root = inventory.display();
-        let expected = format!("{tool} needs the project open in a window: {root} is served in the background.{hint}");
+        let expected = format!(
+            "{tool} needs the project open in a window: {root} is served in the background. \
+             Ask the user to open it in OpenIDEA.{hint}"
+        );
         assert_eq!(error, expected);
     }
     // `check_files` answers there, and the project in the window keeps its answers.
@@ -2740,7 +3442,10 @@ async fn tools_that_need_a_window_refuse_in_a_background_project_before_asking()
             let error = h.call_at(&inventory, tool, args).await.unwrap_err();
             assert_eq!(
                 error,
-                format!("{tool} needs the project open in a window: {root} is served in the background.")
+                format!(
+                    "{tool} needs the project open in a window: {root} is served in the background. \
+                     Ask the user to open it in OpenIDEA."
+                )
             );
         }
     }
@@ -3065,6 +3770,7 @@ fn debugger_window(h: &Harness) {
                         condition: breakpoint.condition,
                         hit_condition: breakpoint.hit_condition,
                         log_message: breakpoint.log_message,
+                        suspend_thread: false,
                         enabled: breakpoint.enabled,
                     });
                     bps.sort_by_key(|b| b.line);
@@ -3219,7 +3925,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     .await
     .unwrap();
     assert!(preview.capabilities.requires_consent);
-    assert_eq!(preview.marketplace_source.as_deref(), dunce::canonicalize(&local_mkt).unwrap().to_str());
+    assert_eq!(preview.marketplace_source.as_deref(), ide_core::canonicalize(&local_mkt).unwrap().to_str());
 
     let untrusted_err = ide_host::ops::agent::agent_plugins_install(
         &h.host,
@@ -3322,7 +4028,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert_eq!(native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["source"], "directory");
     assert_eq!(
         native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["path"],
-        dunce::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
+        ide_core::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
     );
 
     // Projected into Skills, MCP Connections, and Memory for inspectability:
@@ -3331,7 +4037,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
         skills.iter().any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some(plug_id.as_str()))
     );
 
-    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
+    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap();
     let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
     assert_eq!(cloud_mcp.plugin_id.as_deref(), Some(plug_id.as_str()));
     assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
@@ -3358,7 +4064,9 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             .iter()
             .any(|s| s.skill.name == "cloud-diag")
     );
-    assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
+    assert!(
+        !ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap().iter().any(|m| m.name == "cloud-mcp")
+    );
     assert!(
         !ide_host::ops::agent::agent_memory_list(&h.host, "main")
             .await
@@ -4698,4 +5406,166 @@ async fn open_file_in_editor_description_guides_the_agent() {
     }
     assert_eq!(tool.input_schema["required"], json!(["filePath"]));
     assert!(!tool.read_only);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_roots_hint_is_softened_for_single_root_and_reports_attachments() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    let tools = registry.tools(&h.root).unwrap();
+    let ws = tools.iter().find(|t| t.name == "get_workspace_roots").unwrap();
+    assert!(!ws.description.contains("Call this before the first project-related operation"), "{}", ws.description);
+
+    assert!(!registry.has_attached_projects(&h.root));
+    let attached = ide_core::canonicalize(h.tmp.path()).unwrap().join("attached_ws");
+    std::fs::create_dir_all(&attached).unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    assert!(registry.has_attached_projects(&h.root));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_profile_ide_only_omits_cli_overlapping_tools_and_keeps_code_insight() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    let all_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(all_names.iter().any(|n| n == "read_file"));
+    assert!(all_names.iter().any(|n| n == "search_text"));
+    assert!(all_names.iter().any(|n| n == "run_command"));
+
+    h.set("toolProfile", json!("ideOnly"));
+    let ide_only_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(ide_only_names.len() < all_names.len());
+    for omitted in [
+        "read_file",
+        "list_directory_tree",
+        "search_text",
+        "search_regex",
+        "search_file",
+        "create_new_file",
+        "apply_patch",
+        "run_command",
+        "wait_for_run",
+        "send_run_input",
+        "stop_run",
+        "get_run_status",
+        "read_run_output",
+        "list_runs",
+        "get_repositories",
+        "git_status",
+        "git_diff",
+    ] {
+        assert!(!ide_only_names.iter().any(|n| n == omitted), "ideOnly must omit {omitted}");
+    }
+    for kept in [
+        "get_workspace_roots",
+        "search_symbol",
+        "check_files",
+        "get_symbol_info",
+        "find_references",
+        "find_implementations",
+        "get_call_hierarchy",
+        "get_type_hierarchy",
+        "rename_refactoring",
+        "reformat_file",
+        "optimize_imports",
+        "get_current_file",
+        "open_file_in_editor",
+        "build_project",
+        "set_git_log_filter",
+    ] {
+        assert!(ide_only_names.iter().any(|n| n == kept), "ideOnly must keep {kept}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contextual_tools_hides_unused_groups_and_reexposes_them_when_assets_exist() {
+    let h = Harness::new();
+    h.trust().await;
+    assert!(h.host.project("main").unwrap().index.wait_idle(std::time::Duration::from_secs(10)));
+    let registry = Registry::new(h.host.clone());
+
+    // Default (`contextualTools = false`) keeps all groups visible.
+    let default_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(default_names.iter().any(|n| n == "list_database_connections"));
+    assert!(default_names.iter().any(|n| n == "devcontainer_status"));
+    assert!(default_names.iter().any(|n| n == "http_list_requests"));
+    assert!(default_names.iter().any(|n| n == "list_plugin_views"));
+
+    // Enabling `contextualTools` hides Database, Dev Containers, HTTP Client, and Plugin views
+    // on a plain project without those assets.
+    h.set("contextualTools", json!(true));
+    let ctx_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    for hidden in [
+        "list_database_connections",
+        "execute_sql_query",
+        "devcontainer_status",
+        "devcontainer_up",
+        "http_list_requests",
+        "http_run_request",
+        "list_plugin_views",
+        "reveal_plugin_view",
+    ] {
+        assert!(!ctx_names.iter().any(|n| n == hidden), "contextualTools should hide {hidden}");
+    }
+    // Core IDE & Code Insight tools stay visible.
+    assert!(ctx_names.iter().any(|n| n == "find_references"));
+    assert!(ctx_names.iter().any(|n| n == "check_files"));
+
+    // Adding a devcontainer.json exposes Dev Container tools while keeping Database/HTTP hidden.
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/devcontainer.json"), "{}").unwrap();
+    let with_dc: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_dc.iter().any(|n| n == "devcontainer_status"));
+    assert!(!with_dc.iter().any(|n| n == "list_database_connections"));
+
+    // Adding a user data source exposes Database tools (plugin-owned sources do not).
+    let db = h.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![DataSource {
+        id: "local".into(),
+        name: "Local".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(h.root.join("app.sqlite").into()),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    let with_db: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_db.iter().any(|n| n == "list_database_connections"));
+    assert!(with_db.iter().any(|n| n == "execute_sql_query"));
+
+    // Adding and indexing an `.http` file exposes HTTP Client tools.
+    std::fs::write(h.root.join("api.http"), "GET https://example.com\n").unwrap();
+    h.host.project("main").unwrap().index.update(&[h.root.join("api.http")], &[]);
+    assert!(h.host.project("main").unwrap().index.wait_idle(std::time::Duration::from_secs(10)));
+    let with_http: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_http.iter().any(|n| n == "http_list_requests"));
+    assert!(with_http.iter().any(|n| n == "http_run_request"));
+
+    // Listing tools for an unloaded background project with contextualTools enabled opens nothing.
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let bg_names: Vec<String> = registry.tools(&inventory).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(h.background().is_empty(), "contextualTools listing must not open unloaded background projects");
+    assert!(!bg_names.iter().any(|n| n == "devcontainer_status"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_tools_are_gated_by_session_context_in_tools_list() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    // External (non-automation) clients do not see `schedule_next_run` in tools/list,
+    // while `list_automations` / `save_automation` / `control_automation` remain available.
+    let external_tools = registry.tools_for_session(&h.root, None).unwrap();
+    assert!(!external_tools.iter().any(|t| t.name == "schedule_next_run"));
+    assert!(external_tools.iter().any(|t| t.name == "list_automations"));
+    assert!(external_tools.iter().any(|t| t.name == "save_automation"));
+    assert!(external_tools.iter().any(|t| t.name == "control_automation"));
+    assert!(!registry.tools_without_project().iter().any(|t| t.name == "schedule_next_run"));
 }

@@ -160,6 +160,13 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
   return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
+/**
+ * Whether a solution lists native C++ projects only, as CMake's Visual Studio generator writes. One
+ * without projects stays: a new solution is empty until a project is added.
+ */
+export const isNativeSolution = (projects: readonly string[]) =>
+  projects.length > 0 && projects.every((p) => /\.vcx?proj$/i.test(p));
+
 const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
 
 /**
@@ -410,6 +417,7 @@ export async function dotnetWorkspace(
         const text = await call(commands.fsReadText(entry.path));
         const xml = /\.slnx$/i.test(entry.name);
         const projects = solutionPaths(text, xml, dirname(entry.path));
+        if (isNativeSolution(projects)) continue;
         const folders = solutionFolders(text, xml, dirname(entry.path));
         solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
         projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));

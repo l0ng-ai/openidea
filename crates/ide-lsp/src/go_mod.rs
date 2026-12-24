@@ -81,7 +81,7 @@ impl LspManager {
             if !self.docs.lock().contains_key(&doc) {
                 break;
             }
-            let Ok(lenses) = self.code_lens(doc).await else { continue };
+            let Ok(lenses) = self.code_lens(doc, false).await else { continue };
             let Some(command) = lenses.into_iter().filter_map(|l| l.command).find(|c| c.command == CHECK_UPGRADES)
             else {
                 continue;

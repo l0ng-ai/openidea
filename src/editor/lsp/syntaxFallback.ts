@@ -8,8 +8,8 @@ import type { ChangeSpec, Text } from "@codemirror/state";
 import type { Location, Pos, Range, SymbolKind, SymbolMatch } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { structure, type Locals, type LocalSymbol, type NodeAt } from "@/editor/structure";
-import { comparePos, rangeContains, rangeToOffsets } from "./positions";
-import { isJvmLanguage, narrowByImports, packageOf } from "./jvmImports";
+import { comparePos, posToOffset, rangeContains, rangeToOffsets } from "./positions";
+import { declaredNames, importedNames, isJvmLanguage, matchImports, narrowByImports, packageOf } from "./jvmImports";
 import { tx } from "@/platform/i18n";
 import { charAround } from "@/platform/codePoints";
 
@@ -220,23 +220,62 @@ export async function declarationFallback(
   const name = locals?.status === "notLocal" ? locals.name : identifierText(text, at, pos);
   if (!name) return { kind: "targets", targets: [], ambiguous: false };
   // A member (`obj.name`) can be any member of that name; only a plain name has a syntactic role.
-  const role = locals?.status === "notLocal" && locals.reason === "member" ? "other" : usageRole(at);
-  const targets = await resolveImported(doc, text, name, await projectIndexDefinitions(doc.path, name, role));
+  const member = locals?.status === "notLocal" && locals.reason === "member";
+  const role = member ? "other" : usageRole(at);
+  const targets = isJvmLanguage(doc.language)
+    ? await jvmDefinitions(doc, text, pos, name, role, at, member)
+    : await projectIndexDefinitions(doc.path, name, role);
   return { kind: "targets", targets, ambiguous: targets.length > 1 };
 }
 
 /** At most this many same-named candidates are read for their package. */
 const MAX_PACKAGE_READS = 20;
 
-/** Of several same-named JVM classes, the one the file's imports or package refer to. */
-async function resolveImported(
+/**
+ * Index symbols `name` refers to in a JVM source file: of several same-named classes, the one
+ * the file's imports or package mean; for a name an import introduces (`import a.B as C`), `a.B`.
+ */
+async function jvmDefinitions(
   doc: { path: string; language: string },
   text: Text,
+  pos: Pos,
   name: string,
-  targets: DeclarationTarget[],
+  role: UsageRole,
+  at: NodeAt | null,
+  member: boolean,
 ): Promise<DeclarationTarget[]> {
-  if (!isJvmLanguage(doc.language) || targets.length < 2 || targets.length > MAX_PACKAGE_READS) return targets;
+  const inImport = at?.ancestors.some((n) => /^import(_declaration)?$/.test(n.kind)) ?? false;
   const source = text.toString();
+  const imported = importedNames(source, name, inImport ? posToOffset(text, pos) : undefined);
+  const declared = declaredNames(imported, name);
+  const targets = await projectIndexDefinitions(doc.path, name, role);
+  // `obj.name` is a member of that name first of all.
+  if (declared.some((n) => n !== name) && (inImport || !member || !targets.length)) {
+    const renamed = await importedDefinitions(doc.path, source, name, declared, role, imported);
+    // The file's own `name` may hide the imported one.
+    if (renamed.length) return inImport ? renamed : [...targets.filter((t) => t.path === doc.path), ...renamed];
+  }
+  if (targets.length < 2 || targets.length > MAX_PACKAGE_READS) return targets;
+  return narrowByImports(doc.language, source, name, targets, await qualifiedNames(name, targets), imported);
+}
+
+/** Index symbols called one of `declared` that `name` means by the file's imports and package. */
+async function importedDefinitions(
+  path: string,
+  source: string,
+  name: string,
+  declared: readonly string[],
+  role: UsageRole,
+  imported: readonly string[],
+): Promise<DeclarationTarget[]> {
+  const named = await Promise.all(declared.map((n) => projectIndexDefinitions(path, n, role)));
+  const symbols = named.flat().filter((t) => t.kind !== "constructor");
+  if (!symbols.length || symbols.length > MAX_PACKAGE_READS) return [];
+  return matchImports(source, name, symbols, await qualifiedNames(name, symbols), imported);
+}
+
+/** Fully qualified names of JVM classes called `name`, from the package their files declare. */
+async function qualifiedNames(name: string, targets: readonly DeclarationTarget[]) {
   const packages = new Map<string, string | null>();
   await Promise.all(
     [...new Set(targets.map((t) => t.path))].map(async (path) => {
@@ -244,12 +283,22 @@ async function resolveImported(
       packages.set(path, content === null ? null : packageOf(content));
     }),
   );
-  return narrowByImports(doc.language, source, name, targets, (t) => {
+  return (t: DeclarationTarget) => {
     const pkg = packages.get(t.path);
     if (pkg === null || pkg === undefined) return null;
     const outer = t.container ? `${t.container}.` : "";
     return `${pkg ? `${pkg}.` : ""}${outer}${t.name ?? name}`;
-  });
+  };
+}
+
+/**
+ * The project's class that `name` means in a JVM source file by its imports and package, for a
+ * server that doesn't read the other JVM languages' sources. Empty when they name none.
+ */
+export async function importedClassDefinitions(path: string, text: Text, name: string): Promise<DeclarationTarget[]> {
+  const source = text.toString();
+  const imported = importedNames(source, name);
+  return importedDefinitions(path, source, name, declaredNames(imported, name), "type", imported);
 }
 
 const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;

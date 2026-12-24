@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useFormFactor } from "@/platform/formFactor";
 import { projectAt } from "./catalog";
-import { ProjectRow, WorkspaceHome, WorkspacePicker } from "./WorkspaceViews";
+import { ConnectionDetailView, ConnectionsView, ProjectRow, WorkspaceHome, WorkspacePicker } from "./WorkspaceViews";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 
 const desktop: PhoneHost = { id: "0123456789", name: "Studio", transport: "iroh", host: false };
@@ -28,7 +28,7 @@ const orbit: Workspace = {
   key: "orbit-app",
   hostName: server.name,
   hostId: server.id,
-  pinned: true,
+  pinned: false,
   transport: "ssh",
 };
 const via: Workspace = {
@@ -42,25 +42,18 @@ const via: Workspace = {
   open: false,
 };
 
-function home(overrides: Partial<ComponentProps<typeof WorkspaceHome>> = {}) {
-  const props = {
+function makeProps(overrides: Partial<ComponentProps<typeof WorkspaceHome>> = {}) {
+  return {
     hosts: [desktop, server],
     workspaces: [studio, orbit, via],
-    pending: (key?: string) => (key === undefined ? 3 : key === orbit.key ? 2 : 0),
     onOpen: vi.fn(),
-    onPin: vi.fn(),
+    onClose: vi.fn(),
     onRemove: vi.fn(),
-    onAdd: vi.fn(),
-    onConnect: vi.fn(),
-    onForget: vi.fn(),
-    onRename: vi.fn(),
-    onAlerts: vi.fn(),
     onAllow: vi.fn(),
     onFolder: vi.fn(),
+    onConnections: vi.fn(),
     ...overrides,
   };
-  render(<WorkspaceHome {...props} />);
-  return props;
 }
 
 beforeEach(() => {
@@ -71,59 +64,159 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("shows Hosts directly with no bottom tab bar and never guesses which same-named peer to connect to", () => {
+it("mirrors Desktop ProjectPopup with Open… host chooser and disambiguates same-named hosts", () => {
   const other = { ...desktop, id: "8765432190" };
-  const { onConnect } = home({ hosts: [desktop, other, server], workspaces: [] });
+  const onFolder = vi.fn();
+  const onConnections = vi.fn();
+  render(
+    <WorkspaceHome
+      {...makeProps({
+        hosts: [desktop, other, server],
+        workspaces: [],
+        onFolder,
+        onConnections,
+      })}
+    />,
+  );
   expect(screen.queryByRole("navigation", { name: "OpenIDEA" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+  const chooser = within(screen.getByRole("dialog", { name: "Open Project" }));
+  fireEvent.click(chooser.getByRole("button", { name: /Studio · 87654321/ }));
+  expect(onFolder).toHaveBeenCalledExactlyOnceWith(other);
+
+  fireEvent.click(screen.getByRole("button", { name: /Connections…/ }));
+  expect(onConnections).toHaveBeenCalledOnce();
+});
+
+it("opens folder browser directly without chooser when only one host is saved", () => {
+  const onFolder = vi.fn();
+  render(<WorkspaceHome {...makeProps({ hosts: [desktop], workspaces: [studio], onFolder })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+  expect(onFolder).toHaveBeenCalledExactlyOnceWith(desktop);
+});
+
+it("shows local, bridged remote, and direct projects cleanly and offers direct upgrade", () => {
+  const viaP2p: Workspace = {
+    ...studio,
+    key: "thinkpad-app",
+    hostName: "ThinkPad",
+    via: desktop.name,
+    transport: "iroh",
+    path: "iroh://thinkpad/work/app",
+    displayPath: "/work/app",
+    open: false,
+  };
+  const onOpen = vi.fn();
+  const onAllow = vi.fn();
+  render(<WorkspaceHome {...makeProps({ workspaces: [studio, orbit, via, viaP2p], onOpen, onAllow })} />);
+
+  const localRow = screen.getByRole("button", { name: /Open app on Studio/ });
+  const bridgedRow = screen.getByRole("button", { name: /Open app on Lab via Studio/ });
+  const bridgedP2pRow = screen.getByRole("button", { name: /Open app on ThinkPad via Studio/ });
+  const directRow = screen.getByRole("button", { name: /Open app on Orbit/ });
+
+  expect(localRow.querySelector("[data-remote-hops]")).toBeNull();
+  expect(localRow.querySelector("[data-remote-hop]")).toBeNull();
+  expect(directRow.querySelector("[data-remote-hops]")).toBeNull();
+  expect(directRow.querySelector("[data-remote-hop]")).toBeNull();
+  expect(bridgedRow.querySelector('[data-remote-hops="iroh->ssh"]')).not.toBeNull();
+  expect(bridgedRow.querySelector("[data-remote-hop]")).not.toBeNull();
+  expect(bridgedP2pRow.querySelector('[data-remote-hops="iroh->iroh"]')).not.toBeNull();
+  expect(bridgedP2pRow.querySelector("[data-remote-hop]")).not.toBeNull();
+
+  fireEvent.click(bridgedRow);
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(via);
+
+  fireEvent.click(screen.getByRole("button", { name: /Actions for app on Lab via Studio/ }));
+  expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Connect without Studio" }));
+  expect(onAllow).toHaveBeenCalledExactlyOnceWith(via);
+});
+
+it("searches projects across hosts by project or host name", () => {
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    ...studio,
+    key: `studio-p${i}`,
+    name: `service-${i}`,
+    path: `/users/dev/service-${i}`,
+    displayPath: `~/service-${i}`,
+    open: false,
+    openedAtMs: 100 - i,
+  }));
+  render(<WorkspaceHome {...makeProps({ hosts: [desktop, server], workspaces: [...many, orbit, via] })} />);
+  const search = screen.getByRole("textbox", { name: "Search projects" });
+  fireEvent.change(search, { target: { value: "Lab" } });
+  expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Open app on Orbit/ })).toBeNull();
+});
+
+it("renders ConnectionsView grouped into Paired Computers and Direct Connections", () => {
+  const onSelect = vi.fn();
+  const onAdd = vi.fn();
+  const onBack = vi.fn();
+  render(
+    <ConnectionsView
+      hosts={[{ ...desktop, connected: true, relayed: false, rttMs: 12 }, server]}
+      workspaces={[studio, orbit]}
+      onBack={onBack}
+      onAdd={onAdd}
+      onSelect={onSelect}
+    />,
+  );
   expect(screen.getByText("Paired Computers")).toBeVisible();
   expect(screen.getByText("Direct Connections")).toBeVisible();
-  expect(onConnect).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: /Connect to Studio · 87654321/ }));
-  expect(onConnect).toHaveBeenCalledExactlyOnceWith(other);
+  fireEvent.click(screen.getByRole("button", { name: /Studio.*Direct · 12 ms/ }));
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: desktop.id }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Connection" }));
+  expect(onAdd).toHaveBeenCalledOnce();
 });
 
-it("offers projects for a live desktop and Connect for a disconnected host", () => {
-  const peer = { ...desktop, connected: true };
-  const { onConnect } = home({
-    hosts: [peer, server],
-    workspaces: [],
-  });
-  expect(screen.getByRole("button", { name: "Connect to Orbit" })).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Projects on Studio" }));
-  expect(onConnect).toHaveBeenCalledExactlyOnceWith(peer);
-});
-
-it("keeps host projects collapsed on the home screen and opens host details on demand", () => {
-  const { onConnect } = home();
-  expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Connect to Studio" }));
-  expect(onConnect).toHaveBeenCalledExactlyOnceWith(desktop);
-});
-
-it("shows both hops, offers direct access to the right remote, and can rename or forget the first hop offline", () => {
+it("shows connection status, direct upgrade, rename, and delete in ConnectionDetailView", () => {
   const peer = { ...desktop, connected: true, relayed: true, rttMs: 19 };
-  const { onRename, onForget, onAllow, onConnect } = home({
-    hosts: [peer],
-    workspaces: [studio, via],
-  });
-  const details = () => fireEvent.click(screen.getByRole("button", { name: "Host details for Studio" }));
-  details();
-  const dialog = within(screen.getByRole("dialog"));
-  expect(dialog.getByText("Relay · 19 ms")).toBeVisible();
-  expect(dialog.getByText("Lab")).toBeVisible();
-  expect(dialog.getByText("SSH")).toBeVisible();
-  fireEvent.click(dialog.getByRole("button", { name: /Connect without Studio/ }));
+  const onRename = vi.fn();
+  const onForget = vi.fn();
+  const onAllow = vi.fn();
+  const onConnect = vi.fn();
+  const { rerender } = render(
+    <ConnectionDetailView
+      host={peer}
+      hosts={[peer]}
+      projects={[studio, via]}
+      onBack={vi.fn()}
+      onConnect={onConnect}
+      onRename={onRename}
+      onAllow={onAllow}
+      onForget={onForget}
+    />,
+  );
+  expect(screen.getByText("Relay · 19 ms")).toBeVisible();
+  expect(screen.getByText("Lab")).toBeVisible();
+  expect(screen.getByText("SSH")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Connect directly to Lab" }));
   expect(onAllow).toHaveBeenCalledExactlyOnceWith(via);
+
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   fireEvent(window, new Event("offline"));
-  details();
+  rerender(
+    <ConnectionDetailView
+      host={peer}
+      hosts={[peer]}
+      projects={[studio, via]}
+      onBack={vi.fn()}
+      onConnect={onConnect}
+      onRename={onRename}
+      onAllow={onAllow}
+      onForget={onForget}
+    />,
+  );
   expect(screen.getByText("Saved connection")).toBeVisible();
   expect(screen.queryByText(/19 ms/)).toBeNull();
+
   fireEvent.change(screen.getByLabelText("Display name on this phone"), { target: { value: " Office " } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(onRename).toHaveBeenCalledExactlyOnceWith(peer, "Office");
-  details();
-  fireEvent.click(screen.getByRole("button", { name: "Forget on This Phone…" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
   expect(onForget).toHaveBeenCalledExactlyOnceWith(peer);
   expect(onConnect).not.toHaveBeenCalled();
 });
@@ -139,92 +232,129 @@ it("does not make a missing project openable, but leaves local removal available
   expect(onRemove).toHaveBeenCalledOnce();
 });
 
-it("marks a closed Previous copy as recent and disambiguates matching host and project names", () => {
-  const previous = { ...orbit, hostName: studio.hostName };
-  const recent = { ...previous, open: false };
-  const onSelect = vi.fn();
+it("shows checkout paths when two projects on the same host share a name in WorkspacePicker", () => {
+  const a = { ...projectAt(desktop, "/work/a/app"), open: true };
+  const b = { ...projectAt(desktop, "/work/b/app"), open: false };
   render(
     <WorkspacePicker
-      workspaces={[studio, recent]}
-      current={studio}
-      previous={previous}
-      onSelect={onSelect}
-      onHome={vi.fn()}
-      onCloseProject={vi.fn()}
+      {...makeProps({
+        hosts: [desktop],
+        workspaces: [a, b],
+        current: a,
+      })}
       onDismiss={vi.fn()}
     />,
   );
-  const group = screen.getByText("Recent Projects").closest("section")!;
-  fireEvent.click(within(group).getByRole("button", { name: /Studio · 98765432.*Previous/ }));
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(recent);
+  const dialog = within(screen.getByRole("dialog", { name: "Switch Project" }));
+  expect(dialog.getByText("/work/a/app")).toBeVisible();
+  expect(dialog.getByText("/work/b/app")).toBeVisible();
 });
 
-it("distinguishes unnamed destinations and only shows paths for same-named checkouts on the same one", () => {
-  const first = projectAt(desktop, "ssh://ssh-mxph1hzy-1/work/app");
-  const copy = projectAt(desktop, "ssh://ssh-mxph1hzy-1/other/app");
-  const second = projectAt(desktop, "ssh://ssh-mxph1hzy-2/work/app");
-  const onSelect = vi.fn();
-  render(
-    <WorkspacePicker
-      workspaces={[second, first, copy]}
-      current={studio}
-      onSelect={onSelect}
-      onHome={vi.fn()}
-      onCloseProject={vi.fn()}
-      onDismiss={vi.fn()}
-    />,
-  );
-  const sheet = within(screen.getByRole("dialog"));
-  expect(sheet.getByText("/work/app")).toBeVisible();
-  expect(sheet.getByText("/other/app")).toBeVisible();
-  fireEvent.change(sheet.getByRole("textbox", { name: "Search projects" }), {
-    target: { value: "Remote Server (2)" },
-  });
-  expect(sheet.queryByText("/work/app")).toBeNull();
-  const row = sheet.getByRole("button", { name: /Open app on Remote Server \(2\) via Studio/ });
-  expect(row).toHaveTextContent("SSH · Remote Server (2)");
-  fireEvent.click(row);
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(second);
-});
-
-it("filters the switch sheet by host and path, selects Previous by keyboard, and returns focus on Escape", async () => {
+it("supports keyboard row navigation and returns focus to the trigger when WorkspacePicker closes", async () => {
   const user = userEvent.setup();
-  const onSelect = vi.fn();
-  function App() {
+  const many = Array.from({ length: 5 }, (_, i) => ({
+    ...studio,
+    key: `p${i}`,
+    name: `proj-${i}`,
+    path: `/work/proj-${i}`,
+    displayPath: `~/proj-${i}`,
+    open: i === 0,
+  }));
+  function Harness() {
     const [open, setOpen] = useState(false);
     return (
       <>
         <button type="button" onClick={() => setOpen(true)}>
-          Switch
+          Open Switcher
         </button>
         {open && (
           <WorkspacePicker
-            workspaces={[studio, via, orbit]}
-            current={studio}
-            previous={orbit}
-            onSelect={onSelect}
-            onHome={vi.fn()}
-            onCloseProject={vi.fn()}
+            {...makeProps({
+              hosts: [desktop],
+              workspaces: many,
+              current: many[0]!,
+              previous: many[1]!,
+            })}
             onDismiss={() => setOpen(false)}
           />
         )}
       </>
     );
   }
-  render(<App />);
-  const trigger = screen.getByRole("button", { name: "Switch" });
+  render(<Harness />);
+  const trigger = screen.getByRole("button", { name: "Open Switcher" });
   await user.click(trigger);
-  expect(screen.getByRole("dialog", { name: "Switch Project" })).toHaveFocus();
-  expect(screen.getByRole("button", { name: /Open app on Studio.*Current/ })).toHaveAttribute("aria-current", "true");
-  expect(screen.getByText("Recent Projects")).toBeVisible();
-  const search = screen.getByRole("textbox");
-  await user.type(search, "Orbit /users/dev");
-  expect(screen.queryByText("Current")).toBeNull();
+  const search = screen.getByRole("textbox", { name: "Search projects" });
+  search.focus();
   await user.keyboard("{ArrowDown}");
-  expect(screen.getByRole("button", { name: /Open app on Orbit.*Previous/ })).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(orbit);
+  expect(document.activeElement).toHaveAttribute("data-workspace-row", "");
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole("dialog", { name: "Switch Project" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("filters projects with 1-tap host chips without hiding Connections or Open", () => {
+  render(<WorkspaceHome {...makeProps({ hosts: [desktop, server], workspaces: [studio, orbit, via] })} />);
+  const chips = within(screen.getByRole("group", { name: "Filter hosts" }));
+  fireEvent.click(chips.getByRole("button", { name: "Orbit" }));
+  expect(screen.getByRole("button", { name: /Open app on Orbit/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Open app on Studio/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Connections…/ })).toBeVisible();
+  fireEvent.click(chips.getByRole("button", { name: "All" }));
+  expect(screen.getByRole("button", { name: /Open app on Studio/ })).toBeVisible();
+});
+
+it("deduplicates bridged and direct P2P routes, hiding desktop downgrade while offering direct upgrade", () => {
+  const peerId = "ab".repeat(32);
+  const directPeer: PhoneHost = { id: peerId, name: "Orbit", transport: "iroh", host: true };
+  const directCopy = projectAt(directPeer, "/work/checkout-api");
+  const bridgedCopy: Workspace = {
+    ...projectAt({ ...desktop, connected: true }, `iroh://${peerId}/work/checkout-api`),
+    hostName: "Orbit",
+    open: true,
+  };
+  const onOpen = vi.fn();
+  const onClose = vi.fn();
+  const onRemove = vi.fn();
+  const { unmount } = render(
+    <WorkspaceHome
+      {...makeProps({
+        hosts: [{ ...desktop, connected: true }, directPeer],
+        workspaces: [bridgedCopy, directCopy],
+        onOpen,
+        onClose,
+        onRemove,
+      })}
+    />,
+  );
+
+  expect(screen.getAllByRole("button", { name: /Open checkout-api/ })).toHaveLength(1);
+  expect(screen.queryByText(/Orbit \(2\)/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit/ }));
+  expect(screen.queryByRole("menuitem", { name: /Route via/ })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Close Project" }));
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(bridgedCopy);
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Recent Projects" }));
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ hostId: peerId, path: "/work/checkout-api" }),
+    [bridgedCopy],
+  );
+  unmount();
+
+  // When the bridged route is active, offer upgrading to the saved direct P2P route.
+  render(
+    <WorkspaceHome
+      {...makeProps({
+        hosts: [{ ...desktop, connected: true }, directPeer],
+        workspaces: [bridgedCopy, directCopy],
+        current: bridgedCopy,
+        onOpen,
+      })}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit via Studio/ }));
+  expect(screen.queryByRole("menuitem", { name: /Connect without/ })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open directly on Orbit" }));
+  expect(onOpen).toHaveBeenCalledWith(directCopy);
 });

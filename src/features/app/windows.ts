@@ -28,6 +28,8 @@ import { confirmProjectTrust } from "@/platform/projectTrust";
 import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
+import { featuresReady } from "@/platform/startupReadiness";
+import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
 import { editorService, maybeEditorService, notifications, useEditorDocuments } from "@/workbench/contributions";
 import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
@@ -332,10 +334,13 @@ async function openProjectTab(path: string, files: readonly string[], failed = o
   }
 }
 
-/** LightEdit: opens the current file's folder as a project ("Open project in" applies) and the file there. */
-export async function openLightEditFileAsProject(): Promise<void> {
+/**
+ * LightEdit: opens the folder of `file` (default: the current one) as a project ("Open project in"
+ * applies) and the file there.
+ */
+export async function openLightEditFileAsProject(file?: unknown): Promise<void> {
   if (!useProject.getState().lightEdit) return;
-  const path = maybeEditorService()?.activePath();
+  const path = typeof file === "string" ? file : maybeEditorService()?.activePath();
   if (path) await openProjectWithPolicy(dirname(path), [path]);
 }
 
@@ -367,6 +372,8 @@ export function consumeLaunch(): Promise<void> {
 
 async function consumePendingLaunch(): Promise<void> {
   if (!isTauri()) return;
+  // Editor kinds and tool windows register with the deferred features; open the launch once they are in.
+  await featuresReady();
   const launch = await commands.windowTakeLaunch().catch(() => null);
   if (!launch) return;
   try {
@@ -624,6 +631,7 @@ export function windowActions(): Action[] {
             level: "error",
             title: tx("Cannot hibernate tab"),
             body: errorText(e),
+            userInitiated: true,
           });
         }
       },
@@ -732,7 +740,7 @@ export function windowActions(): Action[] {
       icon: "folder-open",
       keywords: ["light edit", "project", "folder"],
       when: "lightEdit",
-      run: openLightEditFileAsProject,
+      run: ({ arg }) => openLightEditFileAsProject(arg),
     },
     {
       // The recent lists pass `{ path, window }` when a modifier key picks the window.
@@ -815,8 +823,9 @@ export function installLightEditAutoClose(closeWindow: () => Promise<void> = clo
 
 /**
  * Tells the backend whether this window holds state a hibernated tab could not bring back: an
- * unfinished database session, a pull request draft, unsaved documents (custom ones included) or
- * an unsaved Automation prompt, or an open dialog. Idle hibernation then leaves its tab awake.
+ * unfinished database session, a pull request draft, unsaved documents (custom ones included), an
+ * unsaved Automation prompt, unsent Agent images, or an open dialog. Idle hibernation then leaves
+ * its tab awake.
  * `window.hibernateTab` is refused by the backend instead.
  */
 const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
@@ -835,6 +844,7 @@ export function installHibernationGuard(): () => void {
     "databaseSessionState",
     "pullRequestDraft",
     "unsavedAutomationPrompt",
+    "unsentAgentImages",
     "unsavedReviewDrafts",
     "unsavedGitHubReviewComment",
     "popupOpen",
@@ -866,6 +876,7 @@ export function installHibernationGuard(): () => void {
 
 export function installLaunchHandling(): () => void {
   if (!isTauri()) return () => {};
+  startupLaunchHandlingInstalled();
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const launch = import("@tauri-apps/api/webviewWindow").then(async ({ getCurrentWebviewWindow }) => {
@@ -885,6 +896,7 @@ export function installLaunchHandling(): () => void {
   const shown = new Promise<void>((resolve) => {
     const done = () => {
       off();
+      releaseStartupSplash();
       resolve();
     };
     const off = useProject.subscribe((s) => {
@@ -896,6 +908,7 @@ export function installLaunchHandling(): () => void {
   holdSplash(shown);
   return () => {
     disposed = true;
+    releaseStartupSplash();
     unlisten?.();
   };
 }

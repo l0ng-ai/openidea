@@ -8,7 +8,7 @@ import { forEachDiagnostic } from "@codemirror/lint";
 import { shortcutLabel } from "@/platform/keymap";
 import { editorCorner } from "@/editor/api";
 import { toolWindowService } from "@/workbench/contributions";
-import { gotoDiagnostic } from "./diagnostics";
+import { gotoDiagnostic, isQuietUnused } from "./diagnostics";
 import { iconNode } from "@/ui/iconNode";
 
 interface Counts {
@@ -23,14 +23,14 @@ const severityIcons = [
   { severity: "error", icon: "error", tone: "error" },
   { severity: "warning", icon: "warning", tone: "warning" },
   { severity: "info", icon: "warning", tone: "weak" },
-  { severity: "typo", icon: "info", tone: "typo" },
+  { severity: "typo", icon: "typo", tone: "typo" },
 ] as const;
 const MIN_EXPANDED_WIDTH = 360;
 
 export function countsOf(view: EditorView): Counts {
   const c: Counts = { error: 0, warning: 0, info: 0, typo: 0 };
   forEachDiagnostic(view.state, (d) => {
-    if (d.markClass?.includes("cm-lsp-unnecessary")) return;
+    if (isQuietUnused(d)) return;
     if (d.markClass?.includes("cm-lsp-typo")) c.typo++;
     else if (d.severity === "error") c.error++;
     else if (d.severity === "warning") c.warning++;

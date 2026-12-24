@@ -35,6 +35,9 @@ const PythonProfilerPage = lazyPage("python.profiler", () =>
 const DocstringsPage = lazyPage("python.docstrings", () =>
   import("../languages/DocstringsPage").then((m) => m.DocstringsPage),
 );
+const ExternalDocumentationPage = lazyPage("python.externalDocumentation", () =>
+  import("../languages/ExternalDocumentationPage").then((m) => m.ExternalDocumentationPage),
+);
 const RuffPage = lazyPage("python.ruff", () => import("../languages/FormatterPage").then((m) => m.RuffPage));
 const BlackPage = lazyPage("python.black", () => import("../languages/FormatterPage").then((m) => m.BlackPage));
 const PhpPage = lazyPage("languages.php", () => import("../languages/LanguagePages").then((m) => m.PhpPage));
@@ -307,6 +310,24 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: DocstringsPage,
   },
   {
+    id: "python.externalDocumentation",
+    title: "External Documentation",
+    group: LANGUAGES_GROUP,
+    order: 403.21,
+    keywords: [
+      "external documentation",
+      "documentation url",
+      "url mappings",
+      "prefix",
+      "mappings",
+      "standard library",
+      "third-party",
+      "shift+f1",
+      "python",
+    ],
+    component: ExternalDocumentationPage,
+  },
+  {
     id: "python.testing",
     projectScope: true,
     defaultScope: "project",
@@ -440,6 +461,12 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "sdkmanager",
       "platform-tools",
       "build variant",
+      "layout preview",
+      "preview engine",
+      "preview cache",
+      "jdk 21",
+      "default device",
+      "default theme",
     ],
     component: AndroidPage,
   },

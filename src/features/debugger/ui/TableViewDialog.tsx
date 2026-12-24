@@ -59,7 +59,7 @@ export function TableViewDialog({
     ? tx("Values are available while the program is paused")
     : result && "error" in result
       ? result.error === "type"
-        ? tx("Not a pandas DataFrame or Series, or a numpy array")
+        ? tx("Not a pandas or polars DataFrame or Series, or a numpy array")
         : result.error === "ndim"
           ? formatMessage(tx("A {n}-dimensional array can't be shown as a table: view a 2-D slice, e.g. a[0]"), {
               n: String(result.ndim),

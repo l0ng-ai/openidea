@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
-import { ICON_SPAN_CLASS, installDomRowCache } from "./domRowCache";
+import { BOX_SPAN_CLASS, ICON_SPAN_CLASS, installDomRowCache } from "./domRowCache";
 
 /** Mirrors the shape of xterm 6's private DomRenderer closely enough for the cache. */
 function fakeRendererClass() {
@@ -115,6 +115,59 @@ describe("installDomRowCache", () => {
     renderer._setCellUnderline();
     const liftedOnHover = [...rowAt(renderer, 0).children].map((span) => span.classList.contains(ICON_SPAN_CLASS));
     expect(liftedOnHover).toEqual([true, false, true, true, true, false, false, false]);
+  });
+
+  describe("box-drawing characters", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /**
+     * A 13px font reaching 13px up and 4px down, whose `│` draws 12px up and 5px down and whose `█`
+     * draws 10px up and 3px down, in rows of `height`.
+     */
+    function rendererWithRows(lines: string[], height: number) {
+      const ink: Record<string, [number, number]> = { "\u2502": [12, 5], "\u2588": [10, 3] };
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+        font: "",
+        measureText: (ch: string) => ({
+          fontBoundingBoxAscent: 13,
+          fontBoundingBoxDescent: 4,
+          actualBoundingBoxAscent: ink[ch]?.[0] ?? 0,
+          actualBoundingBoxDescent: ink[ch]?.[1] ?? 0,
+        }),
+      } as unknown as CanvasRenderingContext2D);
+      const Renderer = fakeRendererClass();
+      const renderer = new Renderer(lines);
+      renderer._optionsService.rawOptions = { ...renderer._optionsService.rawOptions, fontSize: 13 } as never;
+      (renderer.dimensions.css.cell as { height?: number }).height = height;
+      installDomRowCache(terminalWith(renderer));
+      return renderer;
+    }
+
+    const stretched = (row: HTMLElement) =>
+      [...row.querySelectorAll<HTMLElement>(`.${BOX_SPAN_CLASS}`)].map((box) => [box.textContent, box.style.transform]);
+
+    it("stretches lines and blocks to the row by their own ink, leaving the text around them alone", () => {
+      const renderer = rendererWithRows(["a\u2502b \u2503\u2503\u2580\u2584 plain"], 22);
+      renderer.renderRows(0, 0);
+      const row = rowAt(renderer, 0);
+      expect(stretched(row)).toEqual([
+        ["\u2502", "scaleY(1.2941) translateY(-1.00px)"],
+        ["\u2503\u2503", "scaleY(1.2941) translateY(-1.00px)"],
+        ["\u2580\u2584", "scaleY(1.6923) translateY(-1.00px)"],
+      ]);
+      expect(row.textContent).toBe("a\u2502b\u2503\u2503\u2580\u2584plain");
+      expect(row.lastElementChild?.innerHTML).toBe("plain");
+
+      // Hovering a link rebuilds the row without renderRows; the runs stay stretched.
+      renderer._setCellUnderline();
+      expect(stretched(rowAt(renderer, 0))).toHaveLength(3);
+    });
+
+    it("leaves glyphs alone that already fill the row", () => {
+      const renderer = rendererWithRows(["\u2502\u2588"], 13);
+      renderer.renderRows(0, 0);
+      expect(stretched(rowAt(renderer, 0))).toEqual([]);
+    });
   });
 
   it("keeps xterm's text-blink bookkeeping for rows it leaves in place", () => {

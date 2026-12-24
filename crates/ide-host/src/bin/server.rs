@@ -20,7 +20,6 @@ use std::sync::{Arc, OnceLock};
 enum Mode {
     Stdio,
     Scheduler,
-    #[cfg(unix)]
     Daemon(PathBuf, ide_host::daemon::BuildId, bool),
 }
 
@@ -212,25 +211,22 @@ fn main() {
     }
 
     let base = server_home();
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "--mobile-stdio") {
         let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
     }
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "pair" || a == "--pair") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let code = runtime.block_on(run_pair_cli(&base, &args[1..]));
         std::process::exit(code);
     }
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "devices") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let code = runtime.block_on(run_devices_cli(&base, &args[1..]));
         std::process::exit(code);
     }
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "--attach") {
+        ide_host::daemon::merge_stderr();
         let Some(project_path) = args.get(1).filter(|p| !p.is_empty()) else {
             eprintln!("usage: openidea-server --attach <project-path> [--replace]");
             std::process::exit(2);
@@ -273,15 +269,14 @@ fn main() {
     }
 
     let mode = match args.as_slice() {
-        #[cfg(unix)]
         [flag, sock, build] if flag == "--daemon" => {
             let Ok(build) = build.as_bytes().try_into() else {
                 eprintln!("invalid daemon build identifier");
                 std::process::exit(2);
             };
+            ide_host::daemon::redirect_log();
             Mode::Daemon(PathBuf::from(sock), build, false)
         }
-        #[cfg(unix)]
         _ if args.first().is_some_and(|a| a == "--serve") => {
             let replace = args.iter().any(|a| a == "--replace");
             match ide_host::daemon::prepare_foreground_socket(&base, replace) {
@@ -292,8 +287,6 @@ fn main() {
                 }
             }
         }
-        #[cfg(not(unix))]
-        [flag, _] if flag == "--attach" => Mode::Stdio,
         _ if args.iter().any(|a| a == "--scheduler") => Mode::Scheduler,
         _ if args.iter().any(|a| a == "--stdio") => Mode::Stdio,
         _ => {
@@ -305,7 +298,6 @@ fn main() {
     init_process_env(&base);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let outcome = runtime.block_on(run(base, mode));
-    #[cfg(unix)]
     if let Some(upgrade) = outcome.upgrade {
         // Bounded: a blocking task that never returns must not keep the old server alive.
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
@@ -316,23 +308,17 @@ fn main() {
 
 struct RunOutcome {
     code: i32,
-    #[cfg(unix)]
     upgrade: Option<ide_host::upgrade::UpgradeExec>,
 }
 
 impl RunOutcome {
     fn exit(code: i32) -> Self {
-        Self {
-            code,
-            #[cfg(unix)]
-            upgrade: None,
-        }
+        Self { code, upgrade: None }
     }
 }
 
 /// A single-byte request follows version negotiation. Neither the normal attach path nor
 /// an old client can accidentally request startup, an upgrade, or another client's windows.
-#[cfg(unix)]
 fn mobile_stdio(base: &std::path::Path) -> std::io::Result<()> {
     use ide_pair::ssh;
     use std::io::{self, Read, Write};
@@ -400,7 +386,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
     match mode {
         Mode::Stdio => {
             let peer = Arc::new(OnceLock::new());
-            let sink_peer = peer.clone();
+            let sinks = rpc::window_sinks(peer.clone(), tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
             let host = Host::new(HostConfig {
                 config_dir,
@@ -408,7 +394,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 data_dir,
                 languages,
                 syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                sink_for: Box::new(move |window| sinks.sink(window)),
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
@@ -485,10 +471,9 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             shutdown_all(&host, None).await;
             RunOutcome::exit(0)
         }
-        #[cfg(unix)]
         Mode::Daemon(socket, build, serve_mode) => {
             let clients = Arc::new(ide_host::clients::Clients::default());
-            let sink_clients = clients.clone();
+            let sinks = ide_host::clients::Clients::window_sinks(&clients, tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
             let upgrade_data = data_dir.clone();
             let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
@@ -502,7 +487,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 data_dir,
                 languages,
                 syntax: Arc::default(),
-                sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
+                sink_for: Box::new(move |window| sinks.sink(window)),
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
@@ -529,15 +514,19 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             if serve_mode {
                 let stop = shutdown.clone();
                 tokio::spawn(async move {
-                    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+                    let terminated = async {
+                        #[cfg(unix)]
+                        if let Ok(mut signal) =
+                            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        {
+                            signal.recv().await;
+                            return;
+                        }
+                        std::future::pending::<()>().await;
+                    };
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => {}
-                        _ = async {
-                            match &mut sigterm {
-                                Some(s) => { s.recv().await; }
-                                None => std::future::pending::<()>().await,
-                            }
-                        } => {}
+                        _ = terminated => {}
                     }
                     stop.cancel();
                 });
@@ -563,7 +552,6 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
 
 /// What a daemon answers besides the project commands: the projects opened on this host,
 /// remote directory browsing, and iroh P2P peer pairing / device management.
-#[cfg(unix)]
 fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
     phones: &Arc<ide_host::phones::HostPhones>,
@@ -749,6 +737,11 @@ fn add_daemon_commands(
             tokio::task::spawn_blocking(move || recent.list_live()).await.map_err(|e| IdeError::internal(e.to_string()))
         }
     });
+    let menu = recent.clone();
+    dispatcher.add("menu_model", TrustClass::Always, move |_| {
+        let recent = menu.clone();
+        async move { Ok(ide_host::menu::served_model(&recent.list(), &[])) }
+    });
     let recording = recent.clone();
     dispatcher.after("open_project", move |host, window| {
         if let Ok(project) = host.project(window)
@@ -765,10 +758,8 @@ fn add_daemon_commands(
     }
 }
 
-#[cfg(unix)]
 struct CliPeerHandler;
 
-#[cfg(unix)]
 impl ide_jsonrpc::Handler for CliPeerHandler {
     fn on_notification(&self, _: &str, _: serde_json::Value) {}
     fn on_request(&self, method: &str, _: serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
@@ -776,11 +767,10 @@ impl ide_jsonrpc::Handler for CliPeerHandler {
     }
 }
 
-#[cfg(unix)]
-async fn connect_daemon_rpc(stream: std::os::unix::net::UnixStream, client: &str) -> Result<ide_jsonrpc::Peer, String> {
+async fn connect_daemon_rpc(stream: ide_host::daemon::Stream, client: &str) -> Result<ide_jsonrpc::Peer, String> {
     stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let unix = tokio::net::UnixStream::from_std(stream).map_err(|e| e.to_string())?;
-    let (r, w) = unix.into_split();
+    let stream = ide_host::daemon::AsyncStream::from_std(stream).map_err(|e| e.to_string())?;
+    let (r, w) = stream.into_split();
     let peer = ide_jsonrpc::Peer::connect(r, w, Arc::new(CliPeerHandler));
     let _: serde_json::Value = peer
         .request(
@@ -793,7 +783,6 @@ async fn connect_daemon_rpc(stream: std::os::unix::net::UnixStream, client: &str
     Ok(peer)
 }
 
-#[cfg(unix)]
 async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
     let mut timeout_secs: u64 = 300;
     let mut show_qr = true;
@@ -897,7 +886,6 @@ async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
     }
 }
 
-#[cfg(unix)]
 async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("list");
     let devices_file = base.join("config").join("mobile-devices.json");

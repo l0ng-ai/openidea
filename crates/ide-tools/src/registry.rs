@@ -581,7 +581,8 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "Svelte Language Server",
         kind: LanguageServer,
         commands: &["svelteserver"],
-        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT] },
+        // `typescript-svelte-plugin`: vtsls loads it in Svelte projects (`.svelte` imports in TS/JS).
+        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT, "typescript-svelte-plugin"] },
         fallback: None,
         version: V,
         homepage: "https://github.com/sveltejs/language-tools",
@@ -888,6 +889,27 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("marksman"),
         homepage: "https://github.com/artempyanykh/marksman",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "clif",
+        display: "Clif (CFML)",
+        kind: LanguageServer,
+        commands: &["clif"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "cfmleditor/clif" },
+            assets: &[
+                rule(Mac, Arm64, "clif-darwin-arm64.tar.gz"),
+                rule(Mac, X64, "clif-darwin-amd64.tar.gz"),
+                rule(Linux, Arm64, "clif-linux-arm64.tar.gz"),
+                rule(Linux, X64, "clif-linux-amd64.tar.gz"),
+                rule(Windows, X64, "clif-windows-amd64.zip"),
+            ],
+            locate: &["clif"],
+        },
+        fallback: None,
+        version: ver("clif"),
+        homepage: "https://github.com/cfmleditor/clif",
         needs: &[],
     },
     ToolSpec {

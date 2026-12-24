@@ -664,7 +664,7 @@ impl WorkingCopy {
                 return Ok(());
             }
 
-            let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+            let scope_canon = ide_core::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
             let status_out =
                 self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
             let mut link_cache = self.link_cache();
@@ -678,7 +678,7 @@ impl WorkingCopy {
                     let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
                     // The folder's real path and the name: a link counts where it is, not where it
                     // points; what is behind one is not this working copy's.
-                    let canon = match (abs.parent().map(dunce::canonicalize), abs.file_name()) {
+                    let canon = match (abs.parent().map(ide_core::canonicalize), abs.file_name()) {
                         (Some(Ok(parent)), Some(name)) => parent.join(name),
                         _ => abs.clone(),
                     };
@@ -1815,7 +1815,7 @@ impl WorkingCopy {
         let mut switched_paths: Vec<PathBuf> = self
             .switched_paths(cancel)?
             .into_iter()
-            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+            .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
             .filter(|p| p != self.root() && p.starts_with(self.root()))
             .collect();
         switched_paths.sort();
@@ -1897,7 +1897,7 @@ impl WorkingCopy {
             return Ok(self.root().to_path_buf());
         };
         let joined = if path.is_absolute() { path.to_path_buf() } else { self.root().join(path) };
-        let resolved = dunce::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
+        let resolved = ide_core::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
         if !resolved.starts_with(self.root()) {
             return Err(IdeError::invalid("selected path is outside this Subversion working copy"));
         }

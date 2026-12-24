@@ -25,6 +25,17 @@ export const KOTLIN_ADAPTER = "kotlin-debug-adapter";
 export const JAVA_ANALYZER_ADAPTER = "java-analyzer";
 const KOTLIN_LSP = "kotlin-lsp";
 
+/** Whether breakpoints in `path` can suspend only the thread that hits them: java-analyzer debugs it
+ * (java-debug suspends by its own global setting, not per breakpoint). */
+export async function suspendsThreadAlone(path: string): Promise<boolean> {
+  if (!path.endsWith(".java")) return false;
+  try {
+    return (await call(commands.javaDebugAdapter(path))) === JAVA_ANALYZER_ADAPTER;
+  } catch {
+    return false;
+  }
+}
+
 export function isJavaDebuggable(rc: RunConfig): boolean {
   return isJvmApplication(rc) && [JAVA_ADAPTER, KOTLIN_ADAPTER].includes(rc.debugAdapter ?? JAVA_ADAPTER);
 }
@@ -176,16 +187,16 @@ export async function javaLaunchConfig(
   const parsed = parseJavaArgs(rc.args);
   if (!parsed.mainClass) throw new Error(`No main class in '${rc.name}'`);
   preparation?.signal.throwIfAborted();
-  const { module, info, resolved } = await prepareJavaLaunch(rc, {
-    ...(preparation ?? {
+  const { module, info, resolved } = await prepareJavaLaunch(
+    rc,
+    preparation ?? {
       request: nextRequestId(),
       signal: new AbortController().signal,
       saveAll: async () => {
         await maybeEditorService()?.saveAll();
       },
-    }),
-    debug: true,
-  });
+    },
+  );
   const cwd = resolved.cwd ? join(root, resolved.cwd) : root;
   if (info.errorCount > 0 && !preparation?.report)
     notifications().notify({
@@ -284,6 +295,9 @@ export async function javaLaunchConfig(
     extraJson: JSON.stringify({
       __launchEcho,
       debugServer: port,
+      // HotSwap builds this module again and reloads what changed in these outputs.
+      projectRoot: join(root, module),
+      outputDirs: info.outputDirs,
       mainClass: parsed.mainClass,
       classPaths,
       modulePaths: info.modulePaths,

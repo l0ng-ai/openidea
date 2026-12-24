@@ -100,7 +100,7 @@ describe("Bookmarks › Autoscroll to Source", () => {
     openLocation.mockClear();
     select(/return total;/, { metaKey: true });
     select(/return total;/, { metaKey: true });
-    expect(useBookmarkTreeState.getState().selected).toEqual(new Set(["b:/p/src/cart.ts:3"]));
+    expect(useBookmarkTreeState.getState().selected).toEqual(new Set(["b:/p/src/cart.ts:3:3"]));
     expect(openLocation).toHaveBeenCalledExactlyOnceWith(
       "/p/src/cart.ts",
       { line: 3, col: 0 },
@@ -115,7 +115,7 @@ describe("Bookmarks › Autoscroll to Source", () => {
     select(/^src/);
     fireEvent.mouseDown(keyRow(`f:default:${COMMIT}`), { button: 0, detail: 1 });
     select(/Fix totals/);
-    expect(useBookmarkTreeState.getState().selected).toEqual(new Set([`b:${COMMIT}:0`]));
+    expect(useBookmarkTreeState.getState().selected).toEqual(new Set([`b:${COMMIT}:0:5`]));
     expect(openLocation).not.toHaveBeenCalled();
   });
 

@@ -94,11 +94,13 @@ pub enum MemoryCategory {
     /// The backend and its WebView processes.
     App,
     LanguageServer,
+    /// Coding agents (Copilot, Claude Code, Codex, ACP agents…) and their tools/MCP children.
+    Agent,
     /// Debug adapters, Run processes, terminal shells and other children.
     Process,
 }
 
-/// A process (tree) to attribute, e.g. a language server and its children.
+/// A process (tree) to attribute, e.g. a language server, agent or terminal and its children.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryRoot {
     pub pid: u32,
@@ -109,15 +111,39 @@ pub struct MemoryRoot {
     pub with_children: bool,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One process inside a multi-process [`ProcessMemory`] row: either the root
+/// process's own footprint (`is_self = true`) or a descendant process.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessChild {
+    pub pid: u32,
+    pub label: String,
+    /// Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub detail: Option<String>,
+    pub bytes: Option<u64>,
+    pub cpu_percent: Option<f32>,
+    /// `true` for the row's own top process (showing its self CPU/memory);
+    /// `false` for descendant processes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub is_self: bool,
+}
+
 /// Memory of one row of the breakdown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessMemory {
     pub category: MemoryCategory,
     pub label: String,
-    /// Project, run kind or similar.
+    /// Project, task, run kind or similar.
     pub detail: Option<String>,
-    /// The row's top process (the language server, run or terminal shell).
+    /// The row's top process (the language server, agent, run or terminal shell).
     pub pid: u32,
     /// Number of processes counted in this row.
     pub processes: u32,
@@ -125,7 +151,17 @@ pub struct ProcessMemory {
     /// CPU use since the previous measurement, in percent of one core (Activity
     /// Monitor's "% CPU"); `None` on the first measurement of every process.
     pub cpu_percent: Option<f32>,
+    /// Per-process breakdown when `processes > 1` (the root process itself plus
+    /// its highest-usage descendants). Empty for single-process rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub children: Vec<ProcessChild>,
 }
+
+/// Maximum number of per-process entries included in [`ProcessMemory::children`].
+const MAX_PROCESS_CHILDREN: usize = 12;
+/// Descendants at or above this CPU percentage sort ahead of idle ones.
+const ACTIVE_CHILD_CPU_PERCENT: f32 = 1.0;
 
 /// Recognises WebView helpers that are our children (WebKitGTK, WebView2).
 fn webview_helper_label(name: &str) -> Option<&'static str> {
@@ -141,28 +177,99 @@ fn webview_helper_label(name: &str) -> Option<&'static str> {
 
 /// Splits the processes of `self_pid` into rows. Each process is counted once:
 /// the backend first, then `roots` in order (WebKit helpers, language servers,
-/// runs, terminals), then whatever else descends from the backend, grouped by
-/// the backend's direct child and labelled with its process name.
+/// agents, runs, terminals), then whatever else descends from the backend, grouped
+/// by the backend's direct child and labelled with its process name.
 pub fn attribute(
     table: &ProcessTable,
     self_pid: u32,
     roots: &[MemoryRoot],
     footprint: impl Fn(u32) -> Option<u64>,
+    cpu: impl FnMut(u32) -> Option<f32>,
+) -> Vec<ProcessMemory> {
+    attribute_with_labels(table, self_pid, roots, footprint, cpu, |_, name| (name.to_owned(), None))
+}
+
+/// Like [`attribute`], using `describe(pid, fallback_name)` to produce safe
+/// `(label, detail)` pairs for descendant processes inside multi-process rows.
+pub fn attribute_with_labels(
+    table: &ProcessTable,
+    self_pid: u32,
+    roots: &[MemoryRoot],
+    footprint: impl Fn(u32) -> Option<u64>,
     mut cpu: impl FnMut(u32) -> Option<f32>,
+    describe: impl Fn(u32, &str) -> (String, Option<String>),
 ) -> Vec<ProcessMemory> {
     let mut claimed = HashSet::from([self_pid]);
     let mut out = Vec::new();
     let mut push = |category, label: String, detail, pids: Vec<u32>| {
-        let sizes: Vec<u64> = pids.iter().filter_map(|&p| footprint(p)).collect();
-        let loads: Vec<f32> = pids.iter().filter_map(|&p| cpu(p)).collect();
+        let measured: Vec<(u32, Option<u64>, Option<f32>, bool)> =
+            pids.iter().enumerate().map(|(i, &p)| (p, footprint(p), cpu(p), i == 0)).collect();
+        let mut total_bytes: Option<u64> = None;
+        let mut total_cpu: Option<f32> = None;
+        for &(_, b, c, _) in &measured {
+            if let Some(b) = b {
+                total_bytes = Some(total_bytes.unwrap_or(0).saturating_add(b));
+            }
+            if let Some(c) = c {
+                total_cpu = Some(total_cpu.unwrap_or(0.0) + c);
+            }
+        }
+        let children = if measured.len() > 1 {
+            let mut ranked = measured;
+            ranked.sort_by(|a, b| {
+                let a_active = a.2.unwrap_or(0.0) >= ACTIVE_CHILD_CPU_PERCENT;
+                let b_active = b.2.unwrap_or(0.0) >= ACTIVE_CHILD_CPU_PERCENT;
+                b_active
+                    .cmp(&a_active)
+                    .then_with(|| {
+                        if a_active {
+                            b.2.unwrap_or(0.0).total_cmp(&a.2.unwrap_or(0.0))
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| b.1.unwrap_or(0).cmp(&a.1.unwrap_or(0)))
+                    .then_with(|| b.2.unwrap_or(0.0).total_cmp(&a.2.unwrap_or(0.0)))
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            if ranked.len() > MAX_PROCESS_CHILDREN {
+                let self_pos = ranked.iter().position(|entry| entry.3);
+                if let Some(pos) = self_pos
+                    && pos >= MAX_PROCESS_CHILDREN
+                {
+                    let self_entry = ranked[pos];
+                    ranked.truncate(MAX_PROCESS_CHILDREN - 1);
+                    ranked.push(self_entry);
+                } else {
+                    ranked.truncate(MAX_PROCESS_CHILDREN);
+                }
+            }
+            ranked
+                .into_iter()
+                .map(|(p, bytes, cpu_percent, is_self)| {
+                    let raw_name = table.get(p).map(|e| e.name.as_str()).unwrap_or("");
+                    let (child_label, child_detail) = if is_self {
+                        let self_label = if raw_name.is_empty() { label.clone() } else { raw_name.to_owned() };
+                        (self_label, None)
+                    } else {
+                        describe(p, raw_name)
+                    };
+                    ProcessChild { pid: p, label: child_label, detail: child_detail, bytes, cpu_percent, is_self }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         out.push(ProcessMemory {
             category,
             label,
             detail,
             pid: pids[0],
             processes: pids.len() as u32,
-            bytes: (!sizes.is_empty()).then(|| sizes.iter().sum()),
-            cpu_percent: (!loads.is_empty()).then(|| loads.iter().sum()),
+            bytes: total_bytes,
+            cpu_percent: total_cpu,
+            children,
         });
     };
     push(MemoryCategory::App, "Backend".into(), None, vec![self_pid]);
@@ -193,6 +300,300 @@ pub fn attribute(
         }
     }
     out
+}
+
+/// Secret-safe `(label, detail)` for one descendant process inside OpenIDEA's tree,
+/// enriched from its command line when the OS exposes it.
+pub fn process_label(pid: u32, fallback_name: &str) -> (String, Option<String>) {
+    match imp::command_args(pid) {
+        Some(args) if !args.is_empty() => describe_argv(&args, fallback_name),
+        _ => (fallback_name.to_owned(), None),
+    }
+}
+
+fn file_basename(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+}
+
+fn strip_pkg_version(pkg: &str) -> &str {
+    if let Some(rest) = pkg.strip_prefix('@') {
+        if let Some(slash) = rest.find('/')
+            && let Some(at) = rest[slash + 1..].find('@')
+        {
+            return &pkg[..1 + slash + 1 + at];
+        }
+        return pkg;
+    }
+    pkg.split('@').next().unwrap_or(pkg)
+}
+
+fn url_host(raw: &str) -> Option<&str> {
+    let rest = raw.strip_prefix("https://").or_else(|| raw.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Strip any `user:pass@` credentials before displaying the host.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next()?;
+    let valid = !host.is_empty()
+        && host.len() <= 64
+        && (host.contains('.') || host.eq_ignore_ascii_case("localhost"))
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    valid.then_some(host)
+}
+
+fn is_safe_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 48
+        && !s.starts_with('-')
+        && !s.contains("..")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@' | b'/'))
+}
+
+fn is_plain_subcommand(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 24
+        && s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn describe_npm_exec<'a>(tokens: impl IntoIterator<Item = &'a str>) -> Option<(String, Option<String>)> {
+    let mut it = tokens.into_iter().peekable();
+    while let Some(tok) = it.next() {
+        if tok == "--package" || tok == "-p" {
+            let _ = it.next();
+            continue;
+        }
+        if tok.starts_with('-') {
+            continue;
+        }
+        let pkg = strip_pkg_version(tok);
+        if !is_safe_token(pkg) {
+            return None;
+        }
+        if pkg == "mcp-remote"
+            && let Some(host) = it.next().and_then(url_host)
+        {
+            return Some(("npm exec".into(), Some(format!("mcp-remote · {host}"))));
+        }
+        return Some(("npm exec".into(), Some(pkg.to_owned())));
+    }
+    None
+}
+
+/// Extracts a short, secret-safe `(label, detail)` from a process's argv.
+/// Never surfaces raw flags, OAuth JSON, query strings, inline code or file paths.
+pub(crate) fn describe_argv(argv: &[String], fallback_name: &str) -> (String, Option<String>) {
+    let Some(first) = argv.first().map(String::as_str).filter(|s| !s.is_empty()) else {
+        return (fallback_name.to_owned(), None);
+    };
+
+    // Node/npm rewrites `process.title` (argv[0]) to `"npm exec <pkg> ..."`.
+    if let Some(rest) = first.strip_prefix("npm exec ")
+        && let Some(described) = describe_npm_exec(rest.split_whitespace())
+    {
+        return described;
+    }
+    if let Some(rest) = first.strip_prefix("npx ")
+        && let Some(described) = describe_npm_exec(rest.split_whitespace())
+    {
+        return described;
+    }
+
+    let exe = file_basename(first);
+    let display_exe = if fallback_name.is_empty() { exe } else { fallback_name };
+    let exe_lower = exe.trim_end_matches(".exe").to_ascii_lowercase();
+    let rest = &argv[1..];
+
+    if matches!(exe_lower.as_str(), "openidea" | "openidea-server" | "openidea_dogfood")
+        && rest.iter().any(|a| a == "--mcp-stdio")
+    {
+        return ("openidea".into(), Some("MCP".into()));
+    }
+
+    if exe_lower == "rustc" {
+        let mut i = 0;
+        while i < rest.len() {
+            let arg = rest[i].as_str();
+            let crate_name = arg
+                .strip_prefix("--crate-name=")
+                .or_else(|| (arg == "--crate-name").then(|| rest.get(i + 1).map(String::as_str)).flatten());
+            if let Some(name) = crate_name
+                && is_safe_token(name)
+                && !name.contains('/')
+            {
+                return (display_exe.to_owned(), Some(name.to_owned()));
+            }
+            i += 1;
+        }
+        return (display_exe.to_owned(), None);
+    }
+
+    if matches!(exe_lower.as_str(), "java" | "javaw") {
+        let mut i = 0;
+        while i < rest.len() {
+            let arg = rest[i].as_str();
+            if arg == "-jar" {
+                if let Some(jar) = rest.get(i + 1).map(|p| file_basename(p))
+                    && !jar.is_empty()
+                    && jar.len() <= 64
+                {
+                    return (display_exe.to_owned(), Some(jar.to_owned()));
+                }
+                break;
+            }
+            if matches!(
+                arg,
+                "-cp" | "-classpath" | "-p" | "--module-path" | "-m" | "--module" | "--add-opens" | "--add-exports"
+            ) {
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') || arg.starts_with('@') {
+                i += 1;
+                continue;
+            }
+            if arg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$')) {
+                let short = if arg.len() > 32 { arg.rsplit('.').next().unwrap_or(arg) } else { arg };
+                if !short.is_empty() && short.len() <= 48 {
+                    return (display_exe.to_owned(), Some(short.to_owned()));
+                }
+            }
+            break;
+        }
+        return (display_exe.to_owned(), None);
+    }
+
+    let is_python = exe_lower == "python" || exe_lower == "python3" || exe_lower.starts_with("python3.");
+    let is_js_runtime = matches!(exe_lower.as_str(), "node" | "nodejs" | "bun" | "deno");
+    if is_js_runtime || is_python || matches!(exe_lower.as_str(), "ruby" | "perl" | "php") {
+        let mut i = 0;
+        while i < rest.len() {
+            let arg = rest[i].as_str();
+            if matches!(arg, "-e" | "--eval" | "-c" | "-p" | "--print") {
+                return (display_exe.to_owned(), None);
+            }
+            if is_python && arg == "-m" {
+                if let Some(module) = rest.get(i + 1).map(String::as_str)
+                    && is_safe_token(module)
+                    && !module.contains('/')
+                {
+                    return (display_exe.to_owned(), Some(module.to_owned()));
+                }
+                return (display_exe.to_owned(), None);
+            }
+            if matches!(arg, "-r" | "--require" | "--import" | "--loader" | "--conditions" | "--env-file" | "-C") {
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+            if matches!(exe_lower.as_str(), "bun" | "deno") && matches!(arg, "run" | "x" | "exec") {
+                i += 1;
+                continue;
+            }
+            if matches!(exe_lower.as_str(), "bun" | "deno") && arg == "eval" {
+                return (display_exe.to_owned(), None);
+            }
+            let script = file_basename(arg);
+            if script.is_empty() || script == "-" {
+                return (display_exe.to_owned(), None);
+            }
+            if script == "mcp-remote" {
+                let host = rest.get(i + 1).and_then(|u| url_host(u)).map(str::to_owned);
+                return ("mcp-remote".into(), host);
+            }
+            if script.len() <= 48 && !script.contains('=') {
+                return (display_exe.to_owned(), Some(script.to_owned()));
+            }
+            break;
+        }
+        return (display_exe.to_owned(), None);
+    }
+
+    if exe_lower == "npx" {
+        if let Some(described) = describe_npm_exec(rest.iter().map(String::as_str)) {
+            return described;
+        }
+        return (display_exe.to_owned(), None);
+    }
+
+    if matches!(
+        exe_lower.as_str(),
+        "cargo"
+            | "git"
+            | "mise"
+            | "cua-driver"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "go"
+            | "dotnet"
+            | "uv"
+            | "docker"
+            | "kubectl"
+            | "gh"
+    ) {
+        let mut i = 0;
+        while i < rest.len() {
+            let arg = rest[i].as_str();
+            if exe_lower == "git"
+                && matches!(arg, "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env")
+            {
+                i += 2;
+                continue;
+            }
+            if exe_lower == "cargo" && (arg.starts_with('+') || matches!(arg, "-Z" | "--manifest-path" | "--color")) {
+                i += if arg.starts_with('+') { 1 } else { 2 };
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+            if exe_lower == "npm"
+                && arg == "exec"
+                && let Some(described) = describe_npm_exec(rest[i + 1..].iter().map(String::as_str))
+            {
+                return described;
+            }
+            if is_plain_subcommand(arg) {
+                return (display_exe.to_owned(), Some(arg.to_owned()));
+            }
+            break;
+        }
+    }
+
+    (display_exe.to_owned(), None)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_procargs2(data: &[u8]) -> Option<Vec<String>> {
+    if data.len() < 4 {
+        return None;
+    }
+    let argc = i32::from_ne_bytes(data[..4].try_into().ok()?);
+    if argc <= 0 {
+        return None;
+    }
+    let limit = (argc as usize).min(16);
+    let mut pos = 4;
+    // Skip exec_path up to the first NUL, then any alignment NUL padding.
+    pos += data[pos..].iter().position(|&b| b == 0)?;
+    while pos < data.len() && data[pos] == 0 {
+        pos += 1;
+    }
+    let mut args = Vec::with_capacity(limit);
+    for _ in 0..limit {
+        if pos >= data.len() {
+            break;
+        }
+        let end = data[pos..].iter().position(|&b| b == 0).map_or(data.len(), |n| pos + n);
+        args.push(String::from_utf8_lossy(&data[pos..end]).into_owned());
+        pos = end.saturating_add(1);
+    }
+    (!args.is_empty()).then_some(args)
 }
 
 /// CPU load per process from the change of its CPU time between measurements.
@@ -339,6 +740,9 @@ mod imp {
 
     const PROC_PIDTBSDINFO: i32 = 3;
     const RUSAGE_INFO_V4: i32 = 4;
+    const CTL_KERN: i32 = 1;
+    const KERN_PROCARGS2: i32 = 49;
+    const MAX_PROCARGS_BYTES: usize = 256 * 1024;
     /// Index of `ri_phys_footprint` in `rusage_info_v4` read as u64 words
     /// (16-byte uuid, then user/system time, idle/interrupt wakeups, pageins,
     /// wired size, resident size).
@@ -360,6 +764,14 @@ mod imp {
         fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
         fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+        fn sysctl(
+            name: *const i32,
+            namelen: u32,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> i32;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
         fn kill(pid: i32, signal: i32) -> i32;
@@ -448,6 +860,25 @@ mod imp {
     pub fn terminate(pid: u32, force: bool) {
         // SAFETY: plain syscall.
         unsafe { kill(pid as i32, if force { 9 } else { 15 }) };
+    }
+
+    /// Reads the leading argv strings of `pid` via `KERN_PROCARGS2` without spawning a subprocess.
+    pub fn command_args(pid: u32) -> Option<Vec<String>> {
+        let mib = [CTL_KERN, KERN_PROCARGS2, i32::try_from(pid).ok()?];
+        let mut size = 0usize;
+        // SAFETY: querying the required buffer size with a null output pointer.
+        if unsafe { sysctl(mib.as_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null(), 0) } != 0
+            || !(4..=MAX_PROCARGS_BYTES).contains(&size)
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; size];
+        // SAFETY: `buf` is a writable buffer of `size` bytes.
+        if unsafe { sysctl(mib.as_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null(), 0) } != 0 {
+            return None;
+        }
+        buf.truncate(size);
+        super::parse_procargs2(&buf)
     }
 
     /// `responsibility_get_pid_responsible_for_pid` (libsystem SPI used by
@@ -567,6 +998,21 @@ mod imp {
     pub fn terminate(pid: u32, force: bool) {
         // SAFETY: plain syscall.
         unsafe { kill(pid as i32, if force { 9 } else { 15 }) };
+    }
+
+    /// Reads the leading argv strings of `pid` from `/proc/<pid>/cmdline`.
+    pub fn command_args(pid: u32) -> Option<Vec<String>> {
+        use std::io::Read;
+        let file = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+        let mut buf = Vec::new();
+        file.take(16 * 1024).read_to_end(&mut buf).ok()?;
+        let args: Vec<String> = buf
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .take(16)
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        (!args.is_empty()).then_some(args)
     }
 
     #[cfg(test)]
@@ -722,6 +1168,10 @@ mod imp {
     pub fn responsible_pid(_pid: u32) -> Option<u32> {
         None
     }
+
+    pub fn command_args(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -742,6 +1192,9 @@ mod imp {
     }
     pub fn terminate(_pid: u32, _force: bool) {}
     pub fn responsible_pid(_pid: u32) -> Option<u32> {
+        None
+    }
+    pub fn command_args(_pid: u32) -> Option<Vec<String>> {
         None
     }
 }
@@ -894,5 +1347,133 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert!(imp::responsible_pid(std::process::id()).is_some(), "responsibility SPI resolved");
         }
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            let args = imp::command_args(std::process::id()).expect("own command_args");
+            assert!(!args.is_empty());
+        }
+    }
+
+    #[test]
+    fn populates_sorted_children_and_keeps_self_under_cap() {
+        let mut entries = vec![e(1, 0, "launchd"), e(100, 1, "openidea"), e(200, 100, "copilot")];
+        for i in 1..=15 {
+            entries.push(e(200 + i, 200, "rustc"));
+        }
+        let t = ProcessTable::from_entries(entries);
+        let agent = MemoryRoot {
+            pid: 200,
+            category: MemoryCategory::Agent,
+            label: "GitHub Copilot".into(),
+            detail: Some("Fix perf · checkout-api".into()),
+            with_children: true,
+        };
+        let rows = attribute_with_labels(
+            &t,
+            100,
+            &[agent],
+            |pid| Some(if pid == 200 { 100_000_000 } else { (pid as u64) * 10_000_000 }),
+            |pid| match pid {
+                200 => Some(0.0),
+                215 => Some(128.0),
+                201..=214 => Some(10.0 + (pid - 200) as f32),
+                _ => None,
+            },
+            |pid, name| (name.to_owned(), Some(format!("crate_{pid}"))),
+        );
+        let backend = &rows[0];
+        assert!(backend.children.is_empty(), "single-process rows omit children");
+
+        let copilot = &rows[1];
+        assert_eq!(copilot.category, MemoryCategory::Agent);
+        assert_eq!(copilot.processes, 16);
+        assert_eq!(copilot.children.len(), MAX_PROCESS_CHILDREN);
+        assert_eq!(copilot.children[0].pid, 215, "highest active CPU child sorts first");
+        assert_eq!(copilot.children[0].detail.as_deref(), Some("crate_215"));
+        assert!(!copilot.children[0].is_self);
+        let self_row = copilot.children.iter().find(|c| c.is_self).expect("self row preserved under cap");
+        assert_eq!(self_row.pid, 200);
+        assert_eq!(self_row.label, "copilot");
+        assert_eq!(self_row.detail, None);
+        assert_eq!(self_row.bytes, Some(100_000_000));
+    }
+
+    #[test]
+    fn describes_argv_safely_without_leaking_secrets_or_paths() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            describe_argv(
+                &s(&[
+                    "npm exec mcp-remote@0.1.38 https://user:secret@mcp.example.com/v1/mcp?token=abc 3118 --static-oauth-client-info {\"client_id\":\"x\"}"
+                ]),
+                "node"
+            ),
+            ("npm exec".into(), Some("mcp-remote · mcp.example.com".into()))
+        );
+        assert_eq!(
+            describe_argv(&s(&["npm exec @azure/mcp@latest server start"]), "node"),
+            ("npm exec".into(), Some("@azure/mcp".into()))
+        );
+        assert_eq!(
+            describe_argv(
+                &s(&[
+                    "/opt/bin/node",
+                    "/home/dev/.npm/_npx/123/node_modules/.bin/mcp-remote",
+                    "https://mcp.example.org/mcp?k=1"
+                ]),
+                "node"
+            ),
+            ("mcp-remote".into(), Some("mcp.example.org".into()))
+        );
+        assert_eq!(
+            describe_argv(
+                &s(&["/opt/bin/node", "/home/dev/.npm/_npx/123/node_modules/.bin/azmcp", "server", "start"]),
+                "node"
+            ),
+            ("node".into(), Some("azmcp".into()))
+        );
+        assert_eq!(
+            describe_argv(
+                &s(&["/Applications/OpenIDEA.app/Contents/MacOS/openidea", "--mcp-stdio", "--project", "/work/app"]),
+                "openidea"
+            ),
+            ("openidea".into(), Some("MCP".into()))
+        );
+        assert_eq!(
+            describe_argv(&s(&["/toolchain/bin/rustc", "--crate-name", "ide_agent", "--edition=2024"]), "rustc"),
+            ("rustc".into(), Some("ide_agent".into()))
+        );
+        assert_eq!(
+            describe_argv(&s(&["/toolchain/bin/cargo", "+nightly", "test", "--release", "-p", "ide-agent"]), "cargo"),
+            ("cargo".into(), Some("test".into()))
+        );
+        assert_eq!(
+            describe_argv(&s(&["/usr/bin/git", "-C", "/work/app", "-c", "user.name=Dev", "status"]), "git"),
+            ("git".into(), Some("status".into()))
+        );
+        assert_eq!(
+            describe_argv(
+                &s(&["/opt/bin/python3", "-u", "/work/app/scripts/watch.py", "--api-key", "supersecret"]),
+                "Python"
+            ),
+            ("Python".into(), Some("watch.py".into()))
+        );
+        assert_eq!(
+            describe_argv(&s(&["/opt/bin/python3", "-c", "print('secret_token')"]), "Python"),
+            ("Python".into(), None)
+        );
+        assert_eq!(
+            describe_argv(&s(&["/usr/bin/java", "-Xmx2g", "-jar", "/opt/tools/server.jar"]), "java"),
+            ("java".into(), Some("server.jar".into()))
+        );
+        assert_eq!(describe_argv(&s(&["/opt/bin/mise", "mcp"]), "mise"), ("mise".into(), Some("mcp".into())));
+    }
+
+    #[test]
+    fn parses_procargs2_layout() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2i32.to_ne_bytes());
+        buf.extend_from_slice(b"/opt/bin/node\0\0\0/opt/bin/node\0/work/script.js\0ENV=1\0");
+        assert_eq!(parse_procargs2(&buf), Some(vec!["/opt/bin/node".into(), "/work/script.js".into()]));
+        assert_eq!(parse_procargs2(&[0, 0]), None);
     }
 }

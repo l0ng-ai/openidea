@@ -99,7 +99,7 @@ async function retry(host: string, run: number, wait: (ms: number) => Promise<vo
     // Edited while waiting: the same applies.
     if (unsaved() > 0) return notifyLost(host, last);
     try {
-      // oxlint-disable-next-line no-await-in-loop -- an attempt must finish and fail before the next delayed retry; success returns immediately.
+      // oxlint-disable-next-line no-await-in-loop -- join an online/focus attempt already in flight, or finish this one, before the next delayed retry
       await reconnectRemote();
       return;
     } catch (e) {
@@ -132,7 +132,7 @@ export function installReconnect(
     if (state.session?.host !== e.host || state.takenOver) return;
     const takenOver = e.takenOver === true;
     const run = ++generation;
-    useRemote.setState({ lost: e.host, takenOver });
+    useRemote.setState({ lost: e.host, takenOver, irohLink: null });
     if (!takenOver && e.oomMessage) {
       clearPassive();
       const localFolder = state.session.target.kind === "devContainer" ? state.session.target.folder : null;

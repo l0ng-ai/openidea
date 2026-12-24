@@ -76,6 +76,7 @@ import {
   useDatabase,
   withConnection,
 } from "./store";
+import { targetOf } from "./model";
 import { databaseSearchIndex } from "./search";
 import { completionSource } from "./console";
 import { provideToolWindowService } from "@/workbench/contributions";
@@ -722,8 +723,9 @@ it("searches project sources without the tree and deduplicates only the same qua
   const index = await databaseSearchIndex();
   expect(index?.consoleFolderLabel("pg.archive")).toBe("Database: archive");
   expect(index?.consoleFolderLabel("pg2")).toBe("Other");
-  expect(index?.objects.map((o) => o.name)).toEqual(["Database", "Other", "users", "users", "users"]);
-  expect(index?.objects.slice(2).map((o) => o.container)).toEqual([
+  const objects = await index?.objects();
+  expect(objects?.map((o) => o.name)).toEqual(["Database", "Other", "users", "users", "users"]);
+  expect(objects?.slice(2).map((o) => o.container)).toEqual([
     "Database · public",
     "Database · archive · public",
     "Other · public",
@@ -731,6 +733,36 @@ it("searches project sources without the tree and deduplicates only the same qua
   expect(backend.connect).not.toHaveBeenCalled();
   expect(backend.completion).not.toHaveBeenCalled();
   expect(ui.show).not.toHaveBeenCalled();
+});
+
+it.each(["mysql", "postgres", "sqlite"] as const)("searches the tables of a connected %s source", async (driver) => {
+  const orders = { schema: "shop", name: "orders", kind: "table", columns: [] };
+  backend.completion.mockResolvedValue(ok({ ...completion, tables: [orders] }));
+  const database = targetOf("pg", "archive", null);
+  useDatabase.setState({
+    loaded: true,
+    sources: [{ ...pg, driver }, other],
+    connected: new Set(["pg", database]),
+  });
+  const index = await databaseSearchIndex();
+  // The labels alone (file search) read no metadata.
+  expect(backend.completion).not.toHaveBeenCalled();
+  const objects = await index?.objects();
+  expect(objects?.filter((o) => o.name === "orders")).toHaveLength(2);
+  expect(backend.completion.mock.calls).toEqual([["pg"], [database]]);
+  expect(backend.connect).not.toHaveBeenCalled();
+});
+
+it("reads no tables for paused or Snowflake connections when searching", async () => {
+  useDatabase.setState({
+    loaded: true,
+    sources: [pg, { ...other, driver: "snowflake" }],
+    connected: new Set(["pg", "pg2"]),
+    pausedConsoleMetadata: new Set(["pg"]),
+    catalogs: { pg2: { databases: {} } as never },
+  });
+  await (await databaseSearchIndex())?.objects();
+  expect(backend.completion).not.toHaveBeenCalled();
 });
 
 describe("completion requests", () => {

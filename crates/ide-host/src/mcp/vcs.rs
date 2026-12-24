@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 const STATUS_DEFAULT_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
-    vec![get_repositories(), git_status(), git_diff()]
+    vec![get_repositories(), git_status(), git_diff(), set_git_log_filter()]
 }
 
 /// `path` with symbolic links resolved (macOS `/var` is `/private/var`), as given when it
 /// does not exist.
 fn canonical(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A path relative to the project root with `/`; empty for the root itself. Either may
@@ -35,6 +35,19 @@ fn relative_to(root: &Path, path: &Path) -> String {
 
 fn relative_to_project(call: &Call, path: &Path) -> String {
     relative_to(call.root(), path)
+}
+
+/// Of the window's `repos`, keeps those of the project the call names when it is an attached
+/// one: the repositories inside it, else the one it lies in.
+fn retain_own<T>(call: &Call, repos: &mut Vec<T>, root: impl Fn(&T) -> &Path) {
+    if !call.is_attached() {
+        return;
+    }
+    let project = canonical(call.root());
+    let holds = |r: &T| Some(canonical(root(r))).filter(|r| project.starts_with(r)).map(|r| r.components().count());
+    let own = repos.iter().filter_map(holds).max();
+    let keep = |r: &T| holds(r).map_or_else(|| canonical(root(r)).starts_with(&project), |depth| Some(depth) == own);
+    repos.retain(keep);
 }
 
 /// The repository whose roots contain `path` most specifically (paths compared canonically).
@@ -102,7 +115,8 @@ This is useful to detect all repositories in a multi-repository project.
 In OpenIDEA each root also tells its current `branch` (absent when HEAD is detached or the repository is unavailable), \
 `headCommit`, a merge, rebase or cherry-pick in progress (`operationInProgress`), and `unavailable` (`true` when the repository directory cannot be reached).",
         |call| async move {
-            let roots = crate::ops::vcs::vcs_roots(&call.host(), &call.window).await?;
+            let mut roots = crate::ops::vcs::vcs_roots(&call.host(), &call.window).await?;
+            retain_own(&call, &mut roots, |r| &r.root.0);
             let list: Vec<Value> = roots
                 .into_iter()
                 .map(|r| {
@@ -172,11 +186,8 @@ fn parse_status(out: &str) -> Vec<StatusEntry> {
 }
 
 fn git_executable(call: &Call) -> String {
-    let settings = if call.project.is_trusted() {
-        call.project.settings.effective()
-    } else {
-        call.host.global_settings.effective()
-    };
+    let settings =
+        if call.is_trusted() { call.project.settings.effective() } else { call.host.global_settings.effective() };
     let exe = settings.vcs.git.executable.trim().to_owned();
     if exe.is_empty() { "git".to_owned() } else { exe }
 }
@@ -273,9 +284,12 @@ By default all Git repositories are returned.",
             // The repository asked for, or those holding the folders of `paths`.
             let targets: Vec<PathBuf> = match &wanted {
                 Some(wanted) => vec![call.resolve_inside(wanted)?],
+                None if paths.is_unset() => Vec::new(),
                 None => paths.roots().map(<[PathBuf]>::to_vec).unwrap_or_default(),
             };
             let mut roots: Vec<(PathBuf, Option<String>)> = if targets.is_empty() {
+                let mut repos = repos;
+                retain_own(&call, &mut repos, |r| &r.0);
                 repos
                     .into_iter()
                     .filter(|(_, (_, unavailable))| !unavailable)
@@ -397,6 +411,62 @@ fn git_diff() -> Tool {
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
 
+fn set_git_log_filter() -> Tool {
+    Tool::new(
+        "set_git_log_filter",
+        "Sets the Branch and Paths filters of the project's Git Log view, changing which commits the Log panel shows; the choice is remembered with the project. \
+         Use it when the user asks to change, narrow or clear what the Git Log shows. It returns no history: to read history, use `git log`. \
+         Each argument replaces that filter: omitted keeps it, an empty list clears it; pass at least one.",
+        |call| async move {
+            call.needs_window()?;
+            let branches = list_arg(&call, "branches")?;
+            let paths = list_arg(&call, "paths")?
+                .map(|paths| paths.iter().map(|p| log_filter_path(&call, p)).collect::<IdeResult<Vec<_>>>())
+                .transpose()?;
+            if branches.is_none() && paths.is_none() {
+                return Err(IdeError::invalid("pass `branches`, `paths`, or both"));
+            }
+            call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
+                root: call.window_root().to_path_buf().into(),
+                branches: branches.clone(),
+                paths: paths.clone(),
+            });
+            let paths = paths.map(|paths| paths.iter().map(|p| relative_to_project(&call, p)).collect::<Vec<_>>());
+            Output::json(json!({ "branches": branches, "paths": paths }))
+        },
+    )
+    .write()
+    .param(Param::optional("branches", ParamType::StringList, "Branch names to show; an empty list shows every branch"))
+    .param(Param::optional(
+        "paths",
+        ParamType::StringList,
+        "Repository roots, files or directories to show history of, relative to the project root or absolute; an empty list clears the filter",
+    ))
+}
+
+/// A Paths filter entry: inside the project (or a trusted attached one), spelled from the
+/// root of the window's project as the Log view spells its own paths.
+fn log_filter_path(call: &Call, raw: &str) -> IdeResult<ide_core::IpcPath> {
+    let real = call.resolve_inside(raw)?;
+    let rel = relative_to(call.window_root(), &real);
+    let path = if Path::new(&rel).is_absolute() {
+        real
+    } else if rel.is_empty() {
+        call.window_root().to_path_buf()
+    } else {
+        call.window_root().join(rel)
+    };
+    Ok(path.into())
+}
+
+/// The list argument `name`: `None` when it was not passed, `Some` (possibly empty) when it was.
+fn list_arg(call: &Call, name: &str) -> IdeResult<Option<Vec<String>>> {
+    if call.args.get(name).is_none() {
+        return Ok(None);
+    }
+    call.str_list(name).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +507,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_repository_filters() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -564,7 +634,7 @@ mod tests {
         ];
         for (case, configure) in cases {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, b"*.txt filter=marker\n");
             configure(&root, &leaves(&marker));
@@ -581,7 +651,7 @@ mod tests {
     fn status_and_diff_refuse_a_repository_filter_git_cannot_be_told_to_skip() {
         for name in [&b"x=y"[..], &[0xE9]] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, &[b"*.txt filter=", name, b"\n"].concat());
             let section =
@@ -598,7 +668,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_filters_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt filter=marker\n");
@@ -617,7 +687,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_hooks_of_the_repository_s_config() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let marker = root.with_file_name("marker");
         repository(&root, b"");
         git(&root, &["config", "hook.marker.event", "post-index-change"]);
@@ -659,7 +729,7 @@ mod tests {
     #[test]
     fn diff_does_not_run_a_diff_driver_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt diff=marker\n");
@@ -684,7 +754,7 @@ mod tests {
     fn paths_through_a_symlinked_root_compare_canonically() {
         // As macOS `/var` → `/private/var`: the project opened through the link, git reporting real paths.
         let dir = tempfile::tempdir().unwrap();
-        let real = dunce::canonicalize(dir.path()).unwrap().join("real");
+        let real = ide_core::canonicalize(dir.path()).unwrap().join("real");
         std::fs::create_dir_all(real.join("sub/.git")).unwrap();
         std::fs::write(real.join("sub/f.txt"), "x").unwrap();
         let link = dir.path().join("link");

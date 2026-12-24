@@ -10,15 +10,17 @@ mod build_problems;
 pub mod catalogue;
 pub mod clients;
 pub(crate) mod clone;
-#[cfg(unix)]
+pub mod coalesce;
 pub mod daemon;
 pub mod data_dirs;
 pub mod devcontainer;
+pub mod devcontainer_built;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
 mod formatter;
 pub mod github_auth;
+mod go_fix;
 mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
@@ -26,7 +28,6 @@ pub mod menu;
 mod metals;
 pub mod notebook;
 pub mod ops;
-#[cfg(unix)]
 pub mod phones;
 mod phpstan;
 pub mod plugins;
@@ -46,7 +47,6 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
-#[cfg(unix)]
 pub mod upgrade;
 mod views;
 pub mod web_server;
@@ -338,6 +338,8 @@ impl Host {
             Box::new(move |window| window_sink_for(window))
         });
         let global_settings = SettingsStore::load(&config_dir, None);
+        // Before anything looks for tools: an install cut short by a crash left its previous copy aside.
+        ide_tools::recover_interrupted_installs(&ide_tools::tools_dir(&local_data_dir));
         let ssh = Arc::new(ide_ssh::SshManager::new(data_dir.join("ssh-passwords.json")));
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
@@ -396,7 +398,9 @@ impl Host {
             heap_windows: Mutex::default(),
             heap_requests: Default::default(),
             rebase_editors: Default::default(),
-            java_build: Default::default(),
+            java_build: Arc::new(ide_build::jbuild::JavaBuildService::new(|| {
+                ide_sdk::java::installed_jdks().iter().map(|jdk| jdk.home.clone()).collect()
+            })),
             java_build_coordinator: Arc::default(),
             metrics_sampler: Default::default(),
             languages,
@@ -680,10 +684,10 @@ impl Host {
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
-        project.documents.clear_workspace_edit_history();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
+        project.android_preview.stop();
         project.notebooks.stop_admission();
         // Detach runs and terminals synchronously so a new project opened in the same window
         // never collides with them, then terminate them and shut down agents on the background thread.
@@ -785,6 +789,7 @@ impl Host {
                 std::thread::spawn(move || {
                     #[cfg(windows)]
                     project.stop_language_server_watches();
+                    project.documents.clear_workspace_edit_history();
                     drop(project);
                 })
             });
@@ -1164,6 +1169,11 @@ impl Host {
     }
 }
 
+/// Where language servers' stderr is saved: `<dir>/<server>.log`.
+pub fn set_language_server_log_dir(dir: std::path::PathBuf) {
+    ide_lsp::set_server_log_dir(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1171,7 +1181,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn detached_close_releases_the_project_before_a_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
@@ -1188,9 +1198,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interrupted_tool_install_is_recovered_at_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let config = HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) };
+        let tools = ide_tools::tools_dir(&config.local_data_dir);
+        std::fs::create_dir_all(tools.join(".previous-gopls")).unwrap();
+        std::fs::write(tools.join(".previous-gopls/.openidea-tool.json"), "{}").unwrap();
+        let _host = Host::new(config);
+        assert!(tools.join("gopls/.openidea-tool.json").is_file());
+        assert!(!tools.join(".previous-gopls").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_project_is_shared_while_another_window_shows_it() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -1207,7 +1230,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retained_project_survives_switch_and_disconnect_until_explicit_close() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (a, b) = (base.join("a"), base.join("b"));
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
@@ -1326,7 +1349,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root_a = base.join("proj-a");
         let root_b = base.join("proj-b");
         std::fs::create_dir(&root_a).unwrap();
@@ -1415,7 +1438,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("rust-proj");
         let marker = root.join("build-script.pid");
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -1511,7 +1534,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("proj");
         std::fs::create_dir(&root).unwrap();
 
@@ -1550,7 +1573,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clients_left_unsubscribes_gone_windows_agent_sinks_and_keeps_connected_clients() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });

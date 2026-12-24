@@ -77,6 +77,19 @@ A new version is a pull request that adds another `[[versions]]` table. Keep the
 
 The registry's [README](https://github.com/l0ng-ai/openidea-plugins#readme) is the source of truth for these files and its rules. Those rules are summarized in [Policy and security](/en/plugins/publishing/policy#community-registry).
 
+## Suggested for a project
+
+A registry entry may name up to eight things that make its plugin appear under **Suggested for This Project**, in a `suggest` list above its `[[versions]]` tables:
+
+```toml
+suggest = ["pom.xml", "config/routes.rb", "*.pio"]
+```
+
+- A path, relative to the project, matches that exact file or folder.
+- `*.<extension>` matches a file with that extension in any folder of the project, ignoring case. Excluded folders don't count, and only the last extension counts: `blink.pio.txt` doesn't match `*.pio`. No other patterns are supported.
+
+IDEs that don't know `*.<extension>` ignore it and still use the paths.
+
 ## Categories
 
 Set up to three in `plugin.toml`:
@@ -98,6 +111,14 @@ Without `categories`, a plugin that contributes themes, icon themes or languages
 ## Icon
 
 Give the plugin an `icon` (and optionally `icon-dark`) in `plugin.toml`: an SVG of at most 16 KiB, shown in **Settings › Plugins** and the marketplace. It is sanitised (no scripts, external references or `foreignObject`) when you build the index and again in the IDE. An icon needs `engines.openidea = "^1.2"`. Without one, the plugin gets the generic plugin icon.
+
+## Screenshots
+
+Up to five `[[screenshots]]` in `plugin.toml` show people what the plugin does before they install it. They ship in the package; the registry publishes copies of them when it builds the index. See [the manifest reference](/en/plugins/manifest#screenshots).
+
+## Reviews
+
+People who installed your plugin can rate and review it in **Settings › Plugins**. Sign in to OpenIDEA with a GitHub account from your publisher's `owners` to be told about new reviews and to reply to them, also to those written before you signed in. See [Account and plugin reviews](/en/guide/account#reply-to-reviews-of-your-plugins).
 
 ## Updates for users
 

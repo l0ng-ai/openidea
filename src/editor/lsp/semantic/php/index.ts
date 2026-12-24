@@ -2,14 +2,20 @@ import type { Text } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
+import { phpArrowFunctionIntentions } from "./arrowFunction";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
+import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
+import { phpInvertIfIntentions } from "./invertIf";
 import { phpLocalName } from "./locals";
+import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
+import { phpShortArrayIntentions } from "./shortArray";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
   this: "cm-sem-php-this",
+  variable: "cm-sem-variable",
   promotedProperty: "cm-sem-php-promoted-property",
   enumCase: "cm-sem-php-enum-case",
   classConstant: "cm-sem-php-class-constant",
@@ -71,6 +77,7 @@ const phpSemantics: LanguageSemantics = {
         case "parameter":
         case "field":
         case "staticField":
+        case "variable":
           if (!classes.length) classes.push(STYLE[style]);
           break;
         default:
@@ -84,7 +91,14 @@ const phpSemantics: LanguageSemantics = {
     )
       token.local = false;
   },
-  intentions: phpReplaceQuotesIntentions,
+  intentions: (view) => [
+    ...phpReplaceQuotesIntentions(view),
+    ...phpShortArrayIntentions(view),
+    ...phpArrowFunctionIntentions(view),
+    ...phpPromotePropertyIntentions(view),
+    ...phpInvertIfIntentions(view),
+  ],
+  generate: phpGenerateEntries,
 };
 
 registerLanguageSemantics("php", phpSemantics);

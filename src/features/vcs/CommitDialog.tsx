@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
+import { formatBinding, hostBinding } from "@/platform/keymap";
 import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
 import { CommitOptionsBody } from "./CommitOptions";
@@ -23,7 +24,6 @@ import {
 } from "./CommitView";
 import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
@@ -60,9 +60,13 @@ export function showCommitDialog(preferredList: string | null = null) {
   // or else at the active list.
   useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
+  let closed = false;
   openDialog((close) => (
     <CommitDialog
       onClose={() => {
+        // A commit still running at Cancel closes again when it ends, maybe under a newer dialog.
+        if (closed) return;
+        closed = true;
         open = false;
         useCommit.setState({ dialogList: null });
         close();
@@ -102,7 +106,6 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const legend = commitLegend(includedFiles);
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
@@ -124,7 +127,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
           label: commitLabel(amend, blocked),
           role: "default",
           disabled: !runner.canCommit,
-          title: "⌘↩",
+          title: formatBinding(hostBinding("Meta+Enter")),
           onClick: () => void runner.run(false),
         },
         // A Subversion commit already is on the server: there is nothing to push.
@@ -133,8 +136,8 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
-                disabled: !runner.canCommit || !!remoteBusy,
-                title: "⌥⌘↩",
+                disabled: !runner.canPush,
+                title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },
             ]
@@ -161,7 +164,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>
-                      <ChangesTree mode="dialog" />
+                      <ChangesTree mode="dialog" runner={runner} />
                     </div>
                     {legend.length > 0 && (
                       <div className={styles.legend} role="status" aria-label={tx("Included changes")}>

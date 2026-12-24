@@ -22,6 +22,7 @@ ide-tools = { path = "../ide-tools" }
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
+specta-typescript.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -36,7 +37,7 @@ semver = "1"
 sha1 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 # The Subversion tests only: the crate itself knows working copies through `ide-vcs`.

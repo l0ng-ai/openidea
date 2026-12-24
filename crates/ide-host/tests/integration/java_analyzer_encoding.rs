@@ -16,8 +16,10 @@ use std::{
 
 /// A java-analyzer that records the root and the `encoding` option of each start.
 #[derive(Default)]
-struct Analyzer {
-    starts: Mutex<Vec<(PathBuf, Value)>>,
+pub(crate) struct Analyzer {
+    pub(crate) starts: Mutex<Vec<(PathBuf, Value)>>,
+    /// The `workspaceFolders` of the last start.
+    pub(crate) folders: Mutex<Value>,
 }
 
 impl Handler for Analyzer {
@@ -26,6 +28,7 @@ impl Handler for Analyzer {
         Ok(match method {
             "initialize" => {
                 let root = p["rootPath"].as_str().unwrap().into();
+                *self.folders.lock() = p["workspaceFolders"].clone();
                 self.starts.lock().push((root, p["initializationOptions"]["encoding"].clone()));
                 json!({ "capabilities": { "textDocumentSync": 1 } })
             }
@@ -34,7 +37,7 @@ impl Handler for Analyzer {
     }
 }
 
-async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+pub(crate) async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
     for _ in 0..500 {
         if f() {
             return;
@@ -53,7 +56,7 @@ fn java_project(dir: &Path) -> PathBuf {
 }
 
 /// Opens `root` in window `main`, its Java files served by the returned server.
-async fn open(base: &Path, root: &Path, trusted: &[&Path]) -> (Arc<Host>, Arc<Analyzer>) {
+pub(crate) async fn open(base: &Path, root: &Path, trusted: &[&Path]) -> (Arc<Host>, Arc<Analyzer>) {
     let host = Arc::new(Host::new(common::host_config(base)));
     for path in trusted {
         host.set_project_trust(path, true, false).await.unwrap();
@@ -71,14 +74,14 @@ async fn open(base: &Path, root: &Path, trusted: &[&Path]) -> (Arc<Host>, Arc<An
         }
     });
     let cfg: ide_language::LanguageServerConfig = toml::from_str(&format!(
-        "name='java-analyzer'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'\nroot-markers=['pom.xml']"
+        "name='java-analyzer'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'\nroot-markers=['pom.xml','build.gradle']"
     ))
     .unwrap();
     host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |_, _| vec![cfg.clone()]));
     (host, analyzer)
 }
 
-async fn open_file(host: &Host, file: &Path) {
+pub(crate) async fn open_file(host: &Host, file: &Path) {
     let doc = ops::doc::doc_open(host, "main", file.to_path_buf()).await.unwrap().id;
     let text = std::fs::read_to_string(file).unwrap();
     host.project("main").unwrap().lsp.did_open(doc, file, &ide_core::LanguageId::new("java"), 0, &text);
@@ -91,7 +94,7 @@ fn set(host: &Host, key: &str, value: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_changed_project_encoding_starts_java_analyzer_again() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let app = base.join("app");
     let file = java_project(&app);
     let (host, analyzer) = open(&base, &app, &[&app]).await;
@@ -123,7 +126,7 @@ async fn only_a_changed_project_encoding_starts_java_analyzer_again() {
 async fn a_shared_java_analyzer_takes_the_windows_encoding() {
     for shared in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (window, a, b) = (base.join("window"), base.join("a"), base.join("b"));
         std::fs::create_dir_all(&window).unwrap();
         let file = java_project(&a);
@@ -152,7 +155,7 @@ async fn a_shared_java_analyzer_takes_the_windows_encoding() {
 async fn hover_shows_the_comment_of_a_closed_gbk_source() {
     let binary = std::env::var("JAVA_ANALYZER").expect("JAVA_ANALYZER");
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let app = base.join("app");
     let sources = app.join("src/main/java/demo");
     std::fs::create_dir_all(&sources).unwrap();

@@ -34,7 +34,7 @@ import {
 } from "./stagedDocument";
 import styles from "./StagedEditor.module.css";
 import diffStyles from "./DiffEditor.module.css";
-import { editorIn, usePaneFind } from "./paneFind";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 
 const KIND = "git-staged";
 const LOCAL_ACTION = "vcs.showLocalVersion";
@@ -194,7 +194,11 @@ function StagedEditor({ input }: { input: EditorInput }) {
           {tx("Loading…")}
         </div>
       )}
-      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
+      {find.isOpen() && (
+        <div className={diffStyles.findRow}>
+          <div>{find.panel()}</div>
+        </div>
+      )}
       <div className={styles.editor} ref={host} />
     </div>
   );

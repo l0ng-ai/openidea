@@ -47,6 +47,8 @@ pub fn init(identifier: &str) {
             .finish(appender);
         GUARD.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(guard);
         log_panics(dir.clone());
+        // Each language server's stderr goes beside it (`ide_lsp::server_log`).
+        ide_host::set_language_server_log_dir(dir.join("lsp"));
         let _ = LOG_DIR.set(dir);
         Some(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(writer).with_filter(filter()))
     });
@@ -125,7 +127,12 @@ mod tests {
         let record = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let sink = record.clone();
         let default = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| *sink.lock().unwrap() = panic_record(info)));
+        // The hook is the whole process's: another test may panic on purpose meanwhile.
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("worker") {
+                *sink.lock().unwrap() = panic_record(info);
+            }
+        }));
         let _ = std::thread::Builder::new().name("worker".into()).spawn(|| panic!("boom")).unwrap().join();
         std::panic::set_hook(default);
         let record = record.lock().unwrap().clone();

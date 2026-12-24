@@ -14,6 +14,8 @@
  * nodes of the sanitized tree, so it is safe although it never passes through the sanitizer.
  */
 
+import { isAllowedUri } from "@/editor/lsp/allowedUri";
+
 /** A doc comment's text, by the markers that open it. */
 export type DocStyle = "block" | "line";
 
@@ -56,6 +58,12 @@ const BLOCK_SECTIONS: Array<{ tag: string; title: string; named: boolean }> = [
 ];
 
 const SECTION_BY_TAG = new Map(BLOCK_SECTIONS.map((s) => [s.tag, s]));
+
+/**
+ * Attribute carrying a `{@link}` target on the rendered doc-link element, so the click
+ * handler (renderedDocs.ts) can resolve the symbol the comment names.
+ */
+export const DOC_LINK_TARGET_ATTRIBUTE = "data-doc-link-target";
 
 /** `@tag` at the start of a stripped line opens a block tag; `@` inside a sentence does not. */
 const BLOCK_TAG = /^@(\w+)[ \t]*([\s\S]*)$/;
@@ -189,14 +197,18 @@ export function splitBody(body: string): DocBody {
   return { description: description.join("\n").trim(), tags };
 }
 
+/**
+ * Splits a link tag's body into its target and the label it shows: `{@link Foo#bar(int, long) the label}`
+ * (Javadoc) or `{@link Foo|the label}` (JSDoc).
+ */
+function linkTargetAndLabel(body: string): { target: string; label: string } {
+  const [, target, label] = /^((?:[^\s|(]|\([^)]*\))+)\s*\|?\s*([^]*)$/.exec(body.trim()) ?? ["", "", body.trim()];
+  return { target: target!, label: label || target! };
+}
+
 /** The label an inline tag shows: `{@link Foo#bar(int) the label}` shows the label when it has one. */
 function linkLabel(body: string): string {
-  const trimmed = body.trim();
-  const space = /\s/.exec(trimmed);
-  if (!space) return trimmed;
-  const target = trimmed.slice(0, space.index);
-  const label = trimmed.slice(space.index).trim();
-  return label || target;
+  return linkTargetAndLabel(body).label;
 }
 
 /**
@@ -256,8 +268,11 @@ function inlineTagHtml(tag: string, body: string): string {
     case "literal":
       return escapeHtml(body);
     case "link":
-    case "linkplain":
-      return `<code class="cm-openidea-docLink">${escapeHtml(linkLabel(body))}</code>`;
+    case "linkplain": {
+      const { target, label } = linkTargetAndLabel(body);
+      const marked = target ? ` ${DOC_LINK_TARGET_ATTRIBUTE}="${escapeHtml(target)}"` : "";
+      return `<code class="cm-openidea-docLink"${marked}>${escapeHtml(label)}</code>`;
+    }
     case "value":
       return `<code>${escapeHtml(linkLabel(body))}</code>`;
     case "inheritDoc":
@@ -267,11 +282,30 @@ function inlineTagHtml(tag: string, body: string): string {
   }
 }
 
+/** Attributes DOMPurify never reads as a link, so any text may go back into them. */
+const URI_SAFE_ATTRIBUTES = new Set([
+  "alt",
+  "class",
+  "for",
+  "id",
+  "label",
+  "name",
+  "pattern",
+  "placeholder",
+  "role",
+  "summary",
+  "title",
+  "value",
+  "style",
+  "xmlns",
+]);
+
 /**
  * Puts the inline tags' HTML back where their placeholders are, in the text of the sanitized
  * HTML only. A placeholder can also land in an attribute (`<img alt="{@link Foo}">`), where the
  * tag's HTML would end the attribute and start markup the sanitizer never saw: there it
- * becomes the tag's text.
+ * becomes the tag's text, and the attribute goes when that text is a link the sanitizer
+ * would have refused.
  */
 export function restoreInlineTags(html: string, tags: string[]): string {
   if (!html.includes("\uE000")) return html;
@@ -285,10 +319,12 @@ export function restoreInlineTags(html: string, tags: string[]): string {
   for (const el of template.content.querySelectorAll("*")) {
     for (const attr of Array.from(el.attributes)) {
       if (!attr.value.includes("\uE000")) continue;
-      attr.value = attr.value.replace(PLACEHOLDER, (all, index: string) => {
+      const value = attr.value.replace(PLACEHOLDER, (all, index: string) => {
         const tag = tags[Number(index)];
         return tag === undefined ? all : (fragment(tag).textContent ?? "");
       });
+      if (URI_SAFE_ATTRIBUTES.has(attr.name.toLowerCase()) || isAllowedUri(value)) attr.value = value;
+      else el.removeAttribute(attr.name);
     }
   }
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);

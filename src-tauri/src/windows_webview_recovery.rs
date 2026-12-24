@@ -98,6 +98,7 @@ fn listen(core: &ICoreWebView2, app: AppHandle, label: String) -> windows::core:
             ?exit_code,
             ?reason,
             ?description,
+            recent_ipc = %crate::ipc_trace::recent(),
             "WebView2 browser process exited unexpectedly"
         );
         // Not through the main thread: it may be stuck in a call to the dead browser, and the

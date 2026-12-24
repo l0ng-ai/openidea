@@ -114,9 +114,20 @@ fn server_env(home: &Path, server_home: &Path, idle_seconds: u64) -> [(String, S
 }
 
 fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds: u64) -> (Peer, Arc<Client>) {
+    attach_client_with_extra_env(home, server_home, attach_arg, idle_seconds, &[])
+}
+
+fn attach_client_with_extra_env(
+    home: &Path,
+    server_home: &Path,
+    attach_arg: &str,
+    idle_seconds: u64,
+    extra: &[(&str, &str)],
+) -> (Peer, Arc<Client>) {
     let client = Arc::new(Client::default());
     let args = vec!["--attach".to_owned(), attach_arg.to_owned()];
-    let env = server_env(home, server_home, idle_seconds);
+    let mut env = server_env(home, server_home, idle_seconds).into_iter().collect::<Vec<_>>();
+    env.extend(extra.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     let peer = Peer::spawn(SERVER, &args, home, &env, client.clone(), Box::new(|line| eprintln!("{line}"))).unwrap();
     (peer, client)
 }
@@ -346,7 +357,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let project = home.join("demo");
     let subdir = project.join("sub");
     std::fs::create_dir_all(&subdir).unwrap();
-    let subdir = dunce::canonicalize(subdir).unwrap();
+    let subdir = ide_core::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
     let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
@@ -1352,18 +1363,25 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     desktop.kill();
     desktop.closed().await;
 
-    let addr = serde_json::from_value(allowed["addr"].clone()).unwrap();
-    let (_link, _, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    let addr: ide_pair::EndpointAddr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+    let (_link, welcome, send, recv) = ide_pair::connect(&endpoint, addr.clone(), "Pixel", None).await.unwrap();
+    assert!(!welcome.pairing_id.is_empty());
+    assert_eq!(allowed["pairingId"], welcome.pairing_id);
     let phone = Peer::connect(recv, send, Arc::new(Client::default()));
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    // The desktop workbench a phone shows in Samsung DeX draws the host's menu bar.
+    let menu = invoke_in(&phone, &window, "menu_model", json!({})).await.unwrap();
+    assert!(menu.as_array().is_some_and(|nodes| !nodes.is_empty()), "{menu}");
     phone.kill();
-    endpoint.close().await;
-
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
     initialize(&cleanup).await;
+    let link = endpoint.connect(addr, ide_pair::ALPN).await.unwrap();
+    assert!(ide_pair::unpair(link, &welcome.pairing_id).await.unwrap());
+    assert_eq!(invoke(&cleanup, "pair_devices", json!({})).await.unwrap(), json!([]));
+    endpoint.close().await;
     shutdown(&cleanup).await;
 }
 
@@ -1583,4 +1601,36 @@ for raw in sys.stdin:
     .await;
 
     shutdown(&second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_log_rotates_while_the_daemon_stays_up() {
+    use std::io::Write as _;
+
+    const LIMIT: usize = 2048;
+
+    let tmp = tempfile::tempdir_in("../..").unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("s");
+    let paths = ide_host::daemon::host_paths(&base).unwrap();
+    let _guard = DaemonGuard(paths.socket.clone());
+
+    let (peer, _) =
+        attach_client_with_extra_env(&home, &base, "~", 3600, &[("OPENIDEA_DAEMON_LOG_MAX_BYTES", &LIMIT.to_string())]);
+    initialize(&peer).await;
+
+    {
+        let mut log = std::fs::OpenOptions::new().append(true).open(&paths.log).unwrap();
+        log.write_all(&vec![b'x'; LIMIT + 512]).unwrap();
+    }
+
+    let mut backup = paths.log.as_os_str().to_os_string();
+    backup.push(".1");
+    let backup = PathBuf::from(backup);
+
+    until("daemon log rotation", || backup.exists()).await;
+
+    assert!(std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64));
+    invoke(&peer, "host_instance", json!({})).await.unwrap();
+    shutdown(&peer).await;
 }

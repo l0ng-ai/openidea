@@ -12,6 +12,7 @@ import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
 import { createWebDescriptors } from "@/platform/projectFacets";
 import { validateProjectStructure } from "@/platform/languageSettings";
+import { isQuickListActionId, quickListActionId, validateQuickLists } from "../quickLists";
 
 export type Scope = "global" | "project";
 
@@ -23,6 +24,11 @@ export interface StagedChange {
   value: unknown;
   /** Page that made the change (Reset discards per page). */
   page: string;
+  /** A project's own value being added: written even when equal to the one in effect ({@link stageInProject}). */
+  own?: {
+    /** The unapplied global edit it started from, put back when the project's value is dropped. */
+    global?: StagedChange;
+  };
 }
 
 interface ExternalChange {
@@ -77,6 +83,8 @@ export interface SettingsDialogState {
   /** "Settings for New Projects": every page edits the global layer. */
   newProjects: boolean;
   staged: Record<string, StagedChange>;
+  /** Keys the project's settings file is known to set (`false`: not to set, `null`: can't tell). */
+  projectHas: Record<string, boolean | null>;
   /** SSH credentials stay outside settings JSON until Apply / OK. */
   stagedSecrets: Record<string, string>;
   stagedExternal: Record<string, ExternalChange>;
@@ -112,6 +120,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   globalBase: validateSettings(undefined),
   newProjects: false,
   staged: {},
+  projectHas: {},
   stagedSecrets: {},
   stagedExternal: {},
   externalApplied: {},
@@ -162,6 +171,7 @@ export function openSettings(pageId?: string, opts: { newProjects?: boolean; glo
     globalBase: opts.globalBase ?? base,
     newProjects,
     staged: {},
+    projectHas: {},
     stagedSecrets: {},
     stagedExternal: {},
     externalApplied: {},
@@ -427,6 +437,20 @@ export function stagedValue(s: Bases & Pick<SettingsDialogState, "staged">, scop
 }
 
 /**
+ * The value staged for `key` in `scope` by this dialog, when an edit actually covers it;
+ * `null` when the edit removes it, `undefined` when nothing is staged, so callers never see
+ * the effective fallback `stagedValue` would give them.
+ */
+export function stagedOnly(s: Bases & Pick<SettingsDialogState, "staged">, scope: Scope, key: string): unknown {
+  for (const c of mergedChanges(s)) {
+    if (c.scope !== scope) continue;
+    if (c.key === key) return c.value;
+    if (isInside(c.key, key)) return getAt(c.value, key.slice(c.key.length + 1)) ?? undefined;
+  }
+  return undefined;
+}
+
+/**
  * Stages `value` for `key`; `null` removes the key on Apply. An edit inside an
  * entry staged as a whole (a map entry just added) goes into that entry; a new
  * value for `key` drops the edits staged inside it.
@@ -445,8 +469,32 @@ export function stage(page: string, scope: Scope, key: string, value: unknown) {
     const id = stageKey(scope, key);
     const next = value === undefined ? null : value;
     // Back to the scope's current value: nothing to write.
-    if (deepEqual(next ?? undefined, getAt(baseFor(s, scope), key))) delete staged[id];
-    else staged[id] = { scope, key, value: next, page };
+    const own = staged[id]?.own;
+    if (!own && deepEqual(next ?? undefined, getAt(baseFor(s, scope), key))) delete staged[id];
+    else staged[id] = { scope, key, value: next, page, ...(own && { own }) };
+    return { staged, error: null };
+  });
+}
+
+/**
+ * Stages giving the project its own value of `key`, or dropping it. `saved`: whether its settings
+ * file has one now. A new one starts as the global value shown, whose unapplied edit moves with it.
+ */
+export function stageInProject(page: string, key: string, on: boolean, saved: boolean) {
+  useSettingsDialog.setState((s) => {
+    const staged = { ...s.staged };
+    const id = stageKey("project", key);
+    const globalId = stageKey("global", key);
+    const moved = staged[id]?.own?.global;
+    delete staged[id];
+    if (on && !saved) {
+      const value = staged[globalId]?.value ?? getAt(s.globalBase, key);
+      staged[id] = { scope: "project", key, value, page, own: { global: staged[globalId] } };
+      delete staged[globalId];
+    } else if (!on) {
+      if (saved) staged[id] = { scope: "project", key, value: null, page };
+      else if (moved) staged[globalId] = moved;
+    }
     return { staged, error: null };
   });
 }
@@ -487,7 +535,7 @@ export function resetPage(page: string) {
 /** Writes to perform, global layer first so a project value still wins afterwards. */
 export function pendingChanges(s: Bases & Pick<SettingsDialogState, "staged">): StagedChange[] {
   return mergedChanges(s)
-    .filter((c) => !deepEqual(c.value ?? undefined, getAt(baseFor(s, c.scope), c.key)))
+    .filter((c) => c.own || !deepEqual(c.value ?? undefined, getAt(baseFor(s, c.scope), c.key)))
     .sort((a, b) => (a.scope === b.scope ? a.key.localeCompare(b.key) : a.scope === "global" ? -1 : 1));
 }
 
@@ -545,10 +593,59 @@ export async function persistChanges(
 }
 
 /** Apply: writes pending changes; returns whether everything was saved. */
+/**
+ * When Quick Lists are removed on Apply, prune orphaned `quickList.<id>` entries from
+ * `keymapOverrides` and `customKeymaps` without mutating Keymap's staged page ownership
+ * during editing (so per-page Reset on Quick Lists and Keymap stay independent).
+ */
+function withPrunedQuickListBindings(changes: StagedChange[], state: SettingsDialogState): StagedChange[] {
+  const qlChange = changes.find((c) => c.scope === "global" && c.key === "quickLists");
+  if (!qlChange) return changes;
+  const kept = new Set(validateQuickLists(qlChange.value).map((l) => quickListActionId(l.id)));
+  const out = [...changes];
+  const replaceOrPush = (key: string, value: unknown) => {
+    const idx = out.findIndex((c) => c.scope === "global" && c.key === key);
+    const next: StagedChange = { scope: "global", key, value, page: "keymap" };
+    if (idx >= 0) out[idx] = next;
+    else out.push(next);
+  };
+
+  const overrides = stagedValue(state, "global", "keymapOverrides") as Record<string, string[]> | undefined;
+  if (overrides && Object.keys(overrides).some((id) => isQuickListActionId(id) && !kept.has(id))) {
+    const pruned = Object.fromEntries(
+      Object.entries(overrides).filter(([id]) => !isQuickListActionId(id) || kept.has(id)),
+    );
+    replaceOrPush("keymapOverrides", pruned);
+  }
+
+  const customs = stagedValue(state, "global", "customKeymaps") as
+    | Record<string, { name: string; parent: string; overrides: Record<string, string[]> }>
+    | undefined;
+  if (customs) {
+    let changed = false;
+    const prunedCustoms: typeof customs = {};
+    for (const [k, km] of Object.entries(customs)) {
+      if (Object.keys(km.overrides).some((id) => isQuickListActionId(id) && !kept.has(id))) {
+        changed = true;
+        prunedCustoms[k] = {
+          ...km,
+          overrides: Object.fromEntries(
+            Object.entries(km.overrides).filter(([id]) => !isQuickListActionId(id) || kept.has(id)),
+          ),
+        };
+      } else {
+        prunedCustoms[k] = km;
+      }
+    }
+    if (changed) replaceOrPush("customKeymaps", prunedCustoms);
+  }
+  return out;
+}
+
 export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<boolean> {
   const initial = useSettingsDialog.getState();
   if (initial.saving) return false;
-  const changes = pendingChanges(initial);
+  const changes = withPrunedQuickListBindings(pendingChanges(initial), initial);
   const secrets = Object.entries(initial.stagedSecrets);
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
@@ -584,6 +681,14 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
           .filter((c) => c.scope === "global" && done.has(stageKey(c.scope, c.key)))
           .reduce((g, c) => putAt(g, c.key, c.value), st.globalBase)
       : base,
+    projectHas: {
+      ...st.projectHas,
+      ...Object.fromEntries(
+        changes
+          .filter((c) => c.scope === "project" && done.has(stageKey(c.scope, c.key)))
+          .map((c) => [c.key, c.value !== null]),
+      ),
+    },
     staged: Object.fromEntries(
       Object.entries(st.staged).filter(([id, c]) => !done.has(stageKey(c.scope, c.key)) || initial.staged[id] !== c),
     ),

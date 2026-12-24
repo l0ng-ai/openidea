@@ -104,7 +104,20 @@ it.each([false, true])(
     if (closed) renderHook(useLiveOutline);
     await waitFor(() =>
       expect(useOutline.getState().inherited).toEqual(
-        new Map([["3:6", [{ item: method, path: basePath, owner: "Base" }]]]),
+        new Map([
+          [
+            "3:6",
+            [
+              {
+                item: method,
+                path: basePath,
+                owner: "Base",
+                ownerKind: "class",
+                ownerSelection: { line: 10, col: 6 },
+              },
+            ],
+          ],
+        ]),
       ),
     );
     expect(ipc.navInheritance).toHaveBeenCalledTimes(2);

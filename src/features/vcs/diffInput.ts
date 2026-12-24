@@ -47,7 +47,7 @@ export type DiffSide =
       gitlinkSource?: GitDiffSide;
     }
   /** The file at the start of an agent task, read when this diff is displayed. */
-  | { type: "agentBase"; task: string; label: string }
+  | { type: "agentBase"; task: string; label: string; beforeTask?: boolean }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -127,7 +127,7 @@ export function sideKey(s: DiffSide): string {
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
     case "agentBase":
-      return `agentBase:${s.task}`;
+      return s.beforeTask ? `agentBefore:${s.task}` : `agentBase:${s.task}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -335,7 +335,11 @@ export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
     stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
       ? node.group
       : stagingSide(node.group, file);
-  return workingDiffData(node.path!, line, side, file);
+  const data = workingDiffData(node.path!, line, side, file);
+  // The staged and the unstaged diff of a file keep the titles that tell them apart.
+  if (side || !workflowSettings().vcs.commit.nonModal) return data;
+  const name = baseName(data.path);
+  return { ...data, title: tx`Commit: ${name}` };
 }
 
 export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
@@ -490,7 +494,12 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
     case "agentBase": {
       const cached = agentBases.get(side);
       if (cached?.path === path) return cached.text;
-      const text = call(commands.agentBaseText(side.task, path, null)).catch(() => {
+      const req = side.beforeTask
+        ? typeof commands.agentBeforeText === "function"
+          ? call(commands.agentBeforeText(side.task, path))
+          : Promise.resolve(null)
+        : call(commands.agentBaseText(side.task, path, null));
+      const text = req.catch(() => {
         agentBases.delete(side);
         return null;
       });

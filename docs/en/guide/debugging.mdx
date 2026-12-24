@@ -88,9 +88,9 @@ Method breakpoints and field watchpoints need an adapter that supports DAP funct
 
 ### The Breakpoints dialog
 
-**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
+**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Edit Description…** in a breakpoint's context menu (`F2`) gives it a note, shown in the list instead of its location. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
 
-Breakpoints are saved per project and kept across restarts. A breakpoint the adapter could not place is shown as unverified; hover it in the gutter to see why. With lldb-dap or CodeLLDB that is usually code not loaded yet, or debug info that records the file under another path (a symlink, or `/tmp` for `/private/tmp`), which a `sourceMap` in the launch configuration maps back. Xcode schemes under `/private/tmp`, `/private/var` or `/private/etc` get that mapping automatically.
+Breakpoints are saved per project and kept across restarts. When a file is reloaded from disk without a line breakpoint's line, for example after switching to another Git branch, the breakpoint stays in the dialog greyed out and is not sent to the debugger. It is back on its line when the file has its earlier content back. Method breakpoints and field watchpoints stay active, as they don't depend on a line. A breakpoint the adapter could not place is shown as unverified; hover it in the gutter to see why. With lldb-dap or CodeLLDB that is usually code not loaded yet, or debug info that records the file under another path (a symlink, or `/tmp` for `/private/tmp`), which a `sourceMap` in the launch configuration maps back. Xcode schemes under `/private/tmp`, `/private/var` or `/private/etc` get that mapping automatically.
 
 ## Step through code
 
@@ -108,6 +108,7 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 | Force Step Into                  | `⌥⇧F7`        | `Alt+Shift+F7`  |
 | Run to Cursor                    | `⌥F9`         | `Alt+F9`        |
 | Force Run to Cursor              | `⌘⌥F9`        | `Ctrl+Alt+F9`   |
+| Set Next Statement               | —             | —               |
 | Show Execution Point             | `⌥F10`        | `Alt+F10`       |
 | Reset Frame                      | —             | —               |
 | Stop                             | `⌘F2`         | `Ctrl+F2`       |
@@ -117,16 +118,19 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 - The force variants ignore breakpoints on the way.
 - **Run to Cursor** is also offered as an inline button on a line while the program is suspended (**Show inlay Run to Cursor popup** in the Debugger settings).
 - **Reset Frame** returns to the start of the selected frame's method, when the adapter supports it.
+- **Set Next Statement** moves the execution point to the caret's line, forward or back, without running the code in between. Variables keep their values. Select the thread that stopped and its top frame first; the line has to be in that frame's function. It works for Python (debugpy).
 
 ## Inspect and change values
 
 While the program is suspended:
 
 - The **Variables** view shows the variables of the selected frame. Right-click a value for **Set Value…** (`F2`), **Copy Value**, **Compare Value with Clipboard** (a diff of the clipboard against the full value), **Copy Name**, **Evaluate Expression…**, **Jump to Source** (`F4`), **Jump to Type Source** (`⇧F4` / `Shift+F4`: the declaration of an object value's type) and **Add to Watches**.
+- Right-click a field of an object and choose **Pin to Top** to list it first, with a pin icon, in every object of the same type. It isn't offered for collection elements or for types unrelated objects share, such as a Python `dict`. Pins are kept per project; choose **Unpin** to remove one.
 - In JVM sessions, right-click an object instance and choose **Mark Object…** (`F3` / `F11`) to attach a session-scoped label (`[label]`) shown wherever that instance appears (Variables, Watches, evaluation results, inline values, hover tooltips, Memory instances and Stream Trace). Choose **Unmark Object** (`F3` / `F11`) to remove it.
 - **Watches** appear at the top of the Variables view and are re-evaluated on every stop and frame change. Add one with **Add to Watches**; remove it with **Remove Watch**, or all of them with **Remove All Watches**. Reorder them with **Move Watch Up** (`⌥⇧↑` / `Alt+Shift+Up`) and **Move Watch Down** (`⌥⇧↓` / `Alt+Shift+Down`) in a watch's context menu.
 - Hovering a variable in the editor shows its value. `⌥`-click (`Alt`-click) or **Quick Evaluate Expression** (`⌘⌥F8` / `Ctrl+Alt+F8`) evaluates the expression under the mouse or the selection.
-- Values of local variables are shown inline after the lines that use them.
+- Values of local variables are shown inline after the lines that use them, including variables in string templates such as `${name}` or a Python f-string.
+- An **inline watch** shows the value of an expression at the end of a line, at every stop in that file. While suspended, choose **Add Inline Watch** in the editor's context menu (it takes the selection or the expression at the caret, or asks for one), or click an inline value, expand it, right-click a field and choose **Add as Inline Watch**. In the Variables view the same item puts the watch on the execution line. Inline watches of the selected frame's file are listed at the top of the Variables view, where you can edit and remove them; the cross next to the value removes one too. They follow their lines as you edit and are kept with the project.
 - **Evaluate Expression…** (`⌥F8` / `Alt+F8`) opens a dialog that evaluates any expression in the selected frame, keeps a history, and can add the expression to watches. It starts with the selection or the expression at the caret, or, from the Variables view, the selected value's expression.
 
 Expressions use the language of the program and are evaluated by the debug adapter, so what you can write depends on the adapter.
@@ -161,9 +165,15 @@ To debug a process started elsewhere (another machine, a container), add one of 
 
 Each form has **Host** and **Port** fields and shows the command to start the remote side with. **Local root** and **Remote root** map source paths when the remote code lives in a different folder.
 
+## Open a core dump
+
+**Run › Open Core Dump…** shows a crashed Go program in the debugger, with Delve. Choose the **Executable** and the **Core dump** its crash left. The Debug tool window opens on the goroutine that crashed, at the first frame outside the Go runtime; you can look at the other goroutines and frames, their variables, and evaluate expressions. The program doesn't run: resuming, stepping, breakpoints and changing values don't apply.
+
+A Go program leaves a core dump on Linux when core files are allowed (`ulimit -c unlimited`) and it is started with `GOTRACEBACK=crash`. The dump can be opened on macOS and Windows too. Build with `-gcflags='all=-N -l'` to see every variable. Sources are looked up at the paths the program was built from, so a program built in another folder (a container, a CI job) shows its frames and variables without their source.
+
 ## Language-specific features
 
-- **Java HotSwap**: **Run › Debugging Actions › Reload Changed Classes** compiles your changes and reloads the changed classes into the running Java debug session. Active frames keep running the old code until they return. When JDT LS finishes a build after a save, the IDE offers the reload. Modules it doesn't serve, which debug with java-analyzer, also offer the reload after a Java file is saved; their module is built with the IDE's Java build only when you accept.
+- **Java HotSwap**: **Run › Debugging Actions › Reload Changed Classes** compiles your changes and reloads the changed classes into the running Java debug session. Active frames keep running the old code until they return. After you save a Java file, the IDE offers the reload; the module is built, the same way as when the session started, only when you accept.
 - **JavaScript in the browser**: a **JavaScript Debug** configuration opens a URL in Chrome or Edge and debugs the page's scripts in their sources through source maps. See [JavaScript and TypeScript](/en/languages/javascript#debugging).
 - **Maven and Gradle**: debugging a Maven or Gradle configuration starts the JVM with a JDWP agent and attaches java-debug to it.
 - **Dart / Flutter**: **Settings › Languages & Frameworks › Flutter › Flutter SDK path** chooses the Flutter SDK whose `flutter` and Dart the language server, the debugger, run configurations, pub commands, the device list and **Build › Flutter** use; empty uses the ones on `PATH`. **Hot Reload** and **Hot Restart** are available while a Dart session is running. In a Flutter project, the device selector next to the run configuration chooses where Run and Debug start the app; a run configuration's **Device** field pins it to one device. A Flutter configuration also sets the **Build mode** (Debug, Profile or Release; Profile and Release run without the debugger or hot reload), **Build flavor** and **Additional run args** (such as `--dart-define=KEY=value`); **Run › Flutter Attach** attaches the debugger to the app of the selected Flutter configuration that was started elsewhere (an add-to-app host), passing its **Additional attach args** to `flutter attach`. Saving a Dart file of a running Flutter debug session also hot reloads the app, unless the file has errors. Turn this off with **Hot reload on save** in **Settings › Build, Execution, Deployment › Debugger**.

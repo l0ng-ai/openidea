@@ -34,6 +34,14 @@ When a Ruby file opens and no server is installed, a notification offers **Insta
 
 Both installs need `gem` on `PATH`. Gem executables are found even when the Ruby's gem `bin` directory is not on `PATH` (as with Homebrew's Ruby).
 
+## Editing
+
+### Negative conditions
+
+With the caret on the keyword or the condition of a statement or modifier whose whole condition is negated, `⌥⏎` / `Alt+Enter` offers the opposite keyword: **Replace 'if' with 'unless'** turns `return if !valid?` into `return unless valid?`, and `while !(a || b)` becomes `until a || b`. It works the same way from `unless` and `until`. An `if` that has an `else` or `elsif` stays as it is, and so do `a != b` and `!!a`.
+
+On an `unless` that has an `else`, **Replace 'unless' with 'if'** exchanges the two branches, with their comments; if the condition is negated, it drops the negation instead. It is not offered when a branch reads a local variable that only the other branch assigns, because the order decides whether Ruby takes the name for a variable or a method, or when the condition opens a heredoc.
+
 ## Run and test
 
 Detected when the project root has a `Gemfile`, `Rakefile`, `.ruby-version`, `config.ru` or a `.gemspec`:
@@ -51,7 +59,7 @@ With a `Gemfile`, these run through `bundle exec`. The **Ruby**, **Rake** and **
 - A `*_test.rb` / `test_*.rb` file runs through `rake test` (as `TEST=<file>`) or the minitest configuration.
 - Any other `.rb` file runs with `ruby`, with the project's source folders added to the load path (`-I`).
 
-In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`). Minitest results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. **Rerun Failed Tests** is available. See [Testing](/en/guide/testing).
+In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`), and in Minitest spec files one `describe` group or `it` example (not in `*_spec.rb` files, which run through RSpec). Minitest and RSpec results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. For RSpec the tree follows the `describe` and `context` groups; an error outside the examples (a spec file that does not load, a failed suite hook) shows as a failed test of its own. See [Testing](/en/guide/testing).
 
 **Run with Coverage** works for `ruby`, `bundle`, `rake`, `rspec` and `rails` runs through SimpleCov; a Bundler project needs `simplecov` in its Gemfile. See [Coverage](/en/guide/coverage).
 
@@ -66,6 +74,7 @@ In Minitest and Test::Unit files, gutter icons run one test class, module or tes
 ## Limitations
 
 - RSpec runs a whole file or suite; there are no gutter icons for single `describe` / `it` examples.
+- **Rerun Failed Tests** is not available for Ruby.
 - No attach or remote debugging for Ruby processes.
 - ERB templates have no code insight.
 - The IDE does not install the `debug` gem.

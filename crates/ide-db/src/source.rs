@@ -372,6 +372,9 @@ pub struct DataSource {
     /// An app-wide driver profile id; classpaths never come from a project.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jdbc_driver: String,
+    /// JDK home the JDBC driver process runs on, on the database host; empty: detect one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jdk_home: String,
     pub host: String,
     pub port: Option<u16>,
     pub database: String,
@@ -425,6 +428,7 @@ impl Default for DataSource {
             name: String::new(),
             driver: DbDriver::Sqlite,
             jdbc_driver: String::new(),
+            jdk_home: String::new(),
             host: "localhost".into(),
             port: None,
             database: String::new(),
@@ -1133,6 +1137,22 @@ mod tests {
         assert_eq!(s.ssl, DbSslMode::Require);
         assert!(s.introspection.all_databases && s.introspection.all_schemas);
         assert_eq!((s.color, s.url_only, s.options.transaction), (None, false, DbTxMode::Auto));
+    }
+
+    #[test]
+    fn a_jdk_home_is_optional_and_a_new_one_reconnects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = DataSource { id: "a".into(), name: "a".into(), driver: DbDriver::Jdbc, ..Default::default() };
+        save(tmp.path(), std::slice::from_ref(&old)).unwrap();
+        // Unset is not written, so the file is what the previous version wrote.
+        let text = std::fs::read_to_string(project_dir::path(tmp.path(), FILE)).unwrap();
+        assert!(!text.contains("jdkHome"), "{text}");
+        assert_eq!(load(tmp.path()).unwrap(), vec![old.clone()]);
+
+        let chosen = DataSource { jdk_home: "/opt/jdk-21".into(), ..old.clone() };
+        assert!(!old.same_except_visibility(&chosen));
+        save(tmp.path(), std::slice::from_ref(&chosen)).unwrap();
+        assert_eq!(load(tmp.path()).unwrap(), vec![chosen]);
     }
 
     #[test]

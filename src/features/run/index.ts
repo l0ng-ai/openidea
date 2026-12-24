@@ -66,7 +66,7 @@ import {
   runContextAction,
 } from "./contextRun";
 import { runWithExecutor } from "./executors";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
@@ -117,6 +117,7 @@ import {
   installBuildTomcatSync,
   listenForApplicationDeactivation,
   showApplicationUpdate,
+  updateClasses,
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
@@ -138,10 +139,12 @@ import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
+import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
 import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
@@ -272,9 +275,9 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   if (android && (await androidDebugRefused(config, show))) return;
   config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    return notifyCwdError(config, e);
+    return notifyMacroError(config, e);
   }
   try {
     // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
@@ -623,7 +626,7 @@ function useRunningCount(): number | null {
 }
 
 const CONFIG_FILES =
-  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
+  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|gleam\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
 const RELOAD_DEBOUNCE_MS = 300;
 const RELOAD_MAX_WAIT_MS = 1000;
@@ -802,6 +805,7 @@ export function activate(): () => void {
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
     registerExternalTools(),
     activateStackTrace(),
+    activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
@@ -823,6 +827,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
+    registerEditorContribution({ id: "run.terraform", order: 58, extensions: terraformGutter }),
     registerMenuGroup({
       id: "run.context",
       menus: ["editor", "projectView", "editorTab"],
@@ -837,6 +842,14 @@ export function activate(): () => void {
         icon: "refresh",
         when: "run.updatableRunning",
         run: () => showApplicationUpdate(),
+      },
+      {
+        id: "run.updateClasses",
+        title: "Update classes and resources",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) =>
+          updateClasses(arg && typeof arg === "object" && "configId" in arg ? String(arg.configId) : ""),
       },
       {
         id: "run.run",

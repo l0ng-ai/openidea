@@ -25,16 +25,18 @@ OpenIDEA 直接使用项目自己的测试工具（Cargo、Jest、pytest、Maven
 
 ## 支持的测试框架
 
-| 语言                        | 装订区图标位置                                                                                | 运行方式                                              |
-| --------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Rust                        | `#[test]` 函数、`mod tests`                                                                   | `cargo test`、`cargo nextest`                         |
-| JavaScript / TypeScript     | `test`、`it`、`describe`、`suite`、`context`（含 `.each`、`.only`、`.skip`）                  | Jest / Vitest（脚本）；Playwright；Cypress；Deno、Bun |
-| Python                      | pytest 的 `def test_*`、`class Test*`，unittest 的 `TestCase` 子类                            | pytest、Django `manage.py test`                       |
-| Go                          | `func TestX(t *testing.T)`、基准测试                                                          | `go test`                                             |
-| Java、Kotlin、Scala、Groovy | JUnit `@Test`、`@ParameterizedTest`、`@RepeatedTest`、`@TestFactory`、`@TestTemplate`；TestNG | Maven Surefire（`-Dtest=`）或 Gradle（`--tests`）     |
-| PHP                         | PHPUnit 测试类和方法，Pest 的 `test` / `it` / `describe`                                      | PHPUnit、Pest                                         |
-| Ruby                        | Minitest 和 Test::Unit 测试类、包含它们的模块、`def test_*`                                   | 通过 `ruby` 或 `rake test` 运行 Minitest              |
-| C#                          | xUnit `[Fact]` / `[Theory]`、NUnit `[Test]` / `[TestCase]`、MSTest `[TestMethod]`             | `dotnet test`（VSTest 或 Microsoft.Testing.Platform） |
+| 语言                        | 装订区图标位置                                                                                                            | 运行方式                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Rust                        | `#[test]` 函数、`mod tests`                                                                                               | `cargo test`、`cargo nextest`                         |
+| JavaScript / TypeScript     | `test`、`it`、`describe`、`suite`、`context`（含 `.each`、`.for`、`.only`、`.skip`）                                      | Jest / Vitest（脚本）；Playwright；Cypress；Deno、Bun |
+| Python                      | pytest 的 `def test_*`、`class Test*`，unittest 的 `TestCase` 子类                                                        | pytest、Django `manage.py test`                       |
+| Go                          | `func TestX(t *testing.T)`、基准测试、testify 测试套件的方法                                                              | `go test`                                             |
+| Java、Kotlin、Scala、Groovy | JUnit `@Test`、`@ParameterizedTest`、`@RepeatedTest`、`@TestFactory`、`@TestTemplate`；TestNG；Groovy 中的 Spock 特性方法 | Maven Surefire（`-Dtest=`）或 Gradle（`--tests`）     |
+| PHP                         | PHPUnit 测试类和方法，Pest 的 `test` / `it` / `describe`                                                                  | PHPUnit、Pest                                         |
+| Ruby                        | Minitest 和 Test::Unit 测试类、包含它们的模块、`def test_*`；`describe` / `it`                                            | 通过 `ruby` 或 `rake test` 运行 Minitest              |
+| C#                          | xUnit `[Fact]` / `[Theory]`、NUnit `[Test]` / `[TestCase]`、MSTest `[TestMethod]`                                         | `dotnet test`（VSTest 或 Microsoft.Testing.Platform） |
+
+在 sbt 项目中，Scala 文件里的 ScalaTest 和 MUnit 测试套件与测试旁也会显示图标，并通过 `testOnly` 运行。ScalaTest 支持 `test("…")` 以及 FlatSpec、WordSpec、FunSpec 和 FreeSpec 风格，包括 `"A Stack" when {`、`describe("…")` 等作用域。文件需要从 `org.scalatest` 导入；名称由表达式计算得出的测试没有图标。
 
 RSpec 有自己的配置类型（**RSpec 测试**）和检测到的 `rspec` 配置，但没有装订区图标。插件可以接入新的测试框架，结果显示在同一个测试树中。
 
@@ -54,10 +56,14 @@ RSpec 有自己的配置类型（**RSpec 测试**）和检测到的 `rspec` 配�
 - **⋯ › 测试运行器选项 › 跟踪正在运行的测试** 会在运行过程中，每个测试开始时选中它并显示它的输出。默认开启。
 - **⋯ › 测试运行器选项 › 单击时导航到源代码** 会在用单击或方向键选中测试时打开它的源码，焦点留在测试树中。默认关闭。
 - 右键单个测试或多选后，可以 **运行 '…'**、**调试 '…'** 或 **跳转到源代码**。
-- 对于带有期望值和实际值的断言失败，**显示差异** 会把两者并排对比。
+- 对于带有期望值和实际值的断言失败，**显示差异** 会把两者并排对比。这些值取自 JUnit、TestNG、Jest、Vitest、Playwright、pytest、PHPUnit、Rust、xUnit、NUnit、MSTest、Minitest 等框架的输出。
 - 对于 Jest 或 Vitest 的快照不匹配，**更新快照**（在测试或其文件、套件上，失败输出上方，以及边栏运行菜单中）只用 `-u` 重新运行这些测试，只改写它们的快照。
 
 检测到的测试配置会自动把结果显示在测试树中。自己创建的配置需要打开 **修改选项 › 在测试运行器中显示结果**。
+
+### 保存和打开测试结果
+
+测试树工具栏的 **⋯ › 导出测试结果…** 可把已结束的运行结果保存为 HTML 报告或 XML。**⋯ › 从文件导入测试…**（也可通过 **查找操作…** 打开）会在单独的标签页中打开这样的 XML 文件，或 CI 任务生成的 JUnit XML 报告，同样提供测试树、输出和 **显示差异**。如果报告写明了测试所在的文件，或者测试是失败的 JVM 测试，还可以 **跳转到源代码**。IntelliJ IDEA 导出的 XML 也能读取。导入的测试无法在该标签页中重新运行，也不会改变装订区中的图标。
 
 ## 重新运行
 
@@ -80,7 +86,7 @@ Jasmine 运行也支持，用 `--filter=` 选出失败的测试。
 
 ## 在代码和测试之间跳转
 
-**导航 › 测试**（`⌘⇧T` / `Ctrl+Shift+T`）会根据常见命名约定（`FooTest`、`test_foo.py`、`foo.test.ts` 等）和项目的源码 / 测试根目录，在类和它的测试之间来回跳转。匹配到多个时弹出选择列表；一个都没有时，可以用 **创建新测试…** 从文件模板新建。
+**导航 › 测试**（`⌘⇧T` / `Ctrl+Shift+T`）会根据常见命名约定（`FooTest`、`test_foo.py`、`foo.test.ts` 等）和项目的源码 / 测试根目录，在类和它的测试之间来回跳转。在 Python 中，光标位于函数或方法上时，会跳到匹配的测试方法（`foo` → `test_foo`，`test_foo` → `foo`）；该方法还没有测试时会打开测试文件。匹配到多个时弹出选择列表；一个都没有时，可以用 **创建新测试…** 从文件模板新建。在 Python 中，**创建测试…** 会打开对话框，可选择绝对路径的目标目录、测试文件名、测试类名、测试框架（`pytest` 或 `unittest`）以及要测试的函数和方法，然后生成对应的 pytest 函数或 `unittest.TestCase` 类及其测试桩。所选名称的 `unittest.TestCase` 类已存在时，新方法会追加到其中；如果同名类不是 `unittest.TestCase`，则会给出提示而不修改它。
 
 ## 覆盖率
 

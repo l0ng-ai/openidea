@@ -109,8 +109,8 @@ const SLASH = 47,
   BACKTICK = 96,
   NEWLINE = 10;
 
-/** What ends an HTML attribute name or unquoted value. */
-const ATTR_BREAK = /[\s"'<>`=/]/g;
+/** What ends an HTML attribute name or value, or starts an entity in one. */
+const ATTR_BREAK = /[\s"'<>`=/&]/g;
 const TAG_NAME = /\/?([a-zA-Z][^\s/>]*)/y;
 const RAW_TEXT = new Set(["script", "style", "textarea"]);
 
@@ -192,6 +192,7 @@ function mixExpressions(node: SyntaxNodeRef, input: Input): NestedParse | null {
  * `text` with each `{…}` in a tag made one HTML attribute name or value: the
  * characters that would end one become `_`, keeping offsets. HTML would end
  * `class:list={["a b"]}` at the quote and read the rest of the tag as text.
+ * A value's braces become quotes, as an unquoted value takes in the `/` of `a={b}/>`.
  * An unclosed `{` is left alone, so typing one doesn't swallow the file.
  */
 export function maskTagExpressions(text: string): string {
@@ -207,16 +208,20 @@ export function maskTagExpressions(text: string): string {
     TAG_NAME.lastIndex = i;
     const name = TAG_NAME.exec(text);
     if (!name) continue;
+    let afterEquals = false;
     for (i = TAG_NAME.lastIndex; i < text.length; i++) {
-      const ch = text[i];
+      const ch = text[i]!;
       if (ch === ">" || ch === "<") break;
+      const isValue = afterEquals;
+      if (!/[ \t\r\n]/.test(ch)) afterEquals = ch === "=";
       if (ch === '"' || ch === "'") {
         i = text.indexOf(ch, i + 1);
         if (i < 0) i = text.length;
       } else if (ch === "{") {
         const end = expressionEnd(text, i);
         if (end < 0) continue;
-        out += text.slice(copied, i) + text.slice(i, end).replace(ATTR_BREAK, "_");
+        const masked = text.slice(i, end).replace(ATTR_BREAK, "_");
+        out += text.slice(copied, i) + (isValue ? `"${masked.slice(1, -1)}"` : masked);
         copied = end;
         i = end - 1;
       }

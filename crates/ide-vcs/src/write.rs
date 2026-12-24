@@ -158,7 +158,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
         .chain(configured_ignore_revs(r))
         .chain(mailmap)
         .chain([r.root().join(BLAME_IGNORE_REVS_FILE)])
-        .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+        .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
         .collect::<Vec<_>>();
     changed.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
 }
@@ -921,6 +921,7 @@ pub(crate) fn commit(
     message: &str,
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    cancel: &CancellationToken,
 ) -> IdeResult<String> {
     if matches!(r.operation()?.as_deref(), Some("cherry-pick" | "revert")) {
         return Err(IdeError::invalid("Use Continue to commit the paused cherry-pick or revert"));
@@ -944,7 +945,7 @@ pub(crate) fn commit(
     args.extend(flags.iter().map(String::as_str));
     if let Some(target) = specific {
         args.extend(["-F", "-"]);
-        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding);
+        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel);
     }
     let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
@@ -959,9 +960,9 @@ pub(crate) fn commit(
         Some(encoded.as_slice())
     };
     if selects(options) {
-        commit_selected(r, &args, stdin, options, encoding)?;
+        commit_selected(r, &args, stdin, options, encoding, cancel)?;
     } else {
-        run(r.root(), &args, stdin)?;
+        cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?;
     }
     // A commit concluding a merge brings back the local changes put aside for it.
     let _ = crate::preserve::restore(r);
@@ -994,11 +995,12 @@ fn commit_selected(
     stdin: Option<&[u8]>,
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    cancel: &CancellationToken,
 ) -> IdeResult<()> {
     let tmp = TempIndex(r.git_dir.join("openidea-partial-index"));
     let env = [("GIT_INDEX_FILE", tmp.0.as_os_str())];
     let rels = select_into(r, &tmp, options, encoding)?;
-    cli::run_env(r.root(), commit_args, stdin, &env)?;
+    cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?;
     // The user's index still holds the partial files' previous entries: align them with
     // the commit so the remaining changes show as unstaged, nothing as staged.
     run_paths(r, &["reset", "-q", "HEAD"], &rels)
@@ -1056,6 +1058,7 @@ pub(crate) fn fill_commit_index(
     cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "-f", "--"], &rels, None, env)?;
     for file in &options.partial {
         let rel = r.rel_path(&file.path.0)?;
+        require_unfiltered(r, &rel)?;
         let encoding = encoding(&file.path.0)?;
         let (text, bom) = partial_commit_text(r, &rel, file, encoding)?;
         cli::run_env(r.root(), &["--literal-pathspecs", "reset", "-q", "HEAD", "--", &rel], None, env)?;
@@ -2092,7 +2095,10 @@ pub(crate) fn merge_attempt(r: &Repo, args: &[&str], options: &MergeOptions, sma
         return result;
     }
     let restored = crate::preserve::restore(r);
-    let value = result?;
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => return crate::preserve::with_restored(Err(error), restored),
+    };
     if let Err(error) = restored {
         if !unmerged_paths(r)?.is_empty() {
             return Ok(MergeOutcome::Conflicts);
@@ -2866,11 +2872,11 @@ fn fast_forward(
     }
     let updated = if let Some(worktree) = holder {
         let path = &worktree.path.0;
-        let canonical = dunce::canonicalize(path)?;
-        if canonical != dunce::canonicalize(r.root())? {
+        let canonical = ide_core::canonicalize(path)?;
+        if canonical != ide_core::canonicalize(r.root())? {
             let tree = gix::discover(path).map_err(gx)?;
-            if tree.workdir().and_then(|root| dunce::canonicalize(root).ok()).as_deref() != Some(&canonical)
-                || dunce::canonicalize(tree.common_dir())? != dunce::canonicalize(r.gix()?.common_dir())?
+            if tree.workdir().and_then(|root| ide_core::canonicalize(root).ok()).as_deref() != Some(&canonical)
+                || ide_core::canonicalize(tree.common_dir())? != ide_core::canonicalize(r.gix()?.common_dir())?
             {
                 return Err(IdeError::invalid(format!(
                     "The worktree at '{}' no longer belongs to this repository",
@@ -2982,6 +2988,29 @@ pub(crate) fn write_index_blob(
     Ok(id.trim().to_owned())
 }
 
+/// Refuses to stage a part of a file that has a clean filter (git-crypt, Git LFS): the part goes
+/// into the index as it is, without the filter, so an encrypted file would be committed readable.
+pub(crate) fn require_unfiltered(r: &Repo, rel: &str) -> IdeResult<()> {
+    let repo = r.gix()?;
+    let index = repo.index_or_empty().map_err(gx)?;
+    let mut attributes = repo
+        .attributes_only(&index, gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping)
+        .map_err(gx)?;
+    let mut matches = attributes.selected_attribute_matches(["filter"]);
+    attributes.at_path(rel, None).map_err(gx)?.matching_attributes(&mut matches);
+    let filter = matches.iter_selected().find_map(|m| m.assignment.state.as_bstr().map(ToString::to_string));
+    let Some(filter) = filter else { return Ok(()) };
+    for command in ["clean", "process"] {
+        let out = cli::run_raw(r.root(), &["config", "--get", &format!("filter.{filter}.{command}")], None)?;
+        if out.code == Some(0) && !out.stdout_str().trim().is_empty() {
+            return Err(IdeError::invalid(format!(
+                "{rel} goes through the Git filter `{filter}`, which staging a part of it would skip. Stage or commit the whole file"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn stage_hunks(
     r: &Repo,
     path: &Path,
@@ -2993,6 +3022,7 @@ pub(crate) fn stage_hunks(
         return Ok(());
     }
     let rel = r.rel_path(path)?;
+    require_unfiltered(r, &rel)?;
     let base = r.file_bytes_at(path, Some(":0"))?.unwrap_or_default();
     if is_binary(&base, encoding) {
         return Err(IdeError::invalid("binary files cannot be staged partially"));

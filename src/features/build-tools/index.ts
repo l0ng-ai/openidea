@@ -28,6 +28,7 @@ import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
+import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
@@ -81,8 +82,13 @@ export const MAVEN_WHEN = "projectOpen && build.maven";
 export const GRADLE_WHEN = "projectOpen && build.gradle";
 const SBT_WHEN = "projectOpen && build.sbt";
 
+/** The .mvn option files tracked by the Maven sync cache. */
+const isMavenOptionFile = (path: string) =>
+  /(?:^|[\\/])\.mvn[\\/](?:maven\.config|jvm\.config|extensions\.xml)$/.test(path);
+
 /** Build files whose creation / change / removal re-reads the model. */
 const isBuildFile = (path: string) =>
+  isMavenOptionFile(path) ||
   isGradleBuildInput(path) ||
   /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
   isSbtDefinition(path);
@@ -296,6 +302,10 @@ export function activate(): () => void {
     registerEditorContribution({ id: "build-tools.versionCatalog", extensions: versionCatalogExtension }),
     registerEditorContribution({ id: "build-tools.pomNavigation", extensions: pomNavigationExtension }),
     registerEditorContribution({ id: "build-tools.pomCompletion", extensions: pomCompletionExtension }),
+    registerEditorContribution({
+      id: "build-tools.pomDuplicateDependencies",
+      extensions: pomDuplicateDependenciesExtension,
+    }),
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),

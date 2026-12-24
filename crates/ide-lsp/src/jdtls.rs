@@ -20,7 +20,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
+
+// Avoid an extra server round trip for ordinary expressions and qualified names.
+pub(crate) fn type_receiver(before: &str) -> bool {
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(left) = before.trim_end_matches(identifier).strip_suffix('.') else { return false };
+    let prefix = left.trim_end_matches(identifier);
+    !prefix.trim_end().ends_with('.') && left[prefix.len()..].starts_with(char::is_uppercase)
+}
+
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const COMPILER_OUTPUTS: &str = "openidea.java.compilerOutputs";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
@@ -33,6 +44,7 @@ pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
 mod move_refactoring;
+pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
@@ -54,6 +66,7 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
+/// Closed Java files rechecked after a project update. Errors are preferred.
 /// Build markers can be published just after `java/buildWorkspace` answers.
 const ERRORS_WAIT: Duration = Duration::from_secs(2);
 
@@ -272,15 +285,6 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
-    // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
-    let normalized = match uri.strip_prefix("file:") {
-        Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
-        _ => uri.to_owned(),
-    };
-    crate::uri::uri_to_path(&normalized)
-}
-
 /// Result of `java/buildWorkspace` (jdtls `BuildWorkspaceStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -322,9 +326,9 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
-    /// Class directories the IDE's Java build wrote for this launch (empty when it built
-    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    /// Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+    /// jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+    /// `.class` files under them.
     pub output_dirs: Vec<String>,
     /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
     /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
@@ -420,7 +424,7 @@ pub fn compile_errors(
 fn launch_path(path: &Path) -> PathBuf {
     // Resolve existing ancestors too: diagnostics may name a file that was just deleted.
     let resolved = path.ancestors().find_map(|ancestor| {
-        dunce::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
+        ide_core::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
     });
     let mut path = resolved.as_deref().unwrap_or(path).to_string_lossy().replace('\\', "/");
     if path.as_bytes().get(1) == Some(&b':') {
@@ -447,7 +451,7 @@ impl LaunchScope {
             let mut has_output = false;
             let mut projects = std::collections::HashMap::<PathBuf, Option<PathBuf>>::new();
             for entry in cp.class_paths.iter().chain(&cp.module_paths) {
-                let path = project_path(entry).unwrap_or_else(|| PathBuf::from(entry));
+                let path = crate::uri::uri_to_path(entry).unwrap_or_else(|| PathBuf::from(entry));
                 if path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("zip"))
@@ -522,9 +526,8 @@ impl LaunchScope {
 /// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
 /// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
 /// not a Java compile error, and a main-class launch does not need the copied jars.
-/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
-/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
-/// marker keeps the two consistent when the Java sources compiled.
+/// The IDE's Java build never runs the mojo; ignoring the marker gives a launch jdtls
+/// compiles the same result when the Java sources compiled.
 fn is_reactor_packaging_mojo_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
@@ -561,7 +564,7 @@ pub fn parse_classpaths(v: &Value) -> JavaClasspath {
         project_root: v
             .get("projectRoot")
             .and_then(Value::as_str)
-            .map(|r| project_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
+            .map(|r| crate::uri::uri_to_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
         class_paths: strings("classpaths"),
         module_paths: strings("modulepaths"),
     }
@@ -576,6 +579,12 @@ fn missing_outputs(cp: &JavaClasspath, project_root: &Path) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.starts_with(project_root) && p.extension().is_none() && !p.exists())
         .collect()
+}
+
+/// Puts each folder jdtls compiled into before the Maven output folder it stands for in `paths`,
+/// which keeps the resources.
+fn insert_compiler_outputs(paths: &mut Vec<String>, outputs: &HashMap<String, String>) {
+    *paths = std::mem::take(paths).into_iter().flat_map(|p| [outputs.get(&p).cloned(), Some(p)]).flatten().collect();
 }
 
 /// `vscode.java.startDebugSession` answers the port as a number (or numeric string); asked for
@@ -701,7 +710,7 @@ impl LspManager {
         let projects = command("java.project.getAll", json!([])).await?;
         let mut changed = false;
         for uri in projects.as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let Some(root) = project_path(uri) else { continue };
+            let Some(root) = crate::uri::uri_to_path(uri) else { continue };
             // An existing .settings is owned by the project, even if it currently
             // contains preferences for another Eclipse plugin.
             if !cache_owned_maven_settings(&root) {
@@ -766,7 +775,7 @@ impl LspManager {
             // Closed files that received diagnostics before import/compiler/generated-sources
             // settled would otherwise keep stale errors until opened.
             if compiler_changed || mgr.has_closed_java_diagnostics(&server) {
-                mgr.refresh_java_diagnostics(&server, &run, true).await;
+                mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
@@ -804,8 +813,38 @@ impl LspManager {
             .into_iter()
             .any(|(path, _)| path.extension().is_some_and(|e| e == "java") && !open.contains(&path))
     }
+}
 
-    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, include_closed: bool) {
+fn closed_java_refresh_uris(server: &Server, seen: &HashSet<String>) -> Vec<String> {
+    let mut files: Vec<(bool, PathBuf)> = Vec::new();
+    for (path, items) in server.diagnostics_by_path() {
+        if !path.is_absolute() || !path.extension().is_some_and(|e| e == "java") {
+            continue;
+        }
+        let uri = crate::uri::path_to_uri_string(&path);
+        if seen.contains(&uri) {
+            continue;
+        }
+        let has_error = items.iter().any(|d| {
+            !matches!(
+                d.severity,
+                Some(
+                    lsp::DiagnosticSeverity::WARNING
+                        | lsp::DiagnosticSeverity::INFORMATION
+                        | lsp::DiagnosticSeverity::HINT
+                )
+            )
+        });
+        files.push((has_error, path));
+    }
+    // Files with errors first: a newer refresh replaces this one, so the tail may not be reached.
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    files.into_iter().map(|(_, path)| crate::uri::path_to_uri_string(&path)).collect()
+}
+
+impl LspManager {
+    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, generation: u64, include_closed: bool) {
+        let cancel = server.replace_java_diagnostics_refresh();
         let mut uris: Vec<String> = {
             let docs = self.docs.lock();
             docs.values()
@@ -819,22 +858,26 @@ impl LspManager {
         };
         if include_closed {
             let mut seen: HashSet<String> = uris.iter().cloned().collect();
-            for (path, _) in server.diagnostics_snapshot() {
-                if path.is_absolute() && path.extension().is_some_and(|e| e == "java") {
-                    let uri = crate::uri::path_to_uri_string(&path);
-                    if seen.insert(uri.clone()) {
-                        uris.push(uri);
-                    }
+            for uri in closed_java_refresh_uris(server, &seen) {
+                if seen.insert(uri.clone()) {
+                    uris.push(uri);
                 }
             }
         }
         for uri in uris {
+            if cancel.is_cancelled() || server.running_gen(generation).is_none() {
+                return;
+            }
             let params = json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
             let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
-            if let Ok(Err(e)) | Err(e) =
-                tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
-            {
-                tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = tokio::time::timeout(COMMAND_TIMEOUT, request) => {
+                    if let Ok(Err(e)) | Err(e) = result.map_err(|_| ide_jsonrpc::RpcError::Timeout) {
+                        tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+                    }
+                }
             }
         }
     }
@@ -854,7 +897,7 @@ impl LspManager {
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
             }
-            mgr.refresh_java_diagnostics(&server, &run, true).await;
+            mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
         });
     }
 
@@ -1436,6 +1479,22 @@ impl LspManager {
         Ok(parse_classpaths(&v))
     }
 
+    /// Maven's output folder → the folder jdtls compiles those sources into. Classpaths name the
+    /// former (which this creates when missing, or they would leave it out), so only a launch of
+    /// the classes jdtls compiled needs the latter.
+    async fn java_compiler_outputs(
+        &self,
+        module: &Path,
+        cancel: &CancellationToken,
+    ) -> IdeResult<HashMap<String, String>> {
+        let (_, run) = self.jdtls(module, cancel).await?;
+        if !run.caps.read().commands().iter().any(|command| command == COMPILER_OUTPUTS) {
+            return Ok(HashMap::new());
+        }
+        let v = self.jdtls_project_command(module, COMPILER_OUTPUTS, Vec::new(), cancel).await?;
+        serde_json::from_value(v).map_err(|e| IdeError::internal(format!("{COMPILER_OUTPUTS}: {e}")))
+    }
+
     /// The JDK home jdtls uses for the project containing `path`.
     pub async fn java_vm_location(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<Option<PathBuf>> {
         let uri = crate::uri::path_to_uri_string(path);
@@ -1467,13 +1526,16 @@ impl LspManager {
         if build == Some(JavaBuildStatus::Cancelled) {
             return Err(IdeError::cancelled());
         }
-        let (cp, java_home) = {
+        let (outputs, cp, java_home) = {
             let (server, _) = self.jdtls(module, cancel).await?;
             let _lock = if build_lock_held {
                 None
             } else {
                 Some(cancellable_wait(cancel, server.java_build_lock.lock()).await?)
             };
+            // Maven writes its own output in a delegated build.
+            let outputs =
+                if build_lock_held { HashMap::new() } else { self.java_compiler_outputs(module, cancel).await? };
             let cp = match self.java_classpath(module, test, cancel).await {
                 Ok(cp) => Some(cp),
                 Err(e)
@@ -1500,7 +1562,7 @@ impl LspManager {
                     None
                 }
             };
-            (cp, java_home)
+            (outputs, cp, java_home)
         };
         // An output folder deleted outside the IDE (`mvn clean` in a terminal) leaves JDT's
         // incremental state current: the build compiles nothing and the launch fails with
@@ -1509,7 +1571,10 @@ impl LspManager {
             (Some(_), Some(found)) if !full_build && !build_lock_held => {
                 let (server, _) = self.jdtls(module, cancel).await?;
                 let absent = server.java_absent_outputs.lock();
-                missing_outputs(found, &self.project_root).into_iter().filter(|p| !absent.contains(p)).collect()
+                missing_outputs(found, &self.project_root)
+                    .into_iter()
+                    .filter(|p| !absent.contains(p) && !outputs.contains_key(&*p.to_string_lossy()))
+                    .collect()
             }
             _ => Vec::new(),
         };
@@ -1559,7 +1624,11 @@ impl LspManager {
         } else {
             build
         };
-        let cp = cp.unwrap_or_default();
+        let mut cp = cp.unwrap_or_default();
+        if build.is_some() {
+            insert_compiler_outputs(&mut cp.class_paths, &outputs);
+            insert_compiler_outputs(&mut cp.module_paths, &outputs);
+        }
         Ok(JavaLaunchInfo {
             build,
             project_root: cp.project_root,
@@ -2113,8 +2182,8 @@ mod tests {
         let lsp_uri = crate::uri::path_to_uri_string(root);
         let java_uri = lsp_uri.replacen("file://", "file:", 1);
         for uri in [lsp_uri, java_uri] {
-            assert_eq!(project_path(&uri).as_deref(), Some(root));
-            assert!(cache_owned_maven_settings(&project_path(&uri).unwrap()));
+            assert_eq!(crate::uri::uri_to_path(&uri).as_deref(), Some(root));
+            assert!(cache_owned_maven_settings(&crate::uri::uri_to_path(&uri).unwrap()));
         }
         std::fs::create_dir(root.join(".settings")).unwrap();
         assert!(!cache_owned_maven_settings(root), "even unrelated Eclipse settings belong to the project");
@@ -2292,7 +2361,7 @@ mod tests {
             ..Default::default()
         };
         let scope = LaunchScope::new(&alias, false, Some(&cp));
-        assert!(scope.includes(&dunce::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
+        assert!(scope.includes(&ide_core::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
         assert!(scope.includes(&dependency.join("src/main/java/Service.java")));
         assert!(!scope.includes(&dependency.join("src/test/java/ServiceTest.java")));
     }
@@ -2311,6 +2380,14 @@ mod tests {
         assert_eq!(parse_classpaths(&Value::Null), JavaClasspath::default());
         let java_style = parse_classpaths(&json!({ "projectRoot": "file:/p/my%20demo" }));
         assert_eq!(java_style.project_root, Some("/p/my demo".into()));
+    }
+
+    #[test]
+    fn compiler_outputs_come_before_the_maven_folder_with_the_resources() {
+        let outputs = HashMap::from([("/p/app/target/classes".to_owned(), "/ws/app/target/classes".to_owned())]);
+        let mut paths = vec!["/p/app/target/classes".to_owned(), "/m2/a.jar".to_owned()];
+        insert_compiler_outputs(&mut paths, &outputs);
+        assert_eq!(paths, ["/ws/app/target/classes", "/p/app/target/classes", "/m2/a.jar"]);
     }
 
     #[test]
@@ -2530,5 +2607,165 @@ mod tests {
         configure_project_structure(&mut cfg, root, root, &structure);
         let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
         assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
+    }
+
+    struct RefreshHold {
+        entered: std::sync::atomic::AtomicBool,
+        open: std::sync::atomic::AtomicBool,
+    }
+
+    impl RefreshHold {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: std::sync::atomic::AtomicBool::new(false),
+                open: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        fn hold(&self) {
+            self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !self.open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn entered(&self) -> bool {
+            self.entered.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn open(&self) {
+            self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    struct RefreshRecorder {
+        uris: std::sync::Mutex<Vec<String>>,
+        hold_first: Option<Arc<RefreshHold>>,
+        held: std::sync::atomic::AtomicBool,
+    }
+
+    impl ide_jsonrpc::Handler for RefreshRecorder {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            if method == "workspace/executeCommand" && params["command"] == "java.project.refreshDiagnostics" {
+                if let Some(uri) = params["arguments"][0].as_str() {
+                    self.uris.lock().unwrap().push(uri.to_owned());
+                }
+                if let Some(hold) = &self.hold_first
+                    && !self.held.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    hold.hold();
+                }
+            }
+            Ok(Value::Null)
+        }
+    }
+
+    struct RefreshHarness {
+        _dir: tempfile::TempDir,
+        mgr: Arc<crate::LspManager>,
+        server: Arc<Server>,
+        generation: u64,
+        run: Running,
+        recorder: Arc<RefreshRecorder>,
+        _server_peer: ide_jsonrpc::Peer,
+    }
+
+    fn start_refresh_harness(hold_first: Option<Arc<RefreshHold>>) -> RefreshHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = crate::LspManager::new(
+            dir.path().to_owned(),
+            Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: ide_core::IdeEvent| {}),
+        );
+        let cfg: ide_language::LanguageServerConfig = toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
+        let server = Arc::new(Server::new(cfg, dir.path().to_owned(), LanguageId::new("java")));
+        let recorder = Arc::new(RefreshRecorder {
+            uris: std::sync::Mutex::new(Vec::new()),
+            hold_first,
+            held: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_io);
+        let server_peer = ide_jsonrpc::Peer::connect(sr, sw, recorder.clone());
+        let (cr, cw) = tokio::io::split(client_io);
+        let client = ide_jsonrpc::Peer::connect(cr, cw, Arc::new(ide_jsonrpc::NoopHandler));
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: client,
+            caps: Arc::new(parking_lot::RwLock::new(crate::caps::ServerCaps::parse(json!({})))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run.clone()));
+        RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }
+    }
+
+    fn closed_java_error(path: PathBuf) -> (PathBuf, lsp::Diagnostic) {
+        (
+            path,
+            lsp::Diagnostic {
+                severity: Some(lsp::DiagnosticSeverity::ERROR),
+                message: "stale".into(),
+                ..Default::default()
+            },
+        )
+    }
+
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "condition not reached in time");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_stops_when_the_generation_is_retired() {
+        let hold = RefreshHold::new();
+        let h = start_refresh_harness(Some(hold.clone()));
+        for i in 0..3 {
+            let (path, diag) = closed_java_error(h._dir.path().join(format!("Closed{i}.java")));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        let refresh = {
+            let mgr = h.mgr.clone();
+            let server = h.server.clone();
+            let run = h.run.clone();
+            let generation = h.generation;
+            tokio::spawn(async move { mgr.refresh_java_diagnostics(&server, &run, generation, true).await })
+        };
+        wait_until(|| hold.entered()).await;
+        let sink: ide_core::SharedSink = Arc::new(|_: ide_core::IdeEvent| {});
+        h.server.on_closed(h.generation, &sink, None);
+        hold.open();
+        refresh.await.unwrap();
+        assert_eq!(
+            h.recorder.uris.lock().unwrap().len(),
+            1,
+            "a retired generation must not refresh the remaining closed files"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_takes_files_with_errors_first() {
+        let h = start_refresh_harness(None);
+        let (warned, mut warning) = closed_java_error(h._dir.path().join("A.java"));
+        warning.severity = Some(lsp::DiagnosticSeverity::WARNING);
+        h.server.set_diagnostics(warned.clone(), vec![warning]);
+        for name in ["B.java", "C.java"] {
+            let (path, diag) = closed_java_error(h._dir.path().join(name));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        h.mgr.refresh_java_diagnostics(&h.server, &h.run, h.generation, true).await;
+        let refreshed = h.recorder.uris.lock().unwrap().clone();
+        assert_eq!(refreshed.len(), 3, "{refreshed:?}");
+        assert_eq!(refreshed[2], crate::uri::path_to_uri_string(&warned), "{refreshed:?}");
     }
 }

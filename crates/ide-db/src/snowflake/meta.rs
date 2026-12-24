@@ -137,6 +137,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
                 default: r.get("default").filter(|d| !d.is_empty()).map(str::to_owned),
                 primary_key: yes(r.get("primary key")),
                 comment: r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned),
+                default_constraint: None,
             })
         })
         .collect();
@@ -174,6 +175,9 @@ fn foreign_keys(shown: &Shown) -> Vec<ForeignKey> {
                     ref_schema: r.text("pk_schema_name"),
                     ref_table: r.text("pk_table_name"),
                     ref_columns: Vec::new(),
+                    name: None,
+                    on_delete: None,
+                    on_update: None,
                 },
             ));
         }

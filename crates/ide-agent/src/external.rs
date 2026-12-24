@@ -9,14 +9,105 @@
 //! (`<home>/.jcode/sessions/session_*.json`, primarily indexed in
 //! `<home>/.jcode/session-metadata-v1.sqlite3`; sessions missing from the index fall
 //! back to streaming their snapshot).
+//!
+//! A scanner takes the roots to list: every root the user asked for is scanned, and `None`
+//! means every session on the machine, whatever folder it ran in.
 
 use super::native::claude::history;
 use crate::automation::parse_iso_timestamp_ms;
+use ide_core::{IdeResult, IpcPath};
+use ide_vcs::Repo;
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Which sessions to list: those of the open project, of its repository, or every session on the
+/// machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionScope {
+    /// Sessions that ran in the project (or a folder below it), the default.
+    #[default]
+    Project,
+    /// Sessions that ran in any worktree of the Git repository the project is in.
+    Repository,
+    /// Every session on this machine, whatever project it belongs to.
+    All,
+}
+
+/// The worktree of the project's repository a session ran in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktree {
+    pub path: IpcPath,
+    /// The branch checked out there now; `None` when HEAD is detached.
+    pub branch: Option<String>,
+    /// The folder the session ran in is gone: the agent can't start there.
+    pub missing: bool,
+}
+
+/// A folder whose sessions are listed, with the worktree they are shown under.
+pub(crate) struct SessionFolder {
+    pub path: PathBuf,
+    pub worktree: Option<SessionWorktree>,
+}
+
+impl SessionFolder {
+    /// The innermost of `folders` that `cwd` is in: worktrees may lie inside one another.
+    pub fn of<'a>(cwd: &Path, folders: &'a [SessionFolder]) -> Option<&'a SessionFolder> {
+        folders.iter().filter(|f| cwd.starts_with(&f.path)).max_by_key(|f| f.path.components().count())
+    }
+}
+
+/// The folders of [`SessionScope::Repository`]: every worktree `git worktree list` names for each of
+/// `repos`, and `project_root` as the project spells it (it may be a link, or in no repository).
+/// Fails when Git can't list the worktrees of any of them.
+pub(crate) fn repository_folders(project_root: &Path, repos: &[Arc<Repo>]) -> IdeResult<Vec<SessionFolder>> {
+    let mut folders: Vec<SessionFolder> = Vec::new();
+    let mut failed = None;
+    for repo in repos {
+        match repo.worktrees() {
+            Ok(worktrees) => folders.extend(worktrees.into_iter().map(|w| SessionFolder {
+                path: w.path.0.clone(),
+                worktree: Some(SessionWorktree { path: w.path, branch: w.branch, missing: false }),
+            })),
+            Err(e) => {
+                tracing::warn!("listing the worktrees of {}: {e}", repo.root().display());
+                failed = Some(e);
+            }
+        }
+    }
+    if let Some(e) = failed.filter(|_| folders.is_empty()) {
+        return Err(e);
+    }
+    let canonical = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let worktree = SessionFolder::of(&canonical, &folders).and_then(|f| f.worktree.clone());
+    folders.push(SessionFolder { path: project_root.to_path_buf(), worktree });
+    Ok(folders)
+}
+
+/// Keeps the `sessions` that ran in one of `folders` and names the worktree of each. One without a
+/// folder stays: its agent listed it for one of them.
+pub(crate) fn place_sessions(sessions: &mut Vec<ExternalSession>, folders: &[SessionFolder]) {
+    sessions.retain_mut(|s| {
+        let Some(cwd) = s.cwd.as_deref().map(Path::new) else { return true };
+        let Some(folder) = SessionFolder::of(cwd, folders) else { return false };
+        s.worktree = folder.worktree.clone();
+        if let Some(worktree) = &mut s.worktree
+            && !cwd.is_dir()
+        {
+            worktree.missing = true;
+            // It may have been a worktree of its own that Git no longer lists.
+            if worktree.path.0.is_dir() {
+                worktree.branch = None;
+            }
+        }
+        true
+    });
+}
 
 /// A session on this machine that no task holds yet.
 #[derive(Clone, Debug, Serialize, Type)]
@@ -33,12 +124,15 @@ pub struct ExternalSession {
     pub updated_ms: f64,
     /// When the session started, when the transcript names it; else unknown.
     pub created_ms: Option<f64>,
-    /// Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
-    /// apps write the same session, so forking a copy is the safe choice.
+    /// Another live process (VS Code, a terminal Copilot CLI, a running Codex or Jcode) has it
+    /// open: importing would let two apps write the same session, so forking a copy is the safe
+    /// choice.
     pub in_use: bool,
     /// Forking copies its transcript into a new session; a session an ACP agent lists
     /// (`session/list`) can only be imported.
     pub forkable: bool,
+    /// Set by [`SessionScope::Repository`] only.
+    pub worktree: Option<SessionWorktree>,
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -77,9 +171,11 @@ fn message_text(e: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Whether a session that ran in `cwd` belongs to the project at `root` (in it or below it).
-fn in_project(cwd: Option<&str>, root: &Path) -> bool {
-    cwd.is_some_and(|cwd| Path::new(cwd).starts_with(root))
+/// Whether a session that ran in `cwd` belongs to one of `roots` (in it or below it).
+/// `None` lists sessions from every folder on the machine.
+fn in_project(cwd: Option<&str>, roots: Option<&[PathBuf]>) -> bool {
+    let Some(roots) = roots else { return true };
+    cwd.is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))
 }
 
 /// The ISO `timestamp` of a transcript entry, in ms, when it carries one.
@@ -141,20 +237,26 @@ fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
     Ok(ClaudeListing { entries, tail_title, updated_ms: modified_ms(metadata.modified().ok()) })
 }
 
-/// Claude Code transcripts of the project at `root`: `<config>/projects/<escaped cwd>/<id>.jsonl`.
-/// Only the folders named after `root` or a folder below it are read, so other projects'
-/// transcripts (often gigabytes) are never opened.
-pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
+/// Claude Code transcripts: `<config>/projects/<escaped cwd>/<id>.jsonl`.
+///
+/// With `roots` the folders named after one of them (or a folder below it) are read, so other
+/// projects' transcripts (often gigabytes) are never opened. Without roots every folder is read,
+/// one transcript at a time: the escaping is lossy, so the transcript's own `cwd` decides.
+pub fn claude_sessions(config_dir: &Path, roots: Option<&[PathBuf]>) -> Vec<ExternalSession> {
     let mut out = Vec::new();
     let projects = config_dir.join("projects");
-    let escaped = history::escape(root);
+    let escapers: Vec<String> =
+        roots.map(|roots| roots.iter().map(|root| history::escape(root)).collect()).unwrap_or_default();
     let dirs: Vec<PathBuf> = std::fs::read_dir(&projects)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|d| {
+            if roots.is_none() {
+                return true;
+            }
             let name = d.file_name().to_string_lossy().into_owned();
-            name == escaped || name.starts_with(&format!("{escaped}-"))
+            escapers.iter().any(|escaped| name == *escaped || name.starts_with(&format!("{escaped}-")))
         })
         .map(|d| d.path())
         .collect();
@@ -180,7 +282,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
             let cwd = entries.iter().find_map(entry_cwd).map(str::to_owned);
             let created_ms = entries.iter().filter_map(entry_timestamp).next();
             // Escaping is lossy (`a/b-c` and `a/b/c` share a folder): the transcript decides.
-            if !in_project(cwd.as_deref(), root) {
+            if !in_project(cwd.as_deref(), roots) {
                 continue;
             }
             out.push(ExternalSession {
@@ -192,6 +294,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 created_ms,
                 in_use: false,
                 forkable: true,
+                worktree: None,
             });
         }
     }
@@ -271,6 +374,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         created_ms,
         in_use: false,
         forkable: true,
+        worktree: None,
     })
 }
 
@@ -306,13 +410,22 @@ fn codex_names(codex_home: &Path) -> HashMap<String, String> {
     names
 }
 
-/// Codex sessions of the project at `root`: `<home>/.codex/sessions/**`, titled by their
-/// thread names, else by their first prompts.
-pub fn codex_sessions(codex_home: &Path, root: &Path) -> Vec<ExternalSession> {
+/// Codex sessions: `<home>/.codex/sessions/**`, titled by their thread names, else by their
+/// first prompts. `roots` filters them to the projects asked for; `None` lists every one.
+pub fn codex_sessions(codex_home: &Path, roots: Option<&[PathBuf]>) -> Vec<ExternalSession> {
     let mut files = Vec::new();
     rollout_files(&codex_home.join("sessions"), 4, &mut files);
-    let mut sessions: Vec<ExternalSession> =
-        files.iter().filter_map(|p| codex_file(p)).filter(|s| in_project(s.cwd.as_deref(), root)).collect();
+    let locks = codex_writer_locks(codex_home);
+    let mut sessions: Vec<ExternalSession> = files
+        .iter()
+        .filter_map(|p| codex_file(p))
+        .filter(|s| in_project(s.cwd.as_deref(), roots))
+        .map(|mut s| {
+            // A lock whose holder already exited is stale; only a live one counts.
+            s.in_use = locks.get(&s.session_id).is_some_and(|path| lock_held(path));
+            s
+        })
+        .collect();
     if !sessions.is_empty() {
         let names = codex_names(codex_home);
         for s in &mut sessions {
@@ -322,6 +435,43 @@ pub fn codex_sessions(codex_home: &Path, root: &Path) -> Vec<ExternalSession> {
         }
     }
     sessions
+}
+
+/// Codex's writer locks by thread id: `<home>/.codex/thread-writer-locks/<id>.lock`, held by the
+/// process writing the session.
+fn codex_writer_locks(codex_home: &Path) -> HashMap<String, PathBuf> {
+    std::fs::read_dir(codex_home.join("thread-writer-locks"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.strip_suffix(".lock")?.to_owned();
+            (id != ".coordination").then(|| (id, entry.path()))
+        })
+        .collect()
+}
+
+/// Whether another process holds an advisory lock on `path`.
+///
+/// `flock` locks belong to the open file, so a probe on a second descriptor sees a holder and a
+/// lock nobody holds reads as free; a lock file that cannot be opened reads as free too.
+#[cfg(unix)]
+fn lock_held(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    // The probe's own handle is enough on macOS and BSD; Linux takes the lock per open file too.
+    file.try_lock().is_err()
+}
+
+/// Whether another process holds `path`: Windows has no `flock`, so an open handle that denies
+/// sharing is the closest signal and the lock file only counts while it is open.
+#[cfg(windows)]
+fn lock_held(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
 }
 
 /// Whether `raw` is a YAML block-scalar header (`|`, `|-`, `|+`, `>`, `>-`, `>+`, with optional indent digit).
@@ -488,11 +638,15 @@ fn jcode_index_title(custom: Option<&str>, todo: Option<&str>, generated: Option
     custom.or(todo).or(generated).and_then(|t| if t.trim().is_empty() { None } else { Some(short(t)) })
 }
 
-/// Jcode sessions of the project at `root`: `session_*.json` under `<home>/.jcode/sessions`,
-/// primarily from the `session-metadata-v1.sqlite3` index Jcode keeps beside every save.
-/// Sessions missing from the index (older installs) or missing fields fall back to streaming
-/// their snapshot header. `busy-*`, `coord` and `edit-stats` files are store state, not sessions.
-pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
+/// Jcode sessions: `session_*.json` under `<home>/.jcode/sessions`, primarily from the
+/// `session-metadata-v1.sqlite3` index Jcode keeps beside every save. Sessions missing from the
+/// index (older installs) or missing fields fall back to streaming their snapshot header.
+/// `busy-*`, `coord` and `edit-stats` files are store state, not sessions. `roots` filters them
+/// to the projects asked for; `None` lists every one.
+///
+/// A session whose `<home>/.jcode/active_pids/<id>` names a live process is in use: Jcode writes
+/// that entry while a client is attached.
+pub fn jcode_sessions(jcode_home: &Path, roots: Option<&[PathBuf]>) -> Vec<ExternalSession> {
     let dir = jcode_home.join("sessions");
     let mut out = Vec::new();
     let mut indexed: HashMap<String, ()> = HashMap::new();
@@ -520,10 +674,10 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
         // Rows without a working dir are resolved from the snapshot; the file decides membership.
         let mut header = None;
         let cwd = match working_dir {
-            Some(dir) if in_project(Some(&dir), root) => Some(dir),
+            Some(dir) if in_project(Some(&dir), roots) => Some(dir),
             _ => {
                 let Some(h) = jcode_header(&path) else { continue };
-                let Some(cwd) = h.3.clone().filter(|c| in_project(Some(c), root)) else { continue };
+                let Some(cwd) = h.3.clone().filter(|c| in_project(Some(c), roots)) else { continue };
                 header = Some(h);
                 Some(cwd)
             }
@@ -540,13 +694,14 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
             .unwrap_or_else(|| format!("Jcode session {}", &session_id[..session_id.len().min(8)]));
         out.push(ExternalSession {
             provider: "jcode".to_owned(),
-            session_id,
+            session_id: session_id.clone(),
             title,
             cwd,
             updated_ms: if updated_ms > 0.0 { updated_ms } else { mtime(&path) },
             created_ms: None,
-            in_use: false,
+            in_use: jcode_session_in_use(jcode_home, &session_id),
             forkable: true,
+            worktree: None,
         });
     }
     // Files not in the index (older installs): streamed once each; `messages` is skipped
@@ -566,7 +721,7 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
         if id.is_empty() {
             continue;
         }
-        if !in_project(cwd.as_deref(), root) {
+        if !in_project(cwd.as_deref(), roots) {
             continue;
         }
         let title = custom_title
@@ -577,16 +732,28 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
         indexed.insert(stem.to_owned(), ());
         out.push(ExternalSession {
             provider: "jcode".to_owned(),
-            session_id: id,
+            session_id: id.clone(),
             title,
             cwd,
             updated_ms: mtime(&path),
             created_ms: None,
-            in_use: false,
+            in_use: jcode_session_in_use(jcode_home, &id),
             forkable: true,
+            worktree: None,
         });
     }
     out
+}
+
+/// Whether Jcode has a live client on session `session_id`: it names the client's pid in
+/// `<home>/.jcode/active_pids/<session_id>` while attached, and a pid that already exited is a
+/// leftover from a crash.
+fn jcode_session_in_use(jcode_home: &Path, session_id: &str) -> bool {
+    if !plain_id(session_id) {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(jcode_home.join("active_pids").join(session_id)) else { return false };
+    raw.trim().parse::<u32>().is_ok_and(ide_core::process::process_alive)
 }
 
 /// Unquotes a single-line YAML scalar value from Copilot's `workspace.yaml`.
@@ -863,10 +1030,11 @@ pub fn copilot_session_files(copilot_home: &Path, id: &str) -> Vec<PathBuf> {
     if dir.is_dir() { vec![dir] } else { Vec::new() }
 }
 
-/// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by VS Code's
-/// Agent Host summary/rename (when started from VS Code), their recorded CLI name, or first prompt.
-/// Directories without an event log are unfinished sessions and are not listed.
-pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -> Vec<ExternalSession> {
+/// Copilot sessions: `<config>/session-state/<id>`, titled by VS Code's Agent Host
+/// summary/rename (when started from VS Code), their recorded CLI name, or first prompt.
+/// Directories without an event log are unfinished sessions and are not listed. `roots` filters
+/// them to the projects asked for; `None` lists every one.
+pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, roots: Option<&[PathBuf]>) -> Vec<ExternalSession> {
     let mut pending: Vec<(ExternalSession, bool)> = std::fs::read_dir(copilot_home.join("session-state"))
         .into_iter()
         .flatten()
@@ -880,7 +1048,7 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
             let metadata = copilot_metadata(&dir.join("workspace.yaml"))?;
             let session_id = metadata.get("id").cloned().or_else(|| entry.file_name().to_str().map(str::to_owned))?;
             let cwd = metadata.get("cwd").cloned().or_else(|| metadata.get("git_root").cloned());
-            if !in_project(cwd.as_deref(), root) {
+            if !in_project(cwd.as_deref(), roots) {
                 return None;
             }
             let raw_name = metadata.get("name").map(String::as_str).map(str::trim).filter(|name| !name.is_empty());
@@ -899,6 +1067,7 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
                 created_ms: None,
                 in_use: copilot_session_in_use(&dir),
                 forkable: true,
+                worktree: None,
             };
             Some((session, cli_user_named))
         })
@@ -947,7 +1116,7 @@ mod tests {
             ],
         );
         write(&tmp.path().join("projects/-work-app/empty.jsonl"), &[]);
-        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
         assert_eq!(sessions.len(), 1);
         let s = &sessions[0];
         assert_eq!((s.provider.as_str(), s.session_id.as_str()), ("claude", "abc123"));
@@ -968,7 +1137,7 @@ mod tests {
                 json!({"type": "custom-title", "customTitle": "Renamed"}),
             ],
         );
-        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "Renamed");
         assert_eq!(sessions[0].created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
@@ -978,7 +1147,7 @@ mod tests {
     fn claude_listing_finds_cwd_in_a_large_first_prompt() {
         let tmp = tempfile::tempdir().unwrap();
         write(&tmp.path().join("projects/-work-app/session.jsonl"), &[claude_user("first", &"x".repeat(128 * 1024))]);
-        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].cwd.as_deref(), Some("/work/app"));
     }
@@ -1005,7 +1174,7 @@ mod tests {
     fn claude_title_falls_back_to_the_first_prompt() {
         let tmp = tempfile::tempdir().unwrap();
         write(&tmp.path().join("projects/-work-app/def456.jsonl"), &[claude_user("u1", "hello there")]);
-        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "hello there");
     }
@@ -1035,7 +1204,7 @@ mod tests {
             ],
         );
         write(&tmp.path().join("sessions/notes.jsonl"), &[json!({"nope": true})]);
-        let sessions = codex_sessions(tmp.path(), Path::new("/work"));
+        let sessions = codex_sessions(tmp.path(), Some(&[PathBuf::from("/work")]));
         assert_eq!(sessions.len(), 1);
         let s = &sessions[0];
         assert_eq!((s.provider.as_str(), s.session_id.as_str()), ("codex", "thread-1"));
@@ -1051,7 +1220,7 @@ mod tests {
                 json!({"id": "thread-1", "thread_name": "Add parser tests", "updated_at": "t2"}),
             ],
         );
-        assert_eq!(codex_sessions(tmp.path(), Path::new("/work"))[0].title, "Add parser tests");
+        assert_eq!(codex_sessions(tmp.path(), Some(&[PathBuf::from("/work")]))[0].title, "Add parser tests");
     }
 
     /// Writes a Jcode snapshot in the real key order: `messages` early, `working_dir` after
@@ -1124,7 +1293,7 @@ mod tests {
         // The generated `title` field still names a session without a custom one.
         jcode_snapshot(&sessions_dir, "session_four", &cwd, Some("Generated title"), None, 20_000);
 
-        let sessions = jcode_sessions(tmp.path(), &project);
+        let sessions = jcode_sessions(tmp.path(), Some(std::slice::from_ref(&project)));
         let mut by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
         assert_eq!(by_id.len(), 4, "titled, prompt-fallback, id-fallback and generated-title sessions");
         let titled = by_id.remove("session_one").unwrap();
@@ -1145,7 +1314,7 @@ mod tests {
         // A multi-megabyte `messages` array ahead of `working_dir`: the header must still
         // stream through it without materializing the array.
         jcode_snapshot(&sessions_dir, "session_big", &project.to_string_lossy(), None, None, 3_000_000);
-        let sessions = jcode_sessions(tmp.path(), &project);
+        let sessions = jcode_sessions(tmp.path(), Some(std::slice::from_ref(&project)));
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "session_big");
         assert_eq!(sessions[0].title, "Jcode session session_");
@@ -1175,7 +1344,7 @@ mod tests {
                 .leak() as &'static str,
         );
 
-        let sessions = jcode_sessions(tmp.path(), &project);
+        let sessions = jcode_sessions(tmp.path(), Some(std::slice::from_ref(&project)));
         let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
         let indexed = by_id.get("session_indexed").expect("indexed session is listed");
         assert_eq!(indexed.title, "Custom title");
@@ -1205,7 +1374,7 @@ mod tests {
              INSERT INTO recent_sessions VALUES ('session_null_away', null, null, null, null, 400, null, 1);",
         );
 
-        let sessions = jcode_sessions(tmp.path(), &project);
+        let sessions = jcode_sessions(tmp.path(), Some(std::slice::from_ref(&project)));
         let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
         assert_eq!(ids, ["session_null_here"], "only the file that names this project is kept");
     }
@@ -1213,10 +1382,10 @@ mod tests {
     #[test]
     fn missing_directories_list_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(claude_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
-        assert!(codex_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
-        assert!(copilot_sessions(&tmp.path().join("nope"), None, Path::new("/work")).is_empty());
-        assert!(jcode_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
+        assert!(claude_sessions(&tmp.path().join("nope"), Some(&[PathBuf::from("/work")])).is_empty());
+        assert!(codex_sessions(&tmp.path().join("nope"), Some(&[PathBuf::from("/work")])).is_empty());
+        assert!(copilot_sessions(&tmp.path().join("nope"), None, Some(&[PathBuf::from("/work")])).is_empty());
+        assert!(jcode_sessions(&tmp.path().join("nope"), Some(&[PathBuf::from("/work")])).is_empty());
     }
 
     fn exec_sqlite(path: &Path, sql: &'static str) {
@@ -1308,7 +1477,7 @@ mod tests {
              INSERT INTO chats_v2 VALUES ('chat:/vs2', 'copilotcli:/vs2', 0, '{\"sdkSessionId\":\"copilot-placeholder\"}', '{\"data\":{\"summary\":\"New session\",\"titleSource\":\"auto\"}}', 0);",
         );
 
-        let sessions = copilot_sessions(&copilot_home, Some(tmp.path()), Path::new("/work"));
+        let sessions = copilot_sessions(&copilot_home, Some(tmp.path()), Some(&[PathBuf::from("/work")]));
         assert_eq!(sessions.len(), 5);
         let mut by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
         let named = by_id.remove("copilot-1").unwrap();
@@ -1335,8 +1504,10 @@ mod tests {
         // `/work/app-old` escapes like a folder below `/work/app`; its transcript says otherwise.
         write(&tmp.path().join("projects/-work-app-old/sibling.jsonl"), &[user("/work/app-old")]);
         write(&tmp.path().join("projects/-other/elsewhere.jsonl"), &[user("/other")]);
-        let mut ids: Vec<String> =
-            claude_sessions(tmp.path(), Path::new("/work/app")).into_iter().map(|s| s.session_id).collect();
+        let mut ids: Vec<String> = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]))
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
         ids.sort();
         assert_eq!(ids, ["below", "in-root"]);
 
@@ -1348,10 +1519,76 @@ mod tests {
         };
         rollout("mine", "/work/app/api");
         rollout("theirs", "/other");
-        let codex: Vec<String> = codex_sessions(&tmp.path().join("codex"), Path::new("/work/app"))
+        let codex: Vec<String> = codex_sessions(&tmp.path().join("codex"), Some(&[PathBuf::from("/work/app")]))
             .into_iter()
             .map(|s| s.session_id)
             .collect();
         assert_eq!(codex, ["mine"]);
+    }
+
+    #[test]
+    fn every_projects_sessions_are_listed_without_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = |cwd: &str| {
+            json!({"type": "user", "uuid": "u1", "parentUuid": null,
+                "message": {"role": "user", "content": "hi"}, "cwd": cwd})
+        };
+        write(&tmp.path().join("projects/-work-app/a.jsonl"), &[user("/work/app")]);
+        write(&tmp.path().join("projects/-other/b.jsonl"), &[user("/other")]);
+        let mut ids: Vec<String> = claude_sessions(tmp.path(), None).into_iter().map(|s| s.session_id).collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"], "no roots lists the whole machine");
+
+        let project: Vec<String> = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]))
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(project, ["a"], "a root still filters");
+    }
+
+    #[test]
+    fn a_session_whose_writer_holds_its_lock_is_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            &tmp.path().join("sessions/2026/01/02/rollout-live.jsonl"),
+            &[json!({"payload": {"type": "session_meta", "payload": {"id": "live", "cwd": "/work"}}})],
+        );
+        write(
+            &tmp.path().join("sessions/2026/01/02/rollout-idle.jsonl"),
+            &[json!({"payload": {"type": "session_meta", "payload": {"id": "idle", "cwd": "/work"}}})],
+        );
+        // A lock file nobody holds is what a crash leaves behind: the session reads as idle.
+        let locks = tmp.path().join("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        std::fs::write(locks.join("live.lock"), b"").unwrap();
+        let sessions = codex_sessions(tmp.path(), None);
+        assert!(sessions.iter().all(|s| !s.in_use), "a stale lock is not in use: {sessions:?}");
+
+        // The writer's own descriptor keeps the advisory lock while it runs.
+        let held = std::fs::File::open(locks.join("live.lock")).unwrap();
+        held.lock().unwrap();
+        let sessions = codex_sessions(tmp.path(), None);
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        assert!(by_id["live"].in_use, "the held lock marks the session: {by_id:?}");
+        assert!(!by_id["idle"].in_use);
+    }
+
+    #[test]
+    fn a_jcode_session_with_a_live_client_is_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().to_path_buf();
+        let sessions_dir = tmp.path().join("sessions");
+        jcode_snapshot(&sessions_dir, "session_live", &project.to_string_lossy(), Some("Live"), None, 10_000);
+        jcode_snapshot(&sessions_dir, "session_idle", &project.to_string_lossy(), Some("Idle"), None, 20_000);
+        let pids = tmp.path().join("active_pids");
+        std::fs::create_dir_all(&pids).unwrap();
+        std::fs::write(pids.join("session_live"), std::process::id().to_string()).unwrap();
+        // A pid that already exited is what a crash leaves behind.
+        std::fs::write(pids.join("session_idle"), "0").unwrap();
+
+        let sessions = jcode_sessions(tmp.path(), None);
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        assert!(by_id["session_live"].in_use, "{by_id:?}");
+        assert!(!by_id["session_idle"].in_use);
     }
 }

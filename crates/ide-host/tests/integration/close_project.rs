@@ -24,7 +24,7 @@ fn options(root: &std::path::Path) -> ide_terminal::TerminalOptions {
 #[test]
 fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async {
@@ -54,7 +54,7 @@ fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
 #[test]
 fn detached_close_returns_while_runtime_workers_wait_for_the_closing_thread() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -100,7 +100,7 @@ fn closing_a_project_frees_its_documents() {
 
 fn assert_close_frees_documents(detached: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -131,10 +131,51 @@ fn assert_close_frees_documents(detached: bool) {
     );
 }
 
+/// `begin_close` runs on the UI thread; it must not wait on the `operations`
+/// mutex while a workspace edit is in flight.
+#[test]
+fn detached_close_returns_while_workspace_edit_holds_operations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let documents_ref = {
+        let project = host.project("main").unwrap();
+        Arc::downgrade(&project.documents)
+    };
+    let documents = host.project("main").unwrap().documents.clone();
+    std::thread::spawn(move || documents.test_hold_operations_until(&ready_tx, release_rx));
+    ready_rx.recv_timeout(Duration::from_secs(5)).expect("workspace edit holds operations");
+
+    let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+    let closer = host.clone();
+    std::thread::spawn(move || {
+        closer.close_project_detached("main");
+        let _ = closed_tx.send(());
+    });
+    let returned = closed_rx.recv_timeout(Duration::from_secs(5));
+    assert!(returned.is_ok(), "closing waited on a workspace edit in flight");
+    assert!(host.project("main").is_err(), "the window no longer has the project");
+    release_tx.send(()).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while documents_ref.upgrade().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(documents_ref.upgrade().is_none(), "documents are freed after the held workspace edit finishes");
+}
+
 #[test]
 fn switching_projects_closes_active_tasks_and_prompts_in_the_window() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let project_a = base.join("java-app");
     let project_b = base.join("branchlog");
     std::fs::create_dir_all(&project_a).unwrap();

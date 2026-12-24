@@ -3,9 +3,15 @@
   <extension point="org.eclipse.m2e.core.lifecycleMappingMetadataSource"/>
   <extension point="org.eclipse.m2e.core.projectConfigurators">
     <configurator id="ai.openidea.maven.java8Environment" name="Java 8 execution environment"
-        class="ai.openidea.maven.Java8Environment" runsAfter="org.eclipse.m2e.jdt.javaConfigurator"/>
+        class="ai.openidea.maven.Java8Environment" runsAfter="org.eclipse.m2e.jdt.javaConfigurator,org.eclipse.m2e.apt.MavenCompilerAptProjectConfigurator"/>
   </extension>
   <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
+    <delegateCommandHandler class="ai.openidea.maven.CompilerOutput">
+      <command id="openidea.java.compilerOutputs"/>
+    </delegateCommandHandler>
+    <delegateCommandHandler class="ai.openidea.StaticMethodsCommand">
+      <command id="openidea.java.staticMethods"/>
+    </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.usages.CoveredFilesCommand">
       <command id="openidea.workspace.coveredFiles"/>
     </delegateCommandHandler>
@@ -21,6 +27,9 @@
     </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.implementations.ImplementationsCommand">
       <command id="openidea.java.implementations"/>
+    </delegateCommandHandler>
+    <delegateCommandHandler class="ai.openidea.implementations.ImplementationMarkersCommand">
+      <command id="openidea.java.implementationMarkers"/>
     </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.archives.RefreshArchivesCommand">
       <command id="openidea.java.refreshArchives"/>

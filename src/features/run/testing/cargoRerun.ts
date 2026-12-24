@@ -76,6 +76,20 @@ export function cargoRunOf(base: string[], path: string[]): string {
 /** Doctests can't be selected: rustdoc splits their names (`src/lib.rs - f (line 3)`) at spaces. */
 export const isCargoDoctest = (path: string[]) => DOC_TESTS.test(path[0] ?? "");
 
+const BENCH_OPTIONS = [
+  PACKAGES,
+  FEATURES,
+  /^(?:-Z.*|--(?:lib|bins?|all-features|no-default-features|manifest-path|config|target|target-dir|locked|offline|frozen))$/,
+];
+
+/** `cargo bench` with what a `cargo test` / `cargo nextest` run builds and how, without its choice of tests. */
+export function cargoBenchArgs(base: string[]): string[] {
+  const dashes = base.indexOf("--");
+  const before = dashes < 0 ? base : base.slice(0, dashes);
+  const options = optionsOf(before, CARGO_VALUES).filter((o) => BENCH_OPTIONS.some((re) => re.test(nameOf(o))));
+  return [...(before[0]?.startsWith("+") ? [before[0]] : []), "bench", ...options.flat()];
+}
+
 /** Paths are `[root, ...module::name parts]`, the root a test binary; a lone part is a test's name. */
 export function cargoRerunArgs(base: string[], paths: string[][]): string[] | null {
   const tests = paths.filter((p) => !isCargoDoctest(p));

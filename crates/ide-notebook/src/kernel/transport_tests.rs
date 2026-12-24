@@ -55,19 +55,53 @@ fn malformed_reply_is_rejected_instead_of_reported_as_success() {
     }
 }
 
+fn sized(channel: Channel, kind: &str, bytes: usize) -> Frame {
+    Frame { bytes, ..frame(channel, "run", kind, json!({})) }
+}
+
 #[test]
 fn output_budget_stops_at_byte_or_message_boundary_without_wrapping() {
-    let mut bytes = Budget::default();
-    bytes.add(MAX_OUTPUT_BYTES).unwrap();
-    assert_eq!(bytes.add(1).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+    let stream = |bytes| sized(Channel::Iopub, "stream", bytes);
     let mut messages = Budget::default();
     for _ in 0..MAX_OUTPUT_MESSAGES {
-        messages.add(0).unwrap();
+        assert_eq!(messages.decide(&stream(0)), BudgetDecision::Forward);
     }
-    assert_eq!(messages.add(0).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+    // Status, replies, tracebacks and non-iopub frames are not output and never spend the budget.
+    assert_eq!(
+        messages.decide(&sized(Channel::Iopub, "status", usize::MAX)),
+        BudgetDecision::Forward,
+        "status is not output"
+    );
+    assert_eq!(
+        messages.decide(&sized(Channel::Shell, "execute_reply", usize::MAX)),
+        BudgetDecision::Forward,
+        "execute_reply is not output"
+    );
+    assert_eq!(messages.decide(&sized(Channel::Iopub, "error", usize::MAX)), BudgetDecision::Forward);
+    assert_eq!(messages.decide(&sized(Channel::Shell, "stream", usize::MAX)), BudgetDecision::Forward);
+    assert_eq!(messages.messages, MAX_OUTPUT_MESSAGES);
+    assert_eq!(messages.bytes, 0);
+    assert_eq!(messages.decide(&stream(0)), BudgetDecision::Truncated { reason: "messages" });
+    assert_eq!(messages.decide(&stream(0)), BudgetDecision::Drop);
+    assert_eq!(messages.decide(&sized(Channel::Iopub, "error", 1)), BudgetDecision::Forward);
+    // The frame that crosses and the one dropped after it are counted; the traceback is not.
+    assert_eq!(messages.messages, MAX_OUTPUT_MESSAGES + 2);
+    assert_eq!(messages.bytes, 0);
+
+    let mut bytes = Budget::default();
+    assert_eq!(bytes.decide(&stream(MAX_OUTPUT_BYTES)), BudgetDecision::Forward);
+    assert_eq!(bytes.decide(&sized(Channel::Iopub, "status", 1)), BudgetDecision::Forward);
+    assert_eq!(bytes.decide(&sized(Channel::Shell, "execute_reply", 1)), BudgetDecision::Forward);
+    assert_eq!(bytes.decide(&stream(1)), BudgetDecision::Truncated { reason: "bytes" });
+    assert_eq!(bytes.decide(&stream(1)), BudgetDecision::Drop);
+    assert_eq!(bytes.decide(&sized(Channel::Iopub, "error", usize::MAX)), BudgetDecision::Forward);
+    // The dropped frame is counted too; the traceback is not.
+    assert_eq!(bytes.bytes, MAX_OUTPUT_BYTES + 2);
+
     let mut overflow = Budget::default();
-    assert_eq!(overflow.add(usize::MAX).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
-    assert_eq!(overflow.add(1).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(overflow.decide(&stream(usize::MAX)), BudgetDecision::Truncated { reason: "bytes" });
+    assert_eq!(overflow.decide(&stream(1)), BudgetDecision::Drop);
+    assert_eq!(overflow.bytes, usize::MAX, "the byte counter must not wrap");
 }
 
 #[test]
