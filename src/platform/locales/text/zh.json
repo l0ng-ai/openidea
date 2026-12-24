@@ -15758,5 +15758,11 @@
   "Cannot generate a DTD": "无法生成 DTD",
   "The file already has a DOCTYPE.": "文件中已有 DOCTYPE。",
   "The file is not well-formed XML. Fix its errors first.": "文件不是格式良好的 XML。请先修复其中的错误。",
-  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "弹出选择列表，列出作为参数传入的目标（例如控制台链接可能指向的多个类）。"
+  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "弹出选择列表，列出作为参数传入的目标（例如控制台链接可能指向的多个类）。",
+  "Cannot import test results": "无法导入测试结果",
+  "Import Tests from File": "从文件导入测试",
+  "Import Tests from File…": "从文件导入测试…",
+  "Show saved test results: exported XML or a JUnit XML report; argument: the file path": "显示保存的测试结果：导出的 XML 或 JUnit XML 报告；参数：文件路径",
+  "The file is not a JUnit XML report or exported test results.": "该文件不是 JUnit XML 报告，也不是导出的测试结果。",
+  "The report has no tests.": "报告中没有测试。"
 }

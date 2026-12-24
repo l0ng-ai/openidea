@@ -477,6 +477,13 @@ describe("Expand All / Collapse All", () => {
     expect(rows()).toContain("reuses()");
   });
 
+  it("shows a suite that failed itself while its passed tests are hidden", () => {
+    const r = nested();
+    r.apply([{ type: "result", path: ["DbTest"], status: "failed" }]);
+    render(view(r));
+    expect(rows()).toEqual(["ApiTest", "Auth", "Tokens", "refreshes()", "DbTest"]);
+  });
+
   it("the menu runs the actions, and they are unavailable without suites", () => {
     const dispose = registerActions([
       { id: "run.expandAllTests", title: "Expand All", run: () => {} },

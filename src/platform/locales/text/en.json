@@ -8977,5 +8977,11 @@
   "Cannot generate a DTD": "Cannot generate a DTD",
   "The file already has a DOCTYPE.": "The file already has a DOCTYPE.",
   "The file is not well-formed XML. Fix its errors first.": "The file is not well-formed XML. Fix its errors first.",
-  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean)."
+  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).",
+  "Cannot import test results": "Cannot import test results",
+  "Import Tests from File": "Import Tests from File",
+  "Import Tests from File…": "Import Tests from File…",
+  "Show saved test results: exported XML or a JUnit XML report; argument: the file path": "Show saved test results: exported XML or a JUnit XML report; argument: the file path",
+  "The file is not a JUnit XML report or exported test results.": "The file is not a JUnit XML report or exported test results.",
+  "The report has no tests.": "The report has no tests."
 }
