@@ -9094,5 +9094,21 @@
   "Cannot access the clipboard": "Cannot access the clipboard",
   "Copy Response Body": "Copy Response Body",
   "Copied the response body": "Copied the response body",
-  "Copied the response body (truncated)": "Copied the response body (truncated)"
+  "Copied the response body (truncated)": "Copied the response body (truncated)",
+  "Parameters": "Parameters",
+  "Returns": "Returns",
+  "Raises": "Raises",
+  "Yields": "Yields",
+  "Note": "Note",
+  "See Also": "See Also",
+  "Todo": "Todo",
+  "Deprecated": "Deprecated",
+  "Important": "Important",
+  "Tip": "Tip",
+  "Caution": "Caution",
+  "Danger": "Danger",
+  "Attention": "Attention",
+  "Hint": "Hint",
+  "Version Added": "Version Added",
+  "Version Changed": "Version Changed"
 }

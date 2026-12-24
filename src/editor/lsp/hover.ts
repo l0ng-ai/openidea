@@ -555,7 +555,7 @@ function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   let statement: Promise<string | null> | undefined;
   return {
     markup: hover.contents,
-    language: ctx?.uiMode ?? null,
+    language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
     source,
     externalUrl:

@@ -15870,5 +15870,18 @@
   "Select JSON Schema": "选择 JSON Schema",
   "Copy Response Body": "复制响应正文",
   "Copied the response body": "已复制响应正文",
-  "Copied the response body (truncated)": "已复制响应正文（已截断）"
+  "Copied the response body (truncated)": "已复制响应正文（已截断）",
+  "Raises": "抛出",
+  "Yields": "产出",
+  "Note": "注意",
+  "See Also": "另请参阅",
+  "Todo": "待办",
+  "Important": "重要",
+  "Tip": "提示",
+  "Caution": "小心",
+  "Danger": "危险",
+  "Attention": "注意",
+  "Hint": "提示",
+  "Version Added": "新增于",
+  "Version Changed": "变更于"
 }
