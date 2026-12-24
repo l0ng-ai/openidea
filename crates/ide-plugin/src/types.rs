@@ -47,6 +47,8 @@ pub struct Invocation {
     pub selected_paths: Vec<PathBuf>,
     /// Git menu selection captured by the invoking workbench.
     pub git_action: Option<GitActionContext>,
+    /// A destructive MCP tool call the user confirmed (or lets run without confirmation).
+    pub confirmed_tool_call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -256,6 +258,8 @@ pub enum Prompt {
     PickDirectory { title: String, initial: Option<String> },
     #[serde(rename_all = "camelCase")]
     PickFile { title: String, save: bool, name: Option<String>, filters: Vec<PluginFileFilter> },
+    /// A host-resolved executable for a previously granted process capability.
+    ProgramPermission { path: String },
     /// The host's own question under `net:ask` (never plugin-initiated): the
     /// plugin reached an HTTPS host its manifest does not list.
     #[serde(rename_all = "camelCase")]
@@ -580,6 +584,18 @@ pub struct HttpEnvironmentChangedEvent {
     pub environment: Option<String>,
 }
 
+/// A fresh, read-only observation of the invoking window's system input source (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodSnapshot {
+    /// Opaque, platform-specific identifier; never interpret this as a language code.
+    pub source_id: String,
+    /// A language tag, when supplied by the operating system.
+    pub language: Option<String>,
+    /// OS-reported IME open/closed state. Unknown on platforms without a corresponding flag.
+    pub ime_open: Option<bool>,
+}
+
 /// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -884,6 +900,15 @@ pub struct HttpStreamHead {
     pub id: u64,
     pub status: u16,
     pub headers: Vec<(String, String)>,
+}
+
+/// State of a plugin's process grant on this host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Ready,
+    NotGranted,
+    NotApproved,
+    Changed,
 }
 
 /// What a one-off process printed (WIT `process.output`).
@@ -1910,4 +1935,11 @@ pub struct PluginDatabaseQueryResult {
     pub affected: Option<u64>,
     pub has_more: bool,
     pub elapsed_ms: u64,
+}
+
+/// Optional text for an editor tab; neither field changes the document identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct EditorTabPresentation {
+    pub title: Option<String>,
+    pub tooltip: Option<String>,
 }

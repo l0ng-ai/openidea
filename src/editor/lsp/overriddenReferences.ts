@@ -7,7 +7,7 @@
 import type { References } from "@/bindings";
 import { isPythonPath, projectPythonHierarchy, pythonOverriddenMethods } from "@/editor/navigation/pythonHierarchy";
 import { commands, isCancelled, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
-import { readManyFileLines, withDocument } from "./files";
+import { readLinesAt, withDocument } from "./files";
 import { lspRequest } from "./lsp";
 
 /** Outlines by path, shared by the lookups of one pass so a base file is read once. */
@@ -60,7 +60,7 @@ export async function overriddenReferences(
       found.push({ locations: [], incomplete: "serverFailed" });
     }
   }
-  const files = await readManyFileLines(found.flatMap((r) => r.locations.filter((l) => !l.uri).map((l) => l.path)));
+  const files = await readLinesAt(found.flatMap((r) => r.locations.filter((l) => !l.uri)));
   const viaSuper = (l: Location) =>
     !l.uri && SUPER_CALL.test(files.get(l.path)?.[l.range.start.line]?.slice(0, l.range.start.col) ?? "");
   return found.map((r) => ({ ...r, locations: r.locations.filter((l) => !viaSuper(l)) }));

@@ -32,6 +32,9 @@ export interface FileDecoration {
   tint?: string;
   /** Display name and icon for a specialized file tab. The path still identifies the document. */
   tabTitle?: string;
+  /** Plugin-only presentation; specialized IDE tab labels take precedence. */
+  pluginTabTitle?: string;
+  pluginTabTooltip?: string;
   tabIcon?: string;
   /** Display name and icon for a Project view row. The path still identifies the file or folder. */
   label?: string;

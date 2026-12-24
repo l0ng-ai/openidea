@@ -73,12 +73,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
         let module = root.join("assembly");
         assert_eq!(host.project("main").unwrap().lsp.java_served_by_jdtls(&module), jdtls);
 
-        for (policy, debug) in [
-            (BuildPolicy::Make, false),
-            (BuildPolicy::NoBuild, false),
-            (BuildPolicy::NoBuild, true),
-            (BuildPolicy::Rebuild, true),
-        ] {
+        for policy in [BuildPolicy::Make, BuildPolicy::NoBuild, BuildPolicy::Rebuild] {
             if policy == BuildPolicy::NoBuild {
                 write(&root, "app/src/main/java/a/A.java", "this must not be compiled");
             } else {
@@ -91,7 +86,6 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 "main",
                 module.clone(),
                 false,
-                debug,
                 policy,
                 RequestId::next(),
                 false,
@@ -101,7 +95,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
             .unwrap_or_else(|e| panic!("jdtls={jdtls}, delegate={delegate}, policy={policy:?}: {e:?}"));
             assert_eq!(info.build.is_some(), policy != BuildPolicy::NoBuild);
             assert!(info.class_paths.iter().any(|p| p.ends_with("slf4j-api-1.7.36.jar")), "{:?}", info.class_paths);
-            assert!(!info.class_paths.iter().any(|p| p.contains("t.assembly/classes")), "{:?}", info.class_paths);
+            assert!(!info.class_paths.iter().any(|p| p.contains("assembly/target/classes")), "{:?}", info.class_paths);
             let cp = std::env::join_paths(&info.class_paths).unwrap();
             let out = std::process::Command::new(info.java_exec.as_ref().expect("resolved Java executable"))
                 .arg("-cp")
@@ -119,8 +113,8 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
     }
 }
 
-/// A Maven launch compiles with the IDE's Java build (javac, outputs in the project cache)
-/// and runs from its outputs. Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
+/// A Maven launch compiles with the IDE's Java build (javac, into Maven's own output
+/// folders) and runs from them. Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn maven_launch_compiles_with_the_ides_java_build() {
     let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
@@ -163,7 +157,6 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         "main",
         root.join("app"),
         false,
-        false,
         BuildPolicy::Make,
         RequestId::next(),
         false,
@@ -184,10 +177,9 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
     assert!(steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
     assert!(!steps.iter().any(|s| s.contains("-am")), "{steps:?}");
     let first = Path::new(&info.class_paths[0]);
-    assert!(first.ends_with("out/t.app/classes"), "{:?}", info.class_paths);
+    assert_eq!(first, root.join("app/target/classes"), "{:?}", info.class_paths);
     assert!(first.join("a/A.class").is_file());
-    assert!(info.class_paths.iter().any(|p| Path::new(p).ends_with("out/t.lib/classes")), "{:?}", info.class_paths);
-    assert!(!root.join("app/target/classes").exists());
+    assert!(info.class_paths.iter().any(|p| Path::new(p) == root.join("lib/target/classes")), "{:?}", info.class_paths);
 
     // Build › Build Project compiles with it too, and reports javac's errors.
     write(&root, "lib/src/main/java/l/L.java", "package l;\npublic class L { }\n");
@@ -207,7 +199,6 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
     assert!(!built.success);
     assert_eq!(built.errors, 1, "{:?}", built.messages);
     assert!(built.messages[0].path.as_deref().is_some_and(|p| p.ends_with("a/A.java")), "{:?}", built.messages);
-    assert!(!root.join("lib/target/classes").exists());
     host.shutdown().await;
 }
 
@@ -273,7 +264,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             &host,
             "main",
             root.join("app"),
-            false,
             false,
             BuildPolicy::Make,
             RequestId::next(),
@@ -359,7 +349,6 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         &host,
         "main",
         root.join("app"),
-        false,
         false,
         BuildPolicy::Make,
         RequestId::next(),

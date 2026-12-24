@@ -53,7 +53,7 @@ async fn class_file(
 ) -> IdeResult<JavaClassFile> {
     let relative = class_file_name(binary_name)
         .ok_or_else(|| IdeError::invalid(format!("not a binary class name: {binary_name}")))?;
-    let info = resolve_launch(host, window, module, test, false, BuildPolicy::NoBuild, false, cancel, None).await?;
+    let info = resolve_launch(host, window, module, test, BuildPolicy::NoBuild, false, cancel, None).await?;
     let dirs: Vec<PathBuf> = info.output_dirs.iter().chain(&info.class_paths).map(PathBuf::from).collect();
     host.blocking(move || Ok(find_class(&dirs, &relative, &source))).await
 }

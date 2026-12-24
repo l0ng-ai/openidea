@@ -28,12 +28,15 @@ mod distribution;
 #[cfg(unix)]
 mod docker_run_targets_real;
 mod external_log;
+mod file_language;
+mod go_fix;
 mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
 mod java_build;
+mod java_builds_while_open;
 mod jdtls_excluded_checkout;
 mod light_edit;
 #[cfg(unix)] // Its fake tools are executable scripts.
@@ -43,6 +46,7 @@ mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
+mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
@@ -50,6 +54,7 @@ mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;
+mod plugin_commit_svn;
 mod plugin_completion_list;
 mod plugin_completion_resolve;
 mod plugin_data_tools;
@@ -96,6 +101,7 @@ mod remote_daemon;
 #[cfg(unix)]
 mod remote_plugins;
 mod replace_all;
+mod replace_stale;
 mod roslyn_doc_comment;
 mod roslyn_editorconfig;
 mod roslyn_hints;
@@ -117,6 +123,7 @@ mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]
 mod swarm_machines;
+mod syntax_functions;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;
@@ -138,6 +145,8 @@ mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
 mod web_content_refs;
+#[cfg(windows)]
+mod windows_host;
 mod workspace_edits;
 mod workspace_framework_modes;
 mod workspaces;

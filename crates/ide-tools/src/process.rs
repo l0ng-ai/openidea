@@ -463,7 +463,7 @@ fn curl_proxy(url: &str, system: impl FnOnce() -> Option<String>) -> Option<Stri
 /// `url`, which curl doesn't read itself.
 fn system_proxy(url: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
-    let pac = ide_http::system_pac_route(url);
+    let pac = ide_http::system_route(url);
     #[cfg(not(target_os = "macos"))]
     let pac = None;
     system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()).into_iter().nth(1)

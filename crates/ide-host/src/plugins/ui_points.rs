@@ -178,7 +178,10 @@ const CHANGES_CONTEXT_MENU: &str = "changes.context";
 /// Context menu of the changed files list in Git Log and File History (API 1.26).
 const GIT_LOG_CHANGES_CONTEXT_MENU: &str = "git.log.changes.context";
 const RENDERED_DOC_MENU: &str = "renderedDoc.context";
-const MENU_IDS: [&str; 25] = [
+/// The Maven and Gradle tool windows' context menus and toolbars: the command gets the selected
+/// nodes and their projects (API 1.26).
+const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
+const MENU_IDS: [&str; 29] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -204,6 +207,10 @@ const MENU_IDS: [&str; 25] = [
     CHANGES_CONTEXT_MENU,
     GIT_LOG_CHANGES_CONTEXT_MENU,
     RENDERED_DOC_MENU,
+    BUILD_TOOL_MENUS[0],
+    BUILD_TOOL_MENUS[1],
+    BUILD_TOOL_MENUS[2],
+    BUILD_TOOL_MENUS[3],
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -357,7 +364,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     if d.menu == GIT_LOG_CONTEXT_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
     }
-    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU].contains(&d.menu.as_str()) {
+    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU].contains(&d.menu.as_str())
+        || BUILD_TOOL_MENUS.contains(&d.menu.as_str())
+    {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 26)?;
     }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
@@ -1500,7 +1509,7 @@ fn default_layout() -> String {
 }
 
 /// File name globs (`*.csv`, `{a,b}.json`): no directories.
-fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
+pub(super) fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
     if patterns.is_empty() || patterns.len() > MAX_PATTERNS {
         return Err(format!("{what}: 1–{MAX_PATTERNS} file name `patterns`"));
     }
@@ -2671,6 +2680,24 @@ command='picker'"#;
                     menu(&pkg, toml::from_str(&format!("menu='{location}'\ncommand='undeclared'")).unwrap()).is_err(),
                     "{api}:{location} undeclared"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn build_tool_menus_require_api26_and_group_only_context_entries() {
+        for location in BUILD_TOOL_MENUS {
+            for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+                let source = format!(
+                    "id='checks'\nname='Checks'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='check'\ntitle='Check'"
+                );
+                let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+                let decl = format!("menu='{location}'\ncommand='check'\nwhen=\"buildNodeKind == 'project'\"");
+                let parsed = |decl: &str| menu(&pkg, toml::from_str(decl).unwrap()).is_ok();
+                assert_eq!(parsed(&decl), valid, "{api}:{location}");
+                let grouped = valid && location.ends_with(".context");
+                assert_eq!(parsed(&format!("{decl}\nsubmenu='Checks'")), grouped, "{api}:{location} submenu");
+                assert!(!parsed(&format!("menu='{location}'\ncommand='undeclared'")), "{api}:{location} undeclared");
             }
         }
     }

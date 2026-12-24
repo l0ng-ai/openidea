@@ -5,7 +5,8 @@ use ide_host::catalogue::Mode;
 
 /// Commands that read or write project files, Local History or `.env` files, diff two
 /// arbitrary texts, scan the project index or tree, split a SQL console or script, read agent
-/// registries and transcripts, MCP settings and secrets, or call the OS keychain: they must do
+/// registries and transcripts, MCP settings and secrets, or call the OS keychain, open query consoles, search `PATH` for programs or create
+/// directories: they must do
 /// that work off the main thread. Commands that parse and validate another project's settings
 /// recurse deeply enough to overflow the main thread's stack in a debug build on Windows.
 const OFF_MAIN_THREAD: &[&str] = &[
@@ -73,6 +74,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "php_route_sources",
     "aspnet_route_sources",
     "node_route_sources",
+    "go_route_sources",
     "cucumber_sources",
     "cucumber_sources_for",
     "ssh_set_secret",
@@ -88,6 +90,15 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "agent_mcp_set_enabled",
     "agent_mcp_remove",
     "agent_mcp_import",
+    "history_put_label",
+    "xcode_bsp_setup",
+    "db_console_path",
+    "db_consoles",
+    "db_consoles_dir",
+    "fs_create_dir",
+    "fs_scratches_dir",
+    "term_available_shells",
+    "vcs_detected_git",
 ];
 
 #[test]

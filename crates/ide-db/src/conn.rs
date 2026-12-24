@@ -584,10 +584,13 @@ fn tiberius_cell(cell: &tiberius::ColumnData<'_>, ty: tiberius::ColumnType) -> O
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
+    // A table rather than `format!`: a page of blobs would allocate a string per byte.
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut s = String::with_capacity(2 + bytes.len() * 2);
     s.push_str("0x");
-    for b in bytes {
-        s.push_str(&format!("{b:02X}"));
+    for &b in bytes {
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 0x0F)] as char);
     }
     s
 }
@@ -2623,6 +2626,72 @@ mod tests {
             assert!(error.message.contains(driver_name(driver)), "{}", error.message);
             assert!(error.message.contains("no read-only session"), "{}", error.message);
         }
+    }
+
+    fn hex_by_format(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(2 + bytes.len() * 2);
+        s.push_str("0x");
+        for b in bytes {
+            s.push_str(&format!("{b:02X}"));
+        }
+        s
+    }
+
+    #[test]
+    fn hex_writes_two_upper_case_digits_per_byte() {
+        assert_eq!(hex(&[]), "0x");
+        assert_eq!(hex(&[0x00, 0x0A, 0xFF]), "0x000AFF");
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(hex(&every), hex_by_format(&every));
+    }
+
+    #[tokio::test]
+    #[ignore = "run for before/after measurements"]
+    async fn hex_benchmark() {
+        use std::hint::black_box;
+
+        fn median(mut times: Vec<std::time::Duration>) -> f64 {
+            times.sort();
+            let mid = times.len() / 2;
+            (times[(times.len() - 1) / 2] + times[mid]).as_secs_f64() * 500.0
+        }
+
+        let data: Vec<u8> = (0..=255).cycle().take(1 << 20).collect();
+        for (name, encode) in [("hex_by_format", hex_by_format as fn(&[u8]) -> String), ("hex", hex)] {
+            let times = (0..20)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(encode(black_box(&data)));
+                    start.elapsed()
+                })
+                .collect();
+            println!("1 MiB {name}: {:.2} ms", median(times));
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("blobs.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (b BLOB)", 1, &cancel).await.unwrap();
+        pool.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+             INSERT INTO t SELECT randomblob(100000) FROM n",
+            1,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let page = pool.execute("SELECT b FROM t", 500, &cancel).await.unwrap();
+            times.push(start.elapsed());
+            assert_eq!(page.rows.len(), 500);
+            assert_eq!(page.rows[0][0].as_ref().map(String::len), Some(200_002));
+        }
+        println!("page 500 x 100 KB: {:.2} ms", median(times));
     }
 
     /// Speaks enough of the PostgreSQL wire protocol for a checkout (`SHOW search_path`, ping) and

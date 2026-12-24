@@ -2458,14 +2458,21 @@ pub fn vcs_clone_background(host: &Host, request: RequestId) {
 }
 
 /// `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-/// it is trusted, the default one in a window without a project. The project's repositories are
-/// detected again before it returns, so the new one is known to the next command.
+/// it is trusted, the default one in a window without a project. An unfinished `.git` is completed
+/// in a trusted project only, as Git reads its config. The project's repositories are detected
+/// again before it returns, so the new one is known to the next command.
 #[command(trust = always)]
 pub async fn vcs_init(host: &Host, window: &str, dir: PathBuf) -> IdeResult<()> {
     host.ensure_git_enabled(window)?;
     let project = host.project(window).ok();
     let git = project.as_ref().and_then(|p| p.git_executable());
+    let trusted = project.as_ref().is_some_and(|p| p.is_trusted());
     blocking(move || {
+        if !trusted && dir.join(".git").symlink_metadata().is_ok() {
+            return Err(ide_core::IdeError::unavailable(
+                "This folder already contains .git. Open the folder as a trusted project to create the repository",
+            ));
+        }
         ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))?;
         if let Some(p) = project {
             p.refresh_repositories();
@@ -2497,8 +2504,10 @@ pub async fn vcs_git_version(host: &Host, window: &str, path: String) -> IdeResu
 
 /// The auto-detected git executable (shown as the field's placeholder).
 #[command(trust = always)]
-pub fn vcs_detected_git() -> Option<String> {
-    ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned())
+pub async fn vcs_detected_git() -> Option<String> {
+    crate::ops::blocking_value(|| ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned()))
+        .await
+        .unwrap_or_default()
 }
 
 /// `git config --get <key>` in the project repository; `None` when unset.

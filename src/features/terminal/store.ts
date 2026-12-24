@@ -13,6 +13,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { APP_TITLE_MAX, CLI_KIND, cliData, defaultTabBase, programTitle, trimMiddle } from "./cli";
+import { cliEntryBySessionKey, cliSession, disposeCli, onCliDisposed } from "./cliSessions";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
 import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
@@ -238,7 +239,8 @@ function defaultTabName(base?: string, desktop = false): Pick<TerminalTab, "name
       useTerminals.getState().tabs.map((t) => t.name),
       name,
     ),
-    generatedName: base === undefined && name === "Local",
+    // A "Local" the user typed is shown as typed, not translated.
+    generatedName: base === undefined && name === "Local" && !workflowSettings().terminal.tabName,
   };
 }
 
@@ -308,10 +310,10 @@ function withoutTab(s: Placement, id: string): Placement {
   };
 }
 
-export function closeTab(id: string) {
+export function closeTab(id: string, kill: Dispose = true) {
   const tab = useTerminals.getState().tabs.find((t) => t.id === id);
   if (!tab) return;
-  disposeSession(tab.session);
+  disposeSession(tab.session, kill);
   useTerminals.setState((s) => {
     const next = { ...s.sessions };
     delete next[tab.session];
@@ -465,7 +467,18 @@ export function requestCloseSession(key: string): Promise<boolean> {
 }
 
 export function closeAll(kill: Dispose = true) {
-  for (const t of useTerminals.getState().tabs) disposeSession(t.session, kill);
+  const closed = new Set<string>();
+  for (const t of useTerminals.getState().tabs) {
+    closed.add(t.session);
+    disposeSession(t.session, kill);
+  }
+  for (const [sessionKey, move] of pendingSessionMoves) {
+    closed.add(sessionKey);
+    move.session.dispose(kill);
+  }
+  for (const [op, entry] of pluginSessions) {
+    if (closed.has(entry.sessionKey)) pluginSessions.delete(op);
+  }
   useTerminals.setState({ tabs: [], layout: newGroupId(), selected: {}, activeTab: null, sessions: {} });
 }
 
@@ -950,7 +963,88 @@ export function unbindTerminals() {
   }
 }
 
-const pluginSessions = new Map<string, string>();
+interface PluginSessionEntry {
+  /** Invariant `TerminalSession.key` — survives Move to Editor and Move to Terminal. */
+  sessionKey: string;
+  starting?: Promise<void>;
+  failed?: boolean;
+}
+
+const pluginSessions = new Map<string, PluginSessionEntry>();
+const pendingSessionMoves = new Map<string, { session: TerminalSession; promise: Promise<void> }>();
+let cliDisposeSubscribed = false;
+
+function ensureCliDisposeListener() {
+  if (cliDisposeSubscribed) return;
+  cliDisposeSubscribed = true;
+  onCliDisposed((sessionKey) => {
+    for (const [op, entry] of pluginSessions) {
+      if (entry.sessionKey === sessionKey) pluginSessions.delete(op);
+    }
+  });
+}
+
+/** Marks `session` as mid-transfer between hosts until the returned callback runs. */
+export function beginSessionMove(session: TerminalSession): () => void {
+  let done!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  const record = { session, promise };
+  pendingSessionMoves.set(session.key, record);
+  return () => {
+    if (pendingSessionMoves.get(session.key) === record) pendingSessionMoves.delete(session.key);
+    if (session.isDisposed) {
+      for (const [op, entry] of pluginSessions) {
+        if (entry.sessionKey === session.key) pluginSessions.delete(op);
+      }
+    }
+    done();
+  };
+}
+
+type PluginSessionHost = "terminal" | "editor" | null;
+
+type LivePluginSession =
+  | { host: "terminal"; tabId: string }
+  | { host: "editor"; cliKey: string; session: TerminalSession };
+
+function findLivePluginSession(sessionKey: string): LivePluginSession | null {
+  const tab = tabOfSession(sessionKey);
+  const session = tab && getSession(tab.session);
+  if (session && (session.state.status === "running" || session.state.status === "starting")) {
+    return { host: "terminal", tabId: tab.id };
+  }
+  const cli = cliEntryBySessionKey(sessionKey);
+  if (cli && (cli.session.state.status === "running" || cli.session.state.status === "starting")) {
+    return { host: "editor", cliKey: cli.key, session: cli.session };
+  }
+  return null;
+}
+
+async function focusMovedPluginSession(cliKey: string, session: TerminalSession, title?: string): Promise<void> {
+  const editor = maybeEditorService();
+  if (!editor) return;
+  const existing =
+    editor.openTabs?.().find((t) => t.input.kind === CLI_KIND && t.input.key === cliKey)?.input ??
+    (editor.activeInput?.()?.kind === CLI_KIND && editor.activeInput()?.key === cliKey ? editor.activeInput() : null);
+  const input = existing ?? {
+    kind: CLI_KIND,
+    key: cliKey,
+    data: { name: title || session.state.title || "Terminal" },
+  };
+  try {
+    await editor.openInput(input, { focus: true });
+    requestAnimationFrame(() => {
+      if (cliSession(cliKey) === session && (!editor.activeInput || editor.activeInput()?.key === cliKey)) {
+        session.focus();
+      }
+    });
+  } catch {
+    // Refusing focus (e.g. while a close-project confirmation is open) must not tear down
+    // an already-running plugin operation on the host.
+  }
+}
 
 /** Host-authorized plugin sessions use the same tabs and PTY controls as user terminals. */
 export async function pluginSession(a: {
@@ -963,30 +1057,90 @@ export async function pluginSession(a: {
   env?: Record<string, string>;
   spawn?: NonNullable<SessionOptions["command"]>["spawn"];
   onExit: (code: number | null, closed: boolean) => void;
-}) {
-  const tab = useTerminals.getState().tabs.find((t) => t.id === pluginSessions.get(a.operation));
-  const session = tab && getSession(tab.session);
-  if (session && session.state.status === "running") {
-    selectTab(tab.id);
-    return;
+}): Promise<PluginSessionHost> {
+  ensureCliDisposeListener();
+  while (true) {
+    const tracked = pluginSessions.get(a.operation);
+    if (!tracked) break;
+    if (tracked.starting) {
+      // oxlint-disable-next-line no-await-in-loop -- awaits the in-flight spawn before re-checking host state
+      await tracked.starting;
+      if (tracked.failed) throw new Error("Terminal did not start");
+      if (pluginSessions.get(a.operation) !== tracked) return null;
+      continue;
+    }
+    const moving = pendingSessionMoves.get(tracked.sessionKey)?.promise;
+    if (moving) {
+      // oxlint-disable-next-line no-await-in-loop -- waits for Move to Terminal/Editor handoff to settle
+      await moving;
+      if (pluginSessions.get(a.operation) !== tracked) return null;
+      continue;
+    }
+    const live = findLivePluginSession(tracked.sessionKey);
+    if (!live) {
+      if (pluginSessions.get(a.operation) === tracked) pluginSessions.delete(a.operation);
+      continue;
+    }
+    if (live.host === "terminal") {
+      selectTab(live.tabId);
+      return "terminal";
+    }
+    return focusMovedPluginSession(live.cliKey, live.session, a.title).then(() => "editor" as const);
   }
+
   if (!a.cwd || !a.program) throw new Error("Invalid terminal request");
+  let exited = false;
+  const entry: PluginSessionEntry = { sessionKey: "" };
   const created = newTab(a.cwd, a.title, {
     program: a.program,
     args: a.args ?? [],
     env: a.env,
     spawn: a.spawn,
     onExit: (code, closed) => {
-      pluginSessions.delete(a.operation);
+      exited = true;
+      if (pluginSessions.get(a.operation) === entry) pluginSessions.delete(a.operation);
       a.onExit(code, closed);
     },
   });
-  pluginSessions.set(a.operation, created.id);
   const started = getSession(created.session)!;
-  await started.start();
-  if (started.state.status === "error") {
-    closeTab(created.id);
-    pluginSessions.delete(a.operation);
-    throw new Error("Terminal did not start");
+  entry.sessionKey = created.session;
+  if (!exited) pluginSessions.set(a.operation, entry);
+
+  let startFailed = false;
+  let resolveStarting!: () => void;
+  const startingGate = new Promise<void>((resolve) => {
+    resolveStarting = resolve;
+  });
+  entry.starting = startingGate;
+  try {
+    await started.start();
+  } catch {
+    startFailed = true;
+  } finally {
+    try {
+      entry.starting = undefined;
+      if (startFailed || started.state.status === "error") {
+        entry.failed = true;
+        const liveTab = tabOfSession(created.session);
+        if (liveTab) closeTab(liveTab.id, false);
+        const moved = cliEntryBySessionKey(created.session);
+        if (moved) {
+          disposeCli(moved.key, false);
+          void Promise.resolve(maybeEditorService()?.closeInput?.(moved.key)).catch(() => {});
+        }
+        if (!liveTab && !moved) started.dispose(false);
+        if (pluginSessions.get(a.operation) === entry) pluginSessions.delete(a.operation);
+      }
+    } finally {
+      resolveStarting();
+    }
   }
+  if (entry.failed) throw new Error("Terminal did not start");
+
+  const moving = pendingSessionMoves.get(created.session)?.promise;
+  if (moving) await moving;
+  if (cliEntryBySessionKey(created.session)) return "editor";
+  if (tabOfSession(created.session)) return "terminal";
+  if (pluginSessions.get(a.operation) === entry) pluginSessions.delete(a.operation);
+  return null;
 }

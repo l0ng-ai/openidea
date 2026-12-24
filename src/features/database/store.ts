@@ -1545,7 +1545,7 @@ export async function revealInTree(
  * Expands `open` and selects node `key` in the Database tool window, showing it.
  * A node the tree doesn't show (filtered out, dropped) selects its nearest shown ancestor.
  */
-function selectInTree(open: string[], key: string) {
+export function selectInTree(open: string[], key: string) {
   useDatabase.setState((s) => ({
     treeExpanded: new Set([...s.treeExpanded, ...open]),
     treeReveal: { path: [...open, key], seq: (s.treeReveal?.seq ?? 0) + 1 },
@@ -2233,12 +2233,35 @@ async function run(
   return outcomes;
 }
 
+/** Why statements stopped: `title` names the failed statement, or the target when none could run. */
+export interface SqlFailure {
+  title: string;
+  error: string;
+}
+
+/** A cancelled run is not `ok` and has no failure. */
+export interface SqlRun {
+  ok: boolean;
+  failure?: SqlFailure;
+}
+
 /**
  * Runs statements the tree's object actions generated (Drop, Rename, Modify
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
  * With `schema` and `path`, they run as that console's statements do.
  */
 export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
+  const { ok, failure } = await tryRunSql(id, texts, schema, path);
+  if (failure) notifySqlFailure(failure);
+  return ok;
+}
+
+export function notifySqlFailure({ title, error }: SqlFailure): void {
+  notifications().notify({ level: "error", title, body: error });
+}
+
+/** {@link runSql} for a caller that shows the failure itself. */
+export async function tryRunSql(id: string, texts: string[], schema?: string, path?: string): Promise<SqlRun> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
@@ -2246,25 +2269,21 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
   try {
     const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
-    if (failed) {
-      notifications().notify({
-        level: "error",
-        title: `[${targetLabel(id)}] ${failed.statement.text}`,
-        body: failed.error ?? "",
-      });
-      return false;
-    }
-    return true;
+    if (!failed) return { ok: true };
+    return {
+      ok: false,
+      failure: { title: `[${targetLabel(id)}] ${failed.statement.text}`, error: failed.error ?? "" },
+    };
   } catch (e) {
-    if (!isCancelled(e))
-      notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: message(e) });
-    return false;
+    if (isCancelled(e)) return { ok: false };
+    return { ok: false, failure: { title: tx`Cannot execute on ${targetLabel(id)}`, error: message(e) } };
   }
 }
 
 export interface DropObjectsResult {
   dropped: string[];
-  failed?: { name: string; error: string };
+  /** `title` is set when no notification was shown: the caller shows this failure. */
+  failed?: { name: string; error: string; title?: string };
 }
 
 function sameObject(a: DbObjectRef, b: DbObjectRef): boolean {
@@ -2314,6 +2333,7 @@ function pruneDroppedSelection(id: string, dropped: readonly DbObjectRef[]) {
 /**
  * Drops `plan` in order on `id`, stopping at the first failure.
  * Reports which objects were dropped and which one failed so the dialog can offer the rest.
+ * A failure notifies only when `plan` has several objects.
  */
 export async function dropObjects(
   id: string,
@@ -2343,26 +2363,18 @@ export async function dropObjects(
     }
     if (failed) {
       const { item, statementText, error } = failed;
+      const only = plan.length === 1;
+      const failure = { name: item.name, error, ...(only && { title: `[${targetLabel(id)}] ${statementText}` }) };
       // On PostgreSQL in manual-commit mode, a failed statement aborts the entire transaction (25P02),
       // so earlier statements in this batch were not committed and cannot be reported as dropped.
       if (manualPg) {
         if (!hadPendingTx) await finishTransaction(id, false);
         const name = item.name;
-        notifications().notify({
-          level: "error",
-          title: plan.length === 1 ? `[${targetLabel(id)}] ${statementText}` : tx`Failed to drop ${name}`,
-          body: error,
-        });
-        return { dropped: [], failed: { name: item.name, error } };
+        if (!only) notifications().notify({ level: "error", title: tx`Failed to drop ${name}`, body: error });
+        return { dropped: [], failed: failure };
       }
       pruneDroppedSelection(id, droppedRefs);
-      if (plan.length === 1) {
-        notifications().notify({
-          level: "error",
-          title: `[${targetLabel(id)}] ${statementText}`,
-          body: error,
-        });
-      } else {
+      if (!only) {
         const count = dropped.length;
         const total = plan.length;
         const name = item.name;
@@ -2373,15 +2385,16 @@ export async function dropObjects(
           body: count ? `${tx`Dropped: ${names}`}\n${error}` : error,
         });
       }
-      return { dropped, failed: { name: item.name, error } };
+      return { dropped, failed: failure };
     }
     pruneDroppedSelection(id, droppedRefs);
     return { dropped };
   } catch (e) {
-    const error = message(e);
-    if (!isCancelled(e))
-      notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: error });
-    return { dropped: [], failed: isCancelled(e) ? undefined : { name: plan[0]!.name, error } };
+    if (isCancelled(e)) return { dropped: [] };
+    const failure = { title: tx`Cannot execute on ${targetLabel(id)}`, error: message(e) };
+    if (plan.length === 1) return { dropped: [], failed: { name: plan[0]!.name, ...failure } };
+    notifySqlFailure(failure);
+    return { dropped: [], failed: { name: plan[0]!.name, error: failure.error } };
   }
 }
 
@@ -2559,25 +2572,28 @@ export async function runScriptFileOn(
  * Creates a database on data source `id` with `sql` after disconnecting `template`, then refreshes
  * the data source, reloading what the tree had shown of `template` too.
  */
-export async function createDatabase(id: string, template: string, sql: string): Promise<boolean> {
+export async function createDatabase(id: string, template: string, sql: string): Promise<SqlRun> {
   const levels = loadedLevels(id);
   await disconnect(`${id}:${template}`);
   try {
     // Asks for a password the data source does not save, like any statement it runs.
     await withConnection(id, () => call(commands.dbCreateDatabase(id, template, sql)));
   } catch (e) {
-    notifications().notify({ level: "error", title: tx`Cannot create database`, body: message(e) });
     void refresh(id, levels);
-    return false;
+    return { ok: false, failure: { title: tx`Cannot create database`, error: message(e) } };
   }
   void refresh(id, levels);
-  return true;
+  return { ok: true };
 }
 
 /** Stop at the first failure; the dialog may offer the remaining targets again. */
-export async function dropDatabases(id: string, plan: readonly { database: string; sql: string }[]): Promise<number> {
+export async function dropDatabases(
+  id: string,
+  plan: readonly { database: string; sql: string }[],
+): Promise<{ dropped: number; failure?: SqlFailure }> {
   const current = databaseRequest(id);
   let dropped = 0;
+  let failure: SqlFailure | undefined;
   for (const { database, sql } of plan) {
     if (!current()) break;
     try {
@@ -2588,20 +2604,20 @@ export async function dropDatabases(id: string, plan: readonly { database: strin
       await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
       dropped++;
     } catch (e) {
-      notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
+      failure = { title: tx`Cannot drop database ${database}`, error: message(e) };
       break;
     }
   }
   if (dropped && current()) void refresh(id);
-  return dropped;
+  return { dropped, failure };
 }
 
 /** Renames `database` of data source `id` with `sql` after closing the sessions on it. */
-export async function renameDatabase(id: string, database: string, sql: string): Promise<boolean> {
+export async function renameDatabase(id: string, database: string, sql: string): Promise<SqlRun> {
   await disconnect(`${id}:${database}`);
-  if (!(await runSql(id, [sql]))) return false;
-  void refresh(id);
-  return true;
+  const run = await tryRunSql(id, [sql]);
+  if (run.ok) void refresh(id);
+  return run;
 }
 
 /** Opens the query console of `id` with `text` appended and selected (SQL Scripts › …). */

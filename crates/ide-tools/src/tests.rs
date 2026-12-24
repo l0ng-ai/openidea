@@ -703,6 +703,195 @@ echo "added 1 package""#,
 
 #[cfg(unix)]
 #[test]
+fn npm_tools_are_installed_one_at_a_time() {
+    let env = Env::new();
+    let tmp = env._tmp.path();
+    let (running, overlaps) = (tmp.join("npm-running"), tmp.join("npm-overlaps"));
+    env.script(&env.sys, "node", "exit 0");
+    env.script(
+        &env.sys,
+        "npm",
+        &format!(
+            r#"/bin/mkdir '{running}' 2>/dev/null || echo overlap >> '{overlaps}'
+/bin/sleep 0.5
+/bin/rmdir '{running}' 2>/dev/null
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+/bin/mkdir -p "$prefix/node_modules/.bin"
+for tool in oxfmt dprint; do
+    /bin/mkdir -p "$prefix/node_modules/$tool"
+    printf '#!/bin/sh\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+    /bin/chmod +x "$prefix/node_modules/.bin/$tool"
+    echo '{{"version":"1.0.0"}}' > "$prefix/node_modules/$tool/package.json"
+done"#,
+            running = running.display(),
+            overlaps = overlaps.display()
+        ),
+    );
+    let tools = env.tools();
+    let install = |name| tools.install(name, &langs(), &CancellationToken::new(), &|_| {});
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| install("oxfmt"));
+        let second = scope.spawn(|| install("dprint"));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(first.unwrap().status, ToolStatus::Installed);
+    assert_eq!(second.unwrap().status, ToolStatus::Installed);
+    assert_eq!(fs::read_to_string(&overlaps).unwrap_or_default(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_npm_waits_until_the_installed_tool_is_read() {
+    let env = Env::new();
+    let tmp = env._tmp.path();
+    let (reading, release) = (tmp.join("reading"), tmp.join("release"));
+    env.script(&env.sys, "node", "exit 0");
+    // Prettier's manifest has no version, so reading the result runs its `--version`, which
+    // stays there until the test lets it go.
+    env.script(
+        &env.sys,
+        "npm",
+        &format!(
+            r#"case "$*" in *prettier*) tool=prettier package=prettier version= ;;
+*) tool=biome package=@biomejs/biome version='"version":"1.0.0"' ;; esac
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/$package"
+echo "{{$version}}" > "$prefix/node_modules/$package/package.json"
+if [ $tool = prettier ]; then
+    printf '#!/bin/sh\n: > "{reading}"\ni=0\nwhile [ ! -f "{release}" ] && [ $i -lt 300 ]; do /bin/sleep 0.1; i=$((i+1)); done\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+else
+    printf '#!/bin/sh\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+fi
+/bin/chmod +x "$prefix/node_modules/.bin/$tool""#,
+            reading = reading.display(),
+            release = release.display()
+        ),
+    );
+    let tools = env.tools();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (first, second, seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| tools.install("prettier", &langs(), &CancellationToken::new(), &|_| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !reading.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reading.exists(), "the first result was never read");
+        let second = scope.spawn(|| {
+            tools.install("biome", &langs(), &CancellationToken::new(), &move |e| {
+                if let InstallEvent::Line { text } = e {
+                    let _ = tx.send(text);
+                }
+            })
+        });
+        // Whichever comes first: the second install queues up, or it starts npm.
+        let mut seen = String::new();
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(30)) {
+            if line.starts_with("Waiting for") || line.starts_with("$ ") {
+                seen = line;
+                break;
+            }
+        }
+        fs::write(&release, "").unwrap();
+        (first.join().unwrap(), second.join().unwrap(), seen)
+    });
+    assert!(seen.starts_with("Waiting for another npm install"), "{seen}");
+    assert_eq!(first.unwrap().status, ToolStatus::Installed);
+    assert_eq!(second.unwrap().status, ToolStatus::Installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn waiting_for_the_npm_prefix_can_be_cancelled() {
+    let env = Env::new();
+    let ran = env._tmp.path().join("npm-ran");
+    env.script(&env.sys, "node", "exit 0");
+    env.script(&env.sys, "npm", &format!("echo ran >> '{}'", ran.display()));
+    let tools = env.tools();
+    let _other = replace::lock_tool(&env.root, "npm").unwrap();
+    let cancel = CancellationToken::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let result = std::thread::scope(|scope| {
+        let install = scope.spawn(|| {
+            tools.install("oxlint", &langs(), &cancel, &move |e| {
+                if let InstallEvent::Line { text } = e {
+                    let _ = tx.send(text);
+                }
+            })
+        });
+        // Ends without the line too, so a missing one fails the test instead of hanging it.
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(30)) {
+            if line.starts_with("Waiting for another npm install") {
+                break;
+            }
+        }
+        cancel.cancel();
+        install.join().unwrap()
+    });
+    assert!(!ran.exists(), "npm ran while the prefix was locked");
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_npm_tool_is_not_removed_during_another_npm_install() {
+    let env = Env::new();
+    let ran = env._tmp.path().join("npm-ran");
+    env.script(&env.sys, "node", "exit 0");
+    env.script(&env.sys, "npm", &format!("echo ran >> '{}'", ran.display()));
+    let package = env.root.join("node_modules/@biomejs/biome/package.json");
+    fs::create_dir_all(package.parent().unwrap()).unwrap();
+    fs::write(&package, r#"{"version":"1.0.0"}"#).unwrap();
+    let tools = env.tools();
+    let _other = replace::lock_tool(&env.root, "npm").unwrap();
+    let result = tools.uninstall("biome", &langs());
+    assert!(!ran.exists(), "npm ran while the prefix was locked");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::AlreadyExists);
+    assert_eq!(error.message, "another npm tool is being installed or removed; try again when it finishes");
+    assert!(package.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_npm_prefix_is_released_after_a_failure_a_cancel_and_a_panic() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "exit 0");
+    let tools = env.tools();
+    let held = || replace::lock_tool(&env.root, "npm").is_err();
+
+    env.script(&env.sys, "npm", "exit 1");
+    let error = tools.install("stylelint", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Io);
+    assert!(!held(), "still locked after a failure");
+
+    env.script(&env.sys, "npm", "echo started\n/bin/sleep 30");
+    let cancel = CancellationToken::new();
+    let held_while_running = std::cell::Cell::new(false);
+    let result = tools.install("css-modules-kit", &langs(), &cancel, &|e| {
+        if matches!(&e, InstallEvent::Line { text } if text == "started") {
+            held_while_running.set(held());
+            cancel.cancel();
+        }
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(held_while_running.get(), "npm ran without the lock");
+    assert!(!held(), "still locked after a cancel");
+
+    // Panics on the command line, which is logged before npm starts.
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tools.install("devcontainer", &langs(), &CancellationToken::new(), &|e| {
+            if matches!(&e, InstallEvent::Line { text } if text.starts_with("$ ")) {
+                assert!(held(), "npm is about to run without the lock");
+                panic!("log sink failed");
+            }
+        })
+    }));
+    assert_eq!(panicked.unwrap_err().downcast_ref::<&str>(), Some(&"log sink failed"));
+    assert!(!held(), "still locked after a panic");
+}
+
+#[cfg(unix)]
+#[test]
 fn npm_install_retries_against_public_registry_on_mirror_miss_and_preserves_primary_error_when_unreachable() {
     let env = Env::new();
     let log = env.root.parent().unwrap().join("npm-fallback.txt");
@@ -961,8 +1150,12 @@ fn elixir_ls_needs_elixir_and_lists_its_debugger() {
 }
 
 #[cfg(unix)]
+static SOLARGRAPH_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(unix)]
 #[test]
 fn gem_install_wraps_stubs_with_gem_home() {
+    let _serial = SOLARGRAPH_INSTALL.lock();
     let env = Env::new();
     let sdk = env._tmp.path().join("selected-sdk/bin");
     fs::create_dir_all(&sdk).unwrap();
@@ -1420,8 +1613,12 @@ fn python_probes_run_in_an_empty_private_directory() {
 }
 
 #[cfg(unix)]
+static GOPLS_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(unix)]
 #[test]
 fn go_installers_use_selected_sdk_instead_of_broken_mise_shim() {
+    let _serial = GOPLS_INSTALL.lock();
     for spec in registry::TOOLS.iter().filter(|s| matches!(s.method, registry::Method::Go { .. })) {
         let env = Env::new();
         env.script(&env.sys, "go", "echo 'mise ERROR No version is set for shim: go' >&2; exit 1");
@@ -2148,4 +2345,214 @@ fn requires_env_marks_server_missing_until_set() {
     let info = find(&list, "powershell-editor-services");
     assert_eq!(info.status, ToolStatus::Custom);
     assert_eq!(info.path, Some(custom_pwsh.into()));
+}
+
+/// A tool the IDE installed earlier: a runnable `exe` that prints `old`, and its manifest.
+#[cfg(unix)]
+fn installed(env: &Env, name: &str, exe: &str) {
+    let path = env.root.join(name).join(exe);
+    env.script(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), "echo old");
+    fs::write(env.root.join(name).join(MANIFEST), r#"{"version":"1.0.0-old","source":"x"}"#).unwrap();
+}
+
+#[cfg(unix)]
+fn assert_old_copy_listed(env: &Env, tools: &Tools, name: &str) {
+    assert_eq!(
+        fs::read_to_string(env.root.join(name).join(MANIFEST)).unwrap(),
+        r#"{"version":"1.0.0-old","source":"x"}"#
+    );
+    assert!(!env.root.join(format!(".previous-{name}")).exists());
+    let info = tools.info(name, &langs()).unwrap();
+    assert_eq!(info.status, ToolStatus::Installed);
+    assert_eq!(info.version.as_deref(), Some("1.0.0-old"));
+}
+
+#[cfg(unix)]
+fn assert_old_copy_works(env: &Env, tools: &Tools, name: &str, exe: &str) {
+    let out = std::process::Command::new(env.root.join(name).join(exe)).output().expect("the old copy is gone");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "old");
+    assert_old_copy_listed(env, tools, name);
+}
+
+#[cfg(unix)]
+fn reinstall_error(tools: &Tools, name: &str) -> IdeError {
+    tools.install(name, &langs(), &CancellationToken::new(), &|_| {}).unwrap_err()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_reinstall_keeps_the_old_copy() {
+    let _serial = (GOPLS_INSTALL.lock(), SOLARGRAPH_INSTALL.lock(), CSHARP_LS_INSTALL.lock(), DEBUGPY_INSTALL.lock());
+    type Case = (&'static str, &'static str, fn(&Env));
+    let cases: [Case; 7] = [
+        ("gopls", "bin/gopls", |env| env.script(&env.sys, "go", "exit 1")),
+        // The installer reports success and leaves nothing behind.
+        ("gopls", "bin/gopls", |env| env.script(&env.sys, "go", "exit 0")),
+        ("solargraph", "bin/solargraph", |env| {
+            env.script(&env.sys, "gem", "exit 1");
+            env.script(&env.sys, "ruby", "exit 0");
+        }),
+        ("csharp-ls", "bin/csharp-ls", |env| {
+            dotnet_with_nuget(env, "11.0.100", "exit 1");
+        }),
+        // An SDK too old to even reach `dotnet tool install`.
+        ("csharp-ls", "bin/csharp-ls", |env| {
+            dotnet_with_nuget(env, "6.0.300", FAKE_TOOL_INSTALL);
+        }),
+        ("ty", "venv/bin/ty", |env| {
+            env.script(&env.sys, "uv", r#"[ "$1" = venv ] && { /bin/mkdir -p "$2/bin"; exit 0; }; exit 1"#)
+        }),
+        ("debugpy", "lib/debugpy/__init__.py", |env| {
+            env.script(&env.sys, "python3", r#"case "$*" in *"pip --version") exit 0 ;; esac; exit 1"#)
+        }),
+    ];
+    for (name, exe, fail) in cases {
+        let env = Env::new();
+        installed(&env, name, exe);
+        fail(&env);
+        let tools = env.tools();
+        let lines = Mutex::new(Vec::new());
+        let result = tools.install(name, &langs(), &CancellationToken::new(), &|e| {
+            if let InstallEvent::Line { text } = e {
+                lines.lock().push(text);
+            }
+        });
+        assert!(result.is_err(), "{name}");
+        assert!(lines.lock().iter().any(|l| l.starts_with("Kept the previously installed")), "{:?}", lines.lock());
+        assert_old_copy_works(&env, &tools, name, exe);
+    }
+}
+
+/// A broken path in settings is still reported, but says nothing about the copy just installed.
+#[cfg(unix)]
+#[test]
+fn a_missing_custom_path_does_not_discard_the_installed_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    env.script(
+        &env.sys,
+        "go",
+        r#"[ "$1" = install ] && printf '#!/bin/sh\necho new\n' > "$GOBIN/gopls" && /bin/chmod +x "$GOBIN/gopls""#,
+    );
+    let tools = env.tools().with_custom_paths(BTreeMap::from([("gopls".into(), env.sys.join("no-such-gopls"))]));
+    for attempt in ["first install", "reinstall"] {
+        let error = reinstall_error(&tools, "gopls");
+        assert_eq!(error.message, "installer finished but `gopls` was not found afterwards", "{attempt}");
+        let out = std::process::Command::new(env.root.join("gopls/bin/gopls")).output().expect(attempt);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "new", "{attempt}");
+        assert!(!env.root.join(".previous-gopls").exists(), "{attempt}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_reinstall_keeps_the_old_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    let marker = env._tmp.path().join("installing");
+    env.script(&env.sys, "go", &format!(": > '{}'; exec /bin/sleep 30", marker.display()));
+    let tools = env.tools();
+    let cancel = CancellationToken::new();
+    let err = std::thread::scope(|s| {
+        s.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+        });
+        tools.install("gopls", &langs(), &cancel, &|_| {}).unwrap_err()
+    });
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_first_install_leaves_nothing_behind() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    env.script(&env.sys, "go", "exit 1");
+    reinstall_error(&env.tools(), "gopls");
+    assert!(!env.root.join("gopls").exists());
+    assert!(!env.root.join(".previous-gopls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstalling_removes_an_interrupted_previous_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    fs::rename(env.root.join("gopls"), env.root.join(".previous-gopls")).unwrap();
+    installed(&env, "gopls", "bin/gopls");
+    env.tools().uninstall("gopls", &langs()).unwrap();
+    recover_interrupted_installs(&env.root);
+    assert!(!env.root.join("gopls").exists());
+    assert!(!env.root.join(".previous-gopls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_process_installing_the_tool_is_left_alone() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    env.script(&env.sys, "go", "exit 1");
+    let tools = env.tools();
+    // A second open file holds the lock as another process would.
+    let other = replace::lock_tool(&env.root, "gopls").unwrap();
+    assert_eq!(reinstall_error(&tools, "gopls").kind, ErrorKind::AlreadyExists);
+    assert_eq!(tools.uninstall("gopls", &langs()).unwrap_err().kind, ErrorKind::AlreadyExists);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+
+    // Mid-install there: the old copy is aside and the new one has no manifest yet.
+    let previous = env.root.join(".previous-gopls");
+    fs::rename(env.root.join("gopls"), &previous).unwrap();
+    fs::create_dir_all(env.root.join("gopls/bin")).unwrap();
+    recover_interrupted_installs(&env.root);
+    assert!(previous.exists() && !env.root.join("gopls/bin/gopls").exists());
+
+    drop(other);
+    recover_interrupted_installs(&env.root);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+}
+
+#[test]
+fn recover_interrupted_installs_without_a_tools_folder_does_nothing() {
+    let env = Env::new();
+    recover_interrupted_installs(&env.root);
+    assert!(!env.root.exists());
+}
+
+#[test]
+fn recover_interrupted_installs_leaves_unknown_names_and_clears_removed_copies() {
+    let env = Env::new();
+    let unknown = env.root.join(".previous-not-a-tool");
+    let removing = env.root.join(".removing-gopls-1-0");
+    fs::create_dir_all(&unknown).unwrap();
+    fs::create_dir_all(removing.join("bin")).unwrap();
+    recover_interrupted_installs(&env.root);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while removing.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!removing.exists());
+    assert!(unknown.exists() && !env.root.join("not-a-tool").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_busy_in_another_process_keeps_its_downloaded_update() {
+    let _serial = MARKSMAN_INSTALL.lock();
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-11-20", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    serve_marksman_release(&env, "2024-12-18", true);
+    env.tools().download_update("marksman", &cancel, &|_| {}).unwrap().unwrap();
+    let _other = replace::lock_tool(&env.root, "marksman").unwrap();
+    assert_eq!(reinstall_error(&env.tools(), "marksman").kind, ErrorKind::AlreadyExists);
+    assert!(env.root.join(".updates/marksman/download").is_file());
 }

@@ -33,8 +33,8 @@ pub const MAX_SYMBOL_FILE: u64 = 2 * 1024 * 1024;
 /// Leading bytes checked for NUL to tell a binary file from text.
 const BINARY_SNIFF: usize = 8192;
 const CHUNK: usize = 512;
-/// Changed files in one folder from which a watcher batch lists that folder with a parallel walker
-/// of its own: below it, reading the folder directly measured as fast or faster.
+/// Changed files in one folder (when reconciling, indexed ones) from which it is listed with a
+/// parallel walker of its own: below it, reading the folder directly measured as fast or faster.
 const BUSY_DIR: usize = 1_000;
 /// Insert/persist batch of the initial scan's streaming pass.
 const SCAN_BATCH: usize = 2048;
@@ -1008,26 +1008,29 @@ impl Shared {
     }
 
     /// Reconciles the folders the watcher reported since the last snapshot, then refreshes it.
-    /// A folder the index already has files below is listed one level deep: its own files, plus
-    /// any subfolder that appeared (walked whole) or is gone (its files dropped). A folder it
-    /// knows nothing below is walked whole. Walking known folders whole would re-read the entire
-    /// project after every change to a file at its root.
+    /// A folder the index has subfolders of is listed one level deep: its own files, plus any
+    /// subfolder that appeared (walked whole) or is gone (its files dropped). Walking it whole
+    /// would re-read the entire project after every change to a file at its root. A folder without
+    /// known subfolders is walked whole, unless listing its few files gives the same.
     fn reconcile(&self, dirs: &[PathBuf]) {
         let filter = self.filter();
-        // The subfolders each reported folder has indexed files in; absent when it has none.
-        let mut known: HashMap<&Path, HashSet<PathBuf>> = HashMap::new();
+        // For each reported folder: its subfolders with indexed files, and how many indexed files
+        // are directly in it.
+        let mut known: Vec<(HashSet<PathBuf>, usize)> = vec![Default::default(); dirs.len()];
         {
             let d = self.data.read();
             // Match each path against the reported folders on its ancestor chain: a watcher
             // burst reporting many folders no longer multiplies against every indexed path.
-            let reported: HashSet<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            let reported: HashMap<&Path, usize> = dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
             for path in d.paths() {
-                for ancestor in path.ancestors().skip(1) {
-                    let Some(&dir) = reported.get(ancestor) else { continue };
-                    let Ok(rest) = path.strip_prefix(dir) else { continue };
-                    let mut parts = rest.components();
-                    if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
-                        known.entry(dir).or_default().insert(dir.join(first));
+                for (depth, ancestor) in path.ancestors().skip(1).enumerate() {
+                    let Some(&at) = reported.get(ancestor) else { continue };
+                    if depth == 0 {
+                        known[at].1 += 1;
+                    } else if let Ok(rest) = path.strip_prefix(ancestor)
+                        && let Some(first) = rest.components().next()
+                    {
+                        known[at].0.insert(dirs[at].join(first));
                     }
                 }
             }
@@ -1035,13 +1038,24 @@ impl Shared {
         let mut found = Vec::new();
         let mut trees = Vec::new();
         let mut shallow = Vec::new();
-        for dir in dirs {
-            let Some(indexed) = known.get(dir.as_path()) else {
-                found.extend(filter.walk(dir, &self.cancelled));
+        for (dir, (indexed, files)) in dirs.iter().zip(&known) {
+            if self.is_cancelled() {
+                return;
+            }
+            // A branch switch touches thousands of folders with a few files each. One replaced by a
+            // file is left to the walker, which finds that file.
+            let few = *files < BUSY_DIR && dir.is_dir();
+            if indexed.is_empty() {
+                // Whether it has subfolders is checked up to the first one: it may have thousands.
+                let listed = (few && *files > 0).then(|| filter.list_files([dir.as_path()], |_| true)).filter(|_| {
+                    !std::fs::read_dir(dir)
+                        .is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir())))
+                });
+                found.extend(listed.unwrap_or_else(|| filter.walk(dir, &self.cancelled)));
                 trees.push(dir.clone());
                 continue;
-            };
-            found.extend(filter.list_dir(dir));
+            }
+            found.extend(if few { filter.list_files([dir.as_path()], |_| true) } else { filter.list_dir(dir) });
             shallow.push(dir.clone());
             for sub in filter.child_dirs(dir) {
                 if !indexed.contains(&sub) {

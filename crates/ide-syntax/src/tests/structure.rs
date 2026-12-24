@@ -412,6 +412,24 @@ fn identifiers_in_files_loads_in_parallel_and_skips_misses() {
     assert_eq!(got, [("/p/a.ts".to_owned(), 1), ("/p/d.rs".to_owned(), 2)]);
 }
 
+/// The usages search skips files of these languages (`dataFileMasks` in `languages.ts`), except the
+/// file at the caret: a YAML anchor is only visible in its own file.
+#[test]
+fn data_languages_have_no_identifiers_of_other_files() {
+    for (id, text) in [
+        ("json", "{ \"total\": \"total\" }\n"),
+        ("jsonc", "{ \"total\": \"total\" } // total\n"),
+        ("yaml", "total: total\nlist: [total, 'total'] # total\n"),
+        ("unity-yaml", "total: total\n"),
+        ("log", "total\n"),
+    ] {
+        let path = std::path::PathBuf::from("/p/file");
+        let load = |_: &std::path::Path| Some((lang(id), None, text.to_owned()));
+        let found = service().identifiers_in_files(&[path], "total", load, &none()).unwrap();
+        assert!(found.is_empty(), "{id}: {found:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Vue SFC / HTML: answers from the inline <script> regions' block grammars
 
@@ -647,4 +665,162 @@ fn valid_makefile_text_the_grammar_rejects_is_not_a_syntax_error() {
     for src in ["A := $(shell ls\nall:\n\techo\n", "A := (x)\nifeq ($(A)\nall:\n\techo\n", "A := (x)\nwhat is this\n"] {
         assert!(!errors(src).is_empty(), "{src}");
     }
+}
+
+/// The statement at `at` and its neighbours, as the first line of each.
+fn move_ranges(language: &str, src: &str, at: &str) -> [Option<String>; 3] {
+    let l = lang(language);
+    let pos = span(src, at).start;
+    let r = service().structural_ranges(&snap(&l, src), pos, &none()).unwrap();
+    [r.prev_statement, r.statement, r.next_statement]
+        .map(|n| n.map(|n| src.lines().nth(n.range.start.line as usize).unwrap().trim().to_owned()))
+}
+
+fn lines(prev: Option<&str>, statement: &str, next: Option<&str>) -> [Option<String>; 3] {
+    [prev, Some(statement), next].map(|s| s.map(str::to_owned))
+}
+
+#[test]
+fn structural_ranges_keep_ruby_statements_out_of_rescue_and_ensure() {
+    let body = "  a\n  b\nrescue Foo => e\n  c\n  d\nrescue Bar\n  g\nelse\n  h\nensure\n  i\nend\n";
+    for head in ["begin", "def f", "run do", "class C"] {
+        let src = &format!("{head}\n{body}");
+        assert_eq!(move_ranges("ruby", src, "a\n"), lines(None, "a", Some("b")), "{head}");
+        assert_eq!(move_ranges("ruby", src, "b\n"), lines(Some("a"), "b", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "c\n"), lines(None, "c", Some("d")), "{head}");
+        assert_eq!(move_ranges("ruby", src, "h\n"), lines(None, "h", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "i\n"), lines(None, "i", None), "{head}");
+        // `rescue` clauses change places with each other only; `else` and `ensure` stay last.
+        assert_eq!(
+            move_ranges("ruby", src, "rescue Foo"),
+            lines(None, "rescue Foo => e", Some("rescue Bar")),
+            "{head}"
+        );
+        assert_eq!(
+            move_ranges("ruby", src, "rescue Bar"),
+            lines(Some("rescue Foo => e"), "rescue Bar", None),
+            "{head}"
+        );
+        assert_eq!(move_ranges("ruby", src, "else"), lines(None, "else", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "ensure"), lines(None, "ensure", None), "{head}");
+    }
+    // An `else` of an `if` is not a statement of a block: the whole `if` is.
+    let src = "x\nif a\n  b\nelse\n  c\nend\ny\n";
+    assert_eq!(move_ranges("ruby", src, "else"), lines(Some("x"), "if a", Some("y")));
+    assert_eq!(move_ranges("ruby", src, "b\n"), lines(None, "b", None));
+}
+
+#[test]
+fn structural_ranges_keep_elixir_statements_out_of_else_and_rescue() {
+    let src = "if ok do\n  a()\n  b()\nelse\n  c()\n  d()\nend\n";
+    assert_eq!(move_ranges("elixir", src, "a()"), lines(None, "a()", Some("b()")));
+    assert_eq!(move_ranges("elixir", src, "b()"), lines(Some("a()"), "b()", None));
+    assert_eq!(move_ranges("elixir", src, "c()"), lines(None, "c()", Some("d()")));
+    assert_eq!(move_ranges("elixir", src, "else"), lines(None, "else", None));
+
+    let src = "try do\n  a()\nrescue\n  e in Foo -> b(e)\n  _ -> c()\ncatch\n  x -> x\nafter\n  d()\nend\n";
+    assert_eq!(move_ranges("elixir", src, "a()"), lines(None, "a()", None));
+    assert_eq!(move_ranges("elixir", src, "rescue"), lines(None, "rescue", Some("catch")));
+    assert_eq!(move_ranges("elixir", src, "after"), lines(Some("catch"), "after", None));
+    assert_eq!(move_ranges("elixir", src, "d()"), lines(None, "d()", None));
+}
+
+/// The text of `range` in the ASCII source `src`.
+fn text_at(src: &str, range: Range) -> &str {
+    let byte = |p: Pos| src.split_inclusive('\n').take(p.line as usize).map(str::len).sum::<usize>() + p.col as usize;
+    &src[byte(range.start)..byte(range.end)]
+}
+
+/// The texts of the statement at `at` and of its neighbours.
+fn move_texts<'a>(language: &str, src: &'a str, at: &str) -> [Option<&'a str>; 3] {
+    let l = lang(language);
+    let r = service().structural_ranges(&snap(&l, src), span(src, at).start, &none()).unwrap();
+    [r.prev_statement, r.statement, r.next_statement].map(|n| n.map(|n| text_at(src, n.range)))
+}
+
+#[test]
+fn structural_ranges_keep_ruby_heredoc_texts_with_their_statement() {
+    let x = "x = <<~T\n    a\n\n    # b\n  T";
+    let src = &format!("def f\n  z\n  {x}\n  y\nend\n");
+    assert_eq!(move_texts("ruby", src, "x ="), [Some("z"), Some(x), Some("y")]);
+    assert_eq!(move_texts("ruby", src, "z\n"), [None, Some("z"), Some(x)]);
+    assert_eq!(move_texts("ruby", src, "y\n"), [Some(x), Some("y"), None]);
+    // The text and its terminator belong to the statement, not to the method around it.
+    for at in ["a\n", "# b", "T\n  y"] {
+        assert_eq!(move_texts("ruby", src, at), [Some("z"), Some(x), Some("y")], "{at}");
+    }
+
+    for x in [
+        "foo(<<~A, <<-'B').bar\n  a\nA\n  b\n  B",
+        "x = <<~T # note\n  a\nT",
+        "x = <<~T;\n  a\nT",
+        "x = <<~T if c\n  a #{b + 1}\nT",
+        "x = <<T\nT",
+        "foo { <<~T }\n  a\nT",
+        // The grammar has these texts inside the statement already.
+        "x = [<<~T,\n  a\nT\n  2]",
+        "foo <<~T do\n  a\nT\n  b\nend",
+    ] {
+        let src = &format!("z\n{x}\ny\n");
+        assert_eq!(move_texts("ruby", src, x.lines().next().unwrap()), [Some("z"), Some(x), Some("y")]);
+        assert_eq!(move_texts("ruby", src, x.lines().nth(1).unwrap()), [Some("z"), Some(x), Some("y")]);
+    }
+
+    // A block in an interpolation has statements of its own; a text after a branch's header is not one of its body.
+    let src = "x = <<~T\n  #{foo do\n    b\n    c\n  end}\nT\ny\n";
+    assert_eq!(move_texts("ruby", src, "b\n"), [None, Some("b"), Some("c")]);
+    let x = "if foo(<<~T)\n  a\nT\n  b\nend";
+    assert_eq!(move_texts("ruby", &format!("{x}\ny\n"), "a\n"), [None, Some(x), Some("y")]);
+
+    // A text opened in a branch's header: as on the header's line.
+    let case = "case v\nwhen foo(<<~T)\n  a\nT\n  b\nend";
+    assert_eq!(move_texts("ruby", &format!("z\n{case}\ny\n"), "a\n"), [Some("z"), Some(case), Some("y")]);
+    let rescue = "rescue *foo(<<~T) => e\n  a\nT\n  b";
+    assert_eq!(move_texts("ruby", &format!("begin\n  z\n{rescue}\nend\n"), "a\n"), [None, Some(rescue), None]);
+
+    // At the end of a branch and in a class body, where the member range has the text as well.
+    let src = "begin\n  x = <<~T\n    a\n  T\nrescue Foo\n  y\nend\n";
+    assert_eq!(move_texts("ruby", src, "x ="), [None, Some("x = <<~T\n    a\n  T"), None]);
+    let src = "class C\n  A = <<~T.freeze\n    a\n  T\n  B = 1\nend\n";
+    let r = service().structural_ranges(&snap(&lang("ruby"), src), Pos::new(1, 2), &none()).unwrap();
+    assert_eq!(text_at(src, r.declaration.unwrap().range), "A = <<~T.freeze\n    a\n  T");
+    assert_eq!(text_at(src, r.next_declaration.unwrap().range), "B = 1");
+}
+
+#[test]
+fn structural_ranges_leave_out_ruby_heredoc_texts_of_unsure_extent() {
+    let src = "x = <<~T; b\n  a\nT\ny\n";
+    assert_eq!(move_texts("ruby", src, "x ="), [None, Some("x = <<~T"), Some("b")]);
+    // Without its terminator a text runs to the end of the file, as does a second text the grammar sees
+    // after a heredoc nested in another one.
+    let src = "z\nx = <<~T\n  a\ny\nw\n";
+    assert_eq!(move_texts("ruby", src, "z\n"), [None, Some("z"), Some("x = <<~T")]);
+    assert_eq!(move_texts("ruby", src, "x ="), [Some("z"), Some("x = <<~T"), None]);
+    assert_eq!(move_texts("ruby", src, "y\n"), [None; 3]);
+    let x = "x = <<~T\n  a #{<<~U}\n    u\n  U\nT";
+    let src = &format!("z\n{x}\ny\nw\n");
+    assert_eq!(move_texts("ruby", src, "x ="), [Some("z"), Some(x), None]);
+    assert_eq!(move_texts("ruby", src, "y\n"), [None; 3]);
+    // Nor is the terminator of a later heredoc its own.
+    let src = "def f\n  z\n  x = <<~T\n  w\nend\n\ndef g\n  y = <<~T\n    b\n  T\nend\n";
+    assert_eq!(move_texts("ruby", src, "z\n"), [None, Some("z"), Some("x = <<~T")]);
+    assert_eq!(move_texts("ruby", src, "x ="), [Some("z"), Some("x = <<~T"), None]);
+    // Another tag, or a `<<` that opens nothing, is just text.
+    let x = "x = <<~T\n  y <<~T2\n  a << b\nT";
+    assert_eq!(move_texts("ruby", &format!("{x}\ny\n"), "x ="), [None, Some(x), Some("y")]);
+    // The first text on a shared line is not the second statement's.
+    let src = "x = <<~T; y = <<~T\n  a\nT\n  b\nT\nw\n";
+    assert_eq!(move_texts("ruby", src, "y ="), [Some("x = <<~T"), Some("y = <<~T"), Some("w")]);
+    // At the end of the file the terminator needs no line break.
+    let x = "x = <<~\"A B\"\n  a\nA B";
+    assert_eq!(move_texts("ruby", &format!("z\n{x}"), "z\n"), [None, Some("z"), Some(x)]);
+    // A comment on the next line is no part of the statement.
+    assert_eq!(move_texts("ruby", "x\n# c\ny\n", "x"), [None, Some("x"), Some("y")]);
+}
+
+#[test]
+fn structural_ranges_have_shell_heredoc_texts_in_their_statement() {
+    let x = "cat <<EOF\na\nEOF";
+    let src = &format!("z\n{x}\ny\n");
+    assert_eq!(move_texts("shellscript", src, "cat"), [Some("z"), Some(x), Some("y")]);
 }

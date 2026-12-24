@@ -20,6 +20,11 @@ pub struct EditorGeneralSettings {
     pub drag_and_drop: bool,
     /// When the caret moves out of view: `minimize` scrolling | `center` the caret line.
     pub caret_scroll: String,
+    /// Lines kept visible above and below the caret when it is scrolled into view.
+    pub vertical_scroll_offset: u32,
+    /// Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+    /// `start` | `end` | `both`.
+    pub word_move_stops: String,
     /// Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on.
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
@@ -48,6 +53,8 @@ impl Default for EditorGeneralSettings {
             markdown_image_name_pattern: "image-{timestamp}".into(),
             drag_and_drop: true,
             caret_scroll: "minimize".into(),
+            vertical_scroll_offset: 0,
+            word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
             scroll_past_end: false,
@@ -93,6 +100,8 @@ pub struct EditorAppearanceSettings {
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
+    /// The Send to Agent button at the end of a selection.
+    pub agent_selection_button: bool,
     /// Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
     /// instead of their source, as IDEA's option of the same name. View › Active
     /// Editor › Render Documentation Comments overrides this for one editor.
@@ -122,6 +131,7 @@ impl Default for EditorAppearanceSettings {
             rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
+            agent_selection_button: true,
             render_doc_comments: false,
             distraction_free_width: 80,
         }
@@ -301,6 +311,8 @@ impl Default for EditorTabsSettings {
 pub struct SmartKeysSettings {
     /// Home moves caret to first non-whitespace character.
     pub smart_home: bool,
+    /// End on blank line moves caret to indent position.
+    pub end_on_blank_line: bool,
     /// Use "CamelHumps" words.
     pub camel_humps: bool,
     pub pair_brackets: bool,
@@ -322,9 +334,27 @@ pub struct SmartKeysSettings {
     /// Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line.
     pub line_paste_mode: String,
     pub escape_on_paste: bool,
+    /// JavaScript: typing `${` in a quoted string turns it into a template string.
+    pub template_string_on_brace: bool,
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
+    /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
+    pub close_javadoc_tags: bool,
+    /// Ruby: `#` typed in a string that interpolates starts `#{}`.
+    pub ruby_interpolation_on_hash: bool,
+    /// JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks.
+    pub json_comma_on_enter: bool,
+    /// JSON › Automatically add quotes to property names when typing ':'.
+    pub json_quote_names: bool,
+    /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
+    pub insert_python_self: bool,
+    /// Markdown › Use Tab/Shift+Tab to navigate table cells.
+    pub markdown_table_navigation: bool,
+    /// YAML › Auto expand key sequences upon paste: `a.b.c` becomes nested keys.
+    pub yaml_expand_keys_on_paste: bool,
+    /// Python › Use parentheses instead of backslashes for breaking lines: Enter inside an expression parenthesizes it.
+    pub parenthesize_python_on_enter: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -357,6 +387,7 @@ impl Default for SmartKeysSettings {
     fn default() -> Self {
         Self {
             smart_home: true,
+            end_on_blank_line: false,
             camel_humps: false,
             pair_brackets: true,
             pair_quotes: true,
@@ -370,8 +401,17 @@ impl Default for SmartKeysSettings {
             select_copied_line: true,
             line_paste_mode: "above".into(),
             escape_on_paste: true,
+            template_string_on_brace: true,
             smart_indent: true,
             insert_doc_stub: true,
+            close_javadoc_tags: true,
+            ruby_interpolation_on_hash: false,
+            json_comma_on_enter: true,
+            json_quote_names: true,
+            insert_python_self: true,
+            markdown_table_navigation: true,
+            yaml_expand_keys_on_paste: true,
+            parenthesize_python_on_enter: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }

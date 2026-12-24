@@ -185,6 +185,8 @@ export interface MenuGroupContribution {
   menus: ContextMenuId[];
   /** Lower first. */
   order?: number;
+  /** Near the top of the `editor` and `projectView` menus instead of among the contributed groups. */
+  top?: boolean;
   /** Accepts project-view selections containing virtual folders without a filesystem target. */
   virtualProjectFolders?: boolean;
   /** Items for this menu (empty for none); called synchronously while the menu is built. */
@@ -209,10 +211,14 @@ function groupsFor(menu: ContextMenuId, ctx: MenuGroupContext): MenuGroupContrib
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
-/** Contributed items for `menu`, each non-empty group followed by a separator. */
-export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[] {
+/**
+ * Contributed items for `menu`, each non-empty group followed by a separator. A menu with a place
+ * for the `top` groups asks for them and the `rest` separately.
+ */
+export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext, part?: "top" | "rest"): MenuItem[] {
   const out: MenuItem[] = [];
   for (const g of groupsFor(menu, ctx)) {
+    if (part && !!g.top !== (part === "top")) continue;
     let items: MenuItem[] = [];
     try {
       items = g.items(menu, ctx);

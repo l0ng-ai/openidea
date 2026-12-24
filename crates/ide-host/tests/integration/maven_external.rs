@@ -138,6 +138,7 @@ async fn linked_maven_project_outside_the_root_gets_its_source_roots_detected() 
     std::fs::write(sdk.join("pom.xml"), "<project><artifactId>common-sdk</artifactId></project>").unwrap();
     let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
     host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
     let project = || host.project("main").unwrap();
     let kind = |rel: &str| {
         let path = normalize(&sdk.join(rel).to_string_lossy());

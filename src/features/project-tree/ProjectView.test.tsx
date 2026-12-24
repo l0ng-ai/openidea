@@ -28,12 +28,15 @@ import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import {
   initProjectTree,
+  loadDir,
   revealPath,
   selectModel,
+  setExpanded,
   setSelection,
   setViewMode,
   setViewOption,
   useProjectTree,
+  applyFsChange,
 } from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
@@ -44,6 +47,7 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { executeAction, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
@@ -658,6 +662,26 @@ describe("ProjectView", () => {
     } finally {
       gate.resolve();
     }
+  });
+
+  it("shows no expand arrow on a folder read and found empty, until something is added to it", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+    await act(() => fs.createDir(`${ROOT}/empty`));
+    await act(() => applyFsChange({ created: [`${ROOT}/empty`], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.mouseDown(row("empty"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
+    await waitFor(() => expect(row("empty")).not.toHaveAttribute("aria-expanded"));
+    expect(row("empty").querySelector('[class*="chevron"] svg')).toBeNull();
+
+    const file = `${ROOT}/empty/New.ts`;
+    await act(() => fs.createFile(file));
+    await act(() => applyFsChange({ created: [file], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toContain("New.ts");
   });
 
   it("closes every workspace root and reopens only the chosen root", async () => {
@@ -2569,6 +2593,40 @@ describe("File Details", () => {
 
   it.each([null, 0])("shows only the size when mtimeMs is %s", (mtimeMs) => {
     expect(formatFileDetails({ size: 512, mtimeMs })).toBe("512 B");
+  });
+
+  it("shows a loading row while the first flattened package is read slowly", async () => {
+    const java = `${ROOT}/lib/src/main/java`;
+    await fs.createFile(`${java}/com/acme/App.java`);
+    useProject.setState({ project: { root: ROOT, name: "acme" } as ProjectInfo });
+    useProjectRoots.setState({
+      root: ROOT,
+      detected: [{ path: "lib/src/main/java", kind: "source", detectedFrom: "lib/pom.xml" }],
+      attached: [],
+    });
+    const readDir = fs.readDir.bind(fs);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === `${java}/com`) await held;
+      return readDir(path);
+    });
+    setViewOption("compact", true);
+    setViewOption("flattenPackages", true);
+    try {
+      const { rows } = setup();
+      await act(() => loadDir(ROOT, true));
+      act(() => setExpanded(new Set([ROOT, `${ROOT}/lib`, `${ROOT}/lib/src`, `${ROOT}/lib/src/main`, java])));
+      const loading = () => screen.queryByText("Loading…");
+      await waitFor(() => expect(loading()).toBeTruthy());
+      await act(async () => release());
+      await waitFor(() => expect(rows()).toContain("com.acme"));
+      expect(loading()).toBeNull();
+    } finally {
+      setViewOption("flattenPackages", false);
+      useProject.setState({ project: null });
+      useProjectRoots.setState({ root: null, detected: [], attached: [] });
+    }
   });
 
   it("toggles File Details from Appearance and persists the option", () => {

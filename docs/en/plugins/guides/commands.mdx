@@ -164,25 +164,27 @@ command = "test-selection"
 when = "editorLangId == markdown"   # optional
 ```
 
-| `menu`                    | Where                                                                                         | API  |
-| ------------------------- | --------------------------------------------------------------------------------------------- | ---- |
-| `editor.context`          | Editor right-click menu                                                                       | 1.0  |
-| `projectView.context`     | Project tool window right-click menu                                                          | 1.0  |
-| `editorTab.context`       | Editor tab right-click menu                                                                   | 1.0  |
-| `tools`                   | **Tools** in the main menu                                                                    | 1.0  |
-| `viewItem.context`        | Right-click menu of the items of one of the plugin's own views (needs `view`)                 | 1.2  |
-| `commit.message`          | Toolbar above the commit message (Commit tool window and Commit dialog)                       | 1.3  |
-| `editor.title`            | Actions area of the editor tab bar                                                            | 1.4  |
-| `mainToolbar`             | Main toolbar                                                                                  | 1.4  |
-| `problems.context`        | Right-click menu of a problem in the Problems tool window                                     | 1.4  |
-| `searchResults.context`   | Right-click menu of a search result                                                           | 1.4  |
-| `services.context`        | Right-click menu of the IDE's own Services nodes (run configurations, Docker)                 | 1.18 |
-| `services.toolbar`        | Services toolbar, for the selected IDE-owned nodes                                            | 1.18 |
-| `openIn`                  | **Open In** submenu of the editor, editor tab and Project view menus                          | 1.19 |
-| `runConsole.toolbar`      | Toolbar of the Run and Debug consoles                                                         | 1.21 |
-| `git.log.context`         | Right-click menu of selected Git commits in Git Log and File History                          | 1.26 |
-| `changes.context`         | Right-click menu of changed files in the Commit tool window, Commit dialog and Local Changes  | 1.26 |
-| `git.log.changes.context` | Right-click menu of the changed-files list of the selected commit in Git Log and File History | 1.26 |
+| `menu`                            | Where                                                                                         | API  |
+| --------------------------------- | --------------------------------------------------------------------------------------------- | ---- |
+| `editor.context`                  | Editor right-click menu                                                                       | 1.0  |
+| `projectView.context`             | Project tool window right-click menu                                                          | 1.0  |
+| `editorTab.context`               | Editor tab right-click menu                                                                   | 1.0  |
+| `tools`                           | **Tools** in the main menu                                                                    | 1.0  |
+| `viewItem.context`                | Right-click menu of the items of one of the plugin's own views (needs `view`)                 | 1.2  |
+| `commit.message`                  | Toolbar above the commit message (Commit tool window and Commit dialog)                       | 1.3  |
+| `editor.title`                    | Actions area of the editor tab bar                                                            | 1.4  |
+| `mainToolbar`                     | Main toolbar                                                                                  | 1.4  |
+| `problems.context`                | Right-click menu of a problem in the Problems tool window                                     | 1.4  |
+| `searchResults.context`           | Right-click menu of a search result                                                           | 1.4  |
+| `services.context`                | Right-click menu of the IDE's own Services nodes (run configurations, Docker)                 | 1.18 |
+| `services.toolbar`                | Services toolbar, for the selected IDE-owned nodes                                            | 1.18 |
+| `openIn`                          | **Open In** submenu of the editor, editor tab and Project view menus                          | 1.19 |
+| `runConsole.toolbar`              | Toolbar of the Run and Debug consoles                                                         | 1.21 |
+| `git.log.context`                 | Right-click menu of selected Git commits in Git Log and File History                          | 1.26 |
+| `changes.context`                 | Right-click menu of changed files in the Commit tool window, Commit dialog and Local Changes  | 1.26 |
+| `git.log.changes.context`         | Right-click menu of the changed-files list of the selected commit in Git Log and File History | 1.26 |
+| `maven.context`, `gradle.context` | Right-click menu of the nodes of the Maven and Gradle tool windows                            | 1.26 |
+| `maven.toolbar`, `gradle.toolbar` | Toolbars of the Maven and Gradle tool windows                                                 | 1.26 |
 
 Using a menu newer than 1.0 means declaring at least that API in `engines.openidea`.
 Every entry names a command the plugin declares. The menu's `when` applies alongside the
@@ -263,6 +265,26 @@ submenu = "Quick Export"
 menu = "git.log.changes.context"
 command = "export-files"
 submenu = "Quick Export"
+```
+
+**Maven and Gradle menus** (API 1.26). `maven.context` and `gradle.context` add entries to
+the nodes of the Maven and Gradle tool windows, `maven.toolbar` and `gradle.toolbar` buttons
+to their toolbars. The command's argument is JSON text with the selected nodes,
+`{"nodes": [{"tool", "kind", "name", "projectDir", "projectFile", "projectPath"}]}`:
+`projectDir` and `projectFile` are absolute paths, `projectPath` is the Gradle path (`:app`)
+and `null` for Maven. `kind` is `project`, `phase`, `plugin`, `goal`, `dependency`, `task`,
+`taskGroup`, or one of the folders `lifecycle`, `plugins`, `dependencies` and `tasks`.
+
+The `when` clause sees `buildNodeKind`, `buildNodeName`, `buildProjectPath` and
+`buildSelectionCount`. A context menu entry shows only when its `when` holds for every
+selected node. A toolbar entry also shows with nothing selected, when `nodes` is empty and
+`buildSelectionCount` is `0`.
+
+```toml
+[[contributes.menus]]
+menu = "gradle.context"
+command = "check"
+when = "buildNodeKind == 'project'"
 ```
 
 **Services menus** (API 1.18). `services.context` and `services.toolbar` act on the nodes
@@ -360,7 +382,8 @@ arguments 64 KiB; an undeclared command rejects the whole notification.
 IDE action id or `plugin.<plugin-id>.<command-id>` in the invoking window. A plugin's own
 commands need no capability; IDE actions and other plugins' commands need the high-risk
 `ide.commands` capability. IDE actions return `None`; plugin commands return their result.
-Calls nest at most 8 deep and only from a command or event of a window.
+Calls nest at most 8 deep and only from a command or event of a window; a confirmed
+[MCP tool](/en/plugins/guides/mcp#how-calls-run) call may run the plugin's own executor actions.
 
 ## Events
 

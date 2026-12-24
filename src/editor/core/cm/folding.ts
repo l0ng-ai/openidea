@@ -12,6 +12,7 @@ import {
   StateEffect,
   StateField,
   Text,
+  type ChangeSet,
   type Extension,
   type Line,
   type Range,
@@ -41,6 +42,8 @@ export interface BackendFold {
   /** Offset where the fold starts (end of the header line). */
   from: number;
   to: number;
+  /** 1-based number of the closing line, carried through edits so lookups skip line offsets. */
+  endLine: number;
   /** 0-based header line at the time the folds were computed (for sticky scroll). */
   kind: FoldRange["kind"];
   /** A custom region (`//region` … `//endregion`): folds from its start marker, which the placeholder names. */
@@ -122,13 +125,13 @@ export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]
     const end = state.doc.line(r.end_line + 1);
     if (regionMarkerAt(state, first)?.start) {
       const from = first.from + /^\s*/.exec(first.text)![0].length;
-      if (end.to > from) out.push({ from, to: end.to, kind: r.kind, custom: true });
+      if (end.to > from) out.push({ from, to: end.to, kind: r.kind, custom: true, endLine: end.number });
       continue;
     }
     if (r.kind === "comment") {
       const doc = commentPlaceholderFold(state, first, end);
       if (doc) {
-        out.push({ from: doc.from, to: doc.to, kind: r.kind });
+        out.push({ from: doc.from, to: doc.to, kind: r.kind, endLine: end.number });
         continue;
       }
     }
@@ -140,11 +143,11 @@ export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]
     // run ending in `} from '…'` hides that whole statement; a bare `)` / `};` still shows.
     const delimiter = r.kind === "imports" ? /^[}\])]+[;,]?$/.test(trimmed.trimEnd()) : /^[}\])]/.test(trimmed);
     if (r.kind === "compact" && r.end_line === r.start_line + 1) {
-      out.push({ from, to: end.to, kind: r.kind });
+      out.push({ from, to: end.to, kind: r.kind, endLine: end.number });
       continue;
     }
     const to = delimiter ? end.from + (end.text.length - trimmed.length) : end.to;
-    if (to > from) out.push({ from, to, kind: r.kind });
+    if (to > from) out.push({ from, to, kind: r.kind, endLine: end.number });
   }
   return out.sort((a, b) => a.from - b.from || b.to - a.to);
 }
@@ -168,17 +171,33 @@ export function compactFoldFits(state: EditorState, range: BackendFold, margin: 
   return countColumn(`${body.header.text} ${body.source}${tail}`, state.tabSize) <= margin;
 }
 
+/** The folds' indexes by closing line, once per result: headers may be offscreen. */
+const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
 export const backendFolds = StateField.define<BackendFold[]>({
   create: () => [],
   update(folds, tr) {
     for (const e of tr.effects) if (e.is(setBackendFolds)) return foldsFromRanges(tr.state, e.value);
     if (!tr.docChanged || !folds.length) return folds;
     const out: BackendFold[] = [];
+    const linesChanged = tr.startState.doc.lines !== tr.state.doc.lines;
+    let changedFrom = Infinity;
+    tr.changes.iterChangedRanges((fromA) => {
+      if (fromA < changedFrom) changedFrom = fromA;
+    });
     for (const f of folds) {
+      if (f.to < changedFrom) {
+        out.push(f);
+        continue;
+      }
       const from = tr.changes.mapPos(f.from, -1);
       const to = tr.changes.mapPos(f.to, 1);
-      if (to > from) out.push({ ...f, from, to });
+      if (to > from) {
+        const endLine = linesChanged ? tr.state.doc.lineAt(to).number : f.endLine;
+        out.push(from === f.from && to === f.to && endLine === f.endLine ? f : { ...f, from, to, endLine });
+      }
     }
+    const ends = endsByBackend.get(folds);
+    if (ends && !linesChanged && out.length === folds.length) endsByBackend.set(out, ends);
     return out;
   },
 });
@@ -659,40 +678,52 @@ export function markdownImageFolds(state: EditorState) {
 }
 
 type Fold = { from: number; to: number };
+type ArrowDirection = "open" | "closed" | "bottom";
+
+/**
+ * What an arrow folds. With the range in the arrow itself, an edit above a fold made every
+ * arrow below the caret a new arrow on each keystroke, and so a new element, though the
+ * chevron looks the same. The gutter plugin moves the target in place instead: an arrow is
+ * the same arrow, and keeps its element, while it points at the same target.
+ */
+class FoldTarget {
+  constructor(
+    readonly direction: ArrowDirection,
+    public fold: Fold,
+  ) {}
+}
+
+const targetKey = (direction: ArrowDirection, fold: Fold) => `${direction}:${fold.from}:${fold.to}`;
 
 class FoldArrow extends GutterMarker {
   constructor(
-    readonly fold: Fold,
-    readonly direction: "open" | "closed" | "bottom",
+    readonly target: FoldTarget,
     readonly visibility: FoldingOutlineVisibility,
   ) {
     super();
   }
 
   eq(other: FoldArrow): boolean {
-    return (
-      this.direction === other.direction &&
-      this.visibility === other.visibility &&
-      this.fold.from === other.fold.from &&
-      this.fold.to === other.fold.to
-    );
+    return this.target === other.target;
   }
 
   toDOM(view: EditorView) {
-    const bottom = this.direction === "bottom";
-    const open = this.direction !== "closed";
+    const bottom = this.target.direction === "bottom";
+    const open = this.target.direction !== "closed";
     const el = chevron(open, this.visibility, true);
     if (bottom) el.classList.replace("cm-openidea-foldOpen", "cm-openidea-foldBottom");
     el.addEventListener("mousedown", (e) => e.preventDefault());
     el.addEventListener("click", () => {
+      // Where the fold is now: an edit above may have moved it since this element was built.
+      const fold = this.target.fold;
       if (!bottom) {
-        view.dispatch({ effects: (open ? foldEffect : unfoldEffect).of(this.fold) });
+        view.dispatch({ effects: (open ? foldEffect : unfoldEffect).of(fold) });
       } else {
         // Keep the surviving header where the reader clicked the closing line.
         const y = el.getBoundingClientRect().top - view.scrollDOM.getBoundingClientRect().top;
         dispatchFolding(view, [
-          foldEffect.of(this.fold),
-          EditorView.scrollIntoView(this.fold.from, { y: "start", yMargin: Math.max(0, y) }),
+          foldEffect.of(fold),
+          EditorView.scrollIntoView(fold.from, { y: "start", yMargin: Math.max(0, y) }),
         ]);
       }
       view.focus();
@@ -701,18 +732,15 @@ class FoldArrow extends GutterMarker {
   }
 }
 
-/** Index asynchronous backend ranges by closing line once per result, including offscreen headers. */
-const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
 function backendEnds(state: EditorState): Map<number, number[]> {
   const folds = state.field(backendFolds);
   let ends = endsByBackend.get(folds);
   if (!ends) {
     ends = new Map();
-    for (const fold of folds) {
-      const end = state.doc.lineAt(fold.to).from;
-      const headers = ends.get(end);
-      if (headers) headers.push(fold.from);
-      else ends.set(end, [fold.from]);
+    for (const [i, fold] of folds.entries()) {
+      const closing = ends.get(fold.endLine);
+      if (closing) closing.push(i);
+      else ends.set(fold.endLine, [i]);
     }
     endsByBackend.set(folds, ends);
   }
@@ -730,6 +758,9 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
       serviceHeaders = new Map<number, Set<number>>();
       nextLine = 1;
       cancelIdle?: () => void;
+      /** The targets of the arrows drawn last, by where their folds are. */
+      private targets = new Map<string, FoldTarget>();
+      private drawn = new Set<string>();
 
       constructor(view: EditorView) {
         this.marks = this.build(view);
@@ -752,9 +783,32 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           servicesChanged ||
           update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshFoldEnds)))
         ) {
+          this.move(update.changes);
           this.marks = this.build(update.view);
           this.schedule(update.view);
         }
+      }
+
+      /** Carries each target to where the edit put its fold, so an arrow whose fold only moved is kept. */
+      private move(changes: ChangeSet) {
+        const moved = new Map<string, FoldTarget>();
+        for (const target of this.targets.values()) {
+          // As CodeMirror moves a folded range: the start stays before an insertion at it, the end goes after.
+          target.fold = {
+            from: changes.mapPos(target.fold.from, -1),
+            to: changes.mapPos(target.fold.to, 1),
+          };
+          moved.set(targetKey(target.direction, target.fold), target);
+        }
+        this.targets = moved;
+      }
+
+      private arrow(fold: Fold, direction: ArrowDirection): FoldArrow {
+        const key = targetKey(direction, fold);
+        this.drawn.add(key);
+        let target = this.targets.get(key);
+        if (!target) this.targets.set(key, (target = new FoldTarget(direction, fold)));
+        return new FoldArrow(target, visibility);
       }
 
       destroy() {
@@ -813,20 +867,23 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
         const marks: Range<GutterMarker>[] = [];
         const bottoms = new Map<number, Fold>();
         const folded = foldedRanges(state);
+        const folds = state.field(backendFolds);
         const ends = backendEnds(state);
+        this.drawn.clear();
         for (const block of view.viewportLineBlocks) {
           let closed: Fold | null = null;
           folded.between(block.from, block.to, (from, to) => {
             if (!closed || from < closed.from || (from === closed.from && to > closed.to)) closed = { from, to };
           });
           if (closed) {
-            marks.push(new FoldArrow(closed, "closed", visibility).range(block.from));
+            marks.push(this.arrow(closed, "closed").range(block.from));
             continue;
           }
           visible.add(block.from);
           headers.add(block.from);
           for (const header of this.serviceHeaders.get(block.from) ?? []) headers.add(header);
-          for (const from of ends.get(block.from) ?? []) headers.add(state.doc.lineAt(from).from);
+          for (const fold of ends.get(state.doc.lineAt(block.from).number) ?? [])
+            headers.add(state.doc.lineAt(folds[fold]!.from).from);
         }
         // A syntax fold ending in a visible range may start above it. Walk its ancestor
         // stack, including embedded languages, instead of scanning back to the file start.
@@ -846,12 +903,14 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           const line = state.doc.lineAt(from);
           const fold = foldable(state, line.from, line.to);
           if (!fold || isFolded(state, fold)) continue;
-          if (visible.has(from)) marks.push(new FoldArrow(fold, "open", visibility).range(from));
+          if (visible.has(from)) marks.push(this.arrow(fold, "open").range(from));
           const end = state.doc.lineAt(fold.to).from;
           if (state.facet(foldService).length > 1 && end !== from) this.remember(end, from);
           if (end !== from && visible.has(end) && fold.from > (bottoms.get(end)?.from ?? -1)) bottoms.set(end, fold);
         }
-        for (const [end, fold] of bottoms) marks.push(new FoldArrow(fold, "bottom", visibility).range(end));
+        for (const [end, fold] of bottoms) marks.push(this.arrow(fold, "bottom").range(end));
+        // A target no arrow shows any more is not carried along.
+        for (const key of this.targets.keys()) if (!this.drawn.has(key)) this.targets.delete(key);
         return RangeSet.of(marks, true);
       }
     },

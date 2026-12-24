@@ -607,6 +607,8 @@ impl Shim {
         let skills = params.pointer("/_meta/openidea/skills");
         let memory = params.pointer("/_meta/openidea/memory");
         let cli_settings = build_cli_settings(skills, memory);
+        let mut tr = Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire));
+        tr.seed_subagents(params);
         let session = Arc::new(Session {
             id: id.to_owned(),
             mcp_config,
@@ -622,7 +624,7 @@ impl Shim {
                 pending,
                 settings: Settings::default(),
                 chosen: Vec::new(),
-                tr: Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire)),
+                tr,
                 turn: None,
                 autonomous: false,
                 cancel_at: None,
@@ -870,7 +872,7 @@ impl Shim {
             "_openidea/rollback" => {
                 let session = self.session(&params)?;
                 let turns = params.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
-                rt.block_on(session.rollback(turns)).map_err(internal)?;
+                rt.block_on(session.rollback(turns, &params)).map_err(internal)?;
                 Ok(json!({}))
             }
             "session/close" => {
@@ -1164,6 +1166,7 @@ impl Session {
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
+            st.tr.new_process();
             st.start = start;
             st.chosen.clone()
         };
@@ -1377,7 +1380,7 @@ impl Session {
         }
     }
 
-    async fn rollback(self: &Arc<Self>, turns: usize) -> Result<(), String> {
+    async fn rollback(self: &Arc<Self>, turns: usize, params: &Value) -> Result<(), String> {
         let shim = self.shim().ok_or("closed")?;
         let _guard = self.starting.lock().await;
         let (start, pending) = {
@@ -1413,6 +1416,7 @@ impl Session {
             let mut st = self.st.lock();
             st.pending = true;
             st.tr = Translator::new(&self.id, self.cwd.clone(), shim.subagents.load(Ordering::Acquire));
+            st.tr.seed_subagents(params);
         }
         self.launch(next).await.map(|_| ())
     }
@@ -1599,7 +1603,9 @@ impl Session {
                     }
                 }
                 "result" => {
-                    updates.extend(st.tr.on_result(&msg));
+                    // Before the end of a turn of Claude's own, after which a queued prompt may
+                    // start: its tokens aren't that prompt's.
+                    updates.splice(0..0, st.tr.on_result(&msg));
                     if st.pending {
                         // The CLI wrote the session: it resumes as it is from now on.
                         st.pending = false;
@@ -1783,9 +1789,10 @@ impl Session {
                 },
             )
         } else {
-            let options = permission_options(&name, explicit.is_some());
+            let updates = session_updates(&name, req.get("permission_suggestions"));
+            let options = permission_options(&name, explicit.is_some(), updates.as_deref());
             let chosen = ask(call, options).await;
-            permission_result(&name, &input, &tool_use, req.get("permission_suggestions"), chosen.as_deref())
+            permission_result(&input, &tool_use, updates, chosen.as_deref())
         };
         proc.asks.lock().remove(request_id);
         let back = self.st.lock().tr.child_state(&session, false);
@@ -1801,9 +1808,55 @@ fn explicit_ask(req: &Value) -> Option<Value> {
     matches!(kind, "hook" | "rule").then(|| json!({ "reason": req.get("decision_reason") }))
 }
 
-/// The options of a permission request for tool `name`. An `explicit` ask comes again for
-/// every call, whatever the session allows.
-fn permission_options(name: &str, explicit: bool) -> Value {
+/// What "Allow for this session" changes: what Claude Code suggests remembering, for this session
+/// only. It suggests nothing for a command it cannot check, and a rule for all of Bash would allow
+/// far more than the request shows, so only a tool of an MCP server is then allowed as a whole.
+fn session_updates(name: &str, suggestions: Option<&Value>) -> Option<Vec<Value>> {
+    let mut updates = suggestions.and_then(Value::as_array).cloned().unwrap_or_default();
+    if updates.is_empty() && name.starts_with("mcp__") {
+        updates.push(json!({ "type": "addRules", "rules": [{ "toolName": name }], "behavior": "allow" }));
+    }
+    for update in &mut updates {
+        update["destination"] = json!("session");
+    }
+    (!updates.is_empty()).then_some(updates)
+}
+
+/// What `updates` allow, as the option's tooltip names it.
+fn describe_updates(updates: &[Value]) -> String {
+    const MAX_CHARS: usize = 300;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let mut parts = Vec::new();
+    for update in updates {
+        match update["type"].as_str().unwrap_or_default() {
+            "addRules" | "replaceRules" => {
+                for rule in update["rules"].as_array().into_iter().flatten() {
+                    let tool = text(&rule["toolName"]);
+                    parts.push(match rule["ruleContent"].as_str() {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool,
+                    });
+                }
+            }
+            "addDirectories" => {
+                parts.extend(
+                    update["directories"].as_array().into_iter().flatten().map(|d| format!("access to {}", text(d))),
+                );
+            }
+            "setMode" => parts.push(format!("{} mode", text(&update["mode"]))),
+            other => parts.push(other.to_owned()),
+        }
+    }
+    let all = parts.join(", ");
+    match all.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", &all[..end]),
+        None => all,
+    }
+}
+
+/// The options of a permission request for tool `name`, `updates` being its [`session_updates`].
+/// An `explicit` ask comes again for every call, whatever the session allows.
+fn permission_options(name: &str, explicit: bool, updates: Option<&[Value]>) -> Value {
     if name == "ExitPlanMode" {
         return json!([
             { "optionId": "plan-accept-edits", "name": "Yes, and accept edits", "kind": "allow_always" },
@@ -1812,21 +1865,16 @@ fn permission_options(name: &str, explicit: bool) -> Value {
         ]);
     }
     let mut options = vec![json!({ "optionId": "allow", "name": "Allow", "kind": "allow_once" })];
-    if !explicit {
-        options.push(json!({ "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" }));
+    if let Some(updates) = updates.filter(|_| !explicit) {
+        let name = format!("Allow for this session: {}", describe_updates(updates));
+        options.push(json!({ "optionId": "allow-always", "name": name, "kind": "allow_always" }));
     }
     options.push(json!({ "optionId": "reject", "name": "Reject", "kind": "reject_once" }));
     Value::Array(options)
 }
 
 /// The CLI's `PermissionResult` for the option the user chose (`None`: cancelled).
-fn permission_result(
-    name: &str,
-    input: &Value,
-    tool_use: &str,
-    suggestions: Option<&Value>,
-    chosen: Option<&str>,
-) -> Value {
+fn permission_result(input: &Value, tool_use: &str, updates: Option<Vec<Value>>, chosen: Option<&str>) -> Value {
     let allow = |updates: Option<Value>| {
         let mut r = json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use });
         if let Some(u) = updates {
@@ -1837,17 +1885,7 @@ fn permission_result(
     let set_mode = |mode: &str| json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
     match chosen {
         Some("allow") => allow(None),
-        Some("allow-always") => {
-            // What Claude Code suggests remembering, for this session only.
-            let mut rules: Vec<Value> = suggestions.and_then(Value::as_array).cloned().unwrap_or_default();
-            for r in &mut rules {
-                r["destination"] = json!("session");
-            }
-            if rules.is_empty() {
-                rules.push(json!({ "type": "addRules", "rules": [{ "toolName": name }], "behavior": "allow", "destination": "session" }));
-            }
-            allow(Some(Value::Array(rules)))
-        }
+        Some("allow-always") => allow(updates.map(Value::Array)),
         Some("plan-accept-edits") => allow(Some(set_mode("acceptEdits"))),
         Some("plan-default") => allow(Some(set_mode("default"))),
         Some(_) => json!({ "behavior": "deny", "message": "The user declined this.", "toolUseID": tool_use }),

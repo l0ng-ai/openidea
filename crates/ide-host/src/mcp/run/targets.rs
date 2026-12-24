@@ -3,6 +3,7 @@
 //! JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest). JVM files are not covered
 //! (the editor scans them with a parser of its own).
 
+use super::js_calls::{js_call_end, js_targets};
 use ide_run::RunConfig;
 use regex_lite::Regex;
 use std::path::Path;
@@ -37,7 +38,7 @@ macro_rules! re {
     };
 }
 
-fn indent_of(s: &str) -> usize {
+pub(super) fn indent_of(s: &str) -> usize {
     s.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
@@ -69,9 +70,14 @@ fn rust_module_prefix(rel: &str) -> Vec<String> {
     parts
 }
 
-re!(RUST_TEST_ATTR, r"^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rstest|test_case)(?:::\w+)?\b");
+re!(RUST_TEST_ATTR, r"^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]");
 re!(RUST_CFG_TEST, r"^#\[cfg\(test\)\]");
 re!(RUST_FN, r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)");
+// The start of an item, which no line inside an attribute's arguments looks like.
+re!(
+    RUST_ITEM,
+    r#"^(?:pub\b|impl\b|(?:async|unsafe)\s+(?:extern|fn|unsafe)\b|(?:const|enum|extern|fn|mod|static|struct|trait|type|use)\s+[\w$":])"#
+);
 re!(RUST_MOD, r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{");
 re!(RUST_MAIN_FILE, r"(?:^|/)(?:src/main|src/bin/[^/]+|examples/[^/]+)\.rs$");
 
@@ -82,17 +88,39 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
     let mut depth: i64 = 0;
     let mut pending_test = false;
     let mut pending_cfg_test = false;
+    // Unclosed `[` of an attribute that spans lines.
+    let mut brackets = 0usize;
     for (i, raw) in lines.iter().enumerate() {
         let line = code_only(raw);
         let trimmed = line.trim();
-        if RUST_TEST_ATTR.is_match(trimmed) {
-            pending_test = true;
+        // The attribute above was never closed.
+        if trimmed.starts_with("#[") || RUST_ITEM.is_match(trimmed) {
+            brackets = 0;
         }
-        if RUST_CFG_TEST.is_match(trimmed) {
-            pending_cfg_test = true;
+        // The line after its leading attributes.
+        let mut item = trimmed;
+        while brackets > 0 || item.starts_with("#[") {
+            pending_test |= brackets == 0 && RUST_TEST_ATTR.is_match(item);
+            pending_cfg_test |= brackets == 0 && RUST_CFG_TEST.is_match(item);
+            let mut end = item.len();
+            for (at, ch) in item.char_indices() {
+                match ch {
+                    '[' => brackets += 1,
+                    ']' => brackets -= 1,
+                    _ => continue,
+                }
+                if brackets == 0 {
+                    end = at + 1;
+                    break;
+                }
+            }
+            item = item[end..].trim_start();
+            if item.is_empty() {
+                break;
+            }
         }
         let mod_path = || prefix.iter().cloned().chain(mods.iter().map(|m| m.0.clone())).collect::<Vec<_>>();
-        if let Some(f) = RUST_FN.captures(trimmed) {
+        if let Some(f) = RUST_FN.captures(item) {
             let name = f[1].to_owned();
             if pending_test {
                 let mut path = mod_path();
@@ -103,7 +131,7 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
             }
             pending_test = false;
             pending_cfg_test = false;
-        } else if let Some(m) = RUST_MOD.captures(trimmed) {
+        } else if let Some(m) = RUST_MOD.captures(item) {
             let name = m[1].to_owned();
             let mut path = mod_path();
             path.push(name.clone());
@@ -113,9 +141,9 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
             mods.push((name, depth));
             pending_test = false;
             pending_cfg_test = false;
-        } else if !trimmed.is_empty() && !trimmed.starts_with("#[") && !trimmed.starts_with("//") {
+        } else if RUST_ITEM.is_match(item) || !item.is_empty() && item == trimmed && !item.starts_with("//") {
             pending_test = false;
-            if !trimmed.starts_with('#') {
+            if !item.starts_with('#') {
                 pending_cfg_test = false;
             }
         }
@@ -138,11 +166,6 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
 
 // ---------------------------------------------------------------- JavaScript / TypeScript
 
-re!(
-    JS_CALL,
-    r"^(\s*)(describe|suite|context|test|it)\b(?:\.(?:only|skip|todo|concurrent|failing|sequential))*(\.each\s*(?:\(.*?\)|`[^`]*`))?\s*\(\s*"
-);
-
 /// The string literal at the start of `s` (quote, then text up to the same unescaped quote).
 fn js_string(s: &str) -> Option<(char, String)> {
     let mut chars = s.chars();
@@ -162,34 +185,6 @@ fn js_string(s: &str) -> Option<(char, String)> {
 
 re!(JS_ESCAPE, r"\\(.)");
 
-fn js_targets(lines: &[&str]) -> Vec<Target> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let Some(m) = JS_CALL.captures(line) else { continue };
-        let Some((_quote, raw)) = js_string(&line[m.get(0).map_or(0, |g| g.end())..]) else { continue };
-        let indent = indent_of(&m[1]);
-        while stack.last().is_some_and(|s| s.0 >= indent) {
-            stack.pop();
-        }
-        let name = JS_ESCAPE.replace_all(&raw, "$1").into_owned();
-        let mut path: Vec<String> = stack.iter().map(|s| s.1.clone()).collect();
-        path.push(name.clone());
-        let suite = matches!(&m[2], "describe" | "suite" | "context");
-        out.push(Target {
-            line: i,
-            kind: if suite { Kind::Suite } else { Kind::Test },
-            name: path.join(" > "),
-            path,
-            pest: false,
-        });
-        if suite {
-            stack.push((indent, name));
-        }
-    }
-    out
-}
-
 fn escape_regexp(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -201,12 +196,13 @@ fn escape_regexp(s: &str) -> String {
     out
 }
 
-re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+");
+re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*");
 
-/// Jest / Vitest `-t` pattern for a test (full name = describe chain + name, space separated).
+/// Jest / Vitest `-t` pattern for a test's full name: the describe chain and the name, which
+/// Vitest 5 joins by ` > `, the other runners by a space.
 fn js_name_pattern(target: &Target) -> String {
-    let pattern = escape_regexp(&target.path.join(" "));
-    // `test.each` placeholders (%s, $name, ${…}) match anything.
+    let pattern = target.path.iter().map(|name| escape_regexp(name)).collect::<Vec<_>>().join(" (?:> )?");
+    // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
     let pattern = JS_PATTERN_PLACEHOLDER.replace_all(&pattern, ".*");
     if target.kind == Kind::Suite { format!("^{pattern}") } else { format!("^{pattern}$") }
 }
@@ -361,16 +357,33 @@ fn go_subtests(lines: &[&str], start: usize, test: &str) -> Vec<Target> {
 re!(PHP_CLASS, r"^\s*(?:final\s+|abstract\s+|readonly\s+)*class\s+(\w+)(?:\s+extends\s+([\w\\]+))?");
 re!(PHP_TEST_CLASS, r"Test$|TestCase$");
 re!(PHP_ABSTRACT, r"^\s*abstract\b");
-re!(PHP_TEST_MARK, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]|@test\b");
-re!(PHP_PUBLIC_FUNCTION, r"^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
-re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b");
+re!(PHP_TEST_ATTRIBUTE, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]");
+re!(PHP_TEST_ANNOTATION, r"@test\b");
+re!(PHP_METHOD, r"^\s*(?:(?:final|static)\s+)*(public\s+)?(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
+re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b|[;{}]");
+
+re!(PHP_STRING, r#"'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*""#);
+re!(PHP_ATTRIBUTES, r"^\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)+");
 
 /// PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones.
-fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
+/// `source` is the text after `php_source`; `@test` is read from `lines`, as it is in a comment.
+fn phpunit_targets(lines: &[&str], source: &str) -> Vec<Target> {
     let mut out = Vec::new();
+    let code = PHP_STRING.replace_all(source, "\"\"");
     let mut class: Option<String> = None;
     let mut marked = false;
-    for (i, line) in lines.iter().enumerate() {
+    let mut depth = 0;
+    let mut members = 0;
+    for (i, full) in code.split('\n').enumerate() {
+        let line = &*PHP_ATTRIBUTES.replace(full, "");
+        let outer = depth;
+        for ch in line.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
         if let Some(c) = PHP_CLASS.captures(line) {
             let test = PHP_TEST_CLASS.is_match(&c[1]) || c.get(2).is_some_and(|e| e.as_str().ends_with("TestCase"));
             class = (test && !PHP_ABSTRACT.is_match(line)).then(|| c[1].to_owned());
@@ -384,22 +397,30 @@ fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
                 });
             }
             marked = false;
+            members = outer + 1;
+            if depth == outer && line.contains('}') {
+                class = None;
+            }
             continue;
         }
-        let Some(class) = &class else { continue };
-        if PHP_TEST_MARK.is_match(line) {
+        let Some(name) = &class else { continue };
+        if PHP_TEST_ATTRIBUTE.is_match(full) || PHP_TEST_ANNOTATION.is_match(lines[i]) {
             marked = true;
-            continue;
         }
-        let method = PHP_PUBLIC_FUNCTION.captures(line);
+        let method = PHP_METHOD.captures(line);
+        // A method without a modifier is public too; deeper in the body the same line is a nested function.
         if let Some(m) = &method
-            && (marked || m[1].starts_with("test"))
+            && (m.get(1).is_some() || outer == members)
+            && (marked || m[2].starts_with("test"))
         {
-            let path = vec![class.clone(), m[1].to_owned()];
+            let path = vec![name.clone(), m[2].to_owned()];
             out.push(Target { line: i, kind: Kind::Test, name: path.join("::"), path, pest: false });
         }
         if method.is_some() || PHP_MEMBER.is_match(line) {
             marked = false;
+        }
+        if outer >= members && depth < members {
+            class = None;
         }
     }
     out
@@ -414,14 +435,14 @@ re!(
     PHP_TOKEN,
     concat!(
         r#"'(?:\\[\s\S]|[^'\\])*'?|"(?:\\[\s\S]|[^"\\])*"?"#,
-        r"|//.*|#(?:[^\[\n].*)?|/\*[\s\S]*?(?:\*/|\z)",
+        r"|//(?:[^?\n]|\?+[^?>\n])*|#(?:(?:[^\[?\n]|\?+[^?>\n])(?:[^?\n]|\?+[^?>\n])*)?|/\*[\s\S]*?(?:\*/|\z)|\?>[\s\S]*?(?:<\?(?:[pP][hH][pP]|=)|\z)",
         r#"|<<<[ \t]*['"]?[\w\x80-\x{10FFFF}]+['"]?\r?\n"#,
     )
 );
 re!(PHP_LABEL, r"(?m)^[ \t]*[\w\x80-\x{10FFFF}]+");
 
-/// Keep line numbers and single-line literals, skipping comments and document strings.
-fn pest_source(text: &str) -> String {
+/// Keep line numbers and single-line literals, skipping comments, document strings and inline HTML.
+fn php_source(text: &str) -> String {
     let mut source = String::new();
     let mut start = 0;
     let mut cursor = 0;
@@ -448,10 +469,9 @@ fn pest_source(text: &str) -> String {
 }
 
 /// Pest calls named by a string literal, nested by indentation.
-fn pest_targets(text: &str) -> Vec<Target> {
+fn pest_targets(source: &str) -> Vec<Target> {
     let mut out = Vec::new();
     let mut stack: Vec<(usize, String)> = Vec::new();
-    let source = pest_source(text);
     let mut offset = 0;
     for (i, line) in source.split_inclusive('\n').enumerate() {
         let rest = &source[offset..];
@@ -587,12 +607,28 @@ const PHPUNIT_VALUE_OPTIONS: &[&str] = &[
 ];
 
 re!(PHPUNIT_RUNNER, r"(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$");
+re!(PHP_COMMAND, r"(?i)(^|[/\\])php[\d.]*(\.exe)?$");
+
+/// Number of arguments up to and including the runner (`-d memory_limit=1G vendor/bin/phpunit`
+/// under `php`); PHPUnit's own options follow. Keep in sync with runnerLength in testing/phpunit.ts.
+fn phpunit_runner_len(command: &str, args: &[String]) -> usize {
+    if PHPUNIT_RUNNER.is_match(command) {
+        return 0;
+    }
+    let mut i = 0;
+    // PHP's `-d` and `-c` take a value, which may be attached (`-dmemory_limit=1G`).
+    if PHP_COMMAND.is_match(command) {
+        while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
+            i += if arg == "-d" || arg == "-c" { 2 } else { 1 };
+        }
+    }
+    if args.get(i).is_some_and(|a| PHPUNIT_RUNNER.is_match(a)) { i + 1 } else { 0 }
+}
 
 /// `args` running `target` (a file) and, when given, the `--filter` pattern in place of the
 /// command's own. PHPUnit stops reading options at the first path, so they all go before it.
-fn phpunit_args(args: &[String], target: String, filter: Option<String>) -> Vec<String> {
-    // The runner script when the command is `php`; PHPUnit's own options follow it.
-    let runner = usize::from(args.first().is_some_and(|a| PHPUNIT_RUNNER.is_match(a)));
+fn phpunit_args(command: &str, args: &[String], target: String, filter: Option<String>) -> Vec<String> {
+    let runner = phpunit_runner_len(command, args);
     let mut out = args[..runner].to_vec();
     let rest = &args[runner..];
     let mut i = 0;
@@ -659,7 +695,7 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
     if rel.ends_with(".rs") {
         rust_targets(&lines, rel)
     } else if JS_FILE.is_match(rel) {
-        if JS_TEST_FILE.is_match(rel) { js_targets(&lines) } else { Vec::new() }
+        if JS_TEST_FILE.is_match(rel) { js_targets(text) } else { Vec::new() }
     } else if rel.ends_with(".py") {
         let test_file = PY_TEST_FILE.is_match(rel);
         python_targets(&lines).into_iter().filter(|t| t.kind == Kind::Main || test_file).collect()
@@ -667,8 +703,9 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
         let test_file = rel.ends_with("_test.go");
         go_targets(&lines).into_iter().filter(|t| t.kind == Kind::Main || test_file).collect()
     } else if rel.ends_with(".php") && PHP_TEST_FILE.is_match(rel) {
-        let mut targets = phpunit_targets(&lines);
-        targets.extend(pest_targets(text));
+        let source = php_source(text);
+        let mut targets = phpunit_targets(&lines, &source);
+        targets.extend(pest_targets(&source));
         targets.sort_by_key(|t| t.line);
         targets
     } else {
@@ -729,11 +766,12 @@ pub fn enclosing(text: &str, rel: &str, line: usize) -> Vec<Target> {
     let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let mut out = detect(text, rel);
     // Document strings can contain unmatched quotes or braces. Mask them once for all Pest bodies.
-    let source = (out.iter().any(|t| t.pest) && text.contains("<<<")).then(|| pest_source(text));
+    let source = (out.iter().any(|t| t.pest) && text.contains("<<<")).then(|| php_source(text));
     let pest_lines = source.as_deref().map(|s| s.split('\n').collect::<Vec<_>>());
     out.retain(|t| {
         let body = if t.pest { pest_lines.as_deref().unwrap_or(&lines) } else { &lines };
-        t.line <= line && line <= block_end(body, t, rel)
+        let call_end = || if JS_FILE.is_match(rel) { js_call_end(text, t.line) } else { None };
+        t.line <= line && line <= call_end().unwrap_or_else(|| block_end(body, t, rel))
     });
     out.sort_by_key(|t| std::cmp::Reverse(t.line));
     out
@@ -910,6 +948,7 @@ fn go_test_parts(args: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
         "-failfast",
         "-benchmem",
         "-fullpath",
+        "-artifacts",
         "-buildvcs",
     ];
     let (mut flags, mut targets, mut program) = (Vec::new(), Vec::new(), Vec::new());
@@ -963,7 +1002,7 @@ fn test_config_for(root: &Path, rel: &str, configs: &[RunConfig]) -> Option<RunC
         "npm" | "bun" if base.args.iter().any(|a| a == "--") => derived(&base, rel, with(&[file])),
         "npm" | "bun" => derived(&base, rel, with(&["--".into(), file])),
         "deno" | "pytest" | "python" => derived(&base, rel, with(&[file])),
-        "phpunit" => derived(&base, rel, phpunit_args(&base.args, file, None)),
+        "phpunit" => derived(&base, rel, phpunit_args(&base.command, &base.args, file, None)),
         // `python -m unittest <file>`; a `discover` selection gives way to the file.
         "unittest" => {
             let end = base.args.iter().position(|a| a == "discover").unwrap_or(base.args.len());
@@ -1039,9 +1078,15 @@ fn script_config_for(rel: &str, configs: &[RunConfig]) -> Option<RunConfig> {
     let script = |command: &str, args: Vec<String>| blank(id.clone(), name, "shell", command.to_owned(), args);
     if rel.ends_with(".py") {
         // Reuse the project's interpreter (venv / uv / poetry) when detected.
-        let (command, mut args) = project_python(configs).unwrap_or_else(|| ("python3".into(), Vec::new()));
-        args.push(rel.to_owned());
+        let (mut command, mut args) = project_python(configs).unwrap_or_else(|| ("python3".into(), Vec::new()));
+        args.push(name.to_owned());
+        // The script runs in its own folder; a venv's interpreter is relative to the project.
+        let dir = dir_of(rel);
+        if !dir.is_empty() && command.contains(['/', '\\']) && Path::new(&command).is_relative() {
+            command = "../".repeat(dir.split('/').count()) + &command;
+        }
         let mut c = blank(id, name, "python", command, args);
+        c.cwd = (!dir.is_empty()).then(|| dir.into());
         c.debug_adapter = Some("debugpy".into());
         return Some(c);
     }
@@ -1127,7 +1172,7 @@ pub fn target_config(
                 let (name, describes) = target.path.split_last()?;
                 pest_filter(describes, Some(name))
             };
-            Some(named(phpunit_args(&file.args, rel_to_cwd(root, rel, &file), Some(filter))))
+            Some(named(phpunit_args(&file.command, &file.args, rel_to_cwd(root, rel, &file), Some(filter))))
         }
         // unittest names tests by dotted module path: `tests.test_calc.TestCalc.test_add`.
         "unittest" => Some(named(replace_last(file.args.clone(), |f| {
@@ -1182,6 +1227,37 @@ mod tests {
     }
 
     #[test]
+    fn a_python_script_runs_in_its_folder() {
+        let config = |command: &str, args: &[&str]| {
+            blank("app".into(), "app", "python", command.into(), args.iter().map(|a| (*a).to_owned()).collect())
+        };
+        let run = |rel: &str, base: RunConfig| {
+            let c = script_config_for(rel, &[base]).unwrap();
+            (c.command, c.args, c.cwd.map(|d| d.to_string_lossy().into_owned()))
+        };
+        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let venv = || config(".venv/bin/python", &["-m", "app"]);
+        assert_eq!(
+            run("jobs/daily/demo.py", venv()),
+            ("../../.venv/bin/python".into(), owned(&["demo.py"]), Some("jobs/daily".into()))
+        );
+        assert_eq!(run("demo.py", venv()), (".venv/bin/python".into(), owned(&["demo.py"]), None));
+        assert_eq!(
+            run("jobs/demo.py", config("uv", &["run", "python", "-m", "app"])),
+            ("uv".into(), owned(&["run", "python", "demo.py"]), Some("jobs".into()))
+        );
+    }
+
+    #[test]
+    fn a_go_test_switch_takes_no_value() {
+        let args = ["test", "-artifacts", "./orders", "-count", "1", "-args", "-x"].map(str::to_owned);
+        let (flags, targets, program) = go_test_parts(&args);
+        assert_eq!(flags, ["-artifacts", "-count", "1"]);
+        assert_eq!(targets, ["./orders"]);
+        assert_eq!(program, ["-args", "-x"]);
+    }
+
+    #[test]
     fn rust_main_tests_and_test_modules() {
         let src = [
             "fn main() {}",
@@ -1215,6 +1291,140 @@ mod tests {
     }
 
     #[test]
+    fn rust_async_main_is_a_program() {
+        for attr in ["#[tokio::main]", "#[tokio::main(flavor = \"current_thread\")]", "#[async_std::main]"] {
+            let src = format!("{attr}\nasync fn main() {{}}\nfn next() {{}}");
+            assert_eq!(pick(&detect(&src, "src/main.rs")), [(1, Kind::Main, String::new())], "{attr}");
+            assert!(detect(&src, "src/lib.rs").is_empty(), "{attr}");
+        }
+        assert!(detect("#[rstest::fixture]\nfn x() {}", "src/lib.rs").is_empty());
+        for attr in [
+            "#[tokio::test(flavor = \"multi_thread\")]",
+            "#[::core::prelude::v1::test]",
+            "#[rstest]",
+            "#[rstest::rstest]",
+            "#[test_case(1, 2; \"adds\")]",
+            "#[test_case::test_case(1)]",
+        ] {
+            let src = format!("{attr}\nfn x() {{}}");
+            assert_eq!(pick(&detect(&src, "src/lib.rs")), [(1, Kind::Test, "x".into())], "{attr}");
+        }
+    }
+
+    #[test]
+    fn rust_attributes_on_the_line_of_their_item() {
+        let src = [
+            "#[tokio::main] async fn main() {}",
+            "mod plain {",
+            "    #[test] fn a() {}",
+            "}",
+            "#[cfg(test)] mod checks {",
+            "    #[test] #[ignore] pub fn b() {}",
+            "    #[rstest] #[case([1, 2])] fn c(#[case] v: [u8; 2]) {}",
+            "    #[inline] fn helper() {}",
+            "    #[test] /* slow */",
+            "    fn d() {}",
+            "    #[rstest]",
+            "    #[case(\"](http://x)\")]",
+            "    fn e(#[case] s: &str) {}",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "src/main.rs")),
+            [
+                (0, Kind::Main, String::new()),
+                (2, Kind::Test, "plain/a".into()),
+                (4, Kind::Suite, "checks".into()),
+                (5, Kind::Test, "checks/b".into()),
+                (6, Kind::Test, "checks/c".into()),
+                (9, Kind::Test, "checks/d".into()),
+                (12, Kind::Test, "checks/e".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_attributes_that_span_lines() {
+        let src = [
+            "#[tokio::main(",
+            "    flavor = \"current_thread\"",
+            ")]",
+            "async fn main() {}",
+            "#[cfg(test)]",
+            "#[allow(",
+            "    dead_code,",
+            ")]",
+            "mod checks {",
+            "    #[tokio::test(",
+            "        flavor = \"multi_thread\",",
+            "        worker_threads = 4",
+            "    )]",
+            "    async fn a() {}",
+            "    #[rstest]",
+            "    #[case(",
+            "        // ünïcode ]",
+            "        Point { x: 1 },",
+            "",
+            "        [[1, 2], [3, 4]],",
+            "    )] #[ignore]",
+            "    fn b(#[case] p: Point, #[case] v: [[u8; 2]; 2]) {}",
+            "    #[test]",
+            "    #[should_panic(",
+            "        expected = \"no\"",
+            "    )] fn c() {}",
+            "    #[allow(",
+            "        dead_code",
+            "    )]",
+            "    fn helper() {}",
+            "    #[test]",
+            "    const N: [u8; 2] = [",
+            "        1, 2",
+            "    ];",
+            "    fn not_a_test() {}",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "src/main.rs")),
+            [
+                (3, Kind::Main, String::new()),
+                (8, Kind::Suite, "checks".into()),
+                (13, Kind::Test, "checks/a".into()),
+                (21, Kind::Test, "checks/b".into()),
+                (25, Kind::Test, "checks/c".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_only_the_marked_function_is_a_test() {
+        for src in [
+            "#[test]\n#[allow(\n    dead_code\n)] const N: u8 = 1;\nfn helper() {}",
+            "#[test] const N: u8 = 1;\nfn helper() {}",
+            "#[tokio::test(\nstruct Foo;\nfn helper() {}",
+            "m! { ($name:ident) => {\n#[test]\n#[ignore = \"see https://a.dev/1\"]\nfn $name() {}\n}}\nfn helper() {}",
+        ] {
+            assert!(detect(src, "src/lib.rs").is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn rust_raw_strings_in_attributes() {
+        let src = "#[rstest]\n#[case(r#\"a \"b\"#, &[\"b\"])]\nfn a() {}";
+        assert_eq!(pick(&detect(src, "src/lib.rs")), [(2, Kind::Test, "a".into())]);
+    }
+
+    #[test]
+    fn rust_unclosed_attribute_keeps_later_tests() {
+        let src = "#[allow(\nfn a() {}\n#[derive(\n#[test]\nfn b() {}\n#[path(\nmod tests {\n#[test]\nfn c() {}\n}";
+        assert_eq!(
+            pick(&detect(src, "src/lib.rs")),
+            [(4, Kind::Test, "b".into()), (6, Kind::Suite, "tests".into()), (8, Kind::Test, "tests/c".into())]
+        );
+    }
+
+    #[test]
     fn js_describe_chains() {
         let src = [
             "describe('math', () => {",
@@ -1240,10 +1450,24 @@ mod tests {
                 (8, Kind::Test, "top".into()),
             ]
         );
-        assert_eq!(js_name_pattern(&ts[1]), "^math adds$");
-        assert_eq!(js_name_pattern(&ts[3]), "^math nested n=.*$");
+        assert_eq!(js_name_pattern(&ts[1]), "^math (?:> )?adds$");
+        assert_eq!(js_name_pattern(&ts[3]), "^math (?:> )?nested (?:> )?n=.*$");
         assert_eq!(js_name_pattern(&ts[0]), "^math");
         assert!(detect("test('x', () => {})", "src/math.ts").is_empty());
+    }
+
+    #[test]
+    fn js_patterns_match_the_names_a_tables_columns_are_printed_in() {
+        let pattern = |name: &str| js_name_pattern(&detect(&format!("test.each(t)('{name}', f)"), "a.test.ts")[0]);
+        for (name, expected, printed) in [
+            ("adds $a", "^adds .*$", "adds 1"),
+            ("adds $a and $user.name.", "^adds .* and .*\\.$", "adds 1 and Ann."),
+            ("costs ${a} ($b)", "^costs .* \\(.*\\)$", "costs 1 (2)"),
+        ] {
+            assert_eq!(pattern(name), expected);
+            assert!(Regex::new(expected).unwrap().is_match(printed), "{expected}");
+        }
+        assert_eq!(pattern("costs $ 5"), "^costs \\$ 5$");
     }
 
     #[test]
@@ -1476,11 +1700,144 @@ mod tests {
                 (6, Kind::Test, "CalcTest/subtracts".into()),
                 (7, Kind::Test, "CalcTest/testMultiply".into()),
                 (11, Kind::Test, "CalcTest/divides".into()),
+                (19, Kind::Test, "CalcTest/implicit".into()),
             ]
         );
         let configs = [phpunit("vendor/bin/phpunit", &[])];
         let run = target_config(Path::new("/p"), &targets[1], rel, &configs, &src).unwrap();
         assert_eq!(run.args, ["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+    }
+
+    #[test]
+    fn phpunit_methods_without_a_modifier_or_after_an_attribute() {
+        let src = [
+            "<?php",
+            "class CalcTest extends TestCase",
+            "{",
+            "    function testImplicit() { $this->assertSame('}', close()); }",
+            "    static function testStatic() {}",
+            "    #[Test] public function attribute() {}",
+            "    #[Test] #[TestWith([1, 'a]'])] function attributes(int $a, string $b) {}",
+            "    /** @test */ function documented() {}",
+            "    #[Test] private function hidden() {}",
+            "    function afterHidden() {}",
+            "    public function testNested()",
+            "    {",
+            "        function testInner() {}",
+            "        $source = <<<PHP",
+            "class Generated {",
+            "    public function testGenerated() {}",
+            "PHP;",
+            "        new class { function testAnonymous() {} };",
+            "        new class {",
+            "            function testInAnonymous() {}",
+            "        };",
+            "    }",
+            "    /*",
+            "    function testCommented() {}",
+            "    */",
+            "    function testLast() {}",
+            "}",
+            "function testTopLevel() {}",
+            "final class EmptyTest extends TestCase {}",
+            "function testAfterEmpty() {}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/CalcTest.php")),
+            [
+                (1, Kind::Suite, "CalcTest".into()),
+                (3, Kind::Test, "CalcTest/testImplicit".into()),
+                (4, Kind::Test, "CalcTest/testStatic".into()),
+                (5, Kind::Test, "CalcTest/attribute".into()),
+                (6, Kind::Test, "CalcTest/attributes".into()),
+                (7, Kind::Test, "CalcTest/documented".into()),
+                (10, Kind::Test, "CalcTest/testNested".into()),
+                (25, Kind::Test, "CalcTest/testLast".into()),
+                (28, Kind::Suite, "EmptyTest".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn phpunit_markers_and_methods_around_generated_code_and_html() {
+        let src = [
+            "<?php",
+            "class PageTest extends TestCase {",
+            "    public function testGenerates() {",
+            "        $code = <<<'PHP'",
+            "    #[Test]",
+            "    /** @test */",
+            "    public function generated() {}",
+            "PHP;",
+            "    }",
+            "    public function helper() {}",
+            "    /*",
+            "    #[Test]",
+            "    public function old() {}",
+            "    */",
+            "    public static function provider() {}",
+            "    public function testHtml() { ?>",
+            "        <p>Don't panic {</p>",
+            "    <?php }",
+            "    public function testAfterHtml() {}",
+            "    #[Test]",
+            "    #[TestWith([",
+            "        [1],",
+            "    ])]",
+            "    function rows(array $row) {}",
+            "    #[TestWith([[1, 2], 3])] function testSum(array $a, int $b) {}",
+            "}",
+            "interface Named {",
+            "    function testName();",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/PageTest.php")),
+            [
+                (1, Kind::Suite, "PageTest".into()),
+                (2, Kind::Test, "PageTest/testGenerates".into()),
+                (15, Kind::Test, "PageTest/testHtml".into()),
+                (18, Kind::Test, "PageTest/testAfterHtml".into()),
+                (23, Kind::Test, "PageTest/rows".into()),
+                (24, Kind::Test, "PageTest/testSum".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn phpunit_line_comments_end_at_a_closing_tag_and_classes_at_their_brace() {
+        let src = [
+            "<?php",
+            "class PageTest extends TestCase {",
+            "    public function testStyles() { // styles ?>",
+            "        <style>",
+            "        #id {",
+            "            color: red;",
+            "        }",
+            "        </style>",
+            "    <?PHP # end ?>",
+            "    <p>Don't</p>",
+            "    <?php }",
+            "    // Really? Yes",
+            "    public function testAfterStyles() {}",
+            "}",
+            "final class EmptyTest extends TestCase { use Helpers; }",
+            "interface Named {",
+            "    function testName();",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/PageTest.php")),
+            [
+                (1, Kind::Suite, "PageTest".into()),
+                (2, Kind::Test, "PageTest/testStyles".into()),
+                (12, Kind::Test, "PageTest/testAfterStyles".into()),
+                (14, Kind::Suite, "EmptyTest".into()),
+            ]
+        );
     }
 
     #[test]
@@ -1623,6 +1980,18 @@ mod tests {
             c.args,
             ["vendor/bin/phpunit", "--filter", "/::it converts km\\/h to m\\/s( with data set .*)?$/", rel]
         );
+        // PHP's own options stay ahead of the runner.
+        let configs = vec![phpunit("php", &["-d", "memory_limit=1G", "vendor/bin/phpunit", "tests"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, ["-d", "memory_limit=1G", "vendor/bin/phpunit", rel]);
+        // A test directory named `phpunit` is not the runner.
+        let configs = vec![phpunit("vendor/bin/phpunit", &["tests/phpunit"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, [rel]);
+        // A wrapper takes PHPUnit's options, not PHP's.
+        let configs = vec![phpunit("vendor/bin/simple-phpunit", &["-c", "ci.xml", "tests/phpunit"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, ["-c", "ci.xml", rel]);
         // Only `*Test.php` files run as a whole; another PHP file under `tests/` keeps its run points.
         assert!(context_config(root, "tests/Pest.php", &configs, src).is_none());
     }
@@ -1864,7 +2233,7 @@ mod tests {
         let args: Vec<String> =
             ["vendor/bin/phpunit.phar", "-c", "phpunit.dist.xml", "--filter=old", "tests"].map(String::from).to_vec();
         assert_eq!(
-            phpunit_args(&args, "tests/CalcTest.php".into(), Some("/(CalcTest::.*)$/".into())),
+            phpunit_args("php", &args, "tests/CalcTest.php".into(), Some("/(CalcTest::.*)$/".into())),
             [
                 "vendor/bin/phpunit.phar",
                 "-c",
@@ -1875,7 +2244,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            phpunit_args(&args, "tests/CalcTest.php".into(), None),
+            phpunit_args("php", &args, "tests/CalcTest.php".into(), None),
             ["vendor/bin/phpunit.phar", "-c", "phpunit.dist.xml", "--filter=old", "tests/CalcTest.php"]
         );
     }

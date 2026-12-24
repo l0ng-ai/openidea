@@ -4,9 +4,11 @@ overrides:
   # GHSA-238p-pmpm-9mq7 (fixed in 0.18.2); mermaid 12.1 still asks for katex ^0.16.
   mermaid>katex: ^0.18.2
 patchedDependencies:
+  "@codemirror/autocomplete@6.20.3": patches/@codemirror__autocomplete@6.20.3.patch
   "@codemirror/language@6.13.1": patches/@codemirror__language@6.13.1.patch
   "@codemirror/view": patches/@codemirror__view.patch
   "@lezer/common@1.5.6": patches/@lezer__common@1.5.6.patch
   "@lezer/lr": patches/@lezer__lr.patch
+  "@lezer/sass@1.1.0": patches/@lezer__sass@1.1.0.patch
   "@replit/codemirror-vim-core@0.1.0": patches/@replit__codemirror-vim-core@0.1.0.patch
   "@replit/codemirror-vim@6.4.0": patches/@replit__codemirror-vim@6.4.0.patch

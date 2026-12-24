@@ -808,7 +808,8 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
 }
 
 /// Sessions on this machine that no task holds yet, newest first: those of the open project
-/// (`SessionScope::Project`) or every project (`SessionScope::All`).
+/// (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
+/// of every project (`SessionScope::All`).
 #[command(trust = trusted)]
 pub async fn agent_external_sessions(
     host: &Host,
@@ -817,14 +818,14 @@ pub async fn agent_external_sessions(
 ) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
-    let mut sessions = blocking_value({
+    let mut sessions = blocking({
         let agents = agents.clone();
         move || agents.external_sessions(scope)
     })
     .await?;
     // Other ACP agents list their own sessions, which starts them: only in a trusted project.
     if host.require_trust(window).is_ok() {
-        sessions.extend(agents.listed_sessions(scope).await);
+        sessions.extend(agents.listed_sessions(scope).await?);
         sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
     }
     Ok(sessions)
@@ -3327,7 +3328,7 @@ mod tests {
 
     #[test]
     fn mobile_pages_keep_pending_questions_accessible() {
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
         assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 8);
         if let AgentEntry::Question { chosen, .. } = &mut entries[8] {
@@ -3341,7 +3342,7 @@ mod tests {
         use base64::Engine as _;
         use flate2::read::GzDecoder;
 
-        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string(), sent_ms: None }).collect();
         let mut before = None;
         let mut full = Vec::new();
         loop {
@@ -3373,7 +3374,7 @@ mod tests {
             "images": [{"data": data, "mimeType":"image/png", "name":"shot.png", "inlineNumber": 1}]
         }))
         .unwrap();
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[0] = prompt.clone();
         entries[53] = prompt;
         let page = HistoryPage::select(&entries, None, None).unwrap().encode().unwrap();

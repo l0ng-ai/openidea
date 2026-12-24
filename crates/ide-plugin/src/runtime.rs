@@ -48,6 +48,7 @@ use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use crate::wit_host::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider as wit_tab;
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
@@ -648,6 +649,8 @@ pub trait HostApi: Send + Sync {
     fn document(&self, path: &Path) -> Option<(u64, String)>;
     /// Ask visible editors for this plugin's line markers again.
     fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
+    /// Invalidate this plugin's cached editor tab titles.
+    fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Ask visible editors for this plugin's rendered documentation again (API 1.25).
     fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
@@ -778,6 +781,22 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Vec<u8>, HostError>;
     /// Closes an owned IPC connection, including when its resource is dropped.
     fn ipc_close(&self, id: u64);
+    /// Checks the effective executable without starting it or disclosing its path.
+    fn program_state(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        root: Option<&Path>,
+    ) -> Result<crate::ProgramState, HostError>;
+    /// Asks the invoking window to confirm a previously missing executable.
+    fn approve_program(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        client: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostError>;
+
     /// Runs the approved file of `process:<program>` with `cmd.env` added to
     /// the inherited environment, and waits.
     fn run_process(
@@ -798,6 +817,10 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
     ) -> Result<ProcessOutput, HostError>;
+    /// Read the current OS input source for this window, if the desktop can supply it.
+    fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
+        Ok(None)
+    }
     /// Delivers every event of `kind`, dropping its path filter.
     fn subscribe(&self, kind: EventKind);
     /// Delivers `kind` (`file-opened`, `file-saved`, `files-changed`) only for matching paths.
@@ -1426,6 +1449,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    editor_tab_title: Option<wit_tab::Guest>,
     rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
@@ -1644,6 +1668,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let editor_tab_title_indices = wit_tab::GuestIndices::new(&pre).ok();
         let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
@@ -1718,6 +1743,8 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let editor_tab_title =
+            editor_tab_title_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover = match hover_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
@@ -1772,6 +1799,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                editor_tab_title,
                 rendered_doc,
                 commit_checks,
                 inlay,
@@ -2621,6 +2649,34 @@ impl Runtime {
             e.hover_append.as_ref().expect("checked").call_append(store, &d)
         })
         .map(|result| result.filter(|value| !value.trim().is_empty() && value.len() <= (16 << 10)))
+    }
+
+    /// A plain-text title and tooltip for a file's editor tab.
+    pub fn provide_editor_tab_title(
+        &mut self,
+        project: &Path,
+        path: &Path,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<crate::EditorTabPresentation>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::ProjectRead)) {
+            return Ok(None);
+        }
+        if self.exports.editor_tab_title.is_none() {
+            return Err(CallError::missing_export("editor-tab-title-provider"));
+        }
+        let (project, path) = (to_ipc(project), to_ipc(path));
+        self.call("editor-tab-title", invocation, timeout, |e, store| {
+            e.editor_tab_title.as_ref().expect("checked").call_present(store, &project, &path)
+        })
+        .map(|answer| {
+            answer.and_then(|p| {
+                let title =
+                    p.title.filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control) && s.len() <= 1024);
+                let tooltip = p.tooltip.filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'));
+                (title.is_some() || tooltip.is_some()).then_some(crate::EditorTabPresentation { title, tooltip })
+            })
+        })
     }
 
     /// Alternate HTML for one rendered doc comment, from memory (API 1.25).

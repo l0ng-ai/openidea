@@ -9,6 +9,7 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.Writer;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,8 +45,10 @@ import javax.tools.ToolProvider;
  * {@code {"op":"cancel","id":1}}, {@code {"op":"exit"}}. Replies on stdout, all carrying the
  * request {@code id}: {@code diagnostic} (severity, path, 1-based line, UTF-16 column and end,
  * code, message), {@code output} (a class or resource file written, with the source it came
- * from), {@code generated} (a source an annotation processor wrote), {@code output-text}
- * (javac's own printed text), then one {@code done} (success, cancelled).
+ * from), {@code generated} (a source an annotation processor wrote), {@code imports} (what one
+ * source imports), {@code lookups} (what javac asked the class path for, see {@link Libraries}),
+ * {@code output-text} (javac's own printed text), then one {@code done} (success, cancelled).
+ * {@code {"op":"inspect"}} answers with one {@code libraries}, then {@code done}.
  */
 public final class Server {
     private static final Object OUT_LOCK = new Object();
@@ -84,12 +89,14 @@ public final class Server {
                 if (current != null) current.cancelled = true;
             } else if ("exit".equals(op)) {
                 break;
-            } else if ("compile".equals(op)) {
+            } else if ("compile".equals(op) || "inspect".equals(op)) {
+                final boolean inspect = "inspect".equals(op);
                 final Request request = Request.of(message);
                 active.put(request.id, request);
                 pool.execute(() -> {
                     try {
-                        compile(compiler, request);
+                        if (inspect) Libraries.inspect(compiler, request);
+                        else compileWhenItFits(compiler, request);
                     } catch (Throwable t) {
                         StringWriter trace = new StringWriter();
                         t.printStackTrace(new PrintWriter(trace));
@@ -136,18 +143,25 @@ public final class Server {
         List<String> options = new ArrayList<>();
         List<String> sources = new ArrayList<>();
         String encoding;
+        /** {@code inspect}: the packages to fingerprint, and the class path entries to look in. */
+        List<String> packages = new ArrayList<>();
+        List<String> libraries = new ArrayList<>();
         volatile boolean cancelled;
 
-        @SuppressWarnings("unchecked")
         static Request of(Map<String, Object> message) {
             Request r = new Request();
             r.id = ((Number) message.get("id")).longValue();
-            Object options = message.get("options");
-            if (options != null) for (Object o : (List<Object>) options) r.options.add((String) o);
-            Object sources = message.get("sources");
-            if (sources != null) for (Object o : (List<Object>) sources) r.sources.add((String) o);
+            strings(message.get("options"), r.options);
+            strings(message.get("sources"), r.sources);
+            strings(message.get("packages"), r.packages);
+            strings(message.get("libraries"), r.libraries);
             r.encoding = (String) message.get("encoding");
             return r;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void strings(Object from, List<String> to) {
+            if (from != null) for (Object o : (List<Object>) from) to.add((String) o);
         }
     }
 
@@ -157,6 +171,19 @@ public final class Server {
 
         Cancelled() {
             super("cancelled", null, false, false);
+        }
+    }
+
+    private static final HeapGate HEAP = new HeapGate(Runtime.getRuntime().maxMemory());
+
+    private static void compileWhenItFits(JavaCompiler compiler, Request request) throws Exception {
+        long need = HeapGate.need(request.sources);
+        boolean entered = HEAP.enter(need, () -> request.cancelled);
+        try {
+            // One cancelled while it waited answers so.
+            compile(compiler, request);
+        } finally {
+            if (entered) HEAP.leave(need);
         }
     }
 
@@ -173,7 +200,7 @@ public final class Server {
             send(diagnostic(id, d));
         };
         StandardJavaFileManager standard = compiler.getStandardFileManager(diagnostics, Locale.ROOT, charset);
-        JavaFileManager manager = new Recording(standard, id);
+        Recording manager = new Recording(standard, id);
         List<File> files = new ArrayList<>();
         for (String source : request.sources) files.add(new File(source));
         Iterable<? extends JavaFileObject> units = standard.getJavaFileObjectsFromFiles(files);
@@ -184,7 +211,7 @@ public final class Server {
         try {
             JavaCompiler.CompilationTask task =
                 compiler.getTask(printed, manager, diagnostics, request.options, null, units);
-            stopWhenCancelled(task, request);
+            listen(task, request);
             if (Origins.needed()) {
                 origins = Origins.processors(request.options, manager);
                 if (origins != null) task.setProcessors(origins.processors);
@@ -210,34 +237,83 @@ public final class Server {
             } catch (IOException ignored) {
             }
         }
+        send(manager.lookups(request.options));
         String text = printed.toString();
         if (!text.isEmpty()) send("{\"id\":" + id + ",\"kind\":\"output-text\",\"text\":" + Json.quote(text) + "}");
         send("{\"id\":" + id + ",\"kind\":\"done\",\"success\":" + success + ",\"cancelled\":" + cancelled + "}");
     }
 
     /**
-     * Stops the compilation at its next phase once {@code request} is cancelled, through
+     * Reports the imports of each parsed source, which javac leaves no trace of in the classes,
+     * and stops the compilation at its next phase once {@code request} is cancelled, through
      * {@code com.sun.source.util.TaskListener} (reflectively: Java 8's {@code --release} API has no
      * {@code jdk.compiler}).
      */
-    private static void stopWhenCancelled(JavaCompiler.CompilationTask task, final Request request) {
+    private static void listen(JavaCompiler.CompilationTask task, final Request request) {
         try {
-            Class<?> listener = Class.forName("com.sun.source.util.TaskListener", false, task.getClass().getClassLoader());
+            ClassLoader javac = task.getClass().getClassLoader();
+            Class<?> listener = Class.forName("com.sun.source.util.TaskListener", false, javac);
+            final Imports imports = new Imports(javac);
             Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[] {listener},
                 (self, method, args) -> {
                     if (method.getDeclaringClass() == Object.class) {
                         switch (method.getName()) {
                             case "hashCode": return System.identityHashCode(self);
                             case "equals": return self == args[0];
-                            default: return "cancellation listener";
+                            default: return "compilation listener";
                         }
                     }
                     if (request.cancelled) throw new Cancelled();
+                    if (method.getName().equals("finished")) imports.report(request.id, args[0]);
                     return null;
                 });
-            task.getClass().getMethod("addTaskListener", listener).invoke(task, proxy);
+            // Through the exported type: javac's own class is out of reach since JDK 16.
+            Class.forName("com.sun.source.util.JavacTask", false, javac).getMethod("addTaskListener", listener)
+                .invoke(task, proxy);
         } catch (ReflectiveOperationException | RuntimeException e) {
             // Not javac's task: cancellation then waits for the compilation to end.
+            System.err.println("No task listener: " + e);
+        }
+    }
+
+    /** The imports of the sources javac parses, read through {@code com.sun.source}. */
+    private static final class Imports {
+        private final Method kind;
+        private final Method unit;
+        private final Method sourceFile;
+        private final Method imports;
+        private final Method isStatic;
+        private final Method name;
+
+        Imports(ClassLoader javac) throws ReflectiveOperationException {
+            Class<?> event = Class.forName("com.sun.source.util.TaskEvent", false, javac);
+            Class<?> unitTree = Class.forName("com.sun.source.tree.CompilationUnitTree", false, javac);
+            Class<?> importTree = Class.forName("com.sun.source.tree.ImportTree", false, javac);
+            kind = event.getMethod("getKind");
+            unit = event.getMethod("getCompilationUnit");
+            sourceFile = unitTree.getMethod("getSourceFile");
+            imports = unitTree.getMethod("getImports");
+            isStatic = importTree.getMethod("isStatic");
+            name = importTree.getMethod("getQualifiedIdentifier");
+        }
+
+        /** The classes (or packages) named: {@code a.B} for {@code a.B}, {@code a.B.*} and static {@code a.B.c}. */
+        void report(long id, Object event) throws ReflectiveOperationException {
+            if (!kind.invoke(event).toString().equals("PARSE")) return;
+            Object tree = unit.invoke(event);
+            if (tree == null) return;
+            StringBuilder names = new StringBuilder();
+            for (Object each : (List<?>) imports.invoke(tree)) {
+                String imported = name.invoke(each).toString();
+                if ((Boolean) isStatic.invoke(each) || imported.endsWith(".*")) {
+                    int dot = imported.lastIndexOf('.');
+                    if (dot > 0) imported = imported.substring(0, dot);
+                }
+                names.append(names.length() == 0 ? "" : ",").append(Json.quote(imported));
+            }
+            if (names.length() == 0) return;
+            String source = path(((FileObject) sourceFile.invoke(tree)).toUri());
+            send("{\"id\":" + id + ",\"kind\":\"imports\",\"path\":" + Json.quote(source) + ",\"names\":[" + names + "]}");
         }
     }
 
@@ -301,10 +377,64 @@ public final class Server {
     /** Reports every file the compiler writes and the source it came from. */
     static final class Recording extends ForwardingJavaFileManager<JavaFileManager> {
         private final long id;
+        /** The packages javac listed on the class path. */
+        private final Set<String> listed = ConcurrentHashMap.newKeySet();
+        /** Something read the class path other than by listing a package. */
+        private volatile boolean opaque;
+        /** The class path was a class loader: javac looked for annotation processors in it. */
+        private volatile boolean loaded;
 
         Recording(JavaFileManager manager, long id) {
             super(manager);
             this.id = id;
+        }
+
+        @Override
+        public Iterable<JavaFileObject> list(Location location, String packageName, Set<JavaFileObject.Kind> kinds,
+                                             boolean recurse) throws IOException {
+            if (location == StandardLocation.CLASS_PATH) {
+                listed.add(packageName);
+                if (recurse) opaque = true;
+            }
+            return super.list(location, packageName, kinds, recurse);
+        }
+
+        @Override
+        public ClassLoader getClassLoader(Location location) {
+            if (location == StandardLocation.CLASS_PATH) loaded = true;
+            return super.getClassLoader(location);
+        }
+
+        @Override
+        public JavaFileObject getJavaFileForInput(Location location, String className, JavaFileObject.Kind kind)
+            throws IOException {
+            if (location == StandardLocation.CLASS_PATH) opaque = true;
+            return super.getJavaFileForInput(location, className, kind);
+        }
+
+        @Override
+        public FileObject getFileForInput(Location location, String packageName, String relativeName) throws IOException {
+            if (location == StandardLocation.CLASS_PATH) opaque = true;
+            return super.getFileForInput(location, packageName, relativeName);
+        }
+
+        /** The {@code lookups} reply: what the compilation depends on in the class path. */
+        String lookups(List<String> options) {
+            Set<String> packages = new TreeSet<>(listed);
+            boolean unknown = opaque;
+            if (loaded) {
+                packages.add(Libraries.PROCESSORS);
+                // Named processors and plugins are loaded from it without a service file.
+                for (String option : options) unknown |= option.equals("-processor") || option.startsWith("-Xplugin");
+            }
+            StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":\"lookups\",\"opaque\":")
+                .append(unknown).append(",\"packages\":[");
+            String separator = "";
+            for (String name : packages) {
+                json.append(separator).append(Json.quote(name));
+                separator = ",";
+            }
+            return json.append("]}").toString();
         }
 
         @Override

@@ -81,7 +81,7 @@ def check(work, baseline=None):
             assert current['Switch'] == ('JavaSE-21' if phase == 'import' else 'JavaSE-1.8'), current
             assert current['Compact'] == baseline['Compact'], current
             for name in ('Legacy', 'Modern'):
-                output = project / name / 'target/classes' / f'{name}.class'
+                output = work / 'data/.openidea-classes' / name / 'target/classes' / f'{name}.class'
                 assert output.is_file(), (phase, name, build)
                 assert b'Unresolved compilation problem' not in output.read_bytes(), (phase, name, build)
             assert build.get('result') == 1, (phase, build)

@@ -897,6 +897,37 @@ fn symbols_named_any_resolves_directory_case_aliases() {
 }
 
 #[test]
+fn symbols_named_any_handles_long_names_duplicates_and_large_batches() {
+    let long_name = "VeryLongSymbolIdentifierExceedingSixtyFourCharactersForLengthBitsetCoverage";
+    assert!(long_name.len() > 64);
+    let mut source = format!("struct {long_name};\n");
+    for i in 0..60 {
+        source.push_str(&format!("fn sym_{i}() {{}}\n"));
+    }
+    let fixture = Fixture::new(&[
+        ("app/sub/a.rs", source.as_str()),
+        ("app/sub/b.rs", &format!("struct {long_name};\nfn sym_0() {{}}\nfn sym_0() {{}}\n")),
+        ("app/sub2/c.rs", &format!("struct {long_name};\nfn sym_0() {{}}\n")),
+    ]);
+    let idx = fixture.open();
+    let sub = fixture.root.join("app/sub");
+    assert!(idx.symbols_named_any(&[], &sub, 10).is_empty());
+    assert!(idx.symbols_named_any(&["sym_0".to_string()], &sub, 0).is_empty());
+
+    let mut names: Vec<String> = (0..60).map(|i| format!("sym_{i}")).collect();
+    names.push(long_name.to_string());
+    names.push("sym_0".to_string()); // duplicate
+    names.push("missing_name".to_string());
+    // Trailing slash and boundary check: `app/sub/` must not match `app/sub2/`.
+    let sub_with_slash = PathBuf::from(format!("{}/", sub.display()));
+    let found = idx.symbols_named_any(&names, &sub_with_slash, 2);
+    assert!(found.iter().all(|m| m.rel_path.starts_with("app/sub/")));
+    assert_eq!(found.iter().filter(|m| m.name == long_name).count(), 2);
+    assert_eq!(found.iter().filter(|m| m.name == "sym_0").count(), 2);
+    assert_eq!(found.len(), 60 + 1 + 2);
+}
+
+#[test]
 fn inheritance_reports_python_classes_and_their_bases() {
     let f = Fixture::new(&[(
         "app.py",
@@ -1589,6 +1620,44 @@ fn reconciling_a_root_change_lists_only_that_folder() {
     assert!(files(&idx, "maintenance").is_empty(), "a vanished folder's files are dropped");
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other folders keep their files");
     assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
+}
+
+/// The same for a folder with files and no subfolders, as most Java packages are.
+#[test]
+fn reconciling_a_folder_without_subfolders_finds_what_changed_in_it() {
+    let fx = sample();
+    fx.write("pkg/A.java", "class A {}\n");
+    fx.write("pkg/Gone.java", "class Gone {}\n");
+    fx.write("more/B.java", "class B {}\n");
+    let replaced = fx.write("replaced/Old.java", "class Old {}\n");
+    fx.write("replaced/Unreported.java", "class Unreported {}\n");
+    fx.write("expanded", "x\n");
+    let idx = fx.open();
+
+    // Behind the index's back, next to the one reported file.
+    std::fs::remove_file(fx.root.join("pkg/Gone.java")).unwrap();
+    fx.write("pkg/Unlisted.java", "class Unlisted {}\n");
+    let changed = fx.write("pkg/A.java", "class Renamed {}\n");
+    let more = fx.write("more/B.java", "class Changed {}\n");
+    fx.write("more/sub/deep/Fresh.java", "class Fresh {}\n");
+    // Its folder is a file now; only one of the files that were in it is reported.
+    std::fs::remove_dir_all(fx.root.join("replaced")).unwrap();
+    fx.write("replaced", "x\n");
+    // And the other way round.
+    std::fs::remove_file(fx.root.join("expanded")).unwrap();
+    let inside = fx.write("expanded/Inside.java", "class Inside {}\n");
+    idx.update(&[changed, more, inside], &[replaced]);
+    assert!(idx.wait_idle(WAIT));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(idx.wait_idle(WAIT));
+
+    assert!(symbols(&idx, "Renamed", SymbolFilter::All).contains(&"Renamed".to_owned()));
+    assert!(files(&idx, "Unlisted").contains(&"pkg/Unlisted.java".to_owned()), "the folder is listed");
+    assert!(files(&idx, "Fresh").contains(&"more/sub/deep/Fresh.java".to_owned()), "a new subfolder is walked");
+    assert!(files(&idx, "Gone.java").is_empty(), "a vanished file is dropped");
+    assert!(files(&idx, "replaced").contains(&"replaced".to_owned()), "a file in a folder's place is found");
+    assert!(!files(&idx, "Unreported").contains(&"replaced/Unreported.java".to_owned()), "and what was in it dropped");
+    assert_eq!(files(&idx, "expanded"), ["expanded/Inside.java"], "a file a folder replaced is dropped");
 }
 
 #[test]

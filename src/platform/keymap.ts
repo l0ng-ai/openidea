@@ -19,6 +19,7 @@ import {
   getAction,
   isActionEnabled,
   isActionKeyEnabled,
+  onActionExecuted,
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
@@ -42,6 +43,7 @@ import { isImeKey } from "./ime";
 import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
+import { featuresReady, featuresReadyNow } from "./startupReadiness";
 
 export type Keymap = Record<string, string[]>;
 
@@ -236,6 +238,44 @@ function isClaimed(e: KeyboardEvent, stroke: string): boolean {
   return false;
 }
 
+type MenuShortcutMatch = (() => void) | "disabled" | "prefix";
+
+interface MenuShortcutScope {
+  ownsEvent(event: Event): boolean;
+  reservesKey(event: KeyboardEvent): boolean;
+  match(exact: readonly string[], prefixes: readonly string[]): MenuShortcutMatch | undefined;
+  dismiss(): void;
+}
+
+const menuShortcutScopes = new Set<MenuShortcutScope>();
+
+/** Lets the focused popup menu activate its own rows before dispatch falls back to IDE actions. */
+export function registerMenuShortcuts(scope: MenuShortcutScope): () => void {
+  menuShortcutScopes.add(scope);
+  return () => void menuShortcutScopes.delete(scope);
+}
+
+function focusedMenu(e: KeyboardEvent): MenuShortcutScope | undefined {
+  if (e.defaultPrevented) return;
+  for (const scope of menuShortcutScopes) if (scope.ownsEvent(e)) return scope;
+}
+
+function executeKeyboardAction(id: string, arg?: unknown, menu?: MenuShortcutScope): void {
+  let ran = false;
+  const stop =
+    menu &&
+    onActionExecuted((action, _, source) => {
+      if (action === id && source === "keyboard") ran = true;
+    });
+  try {
+    void executeActionFrom("keyboard", id, arg);
+  } finally {
+    stop?.();
+  }
+  // Actions can read the source menu synchronously or wait on the popup they open.
+  if (ran && menu && menuShortcutScopes.has(menu)) menu.dismiss();
+}
+
 /**
  * Pauses the global keyboard dispatcher (e.g. while recording a shortcut).
  * Returns a function that resumes it; calls nest.
@@ -291,6 +331,10 @@ let bindingsCache: {
   os: string;
   pairs: Array<[string, string]>;
   hasWheel: boolean;
+  /** Exact stroke → action ids in pair order. */
+  byBinding: Map<string, string[]>;
+  /** Every chord prefix (`Ctrl+K` of `Ctrl+K Ctrl+C`) → its action ids in pair order. */
+  byPrefix: Map<string, string[]>;
 } | null = null;
 
 function cachedBindings() {
@@ -315,9 +359,33 @@ function cachedBindings() {
     ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
+  const byBinding = new Map<string, string[]>();
+  const byPrefix = new Map<string, string[]>();
+  for (const [binding, id] of pairs) {
+    const ids = byBinding.get(binding);
+    if (ids) ids.push(id);
+    else byBinding.set(binding, [id]);
+    for (let at = binding.indexOf(" "); at > 0; at = binding.indexOf(" ", at + 1)) {
+      const prefix = binding.slice(0, at);
+      const prefixIds = byPrefix.get(prefix);
+      if (prefixIds) prefixIds.push(id);
+      else byPrefix.set(prefix, [id]);
+    }
+  }
   const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
-  bindingsCache = { preset, overrides, extensions, os, pairs, hasWheel };
+  bindingsCache = { preset, overrides, extensions, os, pairs, hasWheel, byBinding, byPrefix };
   return bindingsCache;
+}
+
+/** Action ids bound to an exact stroke, later presets/overrides last (a fresh array). */
+function idsForBinding(stroke: string): string[] {
+  const ids = cachedBindings().byBinding.get(stroke);
+  return ids ? [...ids] : [];
+}
+
+function hasBindingOrPrefix(stroke: string): boolean {
+  const cache = cachedBindings();
+  return cache.byBinding.has(stroke) || cache.byPrefix.has(stroke);
 }
 
 /** Every (binding, actionId) pair of the effective keymap. */
@@ -575,6 +643,16 @@ export function shortcutLabel(actionId: string, fallback?: string): string | und
 /** How long IDEA waits for the second stroke of a chord. */
 const CHORD_TIMEOUT = 2000;
 
+const keypadAliases: Record<string, string> = {
+  NumpadAdd: "+",
+  NumpadSubtract: "-",
+  NumpadMultiply: "*",
+  NumpadDivide: "/",
+};
+
+const withKeypadAliases = (seq: string) =>
+  seq.replace(/Numpad(Add|Subtract|Multiply|Divide)/g, (key) => keypadAliases[key]!);
+
 const STROKE_PARTS_RE = /^((?:(?:Ctrl|Alt|Shift|Meta)\+)*)(.+)$/;
 
 /** `stroke` without the modifiers `previous` also holds: `Ctrl+Shift+U` after `Ctrl+Shift+G` is `U`. */
@@ -789,10 +867,11 @@ function isPlainTextField(target: EventTarget | null): boolean {
 function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const node = e.composedPath()[0] ?? e.target;
   const el = node instanceof Element ? node : null;
-  // In a popup, TextField is a control. Diff editors and code previews keep their shortcuts.
+  // In a popup or a diff (a review comment), TextField is a control. Diff editors and code previews
+  // keep their shortcuts.
   const editor = el?.closest(".cm-editor");
   if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
-  if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
+  if (!isPlainTextField(node) && !ctx.popupOpen && !(editor && ctx.diffEditorFocus)) return ctx;
   return {
     ...ctx,
     editorTextFocus: false,
@@ -849,9 +928,8 @@ export function isEditorActionKey(e: KeyboardEvent): boolean {
     embeddedEditorFocus: false,
     suspendEditorKeys: false,
   };
-  return effectiveBindings().some(([binding, id]) => {
-    if (binding !== stroke) return false;
-    const action = actionForShortcut(id, binding);
+  return idsForBinding(stroke).some((id) => {
+    const action = actionForShortcut(id, stroke);
     return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
   });
 }
@@ -910,10 +988,10 @@ export function isModifiedCharacter(
   return modifier && typesCharacter(event);
 }
 
-function runIfEnabled(id: string, binding: string): boolean {
+function runIfEnabled(id: string, binding: string, menu?: MenuShortcutScope): boolean {
   const action = actionForShortcut(id, binding);
   if (!action || !isActionKeyEnabled(action)) return false;
-  void executeActionFrom("keyboard", id);
+  executeKeyboardAction(id, undefined, menu);
   return true;
 }
 
@@ -922,9 +1000,7 @@ export function dispatchMouseShortcut(e: MouseEvent, prepare?: (id: string) => b
   if (suspended > 0) return false;
   const stroke = mouseStrokeOf(e);
   if (!stroke) return false;
-  const ids = effectiveBindings()
-    .filter(([b]) => b === stroke)
-    .map(([, id]) => id);
+  const ids = idsForBinding(stroke);
   for (const id of ids.reverse()) {
     const action = actionForShortcut(id, stroke);
     if (!action || !isActionKeyEnabled(action)) continue;
@@ -980,6 +1056,8 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
+  "emmet.nextEditPoint",
+  "emmet.previousEditPoint",
   "navigate.nextMethod",
   "navigate.previousMethod",
   "navigate.nextOccurrence",
@@ -1015,6 +1093,26 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 const restrictedKeys = new WeakSet<Event>();
 /** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
 const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+/**
+ * Keydowns held for an action a still-loading feature has not registered yet. They belong to no
+ * dispatcher instance: the dispatcher is installed again once the features are in, and the keys
+ * are replayed after that. The pressed event is what gets re-dispatched, not a copy, so its key
+ * code and modifiers are the user's own; like anything dispatched from script, it is not trusted.
+ */
+const held: KeyboardEvent[] = [];
+let dispatchers = 0;
+
+/** Re-dispatches the held keydowns. None are kept without a dispatcher to take them. */
+function replayHeldKeys(): void {
+  if (dispatchers === 0) {
+    held.length = 0;
+    return;
+  }
+  for (const event of held.splice(0)) {
+    const origin = event.target;
+    (origin instanceof Node && origin.isConnected ? origin : window).dispatchEvent(event);
+  }
+}
 
 /**
  * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
@@ -1056,9 +1154,7 @@ export function dispatchForwardedKey(target: EventTarget, init: KeyboardEventIni
  * standalone Settings-window mouse shortcuts.
  */
 function runMouseBinding(stroke: string): boolean {
-  const ids = effectiveBindings()
-    .filter(([b]) => b === stroke)
-    .map(([, id]) => id);
+  const ids = idsForBinding(stroke);
   for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return true;
   return false;
 }
@@ -1102,28 +1198,59 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  dispatchers++;
   let pending: string[] = [];
+  let pendingMenu: MenuShortcutScope | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  const heldMenuKeys = new Set<string>();
   let wheelGesture: { direction: number; at: number; binding: string | null } | null = null;
   const doubleModifier = createDoubleModifierRecognizer(now);
 
   const reset = () => {
     pending = [];
+    pendingMenu = undefined;
     clearTimeout(pendingTimer);
+  };
+
+  const startChord = (strokes: string[], menu?: MenuShortcutScope) => {
+    pending = strokes;
+    pendingMenu = menu;
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(reset, CHORD_TIMEOUT);
+  };
+
+  const consumeMenuKey = (e: KeyboardEvent) => {
+    heldMenuKeys.add(e.code || e.key);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
+  let heldReplay = false;
+  const holdUntilReady = (e: KeyboardEvent) => {
+    held.push(e);
+    if (heldReplay) return;
+    heldReplay = true;
+    // A task later than the one the features became ready in: the dispatcher is installed again
+    // there, behind the key handlers those features registered.
+    void featuresReady()
+      .then(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+      .then(() => {
+        heldReplay = false;
+        replayHeldKeys();
+      });
   };
 
   /** A key pressed while the second press of a modifier is held: its `Alt Alt+Up` gesture. */
   const heldAction = (e: KeyboardEvent, binding: string) => {
-    const ids = effectiveBindings()
-      .filter(([b]) => b === binding)
-      .map(([, id]) => id);
+    const ids = idsForBinding(binding);
     for (const id of ids.reverse()) {
       const action = actionForShortcut(id, binding);
       if (!action || !actionEnabledForKey(action, e)) continue;
       return () => {
+        const menu = focusedMenu(e);
         e.preventDefault();
         e.stopPropagation();
-        void executeActionFrom("keyboard", id);
+        executeKeyboardAction(id, undefined, menu?.reservesKey(e) ? undefined : menu);
         reset();
       };
     }
@@ -1138,6 +1265,10 @@ export function installKeyboardDispatcher(
     }
     const restricted = restrictedKeys.has(e);
     const limit = keyActionLimits.get(e);
+    if (!restricted && e.repeat && heldMenuKeys.has(e.code || e.key)) {
+      consumeMenuKey(e);
+      return;
+    }
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -1146,6 +1277,9 @@ export function installKeyboardDispatcher(
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
     if (!stroke) return;
+    const menu = restricted ? undefined : focusedMenu(e);
+    const reserved = menu?.reservesKey(e);
+    if (pendingMenu && (menu !== pendingMenu || reserved)) reset();
     const chord = pending.length > 0;
     if (!chord) {
       if (isAltGrTyping(e)) return;
@@ -1160,29 +1294,43 @@ export function installKeyboardDispatcher(
       if (isClaimed(e, stroke)) return;
     }
 
-    const bindings = effectiveBindings();
-    let physicalSeq = [...pending, stroke].join(" ");
+    const physicalSeq = [...pending, stroke].join(" ");
     // A chord's next stroke typed while still holding the previous stroke's modifiers
     // (Ctrl+Shift+G, then U with Ctrl+Shift down) finishes `Ctrl+Shift+G U`. A binding that
     // names those modifiers itself (`Ctrl+K Ctrl+C`) is matched first.
-    if (chord && !bindings.some(([b]) => b === physicalSeq || b.startsWith(physicalSeq + " "))) {
-      const released = withoutModifiersOf(stroke, pending[pending.length - 1]!);
-      const relaxed = [...pending, released].join(" ");
-      if (released !== stroke && bindings.some(([b]) => b === relaxed || b.startsWith(relaxed + " ")))
-        physicalSeq = relaxed;
+    const relaxedSeq = chord ? [...pending, withoutModifiersOf(stroke, pending.at(-1)!)].join(" ") : physicalSeq;
+    if (menu && !reserved && (pendingMenu || !chord)) {
+      const { byBinding, byPrefix } = cachedBindings();
+      for (const seq of new Set([
+        physicalSeq,
+        relaxedSeq,
+        withKeypadAliases(physicalSeq),
+        withKeypadAliases(relaxedSeq),
+      ])) {
+        const exact = byBinding.get(seq) ?? [];
+        const prefixes = byPrefix.get(seq) ?? [];
+        if (!exact.length && !prefixes.length) continue;
+        const match = menu.match(limit ? exact.filter(limit) : exact, limit ? prefixes.filter(limit) : prefixes);
+        if (match === undefined) continue;
+        consumeMenuKey(e);
+        if (match === "prefix") startChord(seq.split(" "), menu);
+        else {
+          reset();
+          if (typeof match === "function") match();
+        }
+        return;
+      }
+      // A menu chord belongs to that menu even when its second stroke has a global binding.
+      if (pendingMenu) {
+        consumeMenuKey(e);
+        reset();
+        return;
+      }
     }
     // Preserve older presets' numeric-keypad aliases unless a preset distinguishes the physical key.
-    const keypadAliases: Record<string, string> = {
-      NumpadAdd: "+",
-      NumpadSubtract: "-",
-      NumpadMultiply: "*",
-      NumpadDivide: "/",
-    };
-    const seq = bindings.some(([b]) => b === physicalSeq || b.startsWith(physicalSeq + " "))
-      ? physicalSeq
-      : physicalSeq.replace(/Numpad(Add|Subtract|Multiply|Divide)/g, (key) => keypadAliases[key]!);
+    const seq = [physicalSeq, relaxedSeq].find(hasBindingOrPrefix) ?? withKeypadAliases(physicalSeq);
     const ctx = getContext();
-    const exact = bindings.filter(([b]) => b === seq).map(([, id]) => id);
+    const exact = idsForBinding(seq);
     // Later presets/overrides win; the first enabled match runs. When several
     // actions share the sequence, a binding whose `keyWhen` matches the current
     // context runs before one without it: the context-specific claim beats the
@@ -1250,37 +1398,56 @@ export function installKeyboardDispatcher(
         // same key types a character such as `}`. The action re-inserts it when
         // no provider supports the feature, so typing is not blocked.
         const typedKey = id === "editor.inlineCompletion.trigger" ? typedCharacterOf(e) : undefined;
-        void executeActionFrom("keyboard", id, typedKey !== undefined ? { typedKey } : undefined);
+        executeKeyboardAction(
+          id,
+          typedKey !== undefined ? { typedKey } : undefined,
+          !reserved || chord ? menu : undefined,
+        );
         return;
       }
     }
-    if (!restricted && bindings.some(([b, id]) => b.startsWith(seq + " ") && !!getAction(id))) {
+    if (
+      !restricted &&
+      cachedBindings()
+        .byPrefix.get(seq)
+        ?.some((id) => !!getAction(id))
+    ) {
       e.preventDefault();
       e.stopPropagation();
-      pending.push(stroke);
-      clearTimeout(pendingTimer);
-      pendingTimer = setTimeout(reset, CHORD_TIMEOUT);
+      startChord([...pending, stroke]);
       return;
     }
     // A second stroke that completes no chord is swallowed, as in IDEA, not typed.
     if (chord) {
       e.preventDefault();
       e.stopPropagation();
+    } else if (
+      !restricted &&
+      (e.ctrlKey || e.metaKey || /^F\d{1,2}$/.test(e.code)) &&
+      !featuresReadyNow() &&
+      idsForBinding(seq).some((id) => (!limit || limit(id)) && !getAction(id))
+    ) {
+      // The keymap binds this key to an action a still-loading feature has not registered yet.
+      // Hold it until the features are in, so a shortcut pressed right after launch is not lost.
+      e.preventDefault();
+      e.stopPropagation();
+      holdUntilReady(e);
     }
     reset();
   };
 
   const onKeyUp = (e: KeyboardEvent) => {
+    heldMenuKeys.delete(e.code || e.key);
     if (suspended > 0) return;
     const binding = doubleModifier.keyUp(e);
     if (!binding) return;
-    const ids = effectiveBindings()
-      .filter(([b]) => b === binding)
-      .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id, binding)) return;
+    const menu = focusedMenu(e);
+    const ids = idsForBinding(binding);
+    for (const id of ids.reverse()) if (runIfEnabled(id, binding, menu)) return;
   };
 
   const onMouseDown = (e: MouseEvent) => {
+    if (pendingMenu) reset();
     // Shift+click (extend a selection) is not half of a double Shift.
     doubleModifier.reset();
     if (suspended > 0) {
@@ -1352,8 +1519,13 @@ export function installKeyboardDispatcher(
 
   const onBlur = () => {
     reset();
+    heldMenuKeys.clear();
     doubleModifier.reset();
     wheelGesture = null;
+  };
+
+  const onFocusIn = (e: FocusEvent) => {
+    if (pendingMenu && !pendingMenu.ownsEvent(e)) reset();
   };
 
   const onWheelPassive = () => {
@@ -1377,14 +1549,13 @@ export function installKeyboardDispatcher(
     if (suspended > 0 || !isPageSwipe(stroke)) return;
     reset();
     doubleModifier.reset();
-    const ids = effectiveBindings()
-      .filter(([binding]) => binding === stroke)
-      .map(([, id]) => id);
+    const ids = idsForBinding(stroke);
     for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return;
   };
   target.addEventListener(PAGE_SWIPE_EVENT, onSwipe);
   target.addEventListener("keydown", onKeyDown, true);
   target.addEventListener("keyup", onKeyUp, true);
+  target.addEventListener("focusin", onFocusIn);
   target.addEventListener("mousedown", onMouseDown, true);
   syncWheelListener();
   const unsubKeymap = useKeymap.subscribe(syncWheelListener);
@@ -1394,11 +1565,14 @@ export function installKeyboardDispatcher(
   target.addEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);
   target.addEventListener("blur", onBlur);
   return () => {
+    dispatchers--;
+    reset();
     unsubKeymap();
     unsubPlatform();
     target.removeEventListener(PAGE_SWIPE_EVENT, onSwipe);
     target.removeEventListener("keydown", onKeyDown, true);
     target.removeEventListener("keyup", onKeyUp, true);
+    target.removeEventListener("focusin", onFocusIn);
     target.removeEventListener("mousedown", onMouseDown, true);
     if (activeWheelListener) target.removeEventListener("wheel", activeWheelListener, true);
     target.removeEventListener("mouseup", onMouseRelease, true);

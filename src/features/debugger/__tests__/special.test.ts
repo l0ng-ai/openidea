@@ -76,6 +76,11 @@ describe("method breakpoints and field watchpoints", () => {
     // Again on the declaration: removed.
     toggleBreakpointSmart("/p/A.java", 3, "java", src);
     expect(useSpecialBreakpoints.getState().methods).toEqual([]);
+    // A call after `throw` or `else` is a statement.
+    const call = "package a;\nclass B {\n  void run() {\n    if (ok) return;\n    else throw failure(1);\n  }\n}";
+    toggleBreakpointSmart("/p/B.java", 4, "java", call);
+    expect(useSpecialBreakpoints.getState().methods).toEqual([]);
+    expect(breakpointsOf("/p/B.java").map((b) => b.line)).toEqual([4]);
     // Python `def` lines stay line breakpoints.
     toggleBreakpointSmart("/p/a.py", 0, "python", "def run():\n  pass");
     expect(breakpointsOf("/p/a.py").map((b) => b.line)).toEqual([0]);

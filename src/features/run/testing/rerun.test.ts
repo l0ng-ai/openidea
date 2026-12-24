@@ -450,7 +450,7 @@ describe("withTestReporting", () => {
 });
 
 describe("Go rerun argument boundaries", () => {
-  it.each(["-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
+  it.each(["-artifacts", "-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
     "does not retain package targets after the boolean flag %s",
     async (flag) => {
       const config = cfg("go", "go", ["test", flag, "./..."]);
@@ -458,6 +458,37 @@ describe("Go rerun argument boundaries", () => {
       expect(rerun.args).toEqual(["test", flag, "-run", "^TestOnly$", "example.com/selected"]);
     },
   );
+
+  it.each([
+    [["--race"], ["--race"]],
+    [["--test.short"], ["--test.short"]],
+    [
+      ["--tags", "demo"],
+      ["--tags", "demo"],
+    ],
+    [["--count=1"], ["--count=1"]],
+    [["--run", "Old"], []],
+    [["--test.run=Old", "--skip", "New", "--benchmem"], ["--benchmem"]],
+  ])("reads the two-dash flags %j like their one-dash forms", async (flags, kept) => {
+    const config = cfg("go", "go", ["test", ...flags, "./..."]);
+    const rerun = (await rerunFailedConfig(config, [["example.com/selected", "TestOnly"]]))!;
+    expect(rerun.args).toEqual(["test", ...kept, "-run", "^TestOnly$", "example.com/selected"]);
+  });
+
+  it("ends the tool flags at --args and clears two-dash selectors after it", async () => {
+    const config = cfg("go", "go", ["test", ".", "--args", "--test.run", "Old", "--run", "own", "data"]);
+    const rerun = (await rerunFailedConfig(config, [["example.com/selected", "TestOnly"]]))!;
+    expect(rerun.args).toEqual([
+      "test",
+      "-run",
+      "^TestOnly$",
+      "example.com/selected",
+      "--args",
+      "--run",
+      "own",
+      "data",
+    ]);
+  });
 
   it("replaces import-path targets without losing flag values or binary arguments", async () => {
     const config = cfg("go", "go", ["test", "-tags", "demo", "-run", "old", "example.com/old", "-args", "-test.short"]);

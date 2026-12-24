@@ -96,7 +96,13 @@ function banner(path: string) {
 }
 
 describe("Python requirements", () => {
-  it.each(["/p/requirements.txt", "/p/requirements-dev.txt", "/p/pyproject.toml"])("checks %s", async (path) => {
+  it.each([
+    "/p/requirements.txt",
+    "/p/requirements-dev.txt",
+    "/p/dev-requirements.txt",
+    "/p/requirements/base.txt",
+    "/p/pyproject.toml",
+  ])("checks %s", async (path) => {
     editor(path);
     await settle();
     expect(pythonRequirements).toHaveBeenCalledWith(3, expect.any(Number));
@@ -111,8 +117,12 @@ describe("Python requirements", () => {
     ]);
   });
 
-  it("leaves other files alone", async () => {
+  it("leaves other files alone, also in a workspace member called requirements", async () => {
+    useProject.setState({
+      project: { root: "/w", workspace: { projects: ["/p", "/w/requirements"] } } as never,
+    });
     editor("/p/constraints.txt");
+    editor("/w/requirements/notes.txt");
     await settle();
     expect(pythonRequirements).not.toHaveBeenCalled();
   });

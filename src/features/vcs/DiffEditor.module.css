@@ -447,40 +447,9 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
-/* Only the band layer: the chevrons inside the arrow buttons are centred by the button's flex box. */
-.host :global(.cm-diffDivider > svg) {
+.host :global(.cm-diffDivider svg) {
   position: absolute;
   inset: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow) {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: none;
-  color: var(--fg-subtle);
-  cursor: default;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-a-to-b) {
-  left: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-b-to-a) {
-  right: 0;
-}
-/* With one direction there is no pair to keep apart: the arrow sits in the middle of the divider. */
-.host :global(.cm-diffDivider-lone button.cm-diffArrow) {
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-}
-.host :global(.cm-diffDivider button.cm-diffArrow:hover) {
-  color: var(--fg-strong);
-  background: var(--bg-toolbar-hover);
 }
 /* Where the other pane has lines this one lacks. */
 .host :global(.cm-diffGap-inserted) {

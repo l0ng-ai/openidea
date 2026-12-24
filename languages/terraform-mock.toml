@@ -1,0 +1,14 @@
+id = "terraform-mock"
+name = "Terraform Mock"
+extensions = ["tfmock.hcl"]
+line-comment = "#"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 2, insert-spaces = true }
+tree-sitter = "hcl"
+
+[[language-servers]]
+name = "terraform-ls"
+command = "terraform-ls"
+args = ["serve"]
+root-markers = [".terraform", ".terraform.lock.hcl"]
+install-hint = "brew install hashicorp/tap/terraform-ls"

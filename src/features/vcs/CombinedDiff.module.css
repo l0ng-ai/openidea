@@ -53,9 +53,16 @@
   min-height: 0;
 }
 .files > *,
-.diffs > .scroll {
+.diffs > .scrollWrap {
   flex: 1;
   min-height: 0;
+}
+.scrollWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .scroll {
   --scroll-pad-top: var(--space-2);
@@ -63,6 +70,53 @@
   min-height: 0;
   overflow-y: auto;
   padding: var(--scroll-pad-top) var(--space-3) var(--space-2);
+}
+.withOverview {
+  padding-inline-end: calc(var(--space-3) + 16px);
+  scrollbar-width: none;
+}
+.withOverview::-webkit-scrollbar:vertical {
+  width: 0;
+}
+/* Same 16px split lane as CodeMirror's overview (6px error stripe + 10px scrollbar track). */
+.overview {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  overflow: hidden;
+  cursor: default;
+  z-index: 4;
+}
+.overviewMarks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.overviewMark {
+  position: absolute;
+  left: 0;
+  width: 6px;
+  min-height: 2px;
+  border-radius: 0;
+  pointer-events: auto;
+}
+.overviewThumb {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  width: 6px;
+  border-radius: 3px;
+  background: var(--scrollbar-thumb);
+  pointer-events: auto;
+  cursor: default;
+  z-index: 1;
+  will-change: transform;
+}
+.overviewThumb:hover,
+.overviewThumb[data-dragging] {
+  background: var(--scrollbar-thumb-hover);
 }
 /* Only the blocks near the viewport are rendered, each at its offset in the full height. */
 .blocks {
@@ -176,6 +230,9 @@
 :global(:root[data-compact]) .scroll {
   --scroll-pad-top: var(--space-1);
   padding: var(--scroll-pad-top) var(--space-1-5) var(--space-1);
+}
+:global(:root[data-compact]) .withOverview {
+  padding-inline-end: calc(var(--space-1-5) + 16px);
 }
 :global(:root[data-compact]) .header {
   padding-block: 7px;

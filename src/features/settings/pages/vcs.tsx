@@ -879,6 +879,11 @@ function CommitChecks() {
             label="Fix Ruff safe lint issues"
             hint="Runs ruff check --fix-only on Python files before composing the commit. This does not format code."
           />
+          <BoundToggle
+            k="vcs.commit.goFix"
+            label="Run go fix"
+            hint="Applies the fixes go fix suggests to Go files before composing the commit. Needs Go 1.26 or later."
+          />
         </>
       }
       right={

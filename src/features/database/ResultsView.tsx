@@ -37,6 +37,7 @@ import {
   type DataPanel,
 } from "./DataView";
 import { queryTable, type ExportData, type ExportFormat } from "./export";
+import { quoteIdent } from "./sql/complete";
 import {
   buildRowEdits,
   emptyEdits,
@@ -302,6 +303,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
     [editability, model, tab.schema],
   );
+  const queryExport = useMemo(() => {
+    const exported = queryTable(text, driver, tab.schema, model);
+    return { ...exported, target: exported.target ?? quoteIdent(exported.table, driver) };
+  }, [text, driver, tab.schema, model]);
   const detailsId = target ? detailsKey(tab.sourceId, target.schema ?? "", target.table) : null;
   const details = useDatabase((s) => (detailsId ? s.details[detailsId] : undefined));
   const detailsValue = details?.status === "ok" ? details.value : null;
@@ -324,6 +329,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
         : [],
     [editability, resultNames, detailsValue, eq],
   );
+  const pasteInsertColumns = useMemo(() => resultNames.filter((_, i) => sources[i] !== null), [resultNames, sources]);
   const pk = useMemo(() => {
     if (!detailsValue) return null;
     return pkResultColumns(
@@ -513,7 +519,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
       rows: rowsOf(r),
       driver,
-      ...queryTable(text, driver, tab.schema, model),
+      ...queryExport,
     };
   };
   const showExport = async (at: { x: number; y: number }) => {
@@ -706,6 +712,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               rowCount={rowCount}
               fixedRows={loaded}
               driver={driver}
+              pasteInsertTarget={editable ? queryExport.target : undefined}
+              pasteInsertColumns={editable ? pasteInsertColumns : undefined}
               value={value}
               truncated={truncated}
               loadFull={loadFull}

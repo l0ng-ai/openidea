@@ -3,9 +3,12 @@
   <extension point="org.eclipse.m2e.core.lifecycleMappingMetadataSource"/>
   <extension point="org.eclipse.m2e.core.projectConfigurators">
     <configurator id="ai.openidea.maven.java8Environment" name="Java 8 execution environment"
-        class="ai.openidea.maven.Java8Environment" runsAfter="org.eclipse.m2e.jdt.javaConfigurator"/>
+        class="ai.openidea.maven.Java8Environment" runsAfter="org.eclipse.m2e.jdt.javaConfigurator,org.eclipse.m2e.apt.MavenCompilerAptProjectConfigurator"/>
   </extension>
   <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
+    <delegateCommandHandler class="ai.openidea.maven.CompilerOutput">
+      <command id="openidea.java.compilerOutputs"/>
+    </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.StaticMethodsCommand">
       <command id="openidea.java.staticMethods"/>
     </delegateCommandHandler>

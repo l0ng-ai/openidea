@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { registerAction } from "@/platform/actions";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { adoptSession, useDebug, useExecutionPoint } from "../state";
 import { useOverlays } from "../ui/popoverStore";
 import {
@@ -137,6 +139,30 @@ describe("picking in the editor", () => {
     expect(marked(view)).toEqual([]);
   });
 
+  it("cancels when the file changes, as the calls may no longer be where they are highlighted", async () => {
+    const view = setup();
+    startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
+    await flush();
+    const paused = view.state.doc.line(2);
+    view.dispatch({ changes: { from: paused.from, insert: "    first = other(1, 2, 3)\n" } });
+    expect(useOverlays.getState().smartStep).toBeNull();
+    await flush();
+    expect(marked(view)).toEqual([]);
+    expect(key("Enter")).toBe(true); // reaches the editor again
+    expect(ipc.debugStepInTarget).not.toHaveBeenCalled();
+  });
+
+  it("goes on when another file changes, or the text stays the same", () => {
+    const view = setup();
+    const ctx = { doc: 2, path: "/p/other.py", language: "python", uiMode: null, readOnly: false };
+    const other = new EditorView({ state: EditorState.create({ extensions: [smartStepTargets(ctx)] }) });
+    views.push(other);
+    startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
+    other.dispatch({ changes: { from: 0, insert: "x" } });
+    view.dispatch({ changes: { from: 0, to: 3, insert: "def" } });
+    expect(useOverlays.getState().smartStep).not.toBeNull();
+  });
+
   it("Escape cancels; a click on a call steps into it", async () => {
     const view = setup();
     startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
@@ -149,6 +175,23 @@ describe("picking in the editor", () => {
     const parse = view.dom.querySelector("[data-step-target='2']")!;
     parse.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     expect(ipc.debugStepInTarget).toHaveBeenCalledWith(3, 1, 2);
+  });
+
+  it("keeps its keys when the dispatcher was installed first, as after the first-interaction features", async () => {
+    // The debugger loads later than the dispatcher: its handler is registered behind it.
+    const initial = useKeymap.getState();
+    const run = vi.fn();
+    cleanup.push(installKeyboardDispatcher(), registerAction({ id: "test.stepLeft", title: "Left", run }), () =>
+      useKeymap.setState({ overrides: initial.overrides }),
+    );
+    useKeymap.setState({ overrides: { "test.stepLeft": ["ArrowLeft"] } });
+    const view = setup();
+    startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
+    await flush();
+    key("ArrowLeft");
+    await flush();
+    expect(marked(view)[0]).toEqual(["parse", "true"]);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("uses the dialog when the line is not open or the calls cannot be placed", () => {

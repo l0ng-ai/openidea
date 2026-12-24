@@ -94,6 +94,8 @@ export interface CommitState extends CommitAuthorDetails {
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
   operation: "commit" | "check" | null;
+  /** Updating inclusion after a gutter commit must not switch the Commit window's draft. */
+  committingHunk: boolean;
   tab: CommitTab;
   /** Change list of the selected tree node (list actions without an argument). */
   selectedList: string | null;
@@ -144,6 +146,7 @@ export const useCommit = create<CommitState>(() => ({
   historyTick: 0,
   checkResult: null,
   operation: null,
+  committingHunk: false,
   tab: "changes",
   selectedList: null,
   selectedShelf: null,
@@ -489,6 +492,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     setCommitAuthor(details);
     applyCommitMessages();
     if (data) scheduleDraft();
+    syncChangelist();
     return;
   }
   const current = () => request === amendRequest && useCommit.getState().amend && useVcs.getState().root === project;
@@ -607,8 +611,17 @@ export function messageAfterCommit(committed: string, clear: boolean): string {
 }
 
 export function captureCommitDraft() {
-  const { message, messageChangelist: list, excludedHunks, excludedHunkLines } = useCommit.getState();
-  return { root: useVcs.getState().root, list, message, excludedHunks, excludedHunkLines, text: draftText() };
+  const {
+    message,
+    amend,
+    dialogList,
+    messageChangelist: list,
+    excludedHunks,
+    excludedHunkLines,
+  } = useCommit.getState();
+  const { root } = useVcs.getState();
+  const amendInDialog = amend && dialogList !== null;
+  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */
@@ -636,7 +649,12 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
     // Clear drops it. Otherwise the message left in the field is the next draft, including after a restart.
     writeDraft(finished.root, finished.list, clear ? "" : messageAfterCommit(committed, false) || null);
   }
-  if (!active) return;
+  if (!active) {
+    // Amend was checked again over another list's draft while this commit ran: it is done all the same.
+    const again = finished.amendInDialog && current.root === finished.root && current.message === finished.message;
+    if (again && useCommit.getState().amend) void setAmend(false);
+    return;
+  }
   const message = messageAfterCommit(committed, clear);
   keptMessage = message || null;
   appliedMessage = null;
@@ -690,6 +708,34 @@ function includedChangelist(checks = useCommit.getState().checks): string {
   );
 }
 
+/** The list of the checked files when the draft was last matched to its changelist. */
+let checkedList = DEFAULT_LIST_ID;
+
+/** Shows the draft of the list the commit takes: the one chosen in the Commit dialog, else the checked files'. */
+function syncChangelist() {
+  if (useCommit.getState().committingHunk) return;
+  const { root } = useVcs.getState();
+  const { amend, dialogList, messageChangelist } = useCommit.getState();
+  if (!root) return;
+  const checked = includedChangelist();
+  const moved = checked !== checkedList;
+  checkedList = checked;
+  const list = dialogList ?? checked;
+  // Choosing a list in the dialog keeps Amend: the draft follows once Amend is off.
+  if (amend ? !moved : list === messageChangelist) return;
+  flushDraft();
+  keptMessage = null;
+  appliedMessage = null;
+  displayCommitDraft({
+    ...resetAmendDraft(),
+    ...savedCommitAuthor(root, list),
+    fixupTarget: null,
+    messageChangelist: list,
+    message: savedDraft(root, list),
+  });
+  applyCommitMessages();
+}
+
 /** Prefills and restores Git's messages around operations while preserving the draft. */
 export function installCommitMessages(): () => void {
   const repoFor = (s: ReturnType<typeof useVcs.getState>) =>
@@ -729,26 +775,10 @@ export function installCommitMessages(): () => void {
       if (pending) void commands.cancelRequest(request).catch(() => undefined);
     };
   };
-  const syncChangelist = () => {
-    const root = useVcs.getState().root;
-    const list = includedChangelist();
-    if (!root || list === useCommit.getState().messageChangelist) return;
-    flushDraft();
-    keptMessage = null;
-    appliedMessage = null;
-    displayCommitDraft({
-      ...resetAmendDraft(),
-      ...savedCommitAuthor(root, list),
-      fixupTarget: null,
-      messageChangelist: list,
-      message: savedDraft(root, list),
-    });
-    applyCommitMessages();
-  };
   const offDraft = useCommit.subscribe((s, prev) => {
     if (displayingDraft) return;
     if (s.message !== prev.message) scheduleDraft();
-    if (s.checks !== prev.checks) syncChangelist();
+    if (s.checks !== prev.checks || s.dialogList !== prev.dialogList) syncChangelist();
   });
   const target = () => useRemote.getState().session?.target ?? null;
   const offInclusion = useCommit.subscribe((s, prev) => {
@@ -773,6 +803,7 @@ export function installCommitMessages(): () => void {
     const loaded = empty ? loadCommitInclusion(initialRoot, target()) : null;
     const checks = loaded ? loaded.checks : current.checks;
     const list = includedChangelist(checks);
+    checkedList = list;
     displayCommitDraft({
       ...savedCommitAuthor(initialRoot, list),
       messageChangelist: list,
@@ -822,6 +853,7 @@ export function installCommitMessages(): () => void {
       appliedMessage = null;
       const inclusion = loadCommitInclusion(s.root, target());
       const list = includedChangelist(inclusion.checks);
+      checkedList = list;
       displayCommitDraft({
         ...resetAmendDraft(),
         ...savedCommitAuthor(s.root, list),

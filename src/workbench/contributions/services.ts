@@ -374,6 +374,54 @@ export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[
   return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
 }
 
+/** A node of the Maven or Gradle tool window that belongs to a project, as contributors see it. */
+export interface BuildNodeContext {
+  tool: "maven" | "gradle";
+  /** `project`, `phase`, `goal`, `task`, `dependency`, or a folder of the tree (`lifecycle`, `plugins`, …). */
+  kind: string;
+  name: string;
+  /** Absolute path of the folder of the node's project. */
+  projectDir: string;
+  /** Absolute path of the project's `pom.xml` or build script, if any. */
+  projectFile: string | null;
+  /** Gradle path of the project (`:app`); null for Maven. */
+  projectPath: string | null;
+}
+
+export type BuildNodeMenuProvider = (tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]) => MenuItem[];
+const buildNodeMenuProviders = new Set<BuildNodeMenuProvider>();
+
+export function registerBuildNodeMenuProvider(provider: BuildNodeMenuProvider): () => void {
+  buildNodeMenuProviders.add(provider);
+  return () => void buildNodeMenuProviders.delete(provider);
+}
+
+/** The contributed context menu entries for the selected `nodes` of the Maven or Gradle tool window. */
+export function buildNodeMenuItems(tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]): MenuItem[] {
+  return [...buildNodeMenuProviders].flatMap((provider) => provider(tool, nodes));
+}
+
+/** The `when` keys of `node`, one of `count` selected; of the empty selection without it. */
+export const buildNodeWhenContext = (node: BuildNodeContext | undefined, count: number) => ({
+  buildNodeKind: node?.kind ?? "",
+  buildNodeName: node?.name ?? "",
+  buildProjectPath: node?.projectPath ?? "",
+  buildSelectionCount: count,
+});
+
+/** The argument (JSON text) of a command run on `nodes`. */
+export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
+  JSON.stringify({
+    nodes: nodes.map(({ tool, kind, name, projectDir, projectFile, projectPath }) => ({
+      tool,
+      kind,
+      name,
+      projectDir,
+      projectFile,
+      projectPath,
+    })),
+  });
+
 // ---------------------------------------------------------------------------
 // Project endpoints supplied by framework features for request-path search.
 

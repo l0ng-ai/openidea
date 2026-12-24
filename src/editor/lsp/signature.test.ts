@@ -28,11 +28,13 @@ const {
   signatureOffset,
 } = await import("./signature");
 const { lspDoc } = await import("./lsp");
+const { useProject } = await import("@/platform/project");
 
 const views: EditorView[] = [];
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   lspSignatureHelp.mockClear();
+  useProject.setState({ settings: null });
 });
 
 function typeChar(view: EditorView, ch: string) {
@@ -345,6 +347,110 @@ describe("C# parameter info", () => {
     };
     expect(parameterAt(named, 2)).toBe(2);
     expect(acceptsParameter(named, 2)).toBe(false);
+  });
+});
+
+describe("full method signatures", () => {
+  const fullSignatures = (on: boolean) =>
+    useProject.setState({
+      settings: { editor: { completion: { showFullMethodSignatures: on } } } as never,
+    });
+  const rows = (view: EditorView) => [...view.dom.querySelectorAll<HTMLElement>(".cm-lsp-signature-row")];
+  const bold = (row: HTMLElement) => row.querySelector("b")?.textContent ?? null;
+  /** The text around a row's bold parameter. */
+  const split = (row: HTMLElement) => {
+    const param = row.querySelector("b");
+    if (!param) return null;
+    let before = "";
+    for (let n = row.firstChild; n && n !== param; n = n.nextSibling) before += n.textContent ?? "";
+    let after = "";
+    for (let n = param.nextSibling; n; n = n.nextSibling) after += n.textContent ?? "";
+    return { before, param: param.textContent ?? "", after };
+  };
+  type SigReply = { label: string; documentation: null; parameters: number[][] };
+  async function show(signatures: SigReply[], activeParameter = 0, activeSignature = 0): Promise<EditorView> {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(x)",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    lspSignatureHelp.mockResolvedValueOnce({
+      status: "ok" as const,
+      data: { signatures, activeSignature, activeParameter },
+    } as never);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).not.toBeNull());
+    return view;
+  }
+
+  const add = {
+    label: "int Demo.Add(int first, int second)",
+    documentation: null,
+    parameters: [
+      [17, 22],
+      [28, 34],
+    ],
+  };
+
+  it("shows only the parameter list when off (the default)", async () => {
+    const view = await show([add], 1);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("int first, int second");
+    expect(split(row!)).toEqual({ before: "int first, int ", param: "second", after: "" });
+  });
+
+  it("shows the whole signature with the active parameter bold when on", async () => {
+    fullSignatures(true);
+    const view = await show([add], 1);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("int Demo.Add(int first, int second)");
+    expect(split(row!)).toEqual({
+      before: "int Demo.Add(int first, int ",
+      param: "second",
+      after: ")",
+    });
+  });
+
+  it("shows the whole signature when there are no parameters", async () => {
+    fullSignatures(true);
+    const view = await show([{ label: "now() : long", documentation: null, parameters: [] }]);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("now() : long");
+    expect(bold(row!)).toBeNull();
+  });
+
+  it("shows overloads whole and highlights the active parameter in the active one", async () => {
+    fullSignatures(true);
+    const overloads = [
+      { label: "add(a: number): number", documentation: null, parameters: [[4, 13]] },
+      {
+        label: "add(a: number, b: number): number",
+        documentation: null,
+        parameters: [
+          [4, 13],
+          [15, 24],
+        ],
+      },
+    ];
+    const view = await show(overloads, 1, 1);
+    const [first, second] = rows(view);
+    expect(first!.textContent).toBe("add(a: number): number");
+    expect(first!.classList.contains("cm-lsp-signature-disabled")).toBe(true);
+    expect(bold(first!)).toBeNull();
+    expect(second!.textContent).toBe("add(a: number, b: number): number");
+    expect(second!.getAttribute("aria-current")).toBe("true");
+    expect(split(second!)).toEqual({
+      before: "add(a: number, ",
+      param: "b: number",
+      after: "): number",
+    });
   });
 });
 

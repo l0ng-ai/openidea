@@ -533,6 +533,10 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
         "iroh" => RemoteTarget::Iroh { host: name },
         _ => RemoteTarget::DevContainer { folder: name, config },
     };
+    let path = match &target {
+        RemoteTarget::Ssh { .. } | RemoteTarget::Iroh { .. } => ide_ssh::windows::native_path(&path).unwrap_or(path),
+        _ => path,
+    };
     Some((target, path))
 }
 
@@ -727,6 +731,14 @@ impl ClientHandler {
             .and_then(std::sync::Weak::upgrade)
             .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true))
     }
+
+    /// The key of the connection's project, whose plugins the server may act for.
+    fn project_key(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .map(|c| c.project_key())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "The connection is closed".into()))
+    }
 }
 
 impl Handler for ClientHandler {
@@ -804,19 +816,26 @@ impl Handler for ClientHandler {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let state = self.app.state::<AppState>();
-                Ok(serde_json::to_value(state.plugins.declared_secret(&r.plugin, &r.name)).unwrap_or(Value::Null))
+                Ok(serde_json::to_value(state.plugins.declared_secret(Some(&self.project_key()?), &r.plugin, &r.name))
+                    .unwrap_or(Value::Null))
             }
             SECRET_WRITE => {
                 let request: SecretWrite =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_secret_write(request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(
+                    self.app.state::<AppState>().plugins.remote_secret_write(Some(&self.project_key()?), request),
+                )
+                .unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(&self.window, request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(
+                    Some(&self.project_key()?),
+                    &self.window,
+                    request,
+                ))
+                .unwrap_or(Value::Null))
             }
             _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}"))),
         }
@@ -844,7 +863,8 @@ fn local_server_binary(os: &str, arch: &str) -> Option<std::path::PathBuf> {
 /// server by hand. Nothing says which version it is, so it is only used when this version's server
 /// cannot be downloaded.
 fn unversioned_server_binary(data: &std::path::Path, os: &str, arch: &str) -> Option<std::path::PathBuf> {
-    Some(data.join("server").join(format!("{os}-{arch}")).join("openidea-server")).filter(|p| p.is_file())
+    let dir = data.join("server").join(format!("{os}-{arch}"));
+    [SERVER_BIN, "openidea-server.exe"].map(|name| dir.join(name)).into_iter().find(|p| p.is_file())
 }
 
 /// Whether the server binary at `path` names `version` anywhere: every build embeds its own
@@ -916,10 +936,18 @@ pub(crate) fn platform(uname: &str) -> (String, String) {
     (os, arch)
 }
 
-/// An absolute path on a server (Linux or macOS): never one this machine would read as a network
+/// An absolute path on a server running `os`: never one this machine would read as a network
 /// share or a device (`//host/share`, `\\host\share`, `//./pipe`).
-fn server_path(path: &str) -> bool {
+fn server_path(path: &str, os: &str) -> bool {
+    if os == "windows" {
+        return ide_ssh::windows::native_path(path).as_deref() == Some(path);
+    }
     path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+}
+
+/// `path` of a project on a server running `os` as that machine's SFTP server names it.
+pub(crate) fn sftp_path(path: &str, os: &str) -> String {
+    (os == "windows").then(|| ide_ssh::windows::drive_path(path)).flatten().unwrap_or_else(|| path.to_owned())
 }
 
 /// What [`local_server`] settled on.
@@ -1012,8 +1040,44 @@ pub(crate) fn stale_server_parts_cleanup(build_dir: &str, keep: &str) -> String 
     )
 }
 
-/// Makes sure this version of the server is installed on the host; returns its path.
-async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: Arc<Progress>) -> IdeResult<String> {
+/// An installed server, as its host starts it.
+enum InstalledServer {
+    /// Path of the binary on a Linux or macOS host.
+    Posix(String),
+    Windows(crate::remote_windows::Server),
+}
+
+impl InstalledServer {
+    /// The command line, for the host's login shell, that attaches to the host's backend.
+    fn attach_command(&self, path: &str, replace: bool) -> String {
+        match self {
+            Self::Posix(bin) => ide_ssh::shell::posix_command(&format!(
+                "{} --attach {}{} 2>&1",
+                ide_ssh::shell::tilde_quote(bin),
+                ide_ssh::shell::quote(if path.trim().is_empty() { "~" } else { path.trim() }),
+                if replace { " --replace" } else { "" },
+            )),
+            // `path` only finds the per-project backend of an old version; none ran on Windows.
+            Self::Windows(server) => server.attach_command(replace),
+        }
+    }
+
+    /// The folder of the binary is named after its build.
+    fn build(&self) -> &str {
+        let bin = match self {
+            Self::Posix(bin) => bin,
+            Self::Windows(server) => server.program(),
+        };
+        bin.rsplit('/').nth(1).unwrap_or_default()
+    }
+}
+
+/// Makes sure this version of the server is installed on the host.
+async fn ensure_server(
+    state: &AppState,
+    session: &ide_ssh::Session,
+    progress: Arc<Progress>,
+) -> IdeResult<InstalledServer> {
     progress(RemoteStage::Checking, None);
     let version = env!("CARGO_PKG_VERSION");
     let dir = install_dir(version);
@@ -1021,17 +1085,23 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     let command = format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir));
     let probe =
         tokio::time::timeout(OPEN_TIMEOUT, session.exec(&command, None)).await.map_err(open_timeout)??.stdout_str();
-    let probe = probe.split_once(PROBE_MARK).map_or(probe.as_str(), |(_, rest)| rest);
+    let probe = probe.split_once(PROBE_MARK).map_or("", |(_, rest)| rest);
     let mut lines = probe.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (os, arch) = platform(lines.next().unwrap_or_default());
+    let uname = lines.next().unwrap_or_default();
+    if crate::remote_windows::may_be_windows(uname)
+        && let Some(server) = crate::remote_windows::ensure_server(state, session, version, progress.clone()).await?
+    {
+        return Ok(InstalledServer::Windows(server));
+    }
+    let (os, arch) = platform(uname);
     let installed: Vec<String> = lines.map(str::to_owned).collect();
     let (local, build, release_hash) =
         match local_server(state, version, &os, &arch, &installed, progress.clone()).await? {
-            LocalServer::Installed(bin) => return Ok(bin),
+            LocalServer::Installed(bin) => return Ok(InstalledServer::Posix(bin)),
             LocalServer::Binary { path, build, release_hash } => (path, build, release_hash),
         };
     if let Some(bin) = installed.iter().find(|b| b.ends_with(&format!("/{build}/openidea-server"))) {
-        return Ok(bin.to_string());
+        return Ok(InstalledServer::Posix(bin.to_string()));
     }
     let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
     let remote_dir = fs.resolve(&dir).await;
@@ -1079,7 +1149,7 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
         )
         .await?
         .into_stdout("installing openidea-server")?;
-    Ok(remote_bin)
+    Ok(InstalledServer::Posix(remote_bin))
 }
 
 /// The content hash of the server binary (cached per path, size and time).
@@ -1101,9 +1171,9 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
 
 // Bound individual server round trips. Installing a server and waiting for a
 // trust decision can legitimately take much longer.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
+pub(crate) fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
     IdeError::new(ide_core::error::ErrorKind::TimedOut, "The remote host did not respond while opening the project.")
 }
 
@@ -1126,25 +1196,17 @@ pub(crate) async fn host_instance(peer: &Peer) -> IdeResult<String> {
 
 async fn attach_ssh(
     session: &ide_ssh::Session,
-    bin: &str,
+    server: &InstalledServer,
     path: &str,
     replace: bool,
     handler: Arc<dyn Handler>,
     tail: crate::remote_wsl::Tail,
 ) -> IdeResult<Peer> {
-    let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-    let stream = tokio::time::timeout(
-        OPEN_TIMEOUT,
-        session.exec_stream(&format!(
-            "{} --attach {}{} 2>&1",
-            ide_ssh::shell::tilde_quote(bin),
-            ide_ssh::shell::quote(attach_arg),
-            if replace { " --replace" } else { "" },
-        )),
-    )
-    .await
-    .map_err(open_timeout)?
-    .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+    let command = server.attach_command(path, replace);
+    let stream = tokio::time::timeout(OPEN_TIMEOUT, session.exec_stream_raw(&command))
+        .await
+        .map_err(open_timeout)?
+        .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
     let (reader, writer) = tokio::io::split(stream);
     Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
 }
@@ -1191,14 +1253,29 @@ async fn initialize_server(
     Ok(info)
 }
 
+/// The folder `path` names on a server running `os`: `~` is its home, and a Windows drive path may
+/// come as the SFTP server names it (the connect dialog's folder list, a `ssh://` location).
+fn project_folder(path: &str, home: &str, os: &str) -> String {
+    let path = path.trim();
+    let windows = os == "windows";
+    let native = |p: &str| windows.then(|| ide_ssh::windows::native_path(p)).flatten().unwrap_or_else(|| p.to_owned());
+    if path.is_empty() || path == "~" {
+        return native(home);
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\").filter(|_| windows)) {
+        Some(rest) => native(&format!("{}/{rest}", home.trim_end_matches('/'))),
+        None => native(path),
+    }
+}
+
 /// A short-lived desktop client of the host daemon. Attaching doesn't open a project.
 /// A distinct client name keeps simultaneous grants from taking over each other's sessions.
 pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResult<Peer> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let session = state.ssh.session(config).await?;
-    let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+    let server = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
     let tail = crate::remote_wsl::Tail::default();
-    let peer = attach_ssh(&session, &bin, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
+    let peer = attach_ssh(&session, &server, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
     let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
     initialize_server(&peer, &client, session.label(), &tail).await?;
     Ok(peer)
@@ -1274,9 +1351,9 @@ pub async fn remote_connect(
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
-            let bin = ensure_server(&state, &session, progress.clone()).await?;
+            let server = ensure_server(&state, &session, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
-            let peer = attach_ssh(&session, &bin, &path, replace, handler, tail.clone()).await?;
+            let peer = attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await?;
             (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
@@ -1287,11 +1364,10 @@ pub async fn remote_connect(
             (peer, None, distro.clone(), format!("WSL: {distro}"))
         }
         RemoteTarget::DevContainer { folder, config } => {
-            let (peer, root, run) =
+            let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
-            // The MCP tools leave this container alone while a window is open in it.
-            attached = Some(state.host.dev_containers_attached.hold(run.container()));
+            attached = Some(hold);
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
@@ -1317,20 +1393,14 @@ pub async fn remote_connect(
         }
     }
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
-    let root = if path.trim().is_empty() || path.trim() == "~" {
-        info.home.clone()
-    } else if let Some(rest) = path.trim().strip_prefix("~/") {
-        format!("{}/{rest}", info.home.trim_end_matches('/'))
-    } else {
-        path.trim().to_owned()
-    };
+    let root = project_folder(&path, &info.home, &info.os);
     progress(RemoteStage::Opening, None);
     let call =
         Invoke { window: SERVER_WINDOW.into(), cmd: "open_project".into(), args: serde_json::json!({ "path": root }) };
     let project: ide_host::ops::project::ProjectInfo = open_request(&peer, "invoke", call, OPEN_TIMEOUT).await?;
     // As the server resolved it (symlinks, a trailing `/`): the frontend compares it with the project's.
     let root = serde_json::to_value(&project.root).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or(root);
-    if !server_path(&root) {
+    if !server_path(&root, &info.os) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
     let server_mismatch = if matches!(target, RemoteTarget::Iroh { .. }) {
@@ -1701,6 +1771,60 @@ pub async fn remote_devcontainer_check_requirements(
             std::path::Path::new(&folder),
             &config,
             &ide_docker::DockerEndpoint::Default,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// The dev container of a local folder when its configuration changed since the IDE built it:
+/// opening the folder starts the old container as it is.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_config_change(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+) -> IdeResult<Option<ide_host::devcontainer_built::DevContainerConfigChange>> {
+    let data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::config_change(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Removes `container`, the dev container of a local folder, so that opening the folder builds
+/// a new one. Refused while a window is open in it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_remove(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+    container: String,
+) -> IdeResult<()> {
+    let (data_dir, folder) = (state.host.local_data_dir.clone(), std::path::PathBuf::from(folder));
+    if !state.host.trust.trusted(&folder).unwrap_or(false) {
+        return Err(IdeError::unavailable(format!("Trust {} before rebuilding its container.", folder.display())));
+    }
+    if state.host.dev_containers_attached.contains(&container) {
+        return Err(IdeError::unavailable("The dev container is open in a window. Close that window to rebuild it."));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::remove_container(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            &folder,
+            &config,
+            &container,
         )
     })
     .await
@@ -2335,11 +2459,10 @@ async fn upgrade_via_linked_ssh(
     progress: Arc<Progress>,
 ) -> IdeResult<(String, String)> {
     let session = state.ssh.session(ssh_id).await?;
-    let bin = ensure_server(state, &session, progress.clone()).await?;
+    let server = ensure_server(state, &session, progress.clone()).await?;
     progress(RemoteStage::Starting, None);
-    let q = ide_ssh::shell::quote;
-    let command = format!("{} --attach ~ --replace </dev/null", q(&bin));
-    tokio::time::timeout(Duration::from_secs(45), session.exec(&command, None))
+    // Without input the relay ends as soon as the new backend has answered.
+    tokio::time::timeout(Duration::from_secs(45), session.exec_raw(&server.attach_command("~", true), None))
         .await
         .map_err(|_| {
             IdeError::new(
@@ -2348,13 +2471,7 @@ async fn upgrade_via_linked_ssh(
             )
         })??
         .into_stdout("restarting openidea-server")?;
-    let build = std::path::Path::new(&bin)
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_owned();
-    Ok((env!("CARGO_PKG_VERSION").to_owned(), build))
+    Ok((env!("CARGO_PKG_VERSION").to_owned(), server.build().to_owned()))
 }
 
 async fn wait_for_restarted_iroh_host(state: &AppState, host_id: &str, old_instance: Option<&str>) -> IdeResult<()> {
@@ -2601,7 +2718,7 @@ pub async fn remote_import_local(
     let cancel = state.host.begin_request(request);
     let result = async {
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
-        let result = ide_remote::import::import_local(&fs, &from, &to, &cancel).await;
+        let result = ide_remote::import::import_local(&fs, &from, &sftp_path(&to, &c.os), &cancel).await;
         fs.close().await;
         result
     }
@@ -2638,6 +2755,7 @@ pub async fn remote_download_local(
     let Some(session) = c.session.clone() else {
         return Err(unsupported_transfer_error("Downloading files", &c.target));
     };
+    let paths: Vec<String> = paths.iter().map(|p| sftp_path(p, &c.os)).collect();
     let cancel = state.host.begin_request(request);
     let result = async {
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
@@ -2803,6 +2921,8 @@ mod tests {
         let cases = [
             (RemoteTarget::Wsl { distro: "Ubuntu-24.04".into() }, "/home/me/app", "wsl://Ubuntu-24.04/home/me/app"),
             (RemoteTarget::Ssh { config: "my box".into() }, "/srv/app", "ssh://my%20box/srv/app"),
+            (RemoteTarget::Ssh { config: "win".into() }, "C:/src/app", "ssh://win/C:/src/app"),
+            (RemoteTarget::Iroh { host: "win".into() }, "C:/src/app", "iroh://win/C:/src/app"),
             (
                 RemoteTarget::DevContainer { folder: "/work/app".into(), config: "devcontainer.json".into() },
                 "/workspaces/app",
@@ -3195,10 +3315,29 @@ mod tests {
 
     #[test]
     fn a_server_project_folder_is_never_a_share_or_device_here() {
-        assert!(server_path("/home/me/app"));
+        assert!(server_path("/home/me/app", "linux"));
+        assert!(server_path("C:/src/app", "windows"));
+        assert!(!server_path("C:/src/app", "linux"));
         for path in [r"\\host\share", "//host/share", "//./pipe/x", "//?/UNC/host/share", "home/me", r"/home/a\b", ""] {
-            assert!(!server_path(path), "{path}");
+            assert!(!server_path(path, "linux"), "{path}");
+            assert!(!server_path(path, "windows"), "{path}");
         }
+    }
+
+    #[test]
+    fn a_typed_or_browsed_folder_is_named_as_the_server_names_it() {
+        let win = |path| project_folder(path, r"C:\Users\me", "windows");
+        assert_eq!(win("~"), "C:/Users/me");
+        assert_eq!(win("~/src/app"), "C:/Users/me/src/app");
+        assert_eq!(win(r"~\src"), "C:/Users/me/src");
+        assert_eq!(win("/D:/src/app"), "D:/src/app");
+        assert_eq!(win(r" D:\src\app "), "D:/src/app");
+        let linux = |path| project_folder(path, "/home/me", "linux");
+        assert_eq!(linux(""), "/home/me");
+        assert_eq!(linux("~/app"), "/home/me/app");
+        assert_eq!(linux("/C:/app"), "/C:/app");
+        assert_eq!(sftp_path("C:/src/a.rs", "windows"), "/C:/src/a.rs");
+        assert_eq!(sftp_path("/src/a.rs", "linux"), "/src/a.rs");
     }
 
     #[test]
@@ -3234,6 +3373,8 @@ ide_command::desktop_domain!(
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,
+    remote_devcontainer_config_change,
+    remote_devcontainer_remove,
     remote_devcontainer_resources,
     remote_devcontainer_set_limits,
     remote_disconnect,

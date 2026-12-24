@@ -58,6 +58,7 @@ pub(crate) struct Hop {
     pub agent: Agent,
     /// `UseKeychain yes` (macOS `ssh`): encrypted keys' passphrases come from the login Keychain.
     pub use_keychain: bool,
+    pub gssapi_authentication: bool,
     /// `LocalForward` / `RemoteForward` of the config (the target's; jump hosts forward nothing).
     pub forwards: Vec<PortForward>,
     /// `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs` of the config.
@@ -222,6 +223,7 @@ struct RawConfig {
     user_known_hosts_file: Option<String>,
     identity_agent: Option<String>,
     use_keychain: Option<bool>,
+    gssapi_authentication: Option<bool>,
     forwards: Vec<PortForward>,
     clear_forwardings: bool,
     algorithms: AlgorithmConfig,
@@ -576,6 +578,10 @@ fn parse_config_file(
                     out.identity_agent = Some(strip_quotes(value).to_owned());
                 }
             }
+            "gssapiauthentication" => {
+                out.gssapi_authentication
+                    .get_or_insert_with(|| split_args(value).first().is_some_and(|v| v.eq_ignore_ascii_case("yes")));
+            }
             "usekeychain" => {
                 if out.use_keychain.is_none() {
                     out.use_keychain =
@@ -673,6 +679,7 @@ fn config_hop(
         known_hosts,
         agent,
         use_keychain: raw.use_keychain.unwrap_or(false),
+        gssapi_authentication: raw.gssapi_authentication.unwrap_or(false),
         forwards,
         algorithms,
     };
@@ -740,6 +747,7 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
                 known_hosts: None,
                 agent: Agent::Default,
                 use_keychain: false,
+                gssapi_authentication: false,
                 forwards: Vec::new(),
                 // Legacy servers are reached through the host's algorithm lists in
                 // `~/.ssh/config`, whichever way the configuration signs in.
@@ -841,6 +849,27 @@ mod tests {
         let hops = resolve_hops(&target, Some(&config)).unwrap();
         assert_eq!(hops.iter().map(Hop::label).collect::<Vec<_>>(), ["u@db-bastion:22"]);
         assert!(resolve_hops(&SshTarget::default(), None).is_err());
+    }
+
+    #[test]
+    fn gssapi_is_opt_in_per_openssh_hop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        std::fs::write(
+            &config,
+            "Host jump\n GSSAPIAuthentication no\nHost work\n HostName server\n ProxyJump jump\nHost work jump\n gssapiauthentication=YES # Kerberos\n",
+        )
+        .unwrap();
+        let target = SshTarget { host: "work".into(), auth: SshAuth::OpenSsh, ..Default::default() };
+        let hops = resolve_hops(&target, Some(&config)).unwrap();
+        assert!(!hops[0].gssapi_authentication);
+        assert!(hops[1].gssapi_authentication);
+        assert_eq!(hops[1].host, "server");
+        assert!(!resolve_hops(&target, None).unwrap()[0].gssapi_authentication);
+        for auth in [SshAuth::Password, SshAuth::KeyPair] {
+            let explicit = SshTarget { auth, ..target.clone() };
+            assert!(!resolve_hops(&explicit, Some(&config)).unwrap()[0].gssapi_authentication);
+        }
     }
 
     #[test]

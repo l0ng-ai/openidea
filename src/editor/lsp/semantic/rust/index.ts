@@ -6,6 +6,7 @@
  * colour. RustRover gives the standard library no colour of its own:
  * only primitive types keep the Predefined type colour.
  */
+import { rustGenerateRange } from "./generate";
 import { registerLanguageSemantics, type LanguageSemantics } from "../languages";
 
 const RUST_CLASS: Record<string, string> = {
@@ -26,6 +27,7 @@ const RUST_CLASS: Record<string, string> = {
 };
 
 const rustSemantics: LanguageSemantics = {
+  generateRange: rustGenerateRange,
   tokenClasses({ type, modifiers, classes }) {
     const builtin = classes.indexOf("cm-sem-builtin");
     if (type === "builtinType") {
