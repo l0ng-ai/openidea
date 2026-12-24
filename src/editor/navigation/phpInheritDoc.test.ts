@@ -1,4 +1,4 @@
-import type { LanguageSupport } from "@codemirror/language";
+import { forceParsing, type LanguageSupport } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -39,6 +39,7 @@ const editor = (language: string) => {
   const open = vi.fn(async () => {});
   const extensions = [php, phpInheritDocNavigation({ language } as EditorDocContext, open)];
   const view = new EditorView({ state: EditorState.create({ doc: text, extensions }) });
+  forceParsing(view, text.length, 5000);
   const at = (pos: number) => contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos)[0];
   return { view, open, at };
 };
