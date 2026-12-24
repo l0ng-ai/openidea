@@ -1036,6 +1036,8 @@
   "Apply the changes first.": "请先应用更改。",
   "Apply the language servers' automatic fixes": "应用语言服务器的自动修复",
   "Apply theme {name}": "应用主题 {name}",
+  "Apply change to the left (‹‹‹ Replace)": "将更改应用到左侧（‹‹‹ 替换）",
+  "Apply change to the right (Replace ›››)": "将更改应用到右侧（替换 ›››）",
   "Apply to": "应用范围",
   "Apply {ref}": "应用 {ref}",
   "Applying patches": "正在应用补丁",

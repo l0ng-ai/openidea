@@ -1864,6 +1864,51 @@ fn a_virtualenv_inherits_the_base_packages_only_when_asked() {
 
 #[cfg(unix)]
 #[test]
+fn a_failed_or_cancelled_virtualenv_is_removed_but_not_the_users_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // Like `python -m venv` whose pip step fails: the interpreter is there, the activate scripts are not.
+    let base = |name: &str, end: &str| {
+        let python = tmp.path().join(name);
+        let script = format!(
+            "#!/bin/sh\nfor last; do :; done\nmkdir -p \"$last/bin\"\n\
+             touch \"$last/pyvenv.cfg\" \"$last/bin/python\"\necho ready\n{end}\n"
+        );
+        std::fs::write(&python, script).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        python
+    };
+    let (failing, hanging) = (base("failing", "exit 1"), base("hanging", "exec sleep 30"));
+    let create = |base: &Path, location: &Path| {
+        let cancel = CancellationToken::new();
+        let on_line = |line: String| {
+            if line.contains("ready") && base == hanging {
+                cancel.cancel();
+            }
+        };
+        let venv = crate::python::VenvTool::Venv;
+        crate::python::create_venv_with(venv, base, location, false, false, |_| None, &cancel, &on_line)
+    };
+    for base in [&failing, &hanging] {
+        let missing = tmp.path().join("missing");
+        assert!(create(base, &missing).is_err());
+        assert!(!missing.exists());
+
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(create(base, &empty).is_err());
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+
+        let used = tmp.path().join(format!("used-{}", base.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(&used).unwrap();
+        std::fs::write(used.join("notes.txt"), "mine").unwrap();
+        assert!(create(base, &used).is_err());
+        assert!(used.join("notes.txt").is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn uv_inherits_the_base_packages_and_no_venv_base_is_inherited_from() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();

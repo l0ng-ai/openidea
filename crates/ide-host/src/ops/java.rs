@@ -180,7 +180,10 @@ pub(crate) async fn resolve_launch(
     // classes differ from javac's: lambda names). jdtls keeps building for its diagnostics
     // either way.
     if served && !non_java && !debug && !needs_cleanup {
-        let built = {
+        // jdtls answers while the build runs, so its answer is usually there when that ends.
+        let launched = module.clone();
+        let mut server = std::pin::pin!(project.lsp.java_launch(&launched, test, false, false, false, cancel));
+        let build_task = {
             let (service, data_dir, scope, model, module, cancel, events) = (
                 host.java_build.clone(),
                 host.local_data_dir.clone(),
@@ -210,13 +213,17 @@ pub(crate) async fn resolve_launch(
                     &on_event,
                 )
             })
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))??
         };
-        if let Some(outputs) = built {
+        let (built, answer) = alongside(build_task, server.as_mut()).await;
+        if let Some(outputs) = built.map_err(|e| IdeError::internal(e.to_string()))?? {
             progress("Resolving the classpath");
-            let server = project.lsp.java_launch(&module, test, false, false, false, cancel);
-            let mut info = server_launch_extras(server, SERVER_EXTRAS_WAIT).await?;
+            let answer = async {
+                match answer {
+                    Some(answer) => answer,
+                    None => server.await,
+                }
+            };
+            let mut info = server_launch_extras(answer, SERVER_EXTRAS_WAIT).await?;
             let data_dir = host.local_data_dir.clone();
             let cancel = cancel.clone();
             return tokio::task::spawn_blocking(move || {
@@ -491,6 +498,18 @@ fn is_maven_aggregator(root: &Path, model: &BuildModel, module: &Path) -> bool {
 /// a Maven project (resolving plugin dependencies), and the run doesn't need it:
 /// [`finish_launch`] picks the project's JDK or an installed one.
 const SERVER_EXTRAS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `main` to its end while `other` runs too: its result, and `other`'s when it finished first.
+async fn alongside<A, B>(
+    main: impl std::future::Future<Output = A>,
+    mut other: std::pin::Pin<&mut impl std::future::Future<Output = B>>,
+) -> (A, Option<B>) {
+    let mut main = std::pin::pin!(main);
+    tokio::select! {
+        done = &mut main => (done, None),
+        answer = &mut other => (main.await, Some(answer)),
+    }
+}
 
 /// jdtls' launch info, or an empty one when it doesn't answer within `wait` or fails.
 async fn server_launch_extras(
@@ -2053,6 +2072,20 @@ mod tests {
         assert!(answered.java_home.is_some());
         let cancelled = server_launch_extras(async { Err(IdeError::cancelled()) }, wait).await;
         assert_eq!(cancelled.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_language_server_answers_while_the_build_runs() {
+        let after = |seconds| tokio::time::sleep(std::time::Duration::from_secs(seconds));
+        let started = tokio::time::Instant::now();
+        let mut quick = std::pin::pin!(after(3));
+        assert_eq!(alongside(after(4), quick.as_mut()).await, ((), Some(())));
+        assert_eq!(started.elapsed().as_secs(), 4);
+        // One still busy when the build ends goes on from where it is.
+        let mut slow = std::pin::pin!(after(6));
+        assert_eq!(alongside(after(4), slow.as_mut()).await, ((), None));
+        slow.await;
+        assert_eq!(started.elapsed().as_secs(), 10);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub use background::{BackgroundProjects, McpBackgroundHold, McpBackgroundProject
 pub use requests::Requests;
 mod files;
 mod http;
+mod language;
 mod page;
 mod plugins;
 pub mod reports;
@@ -331,6 +332,9 @@ impl ToolRegistry for Registry {
             return None;
         }
         background::serving_root(&self.0, path, within)
+    }
+    fn refusal(&self, path: &Path) -> String {
+        background::refusal(&self.0, path).to_owned()
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;

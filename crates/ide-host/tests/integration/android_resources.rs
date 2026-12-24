@@ -52,7 +52,7 @@ impl Project {
         ops::project::open(&host, WINDOW, &root).await.unwrap();
         let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
         let tool = ide_build::BuildTool::Gradle;
-        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false).await.unwrap();
+        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false, false).await.unwrap();
         Project { host, root, _tmp: tmp }
     }
 

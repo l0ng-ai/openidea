@@ -13,6 +13,7 @@ const POINTER_OWNERS = new Set(
     [
       ["src/editor/core/cm/codeLens.ts", ".cm-openidea-lensAction"],
       ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-docToggle"],
+      ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-renderedDoc code[data-doc-link-target]"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-diag-action"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-navigation-modifier .cm-lsp-inlay-part:hover"],
       ["src/editor/navigation/LineMarkers.module.css", ".marker"],
