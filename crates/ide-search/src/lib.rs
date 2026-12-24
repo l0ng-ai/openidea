@@ -23,7 +23,7 @@ pub use mask::FileMask;
 pub use pattern::ScopePattern;
 pub use replace::{
     ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceSummary, ReplaceTarget, apply_edits, preserve_case, preview,
-    replace_files, replace_files_in_context, replacement_edits,
+    replace_files, replace_files_in_context, replacement_edits, still_found,
 };
 pub use words::{WordFiles, WordQuery, files_with_word};
 
@@ -184,7 +184,7 @@ pub enum ProjectFileSet {
 /// Keeps a file (by `/`-separated project-relative path) in the search.
 pub type PathFilter<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LineMatch {
     /// 0-based line.
@@ -196,6 +196,10 @@ pub struct LineMatch {
     pub ranges: Vec<(u32, u32)>,
     /// Column offset of `text` in the real line (non-zero when truncated).
     pub text_offset: u32,
+    /// When the last match goes on after `text`: a checksum of what it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rest: Option<u32>,
 }
 
 /// All matches in one file; streamed to the UI as they are found.
