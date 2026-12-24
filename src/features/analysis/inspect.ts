@@ -17,10 +17,12 @@ import {
 import {
   activeProfileId,
   applyProfileMixed,
+  applyProfileSeverity,
   noteDiagnosticCodes,
-  producerOf,
   profileOverrides,
+  producerOf,
   type ProfileId,
+  type ProfileOverrides,
 } from "@/platform/inspections";
 import { useProject } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
@@ -57,6 +59,30 @@ export interface InspectedFileResult {
   path: string;
   relPath: string;
   diagnostics: Diagnostic[];
+}
+
+/** One inspection, named by the producer its diagnostics arrive under and, when the inspection is one of a producer's codes, the code. */
+export interface InspectionTarget {
+  producer: string;
+  code?: string;
+}
+
+/** `files` reduced to the diagnostics of `target`, with the profile's severity for it applied (an inspection the profile turns off still runs). */
+export function filterInspectionFiles(
+  files: Iterable<InspectedFileResult>,
+  target: InspectionTarget,
+  profile: ProfileOverrides,
+): InspectedFileResult[] {
+  const out: InspectedFileResult[] = [];
+  for (const file of files) {
+    const kept = file.diagnostics.filter(
+      (d) => producerOf(d) === target.producer && (!target.code || d.code === target.code),
+    );
+    if (!kept.length) continue;
+    const diagnostics = applyProfileSeverity(profile, target.producer, kept);
+    out.push({ path: file.path, relPath: file.relPath, diagnostics: [...diagnostics] });
+  }
+  return out;
 }
 
 const SEVERITY_ORDER: SeverityKey[] = ["error", "warning", "info"];
@@ -112,6 +138,8 @@ interface InspectState {
   last: ScopeChoice | null;
   /** Inspection profile of the last run. */
   profile: ProfileId | null;
+  /** The single inspection the last run was limited to (Run Inspection by Name); null: the whole profile. */
+  inspection: InspectionTarget | null;
   /** Problems excluded from the results (⌫), by `problemId`. */
   excluded: ReadonlySet<string>;
   /** Groups opened (true) or closed by hand, by tree key; they override `expandAll`. */
@@ -131,6 +159,7 @@ const initialInspection = (): InspectState => ({
   error: null,
   last: null,
   profile: null,
+  inspection: null,
   excluded: new Set(),
   toggled: new Map(),
   expandAll: null,
@@ -152,8 +181,19 @@ export function toggleExcludedProblems(problems: readonly InspectionProblem[]) {
 export const useInspection = create<InspectState>(initialInspection);
 
 /** Rebuild from server diagnostics rather than previously overridden severities. */
-function projectResults(rawFiles: Map<string, InspectedFileResult>, profileId: ProfileId) {
+function projectResults(
+  rawFiles: Map<string, InspectedFileResult>,
+  profileId: ProfileId,
+  inspection?: InspectionTarget | null,
+) {
   const profile = profileOverrides(profileId);
+  if (inspection) {
+    const files = new Map<string, InspectedFileResult>();
+    for (const file of filterInspectionFiles(rawFiles.values(), inspection, profile)) {
+      files.set(file.path, file);
+    }
+    return { files, problems: [...files.values()].reduce((n, f) => n + f.diagnostics.length, 0) };
+  }
   const files = new Map<string, InspectedFileResult>();
   for (const [path, file] of rawFiles) {
     const diagnostics = applyProfileMixed(profile, file.diagnostics);
@@ -166,9 +206,9 @@ function projectResults(rawFiles: Map<string, InspectedFileResult>, profileId: P
 export function installInspectionProfileSync() {
   return useProject.subscribe((state, prev) => {
     if (state.settings?.inspections === prev.settings?.inspections) return;
-    const { rawFiles, profile, summary } = useInspection.getState();
+    const { rawFiles, profile, summary, inspection } = useInspection.getState();
     if (profile === null) return;
-    const { files, problems } = projectResults(rawFiles, profile);
+    const { files, problems } = projectResults(rawFiles, profile, inspection);
     useInspection.setState({ files, summary: summary ? { ...summary, problems } : null });
   });
 }
@@ -187,8 +227,12 @@ export function resetInspection() {
   useInspection.setState(initialInspection());
 }
 
-/** Inspect Code over `choice` with `profileId` (default: the profile in effect). */
-export async function runInspection(choice: ScopeChoice, profileId: ProfileId = activeProfileId()): Promise<void> {
+/** Inspect Code over `choice` with `profileId` (default: the profile in effect); with `inspection`, only that inspection's problems are shown. */
+export async function runInspection(
+  choice: ScopeChoice,
+  profileId: ProfileId = activeProfileId(),
+  inspection: InspectionTarget | null = null,
+): Promise<void> {
   const scope = await resolveScope(choice);
   if (typeof scope === "string") {
     notifications().notify({ group: "analysis", level: "warning", title: "Inspect Code", body: scope });
@@ -209,6 +253,7 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
     // Rerun repeats this run's scope: "Current file" stays the file inspected now.
     last: choice.kind === "file" && scope.kind === "files" ? { ...choice, file: scope.paths[0] } : choice,
     profile: profileId,
+    inspection,
     excluded: new Set(),
     toggled: new Map(),
     expandAll: null,
@@ -223,7 +268,7 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
   const publish = () => {
     flush = null;
     if (inflight === id)
-      useInspection.setState({ rawFiles: new Map(found), files: projectResults(found, profileId).files });
+      useInspection.setState({ rawFiles: new Map(found), files: projectResults(found, profileId, inspection).files });
   };
   const channel = new Channel<InspectEvent>();
   channel.onmessage = (ev) => {
@@ -240,7 +285,7 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
         break;
       }
       case "done": {
-        const { files, problems } = projectResults(found, profileId);
+        const { files, problems } = projectResults(found, profileId, inspection);
         if (flush) clearTimeout(flush);
         inflight = null;
         useInspection.setState({
@@ -265,6 +310,6 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
 }
 
 export function rerunInspection() {
-  const { last, profile } = useInspection.getState();
-  if (last) void runInspection(last, profile ?? undefined);
+  const { last, profile, inspection } = useInspection.getState();
+  if (last) void runInspection(last, profile ?? undefined, inspection);
 }

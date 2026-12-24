@@ -92,6 +92,21 @@ describe("ambiguous paths in console output", () => {
   });
 });
 
+it("opens the file whose folders match most for a path of another machine", async () => {
+  const paths = ["/p/packages/a/src/index.test.ts", "/p/packages/b/src/index.test.ts", "/p/src/index.test.ts"];
+  for (const path of paths) files[path] = "";
+  try {
+    const at = (path: string) => resolveTarget({ path, resolve: "path" }, "/p");
+    expect(await at("/home/runner/work/app/app/packages/b/src/index.test.ts")).toBe(paths[1]);
+    expect(await at("C:/agent/packages/b/src/index.test.ts")).toBe(paths[1]);
+    // Nothing tells them apart: the first, as before.
+    expect(await at("/elsewhere/index.test.ts")).toBe(paths[0]);
+    expect(await at("/elsewhere/none.test.ts")).toBeNull();
+  } finally {
+    for (const path of paths) delete files[path];
+  }
+});
+
 describe("a project on a network share", () => {
   it("opens the file the output names, not another of the same name", async () => {
     const root = "//?/UNC/nas/work/app";

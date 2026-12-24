@@ -4,15 +4,17 @@
  */
 import {
   EditorSelection,
+  EditorState,
   Facet,
+  Prec,
   countColumn,
   type ChangeSpec,
-  type EditorState,
   type SelectionRange,
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
-import { toggleBlockComment, toggleComment } from "@codemirror/commands";
+import type { SyntaxNode } from "@lezer/common";
+import { toggleBlockComment, toggleBlockCommentByLine, toggleComment } from "@codemirror/commands";
 import { offsetAtVisibleColumn, visibleColumn } from "./visibleColumn";
 
 /** Code Style › <Language> › Code Generation › Comment Code. */
@@ -24,6 +26,20 @@ export interface LineCommentStyle {
 export const lineCommentStyle = Facet.define<LineCommentStyle, LineCommentStyle>({
   combine: (values) => values[0] ?? { atFirstColumn: true, addSpace: false },
 });
+
+const JS_COMMENT = [{ commentTokens: { line: "//", block: { open: "/*", close: "*/" } } }];
+
+/**
+ * JSX comments out children as `{/* … *\/}`, and CodeMirror offers those tokens at every JSX node.
+ * Inside a tag (between attributes) and inside `{…}` only JavaScript's own comments are valid.
+ */
+export const jsxCodeComments = Prec.high(
+  EditorState.languageData.of((state, pos, side) => {
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
+    while (node && (node.from >= pos || node.to <= pos)) node = node.parent;
+    return node && /^JSX(?!Element$|Text$)/.test(node.name) ? JS_COMMENT : [];
+  }),
+);
 
 function lineToken(state: EditorState, pos: number): string | undefined {
   return state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
@@ -274,6 +290,13 @@ function findBlockComment(state: EditorState, pair: CommentPair, from: number, t
   return null;
 }
 
+/** Whether the `{` at `pos` opens a JSX attribute's value, `icon={…}`, and so is no part of a comment. */
+function opensAttributeValue(state: EditorState, pos: number): boolean {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  const escape = node.name === "JSXEscape" ? node : node.parent;
+  return escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === "JSXAttribute";
+}
+
 /** The lines the selection touches, from their first non-blank column to their end. */
 function selectedLines(state: EditorState): { from: number; to: number }[] {
   const ranges: { from: number; to: number }[] = [];
@@ -311,6 +334,7 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
     let best: { pair: CommentPair; comment: BlockComment } | null = null;
     for (const pair of pairs) {
       const comment = findBlockComment(state, pair, r.from, r.to);
+      if (comment && pair.open === "{/*" && opensAttributeValue(state, comment.open - pair.open.length)) continue;
       if (comment)
         for (const pos of [
           Math.max(0, comment.open - pair.open.length - 1),
@@ -372,6 +396,13 @@ function emptyBlockComment(view: EditorView): boolean {
   return true;
 }
 
+/** Whether a JSX element that is not a child of another one, `(<b/>)` or `{<b/>}`, starts at `pos`. */
+function startsJsxExpression(state: EditorState, pos: number): boolean {
+  let node = syntaxTree(state).resolveInner(pos, 1);
+  while (node.name !== "JSXElement" && node.from === pos && node.parent) node = node.parent;
+  return node.name === "JSXElement" && node.from === pos && node.parent?.name !== "JSXElement";
+}
+
 /** ⌘⇧/: block comments the selection, or takes the block comment back out. */
 export const commentBlock: Command = (view) => {
   const { state } = view;
@@ -383,6 +414,7 @@ export const commentBlock: Command = (view) => {
   );
   const bound = multiline ? lineBound(state, state.selection.main.from) : null;
   if (!bound && emptyBlockComment(view)) return true;
+  if (!bound && ranges.some((r) => startsJsxExpression(state, r.from))) return commentJsxExpressions(view);
   if (!bound) return toggleBlockComment(view);
   const { open, close } = bound.multiline;
   view.dispatch(
@@ -397,6 +429,32 @@ export const commentBlock: Command = (view) => {
   );
   return true;
 };
+
+/** `{/* … *\/}` is only a comment between JSX children; around an element used as a value it is an object. */
+function commentJsxExpressions(view: EditorView): boolean {
+  const { state } = view;
+  view.dispatch(
+    state.changeByRange((r) => {
+      const pair = startsJsxExpression(state, r.from)
+        ? { open: "/*", close: "*/" }
+        : state.languageDataAt<{ block?: CommentPair }>("commentTokens", r.from, 1)[0]?.block;
+      const commented = [pair, ...commentPairs(state, r.from)].some(
+        (p) => p && findBlockComment(state, p, r.from, r.to),
+      );
+      if (!pair || commented) return { range: r };
+      const shift = pair.open.length + 1;
+      return {
+        changes: [
+          { from: r.from, insert: `${pair.open} ` },
+          { from: r.to, insert: ` ${pair.close}` },
+        ],
+        range: EditorSelection.range(r.anchor + shift, r.head + shift),
+      };
+    }),
+    { scrollIntoView: true, userEvent: "input.comment" },
+  );
+  return true;
+}
 
 /**
  * Language data `lineBoundComments` of a language whose block comment can't span lines
@@ -535,7 +593,8 @@ function blockCommentLines(view: EditorView): boolean {
     });
     return true;
   }
-  return toggleComment(view);
+  // Each line by its own tokens; `toggleComment` goes by the main selection's alone.
+  return toggleBlockCommentByLine(view) || toggleComment(view);
 }
 
 // --- Enter in a line comment ------------------------------------------------------

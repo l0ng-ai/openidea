@@ -2,7 +2,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { parseArgs } from "@/platform/commandLine";
 import { tx, txTemplate } from "@/platform/i18n";
-import type { PruneTarget } from "@/platform/ipc";
+import type { ComposeService, PruneTarget } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
@@ -13,11 +13,13 @@ import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
 import {
+  composeServiceOf,
   imageRemovalRef,
   isDevContainer,
   isRunning,
   nodeContainers,
   nodeLabel,
+  serviceReplicas,
   shortId,
   type DockerTarget,
   type ServiceNode,
@@ -33,6 +35,7 @@ import {
   pushImage,
   refresh,
   removeObjects,
+  scaleService,
   setDockerFilters,
   useServices,
   type DetailTab,
@@ -291,6 +294,15 @@ export async function pullPrompt(conn: string, image = "", platform: string | nu
   if (ref) await pullImage(conn, ref, platform);
 }
 
+/** Scale…: runs the service in the number of containers entered. */
+export async function scalePrompt(conn: string, service: ComposeService) {
+  const now = serviceReplicas(connectionState(conn).snapshot, service);
+  // Not 0: a service without containers is gone from the tree, and could not be scaled back.
+  const valid = (v: string) => /^[1-9]\d{0,3}$/.test(v);
+  const count = await promptText(tx`Scale ${service.service}`, "Number of containers:", "", String(now), valid);
+  if (count) await scaleService(conn, service, Number(count));
+}
+
 const PRUNE: Array<[PruneTarget, string, string]> = [
   ["containers", "Stopped Containers", "Remove all stopped containers?"],
   ["images", "Dangling Images", "Remove all dangling (untagged) images?"],
@@ -378,6 +390,13 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
   }
   if (n.kind === "container") {
     const running = isRunning(n.container);
+    const service = composeServiceOf(n.container);
+    if (service)
+      items.push({
+        label: "Scale…",
+        disabled: !service.files.length || !!targetBusy(t) || !!useServices.getState().task,
+        run: () => void scalePrompt(conn, service),
+      });
     items.push(
       n.container.state === "paused"
         ? { label: "Unpause", icon: "resume", run: () => void containerOp(conn, [n.container.id], "unpause") }

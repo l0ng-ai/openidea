@@ -247,6 +247,18 @@ const OWN_MODES = [
     },
   }),
   LanguageDescription.of({
+    name: "Swift",
+    load: () => import("./swift").then((m) => new LanguageSupport(m.swiftLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "Perl",
+    load: async () => {
+      const { perl } = await import("@codemirror/legacy-modes/mode/perl");
+      const { perlParser } = await import("./perl");
+      return new LanguageSupport(StreamLanguage.define(perlParser(perl)));
+    },
+  }),
+  LanguageDescription.of({
     name: "Ruby",
     load: async () => {
       const { ruby } = await import("@codemirror/legacy-modes/mode/ruby");

@@ -9,7 +9,7 @@ import { formatPrettyDay } from "@/platform/dateFormat";
 import { tx, useI18n } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { Button, Dialog, Icon, Select, Spinner, T } from "@/ui";
-import { AccountPicture, SignInProgress, useAccountSignIn } from "@/workbench/account";
+import { AccountPicture, PolicyLink, SignInProgress, useAccountSignIn } from "@/workbench/account";
 import { confirm } from "@/workbench/messages";
 import { formatRating, Stars } from "./Stars";
 import styles from "./Reviews.module.css";
@@ -396,7 +396,7 @@ function ReviewForm({
       </fieldset>
       <TextArea label={tx("What do you like or miss? (optional)")} value={body} onChange={setBody} />
       <p className={styles.hint}>
-        <T>Your GitHub name and picture are shown with the review.</T>
+        <T>Your GitHub name and picture are shown with the review.</T> <PolicyLink page="reviews" />
       </p>
       <div className={styles.actions}>
         <Button type="submit" variant="primary" disabled={!rating || saving}>

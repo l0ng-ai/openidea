@@ -104,10 +104,10 @@ async function createRustModule(parent: string, plan: PlannedFile, text: string,
 }
 
 /**
- * The package the Go files of `directory` declare. A file with a build constraint may be a script
+ * The package clause that speaks for the Go files of `directory`. A file with a build constraint may be a script
  * (`//go:build ignore`, `package main`) or a tools list, so the file least likely left out of the build decides.
  */
-async function siblingGoPackage(directory: string): Promise<string | null> {
+async function siblingGoClause(directory: string): Promise<ReturnType<typeof goPackageClause>> {
   if (!isTauri()) return null;
   try {
     const entries = await call(commands.fsReadDir(directory));
@@ -122,10 +122,26 @@ async function siblingGoPackage(directory: string): Promise<string | null> {
       if (clause && (!best || clause.excluded < best.excluded)) best = clause;
       if (best?.excluded === 0) break;
     }
-    return best?.name ?? null;
+    return best;
   } catch {
     return null;
   }
+}
+
+/** Whether a folder between `directory` and the `cmd` folder above it holds a command (`package main`). */
+async function insideGoCommand(directory: string, root: string | null): Promise<boolean> {
+  if (!root) return false;
+  const top = `${root.replace(/\/+$/, "")}/`;
+  const parents: string[] = [];
+  let dir = dirname(directory);
+  for (; basename(dir) !== "cmd"; dir = dirname(dir)) {
+    if (dir.length <= top.length || !dir.startsWith(top)) return false;
+    parents.push(dir);
+  }
+  if (!dir.startsWith(top)) return false;
+  const clauses = await Promise.all(parents.map(siblingGoClause));
+  // A script the build ignores (`go run gen.go`) doesn't make its folder a command.
+  return clauses.some((clause) => clause?.name === "main" && clause.excluded < 2);
 }
 
 /** The text of the go.mod in `directory`, "" when it has none. */
@@ -202,8 +218,9 @@ export async function packageFor(t: FileTemplate, directory: string): Promise<st
   const style = packageStyleFor(t);
   if (style === "jvm") return inferJvmPackage(directory, root, packageRoots());
   if (style === "go") {
-    const sibling = await siblingGoPackage(directory);
-    return inferGoPackage(directory, root, sibling, sibling ? "" : await goModOf(directory));
+    const sibling = (await siblingGoClause(directory))?.name;
+    if (sibling) return sibling;
+    return inferGoPackage(directory, root, null, await goModOf(directory), await insideGoCommand(directory, root));
   }
   if (style === "php") return composerNamespace(directory, root);
   if (style === "csharp") return (await csharpNamespace(directory, root)).name;

@@ -9,13 +9,27 @@ import {
   type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { NotebookCell, NotebookCellDoc } from "@/bindings";
 import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
+import {
+  Button,
+  copyMenuFor,
+  Dialog,
+  EmptyState,
+  IconButton,
+  Select,
+  selectableText,
+  showContextMenu,
+  Spinner,
+  textFieldMenuFor,
+  type SelectOption,
+} from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
@@ -23,6 +37,7 @@ import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
 import { trackNotebookFocus } from "./runCell";
+import { SPLIT_MERGE_MENU } from "./splitMerge";
 import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
 
@@ -473,6 +488,23 @@ function NotebookCellView({
       tabIndex={-1}
       onFocusCapture={onSelect}
       onClick={onSelect}
+      onContextMenu={(event) => {
+        const target = event.target as HTMLElement;
+        // A gutter breakpoint opens its own popover; React also nests the cell type's popup here.
+        if (event.defaultPrevented || !event.currentTarget.contains(target)) return;
+        event.preventDefault();
+        onSelect();
+        const editor = target.closest<HTMLElement>(".cm-editor");
+        const view = editor && EditorView.findFromDOM(editor);
+        // Its focus event comes only after the menu has taken the focus.
+        if (view) session.addView(cell.id, view, true);
+        // Outside the selection a right-click moves the caret, as in the editor.
+        const pos = view?.posAtCoords({ x: event.clientX, y: event.clientY }) ?? null;
+        if (view && pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
+          view.dispatch({ selection: EditorSelection.cursor(pos) });
+        const text = copyMenuFor(target) ?? textFieldMenuFor(target);
+        showContextMenu(event, [...(text ? [...text, { kind: "separator" as const }] : []), ...SPLIT_MERGE_MENU]);
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

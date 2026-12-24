@@ -65,6 +65,10 @@ A test run opens a tab in the **Run** tool window with the test tree next to the
 
 Detected test configurations show results in the tree automatically. For your own configuration, turn on **Modify options › Show results in the test runner**.
 
+### Save and open results
+
+**⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
+
 ## Rerun tests
 
 | Action                             | macOS | Windows / Linux |

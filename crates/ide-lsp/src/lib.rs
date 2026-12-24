@@ -116,6 +116,8 @@ use text::{DocText, Encoding};
 use types::*;
 
 const DART_SERVER: &str = "dart";
+/// The server that reports a JSON document's schemas ([`LspManager::document_schemas`]).
+const JSON_SERVER: &str = "vscode-json-language-server";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const ON_TYPE_FORMAT_TIMEOUT: Duration = Duration::from_secs(3);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -5807,6 +5809,36 @@ impl LspManager {
             }
         }
         out.finish(Vec::new())
+    }
+
+    /// The URLs of the schemas the JSON or YAML server checks the document against; none when no
+    /// schema applies to it.
+    pub async fn document_schemas(&self, doc: DocId) -> IdeResult<Vec<String>> {
+        let snap = self.snapshot(doc)?;
+        let servers: Vec<_> = snap
+            .servers
+            .iter()
+            .filter(|s| [JSON_SERVER, compose::SERVER].contains(&s.name.as_str()))
+            .cloned()
+            .collect();
+        let Some(t) = self.doc_ready_targets(&snap, &servers, |_| true).await.pop() else {
+            return Err(unsupported(&servers, "JSON schemas"));
+        };
+        let params = json!([snap.uri]);
+        if t.server.name == JSON_SERVER {
+            #[derive(serde::Deserialize)]
+            struct Status {
+                schemas: Vec<String>,
+            }
+            Ok(self.call::<_, Status>(&t, "json/languageStatus", params, None, DEFAULT_TIMEOUT).await?.schemas)
+        } else {
+            #[derive(serde::Deserialize)]
+            struct Schema {
+                uri: String,
+            }
+            let schemas: Vec<Schema> = self.call(&t, "yaml/get/jsonSchema", params, None, DEFAULT_TIMEOUT).await?;
+            Ok(schemas.into_iter().map(|s| s.uri).collect())
+        }
     }
 
     /// The colors the servers find in the document (`textDocument/documentColor`), each tagged with

@@ -126,6 +126,8 @@ describe("IDEA keymap parity", () => {
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
+    // Markdown.Export has no shortcut.
+    ["markdown.exportHtml", [], []],
     // ExportToHTML has no shortcut.
     ["file.exportToHtml", [], []],
     // GenerateDTD has no shortcut.

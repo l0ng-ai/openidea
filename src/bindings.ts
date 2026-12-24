@@ -1134,6 +1134,8 @@ export const commands = {
 	docSyncFromDisk: () => typedError<null, IdeError>(__TAURI_INVOKE("doc_sync_from_disk")),
 	/**  `docker compose` start / stop / restart / down of a project found through labels. */
 	dockerComposeOp: (request: RequestId, endpoint: DockerEndpoint, project: string, files: string[], workingDir: string | null, op: ComposeOp, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_op", { request, endpoint, project, files, workingDir, op, onOutput })),
+	/**  Runs a Compose service in `replicas` containers. */
+	dockerComposeScale: (request: RequestId, endpoint: DockerEndpoint, service: ComposeService, replicas: number, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_scale", { request, endpoint, service, replicas, onOutput })),
 	dockerContainerOp: (endpoint: DockerEndpoint, ids: string[], op: ContainerOp) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_op", { endpoint, ids, op })),
 	/**  One-shot resource usage snapshot of a running container (`docker stats --no-stream`). */
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
@@ -1630,6 +1632,8 @@ export const commands = {
 	lspDocumentHighlights: (doc: DocId, pos: Pos) => typedError<Highlight[], IdeError>(__TAURI_INVOKE("lsp_document_highlights", { doc, pos })),
 	/**  Links in a document (`href`s, Markdown links, `#include`s…) from its language servers. */
 	lspDocumentLinks: (doc: DocId) => typedError<DocumentLink[], IdeError>(__TAURI_INVOKE("lsp_document_links", { doc })),
+	/**  URLs of the JSON schemas a JSON or YAML document is checked against. */
+	lspDocumentSchemas: (doc: DocId) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_document_schemas", { doc })),
 	lspDocumentServers: (doc: DocId) => typedError<ServerId[], IdeError>(__TAURI_INVOKE("lsp_document_servers", { doc })),
 	/**
 	 *  Sets an argument of the call at `pos`; the edit reaches the document as the server's
@@ -9341,6 +9345,16 @@ export type ComposePreviewItem = {
 	parameterCount?: number,
 	sourceFile?: string | null,
 	lineNumber?: number,
+};
+
+/**  A service of a Compose project, as the labels of one of its containers describe it. */
+export type ComposeService = {
+	project: string,
+	service: string,
+	files: string[],
+	/**  The `--env-file`s the project was started with; none = its `.env`. */
+	envFiles: string[],
+	workingDir: string | null,
 };
 
 /**  Why `composer install` is due in a Composer project. */
@@ -17805,7 +17819,14 @@ export type NotebookCellDoc = {
 	uri: string,
 };
 
-export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
+export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
+/**
+ *  Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
+ *  identity and its outputs: a code cell shows the result of its last lines.
+ */
+{ type: "splitCell"; cell: string; above: string; below: string } | 
+/**  Removes the neighbour `with`; `cell` takes `source`, the text of both. */
+{ type: "mergeCells"; cell: string; with: string; source: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
 
 /**  Compact reply for a source edit: enough to advance the UI without resending outputs. */
 export type NotebookEditAck = {

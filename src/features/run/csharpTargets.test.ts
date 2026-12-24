@@ -165,6 +165,63 @@ class After {
 }`;
     expect(csharpTargets(text).map((t) => t.path)).toEqual([["Generator"], ["Generator", "Real"]]);
   });
+  it.each([
+    ["in the attribute", "[Theory, InlineData(typeof(byte[]), typeof(int[][]))]", ""],
+    ["in an attribute before the test one", "[InlineData(typeof(byte[]), typeof(int)), Theory]", ""],
+    ["in another attribute", "[Theory]\n  [InlineData(typeof(byte[]), typeof(int))]", ""],
+    ["in a collection of objects", "[Fact]", 'Item[] all = [new() { Items = ["a"] }, new() { Items = [] }];'],
+    ["in a collection with a lambda", "[Fact]", "Action[] all = [() => { Add(ids[0]); }, () => { }];"],
+    ["in an index", "[Fact]", "all[ids[0], new Key { Id = 1 }] = all[^1];"],
+  ])("finds the tests after nested brackets %s", (_, attributes, body) => {
+    const text = `class Nested {
+  ${attributes}
+  public void First() { ${body} }
+  [Fact] public void Second() {}
+  public void Helper(byte[] all) {}
+}
+class After {
+  [Fact] public void Third() {}
+}`;
+    const added = attributes.split("\n").length - 1;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Nested"]],
+      [2 + added, ["Nested", "First"]],
+      [3 + added, ["Nested", "Second"]],
+      [6 + added, ["After"]],
+      [7 + added, ["After", "Third"]],
+    ]);
+  });
+  it.each([
+    ["in an index", "[Fact]", "var a = all[0;"],
+    [
+      "in two bodies",
+      "[Fact]",
+      'var a = $"{(b ? "[" : "")}x"; } [Fact] public void Other() { var c = $"{(b ? "]" : "")}x";',
+    ],
+    ["in an attribute", "[Theory]\n  [InlineData(typeof(byte[))]", ""],
+    ["after an attribute", "[Theory\n  [InlineData(1)]", ""],
+    ["and an unpaired brace", "[Theory, InlineData(new object[] { 1, 2 )]", 'var v = all[$"{Key("{", 1)}"];'],
+  ])("finds the tests with an unpaired bracket %s", (_, attributes, body) => {
+    const text = `class Typing {
+  ${attributes}
+  public void First(int a) { ${body} }
+  [Fact] public void Second() {}
+}`;
+    const names = csharpTargets(text).map((t) => t.name);
+    expect(names).toEqual(["Typing", "First", ...(body.includes("Other") ? ["Other"] : []), "Second"]);
+  });
+  it("takes only a method under a test attribute for a test", () => {
+    const text = `class Kinds {
+  [SetUp, Use(typeof(int[]), Categories.Test)]
+  public void Init() {}
+  [Test]
+  public void Values([Values(new object[] { new[] { 1 }, new[] { 2 } })] object v) { if (v != null) { Use(v); } }
+  public int Pick() { return all[ids[0], Kind.Test] switch { Some(var x) => x, _ => 0 }; }
+  [Test]
+  public void Query() { var v = all[ids[0], Kind.Test].Select((x) => x); }
+}`;
+    expect(csharpTargets(text).map((t) => t.name)).toEqual(["Kinds", "Values", "Query"]);
+  });
   it("selects the owning project when same-named tests exist in sibling projects", () => {
     const targets = csharpTargets(source);
     const configs = [config("one/One.csproj"), config("two/Two.csproj")];

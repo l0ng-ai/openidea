@@ -121,9 +121,10 @@ export function parseShellCommand(line: string, windows: boolean): string[] {
   return parseArgs(text, windows);
 }
 
-/** `path` as one word of a command line: quoted when it has whitespace. */
-export function quotePath(path: string): string {
-  return /\s/.test(path) ? `"${path}"` : path;
+/** `path` as the one word `parseShellCommand` reads back: quoted when it has whitespace or quotes. */
+export function quotePath(path: string, windows: boolean): string {
+  if (windows) return /[\s']/.test(path) ? `"${path}"` : path;
+  return /[\s'"\\]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&")}"` : path;
 }
 
 /** Inverse of `parseArgs` (quotes only when needed). */
