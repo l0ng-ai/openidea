@@ -5,14 +5,18 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { basename } from "@/platform/project";
 import type { DebugSession } from "./state";
 
-const LIBRARY_PATH =
-  /\/(node_modules|site-packages|dist-packages|\.cargo\/registry|\.rustup|rustc\/[0-9a-f]+|go\/pkg\/mod|\.m2\/repository|\.gradle\/caches)\/|^\/(usr|opt|Library|System)\/|<node_internals>/;
+const PACKAGE_PATH =
+  /\/(node_modules|site-packages|dist-packages|\.cargo\/registry|\.rustup|rustc\/[0-9a-f]+|go\/pkg\/mod|\.m2\/repository|\.gradle\/caches)(?=\/)|<node_internals>/g;
+const SYSTEM_PATH = /^\/(usr|opt|Library|System)\//;
 
 export function isLibraryFrame(frame: StackFrame, root: string | null): boolean {
   if (frame.presentationHint === "subtle" || frame.presentationHint === "deemphasize") return true;
   if (!frame.path) return true;
-  if (LIBRARY_PATH.test(frame.path)) return true;
-  return !!root && !frame.path.startsWith(root + "/");
+  if (root && !frame.path.startsWith(root + "/")) return true;
+  if (!root && SYSTEM_PATH.test(frame.path)) return true;
+  // The project itself may be in a package folder: only a folder below the project counts.
+  const start = root?.length ?? 0;
+  return [...frame.path.matchAll(PACKAGE_PATH)].some((m) => m.index + m[0].length > start);
 }
 
 export type FrameItem =

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
+import { nodeComparison } from "./comparison";
 import { DotnetReports, trxEvents } from "./dotnet";
 import { frameworkFor, TestResults } from "./index";
 import { failedTestPaths, rerunFailedConfig } from "./rerun";
+import type { TestNode } from "./results";
 import { dotnetTestType } from "../dotnetTypes";
 import xunitReport from "./fixtures/xunit.trx?raw";
 import nunitReport from "./fixtures/nunit.trx?raw";
@@ -108,6 +110,23 @@ describe(".NET test reports", () => {
     expect(results.node(["/a/T.dll", "Ns.CartTests", "Sums"]).own).toBe("passed");
     expect(results.node(["/a/T.dll", "Ns.CartTests", "Sums"]).children).toEqual([]);
     expect(results.node(["/a/T.dll", "Ns.CartTests", "Keeps", "Keeps(price: 1)"]).own).toBe("passed");
+  });
+
+  it.each([
+    ["xUnit", xunitReport],
+    ["NUnit", nunitReport],
+    ["MSTest", mstestReport],
+    ["MSTest on MTP", mtpReport],
+  ])("offers the expected and actual values of a failed %s assertion", (_, xml) => {
+    const results = new TestResults();
+    results.apply(trxEvents(xml));
+    const compared: unknown[] = [];
+    const visit = (node: TestNode) => {
+      if (!node.children.length && node.own === "failed") compared.push(nodeComparison(node));
+      node.children.forEach(visit);
+    };
+    results.roots.forEach(visit);
+    expect(compared).toContainEqual({ expected: "3", actual: "2" });
   });
 
   it("rejects incomplete reports", () => {

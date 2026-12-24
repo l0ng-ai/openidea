@@ -147,7 +147,8 @@ export const commands = {
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
-	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
+	 *  of every project (`SessionScope::All`).
 	 */
 	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -769,7 +770,7 @@ export const commands = {
 	coverageImport: (path: IpcPath) => typedError<CoverageSuite, IdeError>(__TAURI_INVOKE("coverage_import", { path })),
 	/**
 	 *  How to run `config` with coverage: the command to launch and where its report will be,
-	 *  or which tool is missing.
+	 *  or which tool is missing. A Java application comes with its classpath resolved.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
 	/**
@@ -1163,7 +1164,7 @@ export const commands = {
 	dockerLogs: (request: RequestId, endpoint: DockerEndpoint, id: string, tail: number, follow: boolean, timestamps: boolean, onLines: Channel<DockerLogLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_logs", { request, endpoint, id, tail, follow, timestamps, onLines })),
 	dockerPrune: (request: RequestId, endpoint: DockerEndpoint, target: PruneTarget, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_prune", { request, endpoint, target, onOutput })),
 	/**  `docker pull`, logging in first when a saved registry with a password serves the image. */
-	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, onOutput })),
+	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, platform: string | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, platform, onOutput })),
 	/**
 	 *  `docker push`, tagging the image as `target` first when it differs from `source`, and logging
 	 *  in first when a saved registry with a password serves `target`.
@@ -2700,6 +2701,20 @@ export const commands = {
 	 */
 	remoteDevcontainerCheckRequirements: (folder: string, config: string) => typedError<HostRequirementsCheck, IdeError>(__TAURI_INVOKE("remote_devcontainer_check_requirements", { folder, config })),
 	/**
+	 *  The dev container of a local folder when its configuration changed since the IDE built it:
+	 *  opening the folder starts the old container as it is.
+	 */
+	remoteDevcontainerConfigChange: (folder: string, config: string) => typedError<{
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+} | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_config_change", { folder, config })),
+	/**
+	 *  Removes `container`, the dev container of a local folder, so that opening the folder builds
+	 *  a new one. Refused while a window is open in it.
+	 */
+	remoteDevcontainerRemove: (folder: string, config: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_devcontainer_remove", { folder, config, container })),
+	/**
 	 *  Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
 	 *  and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
 	 *  lives; returns `None` for SSH / WSL windows.
@@ -3397,6 +3412,12 @@ export const commands = {
 	 *  statement, block and caret candidates.
 	 */
 	syntaxExpressionAt: (doc: DocId, range: Range, request: number | null) => typedError<ExpressionAt, IdeError>(__TAURI_INVOKE("syntax_expression_at", { doc, range, request })),
+	/**
+	 *  The functions, methods and constructors `path` declares, an enclosing one before those nested in
+	 *  it, from the syntax tree: which function a search result is in. An open buffer wins over disk;
+	 *  a file without a grammar, or too large to parse, has none.
+	 */
+	syntaxFunctions: (path: string) => typedError<FunctionExtent[], IdeError>(__TAURI_INVOKE("syntax_functions", { path })),
 	/**  Identifier tokens spelled `name` in a document, excluding comments and strings. */
 	syntaxIdentifiers: (doc: DocId, name: string, request: number | null) => typedError<IdentifierOccurrence[], IdeError>(__TAURI_INVOKE("syntax_identifiers", { doc, name, request })),
 	/**
@@ -9576,10 +9597,21 @@ export type CoverageReportSpec =
 { kind: "lcov"; runner: string; path: IpcPath; base: IpcPath } | 
 /**  `go test -coverprofile`; import paths under `module` map to `module_dir`. */
 { kind: "goProfile"; path: IpcPath; module: string; moduleDir: IpcPath } | 
+/**
+ *  Data a program built with `go build -cover` left in `dir`, converted to a cover profile by
+ *  `argv` first (`go tool covdata textfmt … -o=<profile>`). `modules` maps the main modules'
+ *  paths to their directories.
+ */
+{ kind: "goCovData"; dir: IpcPath; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; profile: IpcPath; modules: { [key in string]: IpcPath } } | 
 /**  SimpleCov's `.resultset.json`; relative paths resolve against `base`. */
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
 { kind: "jacoco"; dir: IpcPath } | 
+/**
+ *  Execution data `exec` of the JaCoCo agent, reported for the class folders `classes` by
+ *  JaCoCo's command line tool `cli`; `sources` are the source roots files are looked up in.
+ */
+{ kind: "jacocoExec"; java: string; cli: IpcPath; exec: IpcPath; classes: IpcPath[]; sources: IpcPath[] } | 
 /**
  *  The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
  *  project and target framework. `hint` explains why there might be none.
@@ -9682,6 +9714,18 @@ export type CustomColorScheme_Serialize = {
 	name: string,
 	parent: string,
 	attributes: { [key in string]: TextAttributesOverride_Serialize },
+};
+
+/**  A user-defined file type: highlighting by words and comment delimiters, without a language server. */
+export type CustomFileType = {
+	name?: string,
+	lineComment?: string,
+	/**  Block comments need both delimiters. */
+	blockCommentStart?: string,
+	blockCommentEnd?: string,
+	/**  Up to four keyword groups, each with its own colour. */
+	keywords?: string[][],
+	ignoreCase?: boolean,
 };
 
 /**  A named profile made with Copy. */
@@ -11085,6 +11129,13 @@ export type DeploymentType = "sftp" | "ftp" |
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
 
+/**  An existing dev container whose configuration changed since it was built. */
+export type DevContainerConfigChange = {
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+};
+
 /**  Running or stopped container metadata for a dev container. */
 export type DevContainerContainerSummary = {
 	id: string,
@@ -12483,6 +12534,8 @@ export type ExternalSession = {
 	 *  (`session/list`) can only be imported.
 	 */
 	forkable: boolean,
+	/**  Set by [`SessionScope::Repository`] only. */
+	worktree: SessionWorktree | null,
 };
 
 /**  Tools › External Tools entry. */
@@ -12788,6 +12841,8 @@ export type FileSettings = {
 	localHistoryMaxMb?: number,
 	/**  File Types › Recognized File Types: the user's changes, by language id. */
 	fileTypes?: { [key in string]: FileTypeAssociation },
+	/**  File types the user defined, by language id; their patterns are in `file_types`. */
+	customFileTypes?: { [key in string]: CustomFileType },
 	/**  Override File Type: file (project-relative and `/`-separated, or absolute) → language id. */
 	fileTypeOverrides?: { [key in string]: string },
 	/**
@@ -13045,6 +13100,12 @@ export type FunctionBreakpoint = {
 	condition: string | null,
 	hitCondition: string | null,
 	enabled: boolean,
+};
+
+/**  A function or method of a file and its whole extent. */
+export type FunctionExtent = {
+	name: string,
+	range: Range,
 };
 
 /**  `dotnet-gcdump report` of a captured heap: live objects by type, largest first. */
@@ -21073,6 +21134,11 @@ export type RustSettings = {
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
 	rustfmtArgs?: string,
+	/**
+	 *  The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+	 *  a package without an entry has its `default` feature.
+	 */
+	cargoFeatures?: { [key in string]: string[] },
 };
 
 /**  A function, mixin or variable a Sass stylesheet gets from another file. */
@@ -21604,12 +21670,26 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
-/**  Which sessions to list: those of the open project, or every session on the machine. */
+/**
+ *  Which sessions to list: those of the open project, of its repository, or every session on the
+ *  machine.
+ */
 export type SessionScope = 
 /**  Sessions that ran in the project (or a folder below it), the default. */
 "project" | 
+/**  Sessions that ran in any worktree of the Git repository the project is in. */
+"repository" | 
 /**  Every session on this machine, whatever project it belongs to. */
 "all";
+
+/**  The worktree of the project's repository a session ran in. */
+export type SessionWorktree = {
+	path: IpcPath,
+	/**  The branch checked out there now; `None` when HEAD is detached. */
+	branch: string | null,
+	/**  The folder the session ran in is gone: the agent can't start there. */
+	missing: boolean,
+};
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
@@ -22612,8 +22692,6 @@ export type StructuralMatch = {
 	range: Range,
 	/**  The matched code (capped). */
 	text: string,
-	/**  The first line of the match, for result rows. */
-	lineText: string,
 	replacement: string | null,
 };
 

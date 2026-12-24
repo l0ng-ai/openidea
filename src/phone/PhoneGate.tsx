@@ -38,6 +38,7 @@ import {
   phoneConnect,
   phoneError,
   phoneForget,
+  phoneNetworkChange,
   phoneStatus,
   routeToDesktop,
   serverStopped,
@@ -618,8 +619,10 @@ export function PhoneGate({
     );
   });
   const resumeConnection = useEffectEvent(async () => {
-    if (document.hidden || usePhoneRecovery.getState().current) return;
+    if (document.hidden) return;
     if (!navigator.onLine) return disconnected();
+    await phoneNetworkChange().catch(() => {});
+    if (usePhoneRecovery.getState().current) return;
     const id = attempt.current;
     const status = await syncStatus();
     if (id !== attempt.current) return;

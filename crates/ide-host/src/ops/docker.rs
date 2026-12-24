@@ -318,13 +318,14 @@ pub async fn docker_pull(
     request: RequestId,
     endpoint: DockerEndpoint,
     reference: String,
+    platform: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     let endpoint = resolve(host, endpoint).await?;
     let data_dir = host.data_dir.clone();
     cancellable(host, request, move |cancel| {
         let auth = ide_docker::auth_for(&data_dir, &reference);
-        ide_docker::pull(&endpoint, &reference, auth.as_ref(), cancel, &|line| {
+        ide_docker::pull(&endpoint, &reference, platform.as_deref(), auth.as_ref(), cancel, &|line| {
             let _ = on_output.send(line);
         })
     })

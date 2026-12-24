@@ -51,3 +51,31 @@ async fn resolves_like_the_text_editor_from_the_files_head() {
     }
     assert!(ops::bytes::fs_language(&host, "main", root.join("missing.xml")).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_file_type_applies_to_an_open_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("main.acme"), "rule a").unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base)));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    // Its patterns are saved first: they wait for the type.
+    for (key, value) in [
+        ("files.fileTypes", r#"{"custom-acme":{"patterns":["*.acme"]}}"#),
+        ("files.customFileTypes", r#"{"custom-acme":{"name":"Acme","lineComment":"\\","keywords":[["rule"]]}}"#),
+    ] {
+        ops::project::settings_set(&host, "main", SettingsScope::Global, key.into(), value.into()).await.unwrap();
+    }
+    let mut language = String::new();
+    for _ in 0..100 {
+        language = ops::bytes::fs_language(&host, "main", root.join("main.acme")).await.unwrap().as_str().to_owned();
+        if language == "custom-acme" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(language, "custom-acme");
+}

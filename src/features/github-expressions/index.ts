@@ -1,6 +1,6 @@
 /**
  * Expressions (`${{ … }}`, `if:`) in GitHub workflows and action files, which the YAML language
- * server knows only as text: contexts and their properties complete.
+ * server knows only as text: contexts, their properties and functions complete.
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import { registerEditorContribution, type EditorDocContext } from "@/editor/api";

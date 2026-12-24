@@ -5,6 +5,7 @@
  * method), so the routes are read from all parsed files together.
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { stripJsonc } from "@/platform/jsonc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
@@ -194,7 +195,7 @@ export async function aspnetHost(path: string, root: string | null): Promise<str
 export function applicationUrl(text: string): string | null {
   let settings: { profiles?: Record<string, { commandName?: string; applicationUrl?: string }> };
   try {
-    settings = JSON.parse(text);
+    settings = JSON.parse(stripJsonc(text));
   } catch {
     return null;
   }
