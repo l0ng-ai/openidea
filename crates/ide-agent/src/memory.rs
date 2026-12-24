@@ -719,6 +719,12 @@ pub fn create_memory(
         }
     };
 
+    if input.target != AgentMemoryCreateTarget::AgentsMd {
+        // As New File: a rule of this name may be the user's own, so creating never replaces it.
+        ide_vfs::create_file_bytes(&dest, formatted.as_bytes()).map_err(|e| e.message)?;
+        return Ok(dest);
+    }
+
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -1603,6 +1609,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(legacy_overrides.auto_memory, Some(AutoMemoryMode::Off));
+    }
+
+    #[test]
+    fn creating_a_rule_keeps_the_existing_file() {
+        use AgentMemoryCreateTarget::{AgentsMd, ClaudeRule, CopilotInstruction, CursorRule};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let home = tmp.path().join("home");
+        let create = |scope, target, name: &str| {
+            let input = CreateAgentMemoryInput {
+                scope,
+                target,
+                name: name.into(),
+                description: None,
+                paths: Vec::new(),
+                content: "new text".into(),
+            };
+            create_memory(&input, Some(&ws), Some(&home))
+        };
+
+        for (scope, target, existing) in [
+            (McpScope::Workspace, ClaudeRule, ws.join(".claude/rules/testing.md")),
+            (McpScope::User, ClaudeRule, home.join(".claude/rules/testing.md")),
+            (McpScope::Workspace, CopilotInstruction, ws.join(".github/instructions/testing.instructions.md")),
+            (McpScope::Workspace, CursorRule, ws.join(".cursor/rules/testing.mdc")),
+        ] {
+            write(&existing, "mine");
+
+            let error = create(scope, target, "testing").unwrap_err();
+            assert!(error.contains("already exists"), "{error}");
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "mine");
+
+            let created = create(scope, target, "testing-2").unwrap();
+            assert!(std::fs::read_to_string(created).unwrap().contains("new text"));
+        }
+
+        write(&ws.join("AGENTS.md"), "mine");
+        create(McpScope::Workspace, AgentsMd, "").unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "mine\n\nnew text\n");
     }
 
     #[test]
