@@ -2,7 +2,7 @@
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
-import { hasDotnetProjectReference } from "@/platform/dotnet";
+import { isNativeSolution, solutionPaths } from "@/platform/dotnet";
 import { detectProjectTypes, hasDotnetMarker, isProjectMarker, type ProjectType } from "@/ui/projectType";
 import { useProjectTree } from "./store";
 
@@ -10,6 +10,22 @@ import { useProjectTree } from "./store";
 function refine(root: string, type: ProjectType | null): ProjectType | null {
   if (type !== "gradle") return type;
   return useAndroidModules.getState().modules.some((m) => isSameOrInside(m.dir, root)) ? "android" : type;
+}
+
+/** Whether solutions of native C++ projects (CMake's Visual Studio generator) are all that marks `root` as .NET. */
+async function onlyNativeSolutions(root: string, files: ReadonlySet<string>): Promise<boolean> {
+  const solutions = [...files].filter((name) => /\.slnx?$/i.test(name));
+  if (!solutions.length || hasDotnetMarker(new Set([...files].filter((name) => !solutions.includes(name)))))
+    return false;
+  const native = await Promise.all(
+    solutions.map((name) =>
+      call(commands.fsReadText(`${root}/${name}`)).then(
+        (text) => isNativeSolution(solutionPaths(text, /\.slnx$/i.test(name), root)),
+        () => false,
+      ),
+    ),
+  );
+  return native.every(Boolean);
 }
 
 async function detect(root: string) {
@@ -21,27 +37,7 @@ async function detect(root: string) {
     }),
   );
   const types = detectProjectTypes(files);
-  let dotnet = hasDotnetMarker(files);
-  // A `.sln` is only a .NET workspace marker when it lists a .NET language project: CMake's
-  // Visual Studio generator writes native solutions of `.vcxproj` projects (#13292). A root
-  // that already holds a `.cs`/`.fs`/`.vb` project is .NET regardless of any solution.
-  const languageProject = [...files].some((name) => /\.(?:cs|fs|vb)proj$/i.test(name));
-  const solutions = dotnet && !languageProject ? [...files].filter((name) => /\.slnx?$/i.test(name)) : [];
-  if (dotnet && solutions.length) {
-    dotnet = false;
-    for (const name of solutions) {
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- stop at the first .NET solution found
-        if (hasDotnetProjectReference(await call(commands.fsReadText(`${root}/${name}`)))) {
-          dotnet = true;
-          break;
-        }
-      } catch {
-        dotnet = true; // An unreadable solution keeps the previous behaviour.
-        break;
-      }
-    }
-  }
+  const dotnet = hasDotnetMarker(files) && !(await onlyNativeSolutions(root, files));
   const known = dotnet ? types : types.filter((type) => type !== "dotnet");
   return { type: refine(root, known[0] ?? null), types: known, dotnet };
 }

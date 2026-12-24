@@ -84,6 +84,16 @@ describe(".NET workspace scan", () => {
     expect(model.projects).toEqual([]);
   });
 
+  it("keeps a solution without projects and one of other MSBuild projects", async () => {
+    host.dirs.clear();
+    host.files.clear();
+    host.dirs.set("/repo", [file("/repo/Empty.sln"), file("/repo/Db.slnx")]);
+    host.files.set("/repo/Empty.sln", "Microsoft Visual Studio Solution File, Format Version 12.00\n");
+    host.files.set("/repo/Db.slnx", '<Solution><Project Path="Db/Db.sqlproj" /></Solution>');
+    const model = await dotnetWorkspace("/repo");
+    expect(model.solutions.map((s) => s.path)).toEqual(["/repo/Empty.sln", "/repo/Db.slnx"]);
+  });
+
   it("hands over the solutions first, then evaluates projects side by side in discovery order", async () => {
     const names = ["A", "B", "C", "D", "E", "F"];
     host.dirs.set("/repo", [file("/repo/App.sln"), ...names.map((n) => dir(`/repo/${n}`))]);
