@@ -57,10 +57,18 @@ function caretInFor(state: EditorState, node: SyntaxNode, pos: number, endsWithE
   return pos >= line.from && !line.text.slice(pos - line.from, node.from - line.from).trim();
 }
 
+/** Whether `node` is directly in an `async def`, where `yield from` is a syntax error. */
+function inAsyncFunction(node: SyntaxNode): boolean {
+  let up = node.parent;
+  while (up && up.name !== "FunctionDefinition") up = up.parent;
+  return !!up?.getChild("async");
+}
+
 /** The change that turns the loop `node` into `yield from`, or null when it isn't a simple one. */
 function changesFor(state: EditorState, tree: Tree, node: SyntaxNode): ChangeSpec[] | null {
   // The rest of a long file may not be parsed yet.
   if (hasError(node) || (node.to >= tree.length && tree.length < state.doc.length)) return null;
+  if (inAsyncFunction(node)) return null;
   // Replacing the statement would drop comments inside the loop, so leave it alone.
   if (hasComment(node)) return null;
 

@@ -149,6 +149,13 @@ describe("Yield from in Python", () => {
     expect(transformed(code)).toBeNull();
   });
 
+  it("isn't offered in a coroutine, where `yield from` is a syntax error", () => {
+    expect(transformed("async def f():\n    for x in items:\n        yield ¦x\n")).toBeNull();
+    expect(transformed("async def f():\n    def g():\n        for x in items:\n            yield ¦x\n")).toBe(
+      "async def f():\n    def g():\n        yield from items\n",
+    );
+  });
+
   it("transforms the innermost loop at the caret", () => {
     expect(transformed("for x in items:\n    for y in x:\n        yield ¦y\n")).toBe(
       "for x in items:\n    yield from x\n",
