@@ -54,6 +54,7 @@ mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;
+mod plugin_commit_svn;
 mod plugin_completion_list;
 mod plugin_completion_resolve;
 mod plugin_data_tools;

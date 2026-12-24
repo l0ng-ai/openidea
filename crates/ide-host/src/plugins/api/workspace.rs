@@ -580,6 +580,18 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
+    fn vcs_backend_at(&self, client: Option<&str>, root: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        let host = self.0.upgrade()?;
+        let project = host.project(client?).ok()?;
+        if !project.is_trusted() {
+            return None;
+        }
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        // Only the invoking window's project: another project's exclusive working copy is not
+        // this window's to commit, and a nested backend does not guess a parent selection.
+        project.backend_at(Some(&root))
+    }
+
     fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
         let project = self
             .project_for(client, root)
