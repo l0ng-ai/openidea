@@ -1616,6 +1616,8 @@ pub struct AppearanceSettings {
     pub tree_sticky_scroll_max_rows: u8,
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
+    /// macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance.
+    pub mouse_wheel_speed: u16,
     pub full_path_in_title: bool,
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
@@ -1804,6 +1806,7 @@ impl Default for AppearanceSettings {
             tree_sticky_scroll: false,
             tree_sticky_scroll_max_rows: 5,
             smooth_scrolling: true,
+            mouse_wheel_speed: 100,
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
