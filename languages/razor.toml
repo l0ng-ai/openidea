@@ -20,7 +20,11 @@ tags = ["OpenTag", "CloseTag", "SelfClosingTag"]
 name = "roslyn-language-server"
 command = "roslyn-language-server"
 # --autoLoadProjects: the server finds and opens the solution or projects itself.
-args = ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off"]
+# --sourceGeneratorExecutionPreference Balanced: matches Visual Studio and VS Code's default;
+# non-Razor source generators run on initial load and file saves (textDocument/didSave) instead
+# of re-running on every document open or keystroke, avoiding multi-minute compilation stalls on
+# large C# / Unity solutions while keeping Razor's required generator live.
+args = ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off", "--sourceGeneratorExecutionPreference", "Balanced"]
 root-markers = ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props", "ProjectSettings/ProjectVersion.txt"]
 install-hint = "Install Roslyn (C#) in Settings › Languages & Frameworks › Language Servers (needs the .NET 10 SDK)"
 
