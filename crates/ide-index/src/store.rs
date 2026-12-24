@@ -220,8 +220,9 @@ pub(crate) struct Snapshot {
     ignore_sizes: Vec<u64>,
     ignore_present: Vec<bool>,
     ignore_external: Vec<bool>,
-    /// Something below the root was left out, which a warm start would not see.
-    incomplete: bool,
+    /// A file or a folder below the root was left out, which a warm start would not see.
+    files_left_out: bool,
+    folders_left_out: bool,
 }
 
 impl Snapshot {
@@ -233,8 +234,12 @@ impl Snapshot {
         &self.filter
     }
 
-    pub(crate) fn incomplete(&self) -> bool {
-        self.incomplete
+    pub(crate) fn files_left_out(&self) -> bool {
+        self.files_left_out
+    }
+
+    pub(crate) fn folders_left_out(&self) -> bool {
+        self.folders_left_out
     }
 
     pub(crate) fn dirs_len(&self) -> usize {
@@ -695,7 +700,7 @@ impl Store {
                 Some(name) => {
                     dirs.insert(name.into_owned());
                 }
-                None => snap.incomplete = true,
+                None => snap.folders_left_out = true,
             }
         }
         snap.rel_ends.reserve_exact(data.file_count as usize);
@@ -706,7 +711,7 @@ impl Store {
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
             // Loading joins the saved name to the root, which has to give this file back.
             if filter.saved_name(&e.path).as_deref() != Some(&*e.rel) {
-                snap.incomplete = true;
+                snap.files_left_out = true;
                 continue;
             }
             containers.clear();

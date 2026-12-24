@@ -264,8 +264,9 @@ impl Shared {
                 // A snapshot rejected as stale stays so when nothing indexed changed (a file created
                 // and deleted while the project was closed): replaced after start-up, off its
                 // critical path. "index scope changed" is left alone: an extra content root never starts
-                // warm, and a changed filter is not handled here.
-                if matches!(reason, "directory changed" | "ignore files changed")
+                // warm, and a changed filter is not handled here. "files left out" is one too: the files
+                // may be gone, and while one is still there the scan reads it and writes anyway.
+                if matches!(reason, "directory changed" | "ignore files changed" | "files left out")
                     && *self.snapshot_saved.lock() == saved
                     && !self.is_cancelled()
                 {
@@ -353,8 +354,11 @@ impl Shared {
         if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
             return Err("index scope changed");
         }
+        if snapshot.files_left_out() {
+            return Err("files left out");
+        }
         // Its own reason, which keeps the fallback from rewriting such a snapshot at every start.
-        if snapshot.incomplete() {
+        if snapshot.folders_left_out() {
             return Err("names not valid UTF-8");
         }
         let root = filter.root();
@@ -1306,6 +1310,7 @@ impl Shared {
                 continue;
             }
             if self.data.write().remove(&path).is_some() {
+                touched = true;
                 deletes.extend(filter.store_key(&path));
             } else {
                 gone_dirs.insert(path);
@@ -1337,6 +1342,7 @@ impl Shared {
             }
             if meta.is_dir() {
                 if self.data.write().remove(&path).is_some() {
+                    touched = true;
                     deletes.extend(filter.store_key(&path));
                 }
                 let start = files.len();
@@ -1351,10 +1357,10 @@ impl Shared {
         }
         if !gone_dirs.is_empty() {
             let gone = self.data.write().remove_trees(&gone_dirs);
+            touched |= !gone.is_empty();
             deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
         }
         if !deletes.is_empty() {
-            touched = true;
             self.persist(&[], &deletes, false);
         }
 
@@ -2307,9 +2313,107 @@ mod metric_tests {
         };
         open().scan(None, &[], None, SystemTime::now()).unwrap();
         let index = open();
-        assert!(index.try_fast_start().is_err());
+        assert_eq!(index.try_fast_start(), Err("files left out"));
         fallback_start(&index);
         assert!(index.data.read().get(&file).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unreadable_name() -> &'static std::ffi::OsStr {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"bad\xff")
+    }
+
+    /// Runs the worker on `index` and gives its delayed snapshot write `wait` to happen.
+    #[cfg(target_os = "linux")]
+    fn run_and_wait(index: &Shared, wait: Duration) {
+        std::thread::scope(|s| {
+            s.spawn(|| index.run(true));
+            let idle = index.wait_idle(Duration::from_secs(30));
+            let deadline = Instant::now() + wait;
+            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            index.cancel();
+            assert!(idle);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_snapshot_is_complete_again_once_the_file_left_out_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let file = root.join(unreadable_name());
+        std::fs::write(&file, "").unwrap();
+        let open = scanned(root, dir.path().join("cache"));
+        std::fs::remove_file(file).unwrap();
+        run_and_wait(&open(), Duration::from_secs(10));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    /// Scans a project holding `file`, which the snapshot leaves out, applies `change` to
+    /// `reported`, hands the worker `job` for it and checks that the old snapshot went with the file.
+    #[cfg(target_os = "linux")]
+    fn assert_removal_drops_the_snapshot(
+        file: &Path,
+        reported: &Path,
+        change: impl FnOnce(&Path),
+        job: fn(Vec<PathBuf>) -> Job,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let (file, reported) = (root.join(file), root.join(reported));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        assert!(index.data.read().get(&file).is_some());
+        change(&reported);
+        index.process(vec![job(vec![reported])]);
+        assert!(index.data.read().get(&file).is_none());
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deleting_a_left_out_file_drops_the_snapshot() {
+        let file = Path::new(unreadable_name());
+        assert_removal_drops_the_snapshot(file, file, |p| std::fs::remove_file(p).unwrap(), Job::Removed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacing_a_left_out_file_with_a_folder_drops_the_snapshot() {
+        let file = Path::new(unreadable_name());
+        let replace = |p: &Path| {
+            std::fs::remove_file(p).unwrap();
+            std::fs::create_dir(p).unwrap();
+        };
+        assert_removal_drops_the_snapshot(file, file, replace, Job::Changed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deleting_a_folder_with_a_left_out_file_drops_the_snapshot() {
+        let folder = Path::new(unreadable_name());
+        let remove = |p: &Path| std::fs::remove_dir_all(p).unwrap();
+        assert_removal_drops_the_snapshot(&folder.join("a.rs"), folder, remove, Job::Removed);
+    }
+
+    /// Rewriting would not make such a snapshot complete.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_folder_does_not_rewrite_the_snapshot_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        std::fs::create_dir(root.join(unreadable_name())).unwrap();
+        let open = scanned(root, dir.path().join("cache"));
+        let index = open();
+        run_and_wait(&index, SNAPSHOT_DELAY * 20);
+        assert!(index.snapshot_saved.lock().is_none());
     }
 
     /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback
