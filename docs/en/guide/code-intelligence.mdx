@@ -143,6 +143,8 @@ These list what the language server can generate at the caret (constructors, get
 
 In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. A table whose entries differ from the headings is marked with a warning (the **Outdated table of contents** inspection); `⌥↵` / `Alt+Enter` › **Update Table of Contents** on it does the same. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
 
+Text such as `##Title`, which Markdown does not show as a heading, gets a warning too (**Missing space after header marker**); `⌥↵` / `Alt+Enter` › **Insert space after header marker** fixes it.
+
 ## Semantic highlighting
 
 Besides syntax highlighting, colours from the language server's semantic tokens are applied. **Semantic Highlighting** (each local variable and parameter name gets its own colour throughout the file) and **Rainbow Brackets** are toggle actions you can run from Find Action; both are also in **Settings › Editor › Color Scheme**.

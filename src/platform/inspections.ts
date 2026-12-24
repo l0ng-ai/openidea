@@ -297,6 +297,10 @@ export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
 export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 
+/** Markdown headings without a space after `#` (`features/viewers/markdown/headerSpace.ts`). */
+export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
+export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
+
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
@@ -567,6 +571,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports a table of contents between two <!-- TOC --> comments whose entries differ from the headings of the Markdown file. Alt+Enter updates it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_HEADER_SPACE_INSPECTION,
+    producer: MARKDOWN_HEADER_SPACE_PRODUCER,
+    name: "Missing space after header marker",
+    group: "Markdown",
+    description:
+      "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
     defaultLevel: "warning",
   },
   {

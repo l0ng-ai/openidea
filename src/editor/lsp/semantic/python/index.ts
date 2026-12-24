@@ -32,6 +32,7 @@ import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonYieldFromIntentions } from "./yieldFrom";
+import { pythonTypeCommentIntentions } from "./typeComment";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -95,7 +96,13 @@ const pythonSemantics: LanguageSemantics = {
   },
   quickFixes: pythonCreateFixes,
   asyncIntentions: async (view, signal) =>
-    (await Promise.all([pythonTypeHintIntentions(view, signal), pythonLibraryImports(view, signal)])).flat(),
+    (
+      await Promise.all([
+        pythonTypeHintIntentions(view, signal),
+        pythonTypeCommentIntentions(view, signal),
+        pythonLibraryImports(view, signal),
+      ])
+    ).flat(),
   implementMethods: implementPythonAbstractMethods,
   overrideMethods: overridePythonMethods,
   generate: pythonGenerateEntries,
