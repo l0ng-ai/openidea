@@ -10,24 +10,18 @@ import { openEditorPaths } from "@/editor/api";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { movedPath, pendingFileMoves } from "@/platform/fileOps";
 import { call, commands, isErrorKind, isTauri, type FileMove } from "@/platform/ipc";
+import { clip, sanitizeLineMark, type LineMark } from "@/platform/lineMark";
 import { insideAnyOf } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { projectRelative } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { loadJson, saveJson } from "../common/open";
 
-export interface Bookmark {
+/** A `lost` one is greyed out. */
+export interface Bookmark extends LineMark {
   path: string;
-  /** 0-based. */
-  line: number;
   /** Line text when the bookmark was set / last moved. */
   text: string;
-  /** A reload took its line away: greyed out until a text it `was` in is back. */
-  lost?: true;
-  /** Its line in the texts that reloads replaced, oldest first (`doc`: `contentKey`). */
-  was?: readonly { doc: string; line: number }[];
-  /** A reload left it on a line with another text: `was` does not get this place. */
-  adrift?: true;
   created: number;
   /** `0`-`9` or `A`-`Z`; at most one bookmark has each. */
   mnemonic?: string;
@@ -83,8 +77,6 @@ export function hasBookmark(list: readonly Bookmark[], path: string, line: numbe
 export function bookmarkAt(list: readonly Bookmark[], target: LineTarget): Bookmark | undefined {
   return list.find((b) => isSameMark(b, target));
 }
-
-export const clip = (text: string) => text.trim().slice(0, 200);
 
 /** F3: removes the line's bookmark or adds one (`description`: the selected text, as IDEA). */
 export function toggleBookmark(
@@ -200,12 +192,7 @@ function sanitize(raw: unknown): Bookmark[] {
           text: String(b.text ?? ""),
           created: Number(b.created) || 0,
         };
-        if (b.lost === true) out.lost = true;
-        if (b.adrift === true) out.adrift = true;
-        const was = (Array.isArray(b.was) ? b.was : []).filter(
-          (w) => typeof w?.doc === "string" && Number.isInteger(w.line) && w.line >= 0,
-        );
-        if (was.length) out.was = was;
+        Object.assign(out, sanitizeLineMark(b));
         if (isMnemonic(b.mnemonic)) out.mnemonic = b.mnemonic;
         if (typeof b.description === "string" && b.description.trim()) out.description = b.description;
         if (typeof b.list === "string" && b.list) out.list = b.list;
