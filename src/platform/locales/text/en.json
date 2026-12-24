@@ -9217,6 +9217,10 @@
   "A generated constructor may take this attribute as an argument": "A generated constructor may take this attribute as an argument",
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "Transform explicit iterations with 'yield' into 'yield from' expressions",
   "pytest": "pytest",
+  "Streaming": "Streaming",
+  "Stopped": "Stopped",
+  "Incomplete": "Incomplete",
+  "Receiving binary response": "Receiving binary response",
   "Copy string literal content to clipboard": "Copy string literal content to clipboard",
   "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string"
 }

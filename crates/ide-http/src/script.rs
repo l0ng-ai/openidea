@@ -417,6 +417,7 @@ mod tests {
             body: Some(body.into()),
             size: body.len() as f64,
             truncated: false,
+            stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
         }

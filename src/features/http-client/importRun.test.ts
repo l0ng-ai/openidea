@@ -9,12 +9,21 @@ const backend = vi.hoisted(() => ({
   httpEnvironmentSources: vi.fn(),
   httpEnvironments: vi.fn(),
   httpExecute: vi.fn(),
+  httpExecuteStream: vi.fn(),
   httpRequests: vi.fn(),
   httpRunSteps: vi.fn(),
 }));
 const notify = vi.hoisted(() => vi.fn());
 const writeClipboardText = vi.hoisted(() => vi.fn());
 
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class MockChannel<T> {
+    onmessage: (msg: T) => void = () => {};
+    constructor(onmessage?: (msg: T) => void) {
+      if (onmessage) this.onmessage = onmessage;
+    }
+  },
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   // The command answers with a `Result`; the tests stub the blocks alone.
@@ -68,6 +77,9 @@ beforeEach(() => {
   backend.httpEnvironmentSources.mockResolvedValue(ok([]));
   backend.httpEnvironments.mockResolvedValue(ok([]));
   backend.httpExecute.mockResolvedValue(ok({}));
+  backend.httpExecuteStream.mockImplementation((request, filePath, body, index, env, envPath, overrides, envDir) =>
+    backend.httpExecute(request, filePath, body, index, env, envPath, overrides, envDir),
+  );
   backend.httpRunSteps.mockResolvedValue(ok([]));
 });
 
