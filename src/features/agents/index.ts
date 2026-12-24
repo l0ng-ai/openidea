@@ -103,7 +103,7 @@ import {
   releaseClosedTaskCache,
   setAutoResumeOnce,
   trackNetworkOnline,
-  trackPromptHistory,
+  trackAgentPreferences,
   trackRemovedElsewhere,
   useAgents,
   sessionLocation,
@@ -201,7 +201,7 @@ export function activate(): () => void {
     trackAutomationPromptDirty(),
     trackUnsentImages(),
     trackTabIcons(),
-    trackPromptHistory(),
+    trackAgentPreferences(),
     trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
