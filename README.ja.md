@@ -67,7 +67,7 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 コンポーネントとして動作し、テーマ、アイコンテーマ、言語サポートはコード不要で作成できます。
 
 「Settings › Plugins」からインストールするか、`openidea-plugin new` で独自のプラグインを作成できます。
-詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins) を参照してください。
+詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview) を参照してください。
 プラグイン API は現在プレビュー版です。
 
 ## コミュニティ
