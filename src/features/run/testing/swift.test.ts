@@ -121,7 +121,13 @@ describe("swift test", () => {
         { type: "start", path },
         { type: "location", path, location: { path: "/w/Tests/TallyTests/X.swift", line: 5, resolve: "path" } },
         { type: "output", path, line: 'XCTAssertEqual failed: ("1") is not equal to ("2") - ' },
-        { type: "result", path, status: "failed", durationMs: 0 },
+        {
+          type: "result",
+          path,
+          status: "failed",
+          durationMs: 0,
+          comparison: { expected: "1", actual: "2", labels: { expected: "Left", actual: "Right" } },
+        },
         { type: "start", path: ["M", "XC", "testC"] },
         { type: "result", path: ["M", "XC", "testC"], status: "passed", durationMs: 2 },
       ]);
