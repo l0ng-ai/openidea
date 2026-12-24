@@ -516,10 +516,13 @@ export class SqlResolver {
       if (!isName(t)) continue;
       const prev = toks[k - 1]!;
       if (
-        (prev.kind === "word" && prev.upper === "AS") ||
+        (prev.kind === "word" &&
+          (prev.upper === "AS" ||
+            (!CLAUSE_WORDS.has(prev.upper) && !(this.driver === "duckdb" && prev.upper === "QUALIFY")))) ||
         isP(prev, ")") ||
         prev.kind === "number" ||
-        prev.kind === "string"
+        prev.kind === "string" ||
+        prev.kind === "quoted"
       )
         out.add(identifierKey(identName(t), this.driver));
     }
