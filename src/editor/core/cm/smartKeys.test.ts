@@ -11,6 +11,7 @@ import { kotlin, csharp } from "@codemirror/legacy-modes/mode/clike";
 import { python } from "@codemirror/legacy-modes/mode/python";
 import { rust } from "@codemirror/legacy-modes/mode/rust";
 import { go } from "@codemirror/legacy-modes/mode/go";
+import { groovy } from "@codemirror/legacy-modes/mode/groovy";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import {
@@ -252,6 +253,13 @@ describe("Enter in a string literal", () => {
       'fun f() {\n    val t = "hello" +\n            "|world"\n}',
     );
     expect(enter('val t = """\n  a|b\n  """', "kotlin", kt)).toBeNull();
+    // Nor a piece of a raw string between substitutions.
+    expect(enter('val t = """$x"hi|""""', "kotlin", kt)).toBeNull();
+    expect(enter('val t = """{"id":"$id",|"name":"$name"}"""', "kotlin", kt)).toBeNull();
+    const gr = StreamLanguage.define(interpolationParser(groovy, "Groovy"));
+    expect(enter('def t = """{"id":"$id",|"name":"$name"}"""', "groovy", gr)).toBeNull();
+    // A `$$` prefix is repeated: `$id` stays text in the second half.
+    expect(enter('val t = $$"cost |$id"', "kotlin", kt)).toBe('val t = $$"cost " +\n        $$"|$id"');
   });
 
   it("breaks a Rust or Go string without copying the line's indentation into the value (#9214)", () => {

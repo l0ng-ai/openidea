@@ -726,7 +726,8 @@ export function enterInStringLiteral(language: string): Command {
     if (!sel.empty || state.selection.ranges.length > 1) return false;
     const pos = sel.head;
     const lit = stringLiteralAt(state, pos);
-    if (!lit) return false;
+    // A substitution cuts a raw string into pieces, which need not start with its `"""`.
+    if (!lit || syntaxTree(state).resolveInner(pos, -1).name === "stringRaw") return false;
     const text = state.sliceDoc(lit.from, lit.to);
     const quote = text[0];
     const singleQuoted = quote === "'" && language !== "java" && language !== "csharp" && language !== "kotlin";
@@ -740,7 +741,10 @@ export function enterInStringLiteral(language: string): Command {
     const unit = indentString(state, getIndentUnit(state));
     const base = /^\s*/.exec(state.doc.lineAt(pos).text)![0];
     const indent = base + (language.startsWith("javascript") || language.startsWith("typescript") ? unit : unit + unit);
-    const insert = `${quote} +${state.lineBreak}${indent}${quote}`;
+    // Kotlin's `$$"…"`: without its `$$` the second half would read `$name` as a substitution.
+    const line = state.doc.lineAt(lit.from);
+    const prefix = language === "kotlin" ? /\$*$/.exec(line.text.slice(0, lit.from - line.from))![0] : "";
+    const insert = `${quote} +${state.lineBreak}${indent}${prefix}${quote}`;
     view.dispatch({
       changes: { from: pos, insert },
       selection: { anchor: pos + insert.length },
