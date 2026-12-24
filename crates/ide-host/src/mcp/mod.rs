@@ -14,6 +14,7 @@ pub use background::{BackgroundProjects, McpBackgroundHold, McpBackgroundProject
 pub use requests::Requests;
 mod files;
 mod http;
+mod language;
 mod page;
 mod plugins;
 pub mod reports;

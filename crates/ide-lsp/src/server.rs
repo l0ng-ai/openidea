@@ -644,6 +644,11 @@ impl Server {
         .flatten()
     }
 
+    /// Whether a start or a planned restart is under way, which [`Server::wait_ready`] waits for.
+    pub fn is_coming_up(&self) -> bool {
+        *self.phase.borrow() == Phase::Starting
+    }
+
     /// Ready → Stopping, returning the instance to shut down. An in-flight
     /// start is abandoned instead.
     pub fn begin_stop(&self, sink: &SharedSink, final_stop: bool) -> Option<Running> {
@@ -1023,6 +1028,14 @@ impl Server {
         self.is_busy()
     }
 
+    /// Whether an empty answer may only mean the server has not loaded the project yet. Its
+    /// `serverStatus` decides when it sends one: its `$/progress` then also covers work that
+    /// changes no answer (rust-analyzer's `cargo check`).
+    pub fn is_unsettled(&self) -> bool {
+        let reports_loading = self.loading.lock().is_some();
+        self.is_loading() || (!reports_loading && self.indexing())
+    }
+
     /// Records jdtls' `ServiceReady`.
     pub fn set_java_ready(&self) {
         self.java_ready.store(true, std::sync::atomic::Ordering::Release);
@@ -1118,6 +1131,28 @@ impl Server {
                 () = notified => {}
                 () = tokio::time::sleep_until(deadline) => return !self.is_busy(),
                 () = cancel.cancelled() => return false,
+            }
+        }
+    }
+
+    /// Waits until [`Server::is_loading`] ends, with `settled` until [`Server::is_unsettled`]
+    /// does; false when it still lasts at `deadline`. A server that is down is not waited for.
+    pub async fn wait_loaded(&self, settled: bool, deadline: tokio::time::Instant) -> bool {
+        /// For phases that end without a notification (a stalled task).
+        const POLL: Duration = Duration::from_secs(3);
+        let waiting = || if settled { self.is_unsettled() } else { self.is_loading() };
+        loop {
+            let notified = self.phase_notify.notified();
+            if !waiting() || self.running().is_none() {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep_until(deadline.min(now + POLL)) => {}
             }
         }
     }
