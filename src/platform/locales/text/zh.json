@@ -10348,6 +10348,8 @@
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "如同您亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送",
   "Run as the image's user, not the project folder's owner (Linux)": "以镜像的用户运行，而不是项目文件夹的所有者（Linux）",
   "Run automatically in trusted projects": "在受信任的项目中自动运行",
+  "Run benchmark": "运行基准测试",
+  "Run benchmarks": "运行基准测试",
   "Run built image": "运行构建的镜像",
   "Run code cleanup": "运行代码清理",
   "Run code inside the Java applications you start": "在你启动的 Java 应用中运行代码",
