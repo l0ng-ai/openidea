@@ -47,12 +47,13 @@ describe("Settings Sync storage", () => {
     expect(
       syncedStorage({
         "openidea.liveTemplates.v1": "[]",
+        "openidea.emmet.settings": '{"enabled":true}',
         "openidea.fileTemplates.v1.project:/p": "{}",
         "openidea.macros.v1": "{}",
         "openidea.projectTree.options": "{}",
       }),
     ).toEqual({
-      templates: { "openidea.liveTemplates.v1": "[]" },
+      templates: { "openidea.liveTemplates.v1": "[]", "openidea.emmet.settings": '{"enabled":true}' },
       macros: { "openidea.macros.v1": "{}" },
       ui: { "openidea.projectTree.options": "{}" },
     });

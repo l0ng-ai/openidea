@@ -366,17 +366,20 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
 }
 
 #[command(trust = always)]
-pub fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
-    ide_vfs::create_dir(&path)
+pub async fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
+    super::blocking(move || ide_vfs::create_dir(&path)).await
 }
 
 /// The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 /// keeps its scratches on the server, where its file commands run.
 #[command(trust = always)]
-pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
+pub async fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
     let dir = host.data_dir.join("scratches");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
@@ -13,6 +13,13 @@ import {
   wrapWithAbbreviation,
   type TextEdit,
 } from "../emmet/model";
+import {
+  EMMET_KEY,
+  reloadEmmetSettings,
+  updateEmmetSettings,
+  useEmmetSettings,
+  watchEmmetSettings,
+} from "../emmet/store";
 
 beforeAll(() => loadEmmet());
 
@@ -88,6 +95,75 @@ describe("emmet expansion", () => {
     const css = { type: "stylesheet", syntax: "css" } as const;
     expect(expandAt("  m10", 5, css)!.snippet).toBe("margin: 10px;");
     expect(expandAt("  123", 5, css)).toBeNull();
+  });
+});
+
+describe("emmet settings", () => {
+  const reset = () => updateEmmetSettings({ enabled: true, expandKey: "Tab", expandUnknown: true });
+  afterEach(() => reset());
+
+  it("expands unknown CSS properties as written when enabled", () => {
+    const css = { type: "stylesheet", syntax: "css" } as const;
+    expect(expandAt("foo-bar", 7, css)!.snippet).toBe("foo: bar;");
+    expect(expandAt("x", 1, css)!.snippet).toBe("x: ${0};");
+    expect(expandAt("xyz", 3, css)!.snippet).toBe("xyz: ${0};");
+  });
+
+  it("ignores unknown CSS properties but keeps known ones when disabled", () => {
+    updateEmmetSettings({ expandUnknown: false });
+    const css = { type: "stylesheet", syntax: "css" } as const;
+    expect(expandAt("foo-bar", 7, css)).toBeNull();
+    expect(expandAt("x", 1, css)).toBeNull();
+    expect(expandAt("xyz", 3, css)).toBeNull();
+    expect(expandAt("margin", 6, css)!.snippet).toBe("margin: ${0};");
+    expect(expandAt("color", 5, css)!.snippet).toBe("color: ${0};");
+    expect(expandAt("display", 7, css)!.snippet).toBe("display: ${0};");
+    expect(expandAt("background-color", 16, css)).not.toBeNull();
+    expect(expandAt("m10", 3, css)!.snippet).toBe("margin: 10px;");
+    expect(expandAt("p10", 3, css)!.snippet).toBe("padding: 10px;");
+  });
+
+  it("turns expansion and update tag off when disabled", () => {
+    updateEmmetSettings({ enabled: false });
+    const expansion = new EditorView({ state: EditorState.create({ doc: "div", selection: { anchor: 3 } }) });
+    const tag = new EditorView({ state: EditorState.create({ doc: "<p>x</p>", selection: { anchor: 1 } }) });
+    try {
+      expect(expandEmmetAtCaret(expansion, "html")).toBe(false);
+      expect(updateTag(tag, "html", ".b")).toBe(false);
+    } finally {
+      expansion.destroy();
+      tag.destroy();
+    }
+  });
+
+  it("persists settings and reloads changes from another window", () => {
+    updateEmmetSettings({ enabled: false, expandKey: "Enter", expandUnknown: false });
+    expect(JSON.parse(localStorage.getItem(EMMET_KEY)!)).toEqual({
+      enabled: false,
+      expandKey: "Enter",
+      expandUnknown: false,
+    });
+    useEmmetSettings.setState({ enabled: true, expandKey: "Tab", expandUnknown: true });
+    reloadEmmetSettings();
+    expect(useEmmetSettings.getState()).toEqual({ enabled: false, expandKey: "Enter", expandUnknown: false });
+  });
+
+  it("loads the engine when Emmet is turned on, including from another window", () => {
+    updateEmmetSettings({ enabled: false });
+    const load = vi.fn(async () => ({}));
+    const stop = watchEmmetSettings(load);
+    try {
+      updateEmmetSettings({ enabled: true });
+      expect(load).toHaveBeenCalledTimes(1);
+      updateEmmetSettings({ expandKey: "Enter" });
+      expect(load).toHaveBeenCalledTimes(1);
+      updateEmmetSettings({ enabled: false });
+      localStorage.setItem(EMMET_KEY, JSON.stringify({ enabled: true }));
+      reloadEmmetSettings();
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
   });
 });
 

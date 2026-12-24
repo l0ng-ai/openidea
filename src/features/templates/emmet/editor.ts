@@ -1,10 +1,11 @@
-/** Editor side of Emmet: Tab expansion, Surround with Emmet and Update Tag with Emmet. */
+/** Editor side of Emmet: abbreviation expansion, Surround with Emmet and Update Tag with Emmet. */
 import { snippet } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { enclosingTag, expandAt, JSX_LANGUAGES, syntaxAt, updateTagEdits, wrapSyntax, type EmmetSyntax } from "./model";
+import { useEmmetSettings } from "./store";
 
 const JSX: EmmetSyntax = { type: "markup", syntax: "jsx" };
 
@@ -31,8 +32,9 @@ function jsxAbbreviationContext(state: EditorState, from: number, abbr: string):
   return /[.#>+*^[{:]/.test(abbr) || HTML_TAGS.has(abbr) || /^[A-Z]/.test(abbr);
 }
 
-/** Tab: expands the Emmet abbreviation before the caret in a `language` document. */
+/** Expands the Emmet abbreviation before the caret in a `language` document. */
 export function expandEmmetAtCaret(view: EditorView, language: string): boolean {
+  if (!useEmmetSettings.getState().enabled) return false;
   const { state } = view;
   const sel = state.selection.main;
   if (!sel.empty || state.selection.ranges.length > 1) return false;
@@ -84,6 +86,7 @@ export function tagAtCaret(view: EditorView, language: string): string | null {
 
 /** Applies `abbreviation` to the tag enclosing the caret; false when nothing changed. */
 export function updateTag(view: EditorView, language: string, abbreviation: string): boolean {
+  if (!useEmmetSettings.getState().enabled) return false;
   const tag = enclosingTag(view.state.doc.toString(), view.state.selection.main.head, language);
   const edits = tag && updateTagEdits(tag, abbreviation);
   if (!edits) return false;

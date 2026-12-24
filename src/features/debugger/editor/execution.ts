@@ -56,6 +56,8 @@ const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
 /** Where a quote is not the start of a literal: `don't`, `/'/`, `'static`, `'outer:`, `1'000`. */
 const PLAIN_QUOTE = /comment|regexp|^(Lifetime|LoopLabel|JSXText|Number)$/i;
 const NOT_CODE = new RegExp(`string|${PLAIN_QUOTE.source}`, "i");
+/** Inside a string these are embedded code: `${name}`, an f-string's `{name}`. */
+const VARIABLE = /^variable(Name)?$/i;
 
 function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
@@ -65,8 +67,10 @@ function frameAt(tree: Tree, pos: number): SyntaxNode | null {
 }
 
 function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
-  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
-    if (NOT_CODE.test(node.name)) return false;
+  let node: SyntaxNode | null = tree.resolveInner(pos, 1);
+  const variable = VARIABLE.test(node.name);
+  for (; node; node = node.parent) {
+    if (!variable && NOT_CODE.test(node.name)) return false;
     if (FRAME_SCOPES.has(node.name))
       return frame !== null && node.from === frame.from && node.to === frame.to && node.name === frame.name;
   }
@@ -80,16 +84,53 @@ function opensLiteral(tree: Tree, pos: number): boolean {
   return true;
 }
 
+/**
+ * Whether the tokenizer calls a name a variable though it is not one: a member, a C# format or a shell default.
+ * `before` is the text up to the name from the last delimiter of embedded code (`${`).
+ */
+function notVariable(before: string, language: string): boolean {
+  if (/(?:^|[^.])\.$|::$/.test(before)) return true; // `${user.name}`, `${user::name}`
+  if (language === "csharp") {
+    // `{total:c}`; the colon of a conditional or a named argument is in brackets.
+    const brackets = /\([^()[\]]*\)|\[[^()[\]]*\]/g;
+    let hole = before;
+    while (brackets.test(hole)) hole = hole.replace(brackets, "");
+    return /^\}*\{+[^([{]*:/.test(hole);
+  }
+  if (language === "shellscript") return !/\$\{?[#!]?$|\$\(\(/.test(before); // `${dir:-name}`
+  return false;
+}
+
+/** Variables the parser sees in a line, including those embedded in its string literals. */
+function parsedVariables(text: string, from: number, tree: Tree, language: string): { name: string; offset: number }[] {
+  const found: { name: string; offset: number }[] = [];
+  let embedded = 0;
+  tree.iterate({
+    from,
+    to: from + text.length,
+    enter: (node) => {
+      const offset = node.from - from;
+      if (node.name === "templateDelimiter") embedded = offset;
+      else if (VARIABLE.test(node.name) && !notVariable(text.slice(embedded, offset), language))
+        found.push({ name: text.slice(offset, node.to - from), offset });
+    },
+  });
+  return found;
+}
+
 function frameIdentifiers(
   text: string,
   from: number,
   tree: Tree | null,
   frame: SyntaxNode | null,
   values: Record<string, string>,
+  language: string,
 ): string[] {
   const names = new Set<string>();
   const quotes = tree ? (offset: number) => opensLiteral(tree, from + offset) : undefined;
-  for (const { name, offset } of identifierOccurrences(text, quotes)) {
+  const occurrences = identifierOccurrences(text, quotes);
+  if (tree) occurrences.push(...parsedVariables(text, from, tree, language));
+  for (const { name, offset } of occurrences.sort((a, b) => a.offset - b.offset)) {
     if (!Object.hasOwn(values, name) || names.has(name)) continue;
     if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
   }
@@ -387,7 +428,7 @@ export function executionPoint(ctx: EditorDocContext): Extension {
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
             const parts = inlinePartsFor(
-              frameIdentifiers(line.text, line.from, tree, frame, values),
+              frameIdentifiers(line.text, line.from, tree, frame, values, ctx.language),
               values,
               variables,
               marks,

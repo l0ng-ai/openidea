@@ -6,6 +6,8 @@
 import {
   closeCompletion,
   completionStatus,
+  hasNextSnippetField,
+  hasPrevSnippetField,
   nextSnippetField,
   pickedCompletion,
   prevSnippetField,
@@ -69,8 +71,15 @@ import { showChooser, type ChooserItem } from "./popup/store";
 import { promptAbbreviation } from "./emmet/AbbreviationDialog";
 import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
 import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
+import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
 import { readClipboardPlainText } from "@/platform/clipboard";
-import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
+import {
+  applySnippet,
+  escapeSnippet,
+  hasLinkedSnippetField,
+  nextLiveSnippetField,
+  snippetFieldMoved,
+} from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
@@ -236,13 +245,26 @@ const unlessLookup =
   (view) =>
     completionStatus(view.state) === "active" ? false : cmd(view);
 
+/** Whether a linked or CodeMirror snippet is active with fields still to visit. */
+function snippetActive(state: EditorState): boolean {
+  return (
+    hasNextSnippetField(state) ||
+    hasPrevSnippetField(state) ||
+    hasLinkedSnippetField(state, 1) ||
+    hasLinkedSnippetField(state, -1)
+  );
+}
+
 /**
  * Whether the active snippet came from a live template or Emmet, where Enter moves to the
  * next field. A completion's snippet (an LSP `<tag>$1</tag>$0`) keeps Enter for new lines.
  */
 const templateSnippet = StateField.define<boolean>({
   create: () => false,
-  update: (value, tr) => (snippetFieldMoved(tr) === 0 && tr.docChanged ? !tr.annotation(pickedCompletion) : value),
+  update: (value, tr) => {
+    if (!snippetActive(tr.state)) return false;
+    return snippetFieldMoved(tr) === 0 && tr.docChanged ? !tr.annotation(pickedCompletion) : value;
+  },
 });
 
 /** Tab moves to the next field; Enter too in templates (the lookup's while it is open). */
@@ -549,7 +571,8 @@ export function surroundWith(
   const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
   const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
-  const emmet = selection.trim() ? surroundSyntax(state, language, from, to) : null;
+  const emmet =
+    useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;
   const wrappers: LiveTemplate[] = emmet
     ? [
         ...templates,
@@ -781,9 +804,15 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 // ---------------------------------------------------------------------------
 // Extension
 
+/** Expands Emmet only when it is enabled and `key` is the chosen expansion key. */
+function expandEmmetOnKey(view: EditorView, language: string, key: EmmetExpandKey): boolean {
+  if (view.state.readOnly || useEmmetSettings.getState().expandKey !== key) return false;
+  return expandEmmetAtCaret(view, language);
+}
+
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
-  if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
+  if (hasEmmet(ctx.language) && useEmmetSettings.getState().enabled) void loadEmmet().catch(() => {});
   if (isTauri()) void loadUserName();
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
@@ -805,12 +834,19 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
       keymap.of([
         { key: "Enter", run: unlessLookup(nextLiveSnippetField) },
         {
+          key: "Enter",
+          run: (view) => {
+            if (completionStatus(view.state) === "active" || snippetActive(view.state)) return false;
+            return expandEmmetOnKey(view, ctx.language, "Enter");
+          },
+        },
+        {
           key: "Tab",
           run: (view) => {
             if (view.state.readOnly || completionStatus(view.state) === "active") return false;
             if (expandPostfixAtCaret(view)) return true;
             if (useLiveTemplateOptions.getState().expandWithTab && expandLiveTemplateAtCaret(view)) return true;
-            return expandEmmetAtCaret(view, ctx.language);
+            return expandEmmetOnKey(view, ctx.language, "Tab");
           },
         },
       ]),
