@@ -17,6 +17,7 @@ const strict =
   '<inspection_tool class="PyRedundantOverrideInspection" enabled="true" level="MY_SEVERITY" enabled_by_default="true" />' +
   '<inspection_tool class="MavenDuplicateDependenciesInspection" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
+  '<inspection_tool class="MarkdownMissingHeaderSpace" enabled="true" level="ERROR" enabled_by_default="true" />' +
   "</profile>";
 
 it("turns a named profile into an IDE-level copy, and lists what has no counterpart", () => {
@@ -41,12 +42,13 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             "builtin:python-redundant-override": { enabled: true },
             "builtin:maven-duplicate-dependencies": { enabled: true, severity: "error" },
             "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
+            "builtin:markdown-header-space": { enabled: true, severity: "error" },
           },
         },
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 7, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 8, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",
