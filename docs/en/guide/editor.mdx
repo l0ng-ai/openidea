@@ -176,7 +176,7 @@ All folding commands are also in **Code › Folding**. Fold regions come from th
 
 **Reformat Code** formats the selection, or the whole file when nothing is selected, as one undo step. The formatting comes from the file's language server or from the formatter the language is configured with (for example Ruff for Python, Prettier, oxfmt or Biome for web languages, dprint in dprint projects; find their commands as **Reformat with …** in Find Action). **Reformat File…** also lets you choose the scope and optimize imports.
 
-Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too, and property names and their values complete while you edit one.
+Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too, and property names and their values complete while you edit one. A value the IDE does not read (`indent_style = spaces`), a property set twice in one section and `root` inside a section are reported; `⌥↵` / `Alt+Enter` removes the overridden line or moves `root` to the top of the file.
 
 Java has an **Imports** tab for IntelliSort-style options: **Class count to use import with '\*'** switches to a wildcard import once that many classes of one package are used, and **Names count to use static import with '\*'** does the same for statically imported names (999 keeps single imports). Both are passed through to the Java language server, whose defaults are 5 and 3, as in IDEA.
 
