@@ -21,6 +21,7 @@ import {
   useKeymap,
 } from "@/platform/keymap";
 import { auxiliaryWindow } from "@/platform/auxWindow";
+import { isPowerSaveMode } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { useOtherVcsRoots } from "@/platform/gitEnabled";
@@ -366,8 +367,12 @@ export function installMenuBridge(): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project !== prev.project) void commands.menuRefresh();
       if (s.lightEdit !== prev.lightEdit) push();
-      // View › Appearance check marks and Status Bar Widgets.
-      if (s.settings?.appearance !== prev.settings?.appearance) push();
+      // View › Appearance check marks, Status Bar Widgets and File › Power Save Mode.
+      if (
+        s.settings?.appearance !== prev.settings?.appearance ||
+        isPowerSaveMode(s.settings) !== isPowerSaveMode(prev.settings)
+      )
+        push();
     }),
     // Settings › Git › Enable Git integration shows or hides the Git menu.
     onWorkflowSettingsChange(
