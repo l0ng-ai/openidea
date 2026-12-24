@@ -458,6 +458,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "http_environment_sources",
         "http_environments",
         "http_execute",
+        "http_execute_stream",
         "http_history",
         "http_history_get",
         "http_history_clear",

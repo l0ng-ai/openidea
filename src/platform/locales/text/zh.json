@@ -11349,6 +11349,7 @@
   "Show Container Log": "显示容器日志",
   "Show Container Processes": "显示容器进程",
   "Show Context Actions": "显示上下文操作",
+  "Show Context Menu": "显示上下文菜单",
   "Show Coverage": "显示覆盖率",
   "Show Current Revision": "显示当前修订版",
   "Show DDL": "显示 DDL",
@@ -15975,5 +15976,10 @@
   "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
   "A generated constructor may take this attribute as an argument": "自动生成的构造函数可能将此属性作为参数",
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "将显式的 'yield' 迭代转换为 'yield from' 表达式",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Incomplete": "未完成",
+  "Receiving binary response": "正在接收二进制响应",
+  "Copy string literal content to clipboard": "将字符串字面量内容复制到剪贴板",
+  "file mask applied to results only": "文件掩码仅应用于结果",
+  "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串"
 }

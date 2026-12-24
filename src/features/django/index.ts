@@ -1,4 +1,4 @@
-/** Django: Run manage.py Task, URL names in reverse() calls, field lookups, templates and type stubs. */
+/** Django: Run manage.py Task, URL names, settings constants, field lookups, templates and type stubs. */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { forgetTemplates } from "@/editor/templateResolution";
@@ -9,6 +9,7 @@ import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner, registerRunAnythingProvider } from "@/workbench/contributions";
 import { loadCommands, locateManage, manageRunAnything, resetManage } from "./manage";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
+import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { djangoTemplateGutter } from "./templateGutter";
 import { djangoTemplateNavigation, forgetTemplateData } from "./templates";
@@ -68,10 +69,16 @@ export function activate(): () => void {
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "python") return null;
+      return settingsNavigation(view.state.doc.toString(), offset);
+    }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
       return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
     }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
+    registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
@@ -79,6 +86,7 @@ export function activate(): () => void {
       const changed = [...e.created, ...e.modified, ...e.removed];
       if (changed.some(isUrls)) forgetUrlNames();
       if (changed.some(isModels)) forgetModels();
+      if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
     }),
@@ -86,6 +94,7 @@ export function activate(): () => void {
     onIndexListChanged(() => {
       forgetUrlNames();
       forgetModels();
+      forgetSettings();
       forgetTemplates();
       forgetTemplateData();
       if (!useStubs.getState().python) void checkProject();
@@ -97,6 +106,7 @@ export function activate(): () => void {
       resetManage();
       forgetUrlNames();
       forgetModels();
+      forgetSettings();
       forgetTemplates();
       forgetTemplateData();
       resetStubs();
