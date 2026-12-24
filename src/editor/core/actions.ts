@@ -999,6 +999,30 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 // ---------------------------------------------------------------------------------
 
+/**
+ * Opens the menu a right-click opens: at the caret of the focused editor, on the selected row of a
+ * list or tree, else on the focused element.
+ */
+function showContextMenu() {
+  const active = document.activeElement;
+  if (!active) return;
+  const at = (target: Element, x: number, y: number) =>
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  const view = active instanceof HTMLElement ? EditorView.findFromDOM(active) : null;
+  if (view) {
+    const caret = view.state.selection.main.head;
+    view.dispatch({ effects: EditorView.scrollIntoView(caret) });
+    const box = view.coordsAtPos(caret) ?? view.dom.getBoundingClientRect();
+    at(view.contentDOM, box.left, (box.top + box.bottom) / 2);
+    return;
+  }
+  // Lists and trees keep the focus on the container and name the current row.
+  const row = active.getAttribute("aria-activedescendant");
+  const target = (row && document.getElementById(row)) || active;
+  const box = target.getBoundingClientRect();
+  at(target, (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+}
+
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
   const cycleTabs = (delta: 1 | -1) => {
@@ -2462,38 +2486,13 @@ export function registerEditorActions(): () => void {
       },
     },
     {
-      // IDEA's ShowContextMenu: opens the same menu as a right-click, at the caret in the
-      // editor, else on the focused element (fields, lists and trees build it from the event).
-      // No default binding: Shift+F10 belongs to Run in several keymaps and the Menu key is
-      // handled per view, so users assign their own in Settings › Keymap.
+      // No default shortcut: Shift+F10 is Run in several keymaps, and the browser and the views
+      // handle the Menu key.
       id: "edit.showContextMenu",
       title: "Show Context Menu",
       category: "Edit",
       keywords: ["context menu", "right click", "popup menu"],
-      run: () => {
-        const active = document.activeElement;
-        if (!(active instanceof Element)) return;
-        const view = activeEditor()?.view;
-        if (view && view.contentDOM.contains(active)) {
-          const caret = view.state.selection.main.head;
-          const coords =
-            view.coordsAtPos(caret) ??
-            (() => {
-              const r = view.dom.getBoundingClientRect();
-              return { left: r.left + r.width / 2, top: r.top + r.height / 2, bottom: r.top + r.height / 2 };
-            })();
-          view.contentDOM.dispatchEvent(
-            new MouseEvent("contextmenu", {
-              bubbles: true,
-              cancelable: true,
-              clientX: coords.left,
-              clientY: (coords.top + coords.bottom) / 2,
-            }),
-          );
-          return;
-        }
-        active.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-      },
+      run: showContextMenu,
     },
     {
       id: "file.save",

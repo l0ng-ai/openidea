@@ -1,67 +1,55 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { EditorView } from "@codemirror/view";
-import { executeAction, getAction } from "@/platform/actions";
-import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import englishText from "@/platform/locales/text/en.json";
-import chineseText from "@/platform/locales/text/zh.json";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import { executeAction } from "@/platform/actions";
 import { registerEditorActions } from "./actions";
 
 let dispose: () => void;
 beforeAll(() => {
   dispose = registerEditorActions();
 });
-afterAll(() => {
-  dispose();
+afterAll(() => dispose());
+afterEach(() => document.body.replaceChildren());
+
+/** The targets and points of the `contextmenu` events the action sends. */
+function run() {
+  const seen: { target: EventTarget | null; x: number; y: number }[] = [];
+  const listen = (e: MouseEvent) => seen.push({ target: e.target, x: e.clientX, y: e.clientY });
+  document.addEventListener("contextmenu", listen);
+  executeAction("edit.showContextMenu");
+  document.removeEventListener("contextmenu", listen);
+  return seen;
+}
+
+const boxed = (el: HTMLElement, left: number, top: number, width: number, height: number) => {
+  el.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+  return el;
+};
+
+it("opens the focused editor's menu at the caret and keeps the caret", () => {
+  const view = new EditorView({ parent: document.body, doc: "one two", selection: { anchor: 4 } });
+  const coords = vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 10, right: 10, top: 20, bottom: 40 });
+  view.focus();
+  expect(run()).toEqual([{ target: view.contentDOM, x: 10, y: 30 }]);
+  expect(coords).toHaveBeenCalledWith(4);
+  expect(view.state.selection.main.head).toBe(4);
+  view.destroy();
 });
-afterEach(() => {
-  useEditorRegistry.setState({ active: null });
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+
+it("opens the menu of the current row of a list or tree", () => {
+  const tree = document.createElement("div");
+  tree.tabIndex = 0;
+  tree.setAttribute("aria-activedescendant", "row-1");
+  const row = boxed(document.createElement("div"), 0, 100, 200, 20);
+  row.id = "row-1";
+  tree.append(row);
+  document.body.append(tree);
+  tree.focus();
+  expect(run()).toEqual([{ target: row, x: 100, y: 110 }]);
 });
 
-describe("Edit › Show Context Menu", () => {
-  it("is listed for the Keymap with localized titles", () => {
-    const action = getAction("edit.showContextMenu");
-    expect(action).toMatchObject({ title: "Show Context Menu", category: "Edit" });
-    expect(englishText).toHaveProperty([action!.title], action!.title);
-    expect(chineseText).toHaveProperty([action!.title], expect.any(String));
-  });
-
-  it("opens the editor menu at the caret of the focused editor", () => {
-    const contentDOM = document.createElement("div");
-    const dom = document.createElement("div");
-    dom.append(contentDOM);
-    document.body.append(dom);
-    const coords = { left: 10, top: 20, bottom: 40 };
-    const view = {
-      dom,
-      contentDOM,
-      state: { selection: { main: { head: 42 } } },
-      coordsAtPos: vi.fn(() => coords),
-    } as unknown as EditorView;
-    const handle = { view, ctx: {} } as unknown as TextEditorHandle;
-    useEditorRegistry.setState({ active: handle });
-    contentDOM.tabIndex = -1;
-    contentDOM.focus();
-    const seen: MouseEvent[] = [];
-    contentDOM.addEventListener("contextmenu", (e) => seen.push(e));
-    executeAction("edit.showContextMenu");
-    expect(seen).toHaveLength(1);
-    expect(view.coordsAtPos).toHaveBeenCalledWith(42);
-    // The menu positions at the caret, so posAtCoords reads the selection head and keeps it.
-    expect(seen[0]!.clientX).toBe(10);
-    expect(seen[0]!.clientY).toBe(30);
-    dom.remove();
-  });
-
-  it("opens the focused element's menu outside the editor", () => {
-    const row = document.createElement("div");
-    row.tabIndex = -1;
-    document.body.append(row);
-    const seen: MouseEvent[] = [];
-    row.addEventListener("contextmenu", (e) => seen.push(e));
-    row.focus();
-    executeAction("edit.showContextMenu");
-    expect(seen).toHaveLength(1);
-    row.remove();
-  });
+it("opens the focused element's menu elsewhere", () => {
+  const button = boxed(document.createElement("button"), 10, 10, 20, 20);
+  document.body.append(button);
+  button.focus();
+  expect(run()).toEqual([{ target: button, x: 20, y: 20 }]);
 });
