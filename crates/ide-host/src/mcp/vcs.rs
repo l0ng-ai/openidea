@@ -396,17 +396,25 @@ fn git_diff() -> Tool {
     Tool::new("git_diff", "Read a Git diff for a file or the working tree. staged=true compares the index with HEAD; otherwise compares disk with the index. Unsaved editor text is not part of this diff.", |call| async move {
         call.host.ensure_git_enabled(&call.window)?;
         let wanted = call.opt_str("repositoryPathRelativeToProject")?;
-        let path = wanted.as_deref().map(|p| call.resolve_inside(p)).transpose()?.unwrap_or_else(|| call.root().to_path_buf());
-        let root = find_git_root(call.root(), &path).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         let file = call.opt_str("filePath")?.map(|p| call.resolve_inside(&p)).transpose()?;
+        let root = match (&wanted, &file) {
+            (Some(wanted), _) => find_git_root(call.root(), &call.resolve_inside(wanted)?),
+            // An absolute path may name a file of another trusted project, outside the call's root.
+            (None, Some(file)) => find_git_root(call.root(), file)
+                .or_else(|| call.trusted_attachments().iter().find_map(|root| find_git_root(root, file))),
+            (None, None) => find_git_root(call.root(), call.root()),
+        }
+        .ok_or_else(|| IdeError::not_found("No git repository found"))?;
         if file.as_ref().is_some_and(|p| !p.starts_with(&root)) { return Err(IdeError::invalid("file is outside the repository")); }
+        // git refuses the empty path that the folder of the repository itself would be.
+        let file = file.filter(|p| wanted.is_some() || *p != root);
         let staged = call.flag("staged", false)?;
         let git = git_executable(&call);
         let cancel = call.cancel.clone();
         let text = call.host.blocking(move || read_diff(&git, &root, file.as_deref(), staged, &cancel)).await?;
         Ok(Output::text(text))
     })
-    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository"))
+    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository (default: that of filePath)"))
     .param(Param::optional("filePath", ParamType::String, "Optional project-relative file; omit for the working tree"))
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
