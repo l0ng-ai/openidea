@@ -530,6 +530,10 @@ pub(crate) async fn project_trust_set(window: Window, path: PathBuf, trusted: bo
     state.host.set_project_trust(&path, trusted, folder).await?;
     if !trusted {
         state.plugins.restrict_project(&ide_core::canonicalize(&path).unwrap_or(path));
+        // Windows this project is a part of are restricted with it.
+        for project in state.host.projects().into_iter().filter(|p| !p.is_trusted()) {
+            state.plugins.restrict_project(&project.root);
+        }
     }
     Ok(())
 }

@@ -80,6 +80,7 @@ const MODES: Record<string, string> = {
   html: "HTML",
   xml: "XML",
   typescriptreact: "TSX",
+  kotlin: "Kotlin",
 };
 
 let view: EditorView | null = null;
@@ -385,6 +386,53 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("postfix templates that compare the expression", () => {
+  const BEFORE: Record<string, string> = {
+    java: "class A { void f() {\n",
+    go: "package a\nfunc f() {\n",
+    kotlin: "fun f() {\n",
+    csharp: "class A { void F() {\n",
+  };
+  /** The first line of the template expanded on the widest expression. */
+  const head = async (language: string, code: string) => {
+    const before = BEFORE[language] ?? "";
+    const v = await editor(language, before + code);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    const req = useChooser.getState().request;
+    if (req) req.onPick(req.items.at(-1)!, "");
+    await tick();
+    return v.state.doc.toString().slice(before.length).split("\n")[0];
+  };
+
+  it.each([
+    ["typescript", "a ?? b.null", "if ((a ?? b) == null) {"],
+    ["typescript", "a || b.nn", "if ((a || b) != null) {"],
+    ["typescript", "a && b.notnull", "if ((a && b) != null) {"],
+    ["typescript", "a || b.fori", "for (let i = 0; i < (a || b); i++) {"],
+    ["typescript", "a || b.cast", "((a || b) as )"],
+    ["typescript", "a?.b.null", "if (a?.b == null) {"],
+    ["typescript", "xs.length - n.fori", "for (let i = 0; i < xs.length - n; i++) {"],
+    ["java", "c ? a : b.null", "if ((c ? a : b) == null) {"],
+    ["java", "c ? a : b.notnull", "if ((c ? a : b) != null) {"],
+    ["java", "c ? a : b.fori", "for (int i = 0; i < (c ? a : b); i++) {"],
+    ["java", "new Box<String>().nn", "if (new Box<String>() != null) {"],
+    ["python", "a or b.ifn", "if (a or b) is None:"],
+    ["python", "a if c else b.ifnn", "if (a if c else b) is not None:"],
+    ["python", "a or b.null", "if (a or b) is None:"],
+    ["python", "a or b.nn", "if (a or b) is not None:"],
+    ["python", "a + b.nn", "if a + b is not None:"],
+    ["go", "a || b.nil", "if (a || b) == nil {"],
+    ["go", "a + b.fori", "for i := 0; i < a + b; i++ {"],
+    ["kotlin", "a && b.null", "if ((a && b) == null) {"],
+    ["kotlin", "a || b.fori", "for (i in 0 until (a || b)) {"],
+    ["kotlin", "a && b.cast", "((a && b) as )"],
+    ["csharp", "a && b.null", "if ((a && b) == null)"],
+    ["csharp", "await F().null", "if (await F() == null)"],
+  ])("%s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
   });
 });
 

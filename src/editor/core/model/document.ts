@@ -1058,9 +1058,13 @@ export class DocModel {
    * and resolve `false` instead of writing it.
    */
   save(reason: "explicit", opts: { keepDiskChanges: true }): Promise<boolean>;
-  save(reason: "explicit" | "auto" | "exact"): Promise<void>;
-  save(reason: "explicit" | "auto" | "exact", opts?: { keepDiskChanges?: boolean }): Promise<boolean | void> {
-    const run = async (): Promise<boolean | void> => {
+  /** Resolves with the path written, or nothing when nothing was written (a no-op or a failure). */
+  save(reason: "explicit" | "auto" | "exact"): Promise<string | undefined>;
+  save(
+    reason: "explicit" | "auto" | "exact",
+    opts?: { keepDiskChanges?: boolean },
+  ): Promise<boolean | string | undefined> {
+    const run = async (): Promise<string | undefined | false> => {
       // `dirty` can lag behind the buffer: a dropped backend event or a reused model. Only a buffer
       // with nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
       if (this.closed || this.meta.readOnly || (!this.meta.dirty && this.sync.idle)) return;
@@ -1111,7 +1115,7 @@ export class DocModel {
         if (reason === "auto") return;
         if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
-        return;
+        return isUntitledUri(this.path) ? undefined : this.path;
       }
       if (usePhoneRecovery.getState().current) {
         if (reason === "auto") return;
@@ -1129,13 +1133,15 @@ export class DocModel {
       if (this.backendDirty === observedDirty && (!observedDirty || observedDirty.version <= version))
         this.markClean(version);
       _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
+      return this.path;
     };
     const saved = this.saving.then(run, run);
     this.saving = saved.then(
       () => {},
       () => {},
     );
-    return saved.then((written) => written !== false);
+    if (opts?.keepDiskChanges) return saved.then((written) => written !== false) as Promise<boolean>;
+    return saved as Promise<string | undefined>;
   }
 
   /** Save As turned this untitled buffer into the file `info` points at. */
@@ -1591,17 +1597,19 @@ export class DocumentManager {
    * With `refused`, an explicit save leaves a file changed on disk since it was edited alone and adds
    * its document there.
    */
-  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>) {
+  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>, written?: Set<string>) {
     const errors: unknown[] = [];
     await Promise.all(
       [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
           (reason === "explicit" && refused
-            ? m.save(reason, { keepDiskChanges: true }).then((written) => {
-                if (!written) refused.add(m);
+            ? m.save(reason, { keepDiskChanges: true }).then((saved) => {
+                if (!saved) refused.add(m);
               })
-            : m.save(reason)
+            : m.save(reason).then((saved) => {
+                if (written && typeof saved === "string") written.add(saved);
+              })
           ).catch((e) => {
             // The notification shows the message only; the log keeps the stack for reports.
             logError(`saving ${m.path} failed`, e);

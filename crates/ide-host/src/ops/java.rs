@@ -366,9 +366,9 @@ pub(crate) async fn resolve_launch(
 }
 
 /// Builds the launch of a Maven module with the IDE's Java build (#4078): javac in a resident
-/// process with the configuration Maven gives the compiler, into outputs in the project cache
-/// that neither the language server nor a terminal `mvn` writes. `None` when the module needs
-/// Maven's own build (another compiler, a multi-release jar, a Java module…), which then runs.
+/// process with the configuration Maven gives the compiler, into Maven's own output folders.
+/// `None` when the module needs Maven's own build (another compiler, a multi-release jar, a Java
+/// module…), which then runs.
 /// Without `kind` (no build before launch), the outputs of its last build, if any.
 #[allow(clippy::too_many_arguments)]
 fn build_with_service(
