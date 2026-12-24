@@ -176,6 +176,9 @@ fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
     dirs
 }
 
+/// The lock shared by every tool in the npm prefix, `<tools>/node_modules`.
+const NPM_LOCK: &str = "npm";
+
 /// The methods that install into a folder of their own, `<tools>/<name>`.
 fn owns_folder(method: Method) -> bool {
     matches!(
@@ -1195,6 +1198,9 @@ impl Tools {
         let downloaded = self.downloaded_update(spec, method);
         // Declared outside: the lock is held until the previous copy is back or gone.
         let mut lock = None;
+        // Held until the result is read: the next npm rearranges the `node_modules` it is read from.
+        // No tool takes both locks, so waiting here cannot deadlock.
+        let mut npm_lock = None;
         let mut replacement = None;
         let result = (|| {
             std::fs::create_dir_all(&self.root)?;
@@ -1204,6 +1210,9 @@ impl Tools {
             if owns_folder(method) {
                 lock = Some(replace::lock_tool(&self.root, spec.name)?);
                 replace::recover(&self.root, spec.name)?;
+            }
+            if matches!(method, Method::Npm { .. }) {
+                npm_lock = Some(self.lock_npm(cancel, emit)?);
             }
             // A release download replaces the folder only once it has the new version.
             if !matches!(method, Method::Release { .. }) {
@@ -1287,6 +1296,7 @@ impl Tools {
         // Another process holds the tool: nothing ran here, and the update it may be installing stays.
         let locked_out = owns_folder(method) && lock.is_none();
         drop(lock);
+        drop(npm_lock);
         // Installed now, or failed from it: a failing download is not tried again at every start.
         // Cancelling keeps it for the next start.
         let failed = result.as_ref().is_err_and(|e| e.kind != ErrorKind::Cancelled);
@@ -1315,6 +1325,26 @@ impl Tools {
             std::fs::write(pj, "{\n  \"name\": \"openidea-tools\",\n  \"private\": true\n}\n")?;
         }
         Ok(())
+    }
+
+    /// Waits for its turn on the npm prefix: every npm tool shares its `package.json`, lock file
+    /// and `node_modules`, and npm does not lock them itself.
+    fn lock_npm(&self, cancel: &CancellationToken, emit: Emit) -> IdeResult<replace::ToolLock> {
+        let mut waiting = false;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            match replace::lock_tool(&self.root, NPM_LOCK) {
+                Err(e) if e.kind == ErrorKind::AlreadyExists => {}
+                result => return result,
+            }
+            if !waiting {
+                waiting = true;
+                emit(InstallEvent::Line { text: "Waiting for another npm install to finish…".into() });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn install_npm(&self, packages: &[&str], cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
@@ -2072,7 +2102,13 @@ impl Tools {
             }
             Method::Npm { packages } => {
                 if self.root.join("node_modules").exists() {
-                    let _npm = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
+                    // No waiting: a removal has neither a Cancel button nor a log to say why it hangs.
+                    let _npm = replace::lock_tool(&self.root, NPM_LOCK).map_err(|e| {
+                        IdeError::new(
+                            e.kind,
+                            "another npm tool is being installed or removed; try again when it finishes",
+                        )
+                    })?;
                     // Shared dependencies (`typescript`) stay while another installed tool needs them.
                     let packages: Vec<&str> = packages
                         .iter()
