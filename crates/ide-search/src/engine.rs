@@ -348,6 +348,8 @@ impl Ctx<'_> {
         // whose text is past the longest the parser takes has none, so it is not read for them.
         let in_context = match self.literals {
             Some(literals) => 'context: {
+                // The searcher counts its offsets from after the file's byte order mark.
+                let mut mark = 0;
                 let text = match (self.text.overlay)(path) {
                     Some(text) => text,
                     None => {
@@ -363,7 +365,10 @@ impl Ctx<'_> {
                         }
                         match std::fs::read(path) {
                             Ok(bytes) => match String::from_utf8(bytes) {
-                                Ok(text) => text,
+                                Ok(text) => {
+                                    mark = text.len() - without_bom(&text).len();
+                                    text
+                                }
                                 // Binary content has nothing to classify.
                                 Err(e) => {
                                     match ide_vfs::decode_text(e.as_bytes(), (self.text.fallback)(path).as_deref()) {
@@ -376,7 +381,7 @@ impl Ctx<'_> {
                         }
                     }
                 };
-                let ranges = literals(path, &text);
+                let ranges = literals(path, &text[mark..]);
                 if ranges.is_none() && self.context.needs_literals() {
                     return;
                 }
