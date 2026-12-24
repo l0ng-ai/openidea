@@ -277,10 +277,15 @@ pub struct TableDetails {
     #[specta(optional)]
     pub owner: Option<String>,
     /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-    /// empty (MySQL). On SQL Server the filegroup, `None` for a partitioned table.
+    /// empty (MySQL). On SQL Server the filegroup. `None` for a partitioned table on
+    /// SQL Server and Oracle.
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
+    /// The tablespaces to choose from (Oracle).
+    #[serde(default)]
+    #[specta(optional)]
+    pub tablespaces: Option<Vec<String>>,
     /// The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
     /// `None` for PostgreSQL's partitioned tables, and on the engines without one.
     #[serde(default)]
@@ -292,8 +297,8 @@ pub struct TableDetails {
     pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
     /// its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
-    /// `data_compression`, `mixed` or `mixed columnstore` when the partitions differ. `None` on
-    /// the engines without any.
+    /// `data_compression`, `mixed` or `mixed columnstore` when the partitions differ; Oracle's
+    /// `pctfree`, `initrans` and `data_compression`. `None` on the engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
@@ -562,6 +567,24 @@ fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, d
         let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
         details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
         details.partitioning = partitioning;
+    }
+}
+
+/// Oracle's [`sql::table_properties`] row into `details`.
+fn read_oracle_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if next().as_deref() == Some("Y") {
+        details.persistence = Some(DbPersistence::Temporary);
+    }
+    let options = [("pctfree", next()), ("initrans", next()), ("data_compression", next())];
+    details.comment = next();
+    // Only a table with a tablespace of its own can be moved: not a partitioned or temporary one.
+    if details.tablespace.is_some() {
+        details.storage_options =
+            Some(options.into_iter().filter_map(|(name, value)| Some((name.to_owned(), value?))).collect());
     }
 }
 
@@ -1797,7 +1820,18 @@ impl DbManager {
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    if driver == DbDriver::SqlServer {
+                    if driver == DbDriver::Oracle {
+                        read_oracle_properties(&mut details, row);
+                        if details.tablespace.is_some() {
+                            match pool.rows(sql::ORACLE_TABLESPACES, MAX_META_ROWS).await {
+                                Ok(rows) => {
+                                    details.tablespaces =
+                                        Some(rows.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect());
+                                }
+                                Err(e) => tracing::warn!("tablespaces: {}", e.message),
+                            }
+                        }
+                    } else if driver == DbDriver::SqlServer {
                         read_sqlserver_properties(&mut details, row);
                     } else if driver == DbDriver::Mysql {
                         let ddl = ddl_rows.unwrap_or_else(|e| {

@@ -146,11 +146,11 @@ With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' w
 
 ### Flip comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '\<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
 
 ### Negate comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '\<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
 
 ### Split and join if statements
 
