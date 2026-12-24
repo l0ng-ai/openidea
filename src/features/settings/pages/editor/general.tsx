@@ -435,7 +435,14 @@ const APPEARANCE = editorPage({
     },
     {
       title: "Code Assistance",
-      items: [{ t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" }],
+      items: [
+        { t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" },
+        {
+          t: "check",
+          key: `${P}.appearance.agentSelectionButton`,
+          label: "Show the Send to Agent button next to selected code",
+        },
+      ],
     },
   ],
 });
