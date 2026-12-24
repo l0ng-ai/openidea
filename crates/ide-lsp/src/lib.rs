@@ -77,6 +77,7 @@ pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, Ins
 pub use java_build_coordinator::JavaBuildCoordinator;
 pub use jdtls::exception_breakpoints::JdtExceptionBreakpoints;
 pub use jdtls::jvm_inspect::JdtJvmInspector;
+pub use jdtls::redefine::JdtClassRedefiner;
 pub use jdtls::stream_trace::JdtStreamTracer;
 pub use kotlin_lsp::{ANDROID_SOURCE_SET, KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};

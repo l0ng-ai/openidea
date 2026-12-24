@@ -4,20 +4,11 @@ import { expect, ipcCalls, openFromTree, stubDesktop, test, testWindows } from "
 const root = "/dev/acme-api";
 const paths = ["alpha/one.txt", "beta/two.txt", "other/three.txt"].map((rel) => `${root}/${rel}`);
 
-async function openUnversionedFiles(
+async function stubVcsStatus(
   page: Page,
   groupByRepo: boolean,
-  {
-    commitShortcut = "Meta+k",
-    untracked = paths,
-    tracked,
-  }: {
-    commitShortcut?: string;
-    untracked?: string[];
-    tracked?: string;
-  } = {},
+  { untracked = paths, tracked }: { untracked?: string[]; tracked?: string },
 ) {
-  await openFromTree(page, "build.gradle.kts");
   await stubDesktop(page);
   await page.evaluate(
     async ({ root, paths, groupByRepo, tracked }) => {
@@ -57,9 +48,34 @@ async function openUnversionedFiles(
     },
     { root, paths: untracked, groupByRepo, tracked },
   );
+}
+
+async function openUnversionedFiles(
+  page: Page,
+  groupByRepo: boolean,
+  { commitShortcut = "Meta+k", ...status }: { commitShortcut?: string; untracked?: string[]; tracked?: string } = {},
+) {
+  await openFromTree(page, "build.gradle.kts");
+  await stubVcsStatus(page, groupByRepo, status);
   await page.keyboard.press(commitShortcut);
   return page.getByRole("tree", { name: "Changes", exact: true });
 }
+
+testWindows("Add to VCS dismisses the Project tree's top-level context menu", async ({ workbench: page }) => {
+  const untracked = [root + "/src/new.txt", root + "/outside.txt"];
+  await stubVcsStatus(page, false, { untracked });
+  const tree = page.getByRole("tree", { name: "Project" });
+  await tree.getByRole("treeitem", { name: "src", exact: true }).click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: "Git", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Add to VCS/ })).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(1);
+
+  await page.keyboard.press("Control+Alt+a");
+  await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [untracked[0]] }]);
+  await expect(menu).toHaveCount(0);
+  await expect(tree).toBeFocused();
+});
 
 for (const menu of ["without a menu", "with the context menu open", "after closing the context menu"]) {
   testWindows(`Add to VCS stages the Unversioned Files group ${menu}`, async ({ workbench: page }) => {
@@ -126,6 +142,8 @@ testWindows("Add to VCS respects focus between the Commit tree and the editor", 
   await page.keyboard.press("Control+Alt+a");
   await expect(page.getByRole("status").filter({ hasText: "Nothing to add" })).toBeVisible();
   expect(await ipcCalls(page, "vcs_stage")).toEqual([]);
+  await expect(page.getByRole("menu", { name: "Context menu" })).toHaveCount(0);
+  await expect(tree).toBeFocused();
 
   await tree.getByRole("treeitem", { name: /Unversioned Files/ }).click();
   const editor = page.locator("[data-editor-area] .cm-content");

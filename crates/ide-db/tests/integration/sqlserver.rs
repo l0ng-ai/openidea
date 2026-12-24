@@ -2,7 +2,7 @@
 //! names a throwaway server.
 
 use ide_core::CancellationToken;
-use ide_db::{DataSource, DbDriver, DbSslMode, Held, Pool};
+use ide_db::{DataSource, DbDriver, DbManager, DbSslMode, Held, Pool};
 use std::time::Duration;
 
 #[tokio::test]
@@ -275,7 +275,7 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
     );
     assert_eq!(
         cells(pool.rows(&sql::tables(d, "dbo"), 100).await.unwrap()),
-        [["Child", "table"], ["Kids", "view"], ["Parent", "table"]]
+        [["Child", "table", ""], ["Kids", "view", ""], ["Parent", "table", ""]]
     );
     assert_eq!(
         cells(pool.rows(&sql::columns(d, "dbo", "Child"), 100).await.unwrap())
@@ -285,7 +285,11 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         [("Id", "1"), ("ParentId", "0")]
     );
     let fk = ["dbo", "Child", "FK_Child_Parent", "ParentId", "dbo", "Parent", "Id"];
-    assert_eq!(cells(pool.rows(&sql::table_foreign_keys(d, "dbo", "Child"), 100).await.unwrap()), [fk]);
+    let own = cells(pool.rows(&sql::table_foreign_keys(d, "dbo", "Child"), 100).await.unwrap());
+    assert_eq!(
+        (&own[0][..7], &own[0][7..]),
+        (&fk.map(String::from)[..], &["NO_ACTION", "NO_ACTION"].map(String::from)[..])
+    );
     assert_eq!(cells(pool.rows(sql::foreign_keys(d), 100).await.unwrap()), [fk]);
     assert_eq!(cells(pool.rows(&sql::completion_columns(d, sql::CompletionScope::All), 100).await.unwrap()).len(), 4);
     assert_eq!(cells(pool.rows(&sql::routines(d, "dbo").unwrap(), 100).await.unwrap())[0][..2], ["Touch", "procedure"]);
@@ -294,4 +298,165 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         .rows(&format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name}"), 1)
         .await
         .unwrap();
+}
+
+async fn manager(tmp: &tempfile::TempDir) -> Option<DbManager> {
+    let server = std::env::var("OPENIDEA_TEST_SQLSERVER").ok()?;
+    let mut parts = server.splitn(4, ':');
+    let root = tmp.path().to_path_buf();
+    let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
+    let db = DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+    db.save_sources(vec![DataSource {
+        id: "s".into(),
+        name: "sqlserver".into(),
+        driver: DbDriver::SqlServer,
+        host: parts.next().unwrap().into(),
+        port: Some(parts.next().unwrap().parse().unwrap()),
+        user: parts.next().unwrap().into(),
+        database: "tempdb".into(),
+        ssl: DbSslMode::Disable,
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    db.set_password("s", parts.next().map(Into::into), false).await.unwrap();
+    Some(db)
+}
+
+/// Modify Table lists a table's foreign keys with their actions and its check constraints, and the
+/// statements it generates drop and add them.
+#[tokio::test]
+async fn sqlserver_foreign_keys_and_checks_are_listed_dropped_and_added() {
+    use ide_db::DbReferentialAction as Action;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_keys_{}", std::process::id());
+    let run = async |statements: &[&str]| {
+        for s in statements {
+            db.execute("s", &s.replace("oi_keys", &schema), 10, &c).await.unwrap();
+        }
+    };
+    let listed = async || {
+        let d = db.table_details("s", &schema, "orders").await.unwrap();
+        let keys: Vec<_> = d
+            .foreign_keys
+            .into_iter()
+            .map(|k| (k.name.unwrap_or_default(), k.columns, k.ref_table, k.ref_columns, k.on_delete, k.on_update))
+            .collect();
+        (keys, d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>())
+    };
+    let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    run(&[
+        "CREATE SCHEMA oi_keys",
+        "CREATE TABLE oi_keys.pairs (a int, b int, PRIMARY KEY (a, b))",
+        "CREATE TABLE oi_keys.orders (id int PRIMARY KEY, a int, b int, state varchar(10), \
+         CONSTRAINT [odd]]check] CHECK (state IN ('new', 'it''s')), \
+         CONSTRAINT [odd]]fk] FOREIGN KEY (b, a) REFERENCES oi_keys.pairs (a, b) ON DELETE CASCADE ON UPDATE SET NULL)",
+    ])
+    .await;
+    let (keys, checks) = listed().await;
+    assert_eq!(
+        keys,
+        [(
+            "odd]fk".to_owned(),
+            s(&["b", "a"]),
+            "pairs".to_owned(),
+            s(&["a", "b"]),
+            Some(Action::Cascade),
+            Some(Action::SetNull)
+        )]
+    );
+    assert_eq!(checks, [("odd]check".to_owned(), "([state]='it''s' OR [state]='new')".to_owned())]);
+    run(&[
+        "alter table oi_keys.orders drop constraint [odd]]fk];",
+        "alter table oi_keys.orders drop constraint [odd]]check];",
+        "alter table oi_keys.orders add constraint orders_check check (a > 0);",
+        "alter table oi_keys.orders add constraint orders_fk foreign key (a, b) references oi_keys.pairs (a, b) on delete set default;",
+    ])
+    .await;
+    let (keys, checks) = listed().await;
+    assert_eq!(
+        keys,
+        [(
+            "orders_fk".to_owned(),
+            s(&["a", "b"]),
+            "pairs".to_owned(),
+            s(&["a", "b"]),
+            Some(Action::SetDefault),
+            Some(Action::NoAction)
+        )]
+    );
+    assert_eq!(checks, [("orders_check".to_owned(), "([a]>(0))".to_owned())]);
+    run(&["DROP TABLE oi_keys.orders", "DROP TABLE oi_keys.pairs", "DROP SCHEMA oi_keys"]).await;
+}
+
+/// Modify Table's column changes: the type is read as `alter column` needs it back, and the
+/// statements the dialog generates keep the length, collation and default.
+#[tokio::test]
+async fn sqlserver_columns_are_read_with_their_full_type_and_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_columns_{}", std::process::id());
+    let run = async |statements: &[&str]| {
+        for s in statements {
+            db.execute("s", &s.replace("oi_columns", &schema), 10, &c).await.unwrap();
+        }
+    };
+    let listed = async |table: &str| -> Vec<_> {
+        let d = db.table_details("s", &schema, table).await.unwrap();
+        d.columns.into_iter().map(|c| (c.name, c.data_type, c.nullable, c.default, c.default_constraint)).collect()
+    };
+    run(&[
+        "CREATE SCHEMA oi_columns",
+        "CREATE TABLE oi_columns.types (a varchar(10), b nvarchar(max), c nchar(3), d varbinary(16), e decimal(10, 2), \
+         f datetime2(3), g time(0), h datetime, i float, j int, k varchar(5) COLLATE Latin1_General_BIN2, l xml, m text)",
+        "CREATE TABLE oi_columns.orders (id int NOT NULL, state varchar(10) CONSTRAINT [odd]]df] DEFAULT 'new', \
+         code varchar(5) COLLATE Latin1_General_BIN2, qty int DEFAULT 1)",
+        "INSERT INTO oi_columns.orders (id, code) VALUES (1, 'abc')",
+    ])
+    .await;
+    let types: Vec<_> = listed("types").await.into_iter().map(|c| c.1).collect();
+    assert_eq!(
+        types,
+        [
+            "varchar(10)",
+            "nvarchar(max)",
+            "nchar(3)",
+            "varbinary(16)",
+            "decimal(10,2)",
+            "datetime2(3)",
+            "time(0)",
+            "datetime",
+            "float",
+            "int",
+            "varchar(5) collate Latin1_General_BIN2",
+            "xml",
+            "text"
+        ]
+    );
+    let orders = listed("orders").await;
+    assert_eq!((orders[1].3.as_deref(), orders[1].4.as_deref()), (Some("('new')"), Some("odd]df")));
+    assert_eq!(orders[0].4, None);
+    let qty_default = orders[3].4.clone().unwrap();
+    run(&[
+        "exec sp_rename N'oi_columns.orders.state', N'the state', N'COLUMN';",
+        "alter table oi_columns.orders drop constraint [odd]]df];",
+        "alter table oi_columns.orders alter column [the state] nvarchar(20) not null;",
+        "alter table oi_columns.orders add constraint [odd]]df] default ('new') for [the state];",
+        "alter table oi_columns.orders alter column code varchar(5) collate Latin1_General_BIN2 not null;",
+        &format!("alter table oi_columns.orders drop constraint {qty_default};"),
+        "alter table oi_columns.orders drop column qty;",
+        "alter table oi_columns.orders add note varchar(20) default 'x' not null;",
+        "exec sp_rename N'oi_columns.orders', N'sales';",
+    ])
+    .await;
+    let sales = listed("sales").await;
+    let s = |s: &str| s.to_owned();
+    assert_eq!(sales[1], (s("the state"), s("nvarchar(20)"), false, Some(s("('new')")), Some(s("odd]df"))));
+    assert_eq!(sales[2], (s("code"), s("varchar(5) collate Latin1_General_BIN2"), false, None, None));
+    assert_eq!((sales[3].0.as_str(), sales[3].1.as_str(), sales[3].2), ("note", "varchar(20)", false));
+    assert_eq!(sales.len(), 4);
+    run(&["DROP TABLE oi_columns.sales", "DROP TABLE oi_columns.types", "DROP SCHEMA oi_columns"]).await;
 }

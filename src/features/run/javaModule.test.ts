@@ -87,7 +87,6 @@ it.each(["sibling", "/outside/modules"])("runs from %s using the stored module's
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
-    false,
     "automatic",
     expect.any(Number),
     false,
@@ -119,7 +118,6 @@ it.each(["noBuild", "rebuild"] as const)("passes the %s build policy to the reso
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
-    false,
     buildPolicy,
     expect.any(Number),
     false,
@@ -132,7 +130,6 @@ it("always applies the launch policy after a Before launch Build Project", async
   await startRun({ ...config, module: "app" });
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
-    false,
     false,
     "automatic",
     expect.any(Number),
@@ -172,7 +169,6 @@ it("finds the source module for an old saved configuration without a module", as
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
-    false,
     "automatic",
     expect.any(Number),
     false,
@@ -201,7 +197,6 @@ it.each([null, "/elsewhere"])("recovers an attached module from its indexed path
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     module,
     false,
-    false,
     "automatic",
     expect.any(Number),
     false,
@@ -227,7 +222,6 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
-    false,
     "automatic",
     expect.any(Number),
     false,
@@ -248,7 +242,6 @@ it.each(["never", "detect", "always"])("preserves an explicit Spring Boot consol
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
-    false,
     "automatic",
     expect.any(Number),
     false,
@@ -262,7 +255,6 @@ it("keeps plain Java runs with an explicit classpath free of Spring Boot options
   expect(ipc.runStart).toHaveBeenCalledWith(expect.objectContaining({ args }), expect.anything(), expect.any(Number));
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
-    false,
     false,
     "automatic",
     expect.any(Number),
@@ -280,12 +272,11 @@ it.each([
   async (kind, classpath, includeProvided) => {
     await prepareJavaLaunch(
       { ...config, module: "app", kind, args: ["-cp", classpath, "a.Main"] },
-      { request: 1, signal: new AbortController().signal, debug: true },
+      { request: 1, signal: new AbortController().signal },
     );
     expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
       "app",
       classpath === "${testClasspath}",
-      true,
       "automatic",
       1,
       includeProvided,

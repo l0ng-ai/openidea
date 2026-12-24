@@ -514,6 +514,7 @@ export function MenuList({
     if (visible.some((row) => matches(row, exact))) return "disabled" as const;
     if (visible.some((row) => matches(row, prefixes))) return "prefix" as const;
   });
+  const dismissAfterShortcut = useEffectEvent(() => onDone());
 
   useLayoutEffect(
     () =>
@@ -531,6 +532,7 @@ export function MenuList({
         },
         reservesKey: (event) => reservesShortcutKey(event),
         match: (exact, prefixes) => matchShortcut(exact, prefixes),
+        dismiss: () => dismissAfterShortcut(),
       }),
     [],
   );
@@ -1067,6 +1069,10 @@ export function ContextMenuHost() {
     return () => window.removeEventListener("mouseup", onUp, true);
   }, [press]);
   if (!menu) return null;
+  // A shortcut can replace this menu in the store before React unmounts it.
+  const close = () => {
+    if (useContextMenuStore.getState().menu?.id === menu.id) hideContextMenu();
+  };
   const label = menu.title ? (menu.verbatimTitle ? menu.title : tx(menu.title)) : tx("Actions");
   const items = phone && menu.title ? menu.items.slice(1) : menu.items;
   return (
@@ -1083,7 +1089,7 @@ export function ContextMenuHost() {
         offset={2}
         role="presentation"
         autoFocus={false}
-        onClose={hideContextMenu}
+        onClose={close}
         className={styles.popup}
       >
         <MenuList
@@ -1091,7 +1097,7 @@ export function ContextMenuHost() {
           numbers={menu.numbers}
           // As in IDEA, typing filters only choosers (titled or numbered); a plain context menu jumps by letter.
           speedSearch={menu.numbers || !!menu.title}
-          onDone={hideContextMenu}
+          onDone={close}
           aria-label={menu.title ? label : "Context menu"}
         />
       </PickerPopup>

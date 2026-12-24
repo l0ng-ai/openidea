@@ -73,12 +73,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
         let module = root.join("assembly");
         assert_eq!(host.project("main").unwrap().lsp.java_served_by_jdtls(&module), jdtls);
 
-        for (policy, debug) in [
-            (BuildPolicy::Make, false),
-            (BuildPolicy::NoBuild, false),
-            (BuildPolicy::NoBuild, true),
-            (BuildPolicy::Rebuild, true),
-        ] {
+        for policy in [BuildPolicy::Make, BuildPolicy::NoBuild, BuildPolicy::Rebuild] {
             if policy == BuildPolicy::NoBuild {
                 write(&root, "app/src/main/java/a/A.java", "this must not be compiled");
             } else {
@@ -91,7 +86,6 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 "main",
                 module.clone(),
                 false,
-                debug,
                 policy,
                 RequestId::next(),
                 false,
@@ -162,7 +156,6 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         &host,
         "main",
         root.join("app"),
-        false,
         false,
         BuildPolicy::Make,
         RequestId::next(),
@@ -274,7 +267,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             "main",
             root.join("app"),
             false,
-            false,
             BuildPolicy::Make,
             RequestId::next(),
             false,
@@ -359,7 +351,6 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         &host,
         "main",
         root.join("app"),
-        false,
         false,
         BuildPolicy::Make,
         RequestId::next(),
