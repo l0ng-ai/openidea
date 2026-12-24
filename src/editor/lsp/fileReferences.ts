@@ -17,7 +17,7 @@ import { EditorView, ViewPlugin } from "@codemirror/view";
 import { whenSynced } from "@/editor/api";
 import { call, commands, isTauri, onIdeEvent, type PathCompletion } from "@/platform/ipc";
 import { fileIconName, folderIconName } from "@/ui";
-import { setFileDiagnostics } from "./diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
 import { docOf, lspDoc } from "./lsp";
 import { tx } from "@/platform/i18n";
 
@@ -152,6 +152,7 @@ export function unresolvedReferences(): Extension {
   return ViewPlugin.define((view: EditorView) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || !WEB_LANGUAGES.has(doc.language) || !isTauri()) return {};
+    const release = holdFileDiagnostics(doc.path, SOURCE);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seq = 0;
     const run = async () => {
@@ -198,7 +199,7 @@ export function unresolvedReferences(): Extension {
         clearTimeout(timer);
         offFs();
         seq++;
-        setFileDiagnostics(doc.path, SOURCE, []);
+        release();
       },
     };
   });

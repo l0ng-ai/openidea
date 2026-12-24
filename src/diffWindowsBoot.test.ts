@@ -17,11 +17,10 @@ let boots: Record<"diff" | "comparison" | "deployment", Boot>;
 
 describe("windows showing diffs", () => {
   beforeAll(async () => {
-    const [diff, comparison, deployment] = await Promise.all([
-      import("./diffWindowBoot"),
-      import("./comparisonWindowBoot"),
-      import("./deploymentWindowBoot"),
-    ]);
+    // One after another: loaded together on a busy machine, some got the real LSP module, not the mock.
+    const diff = await import("./diffWindowBoot");
+    const comparison = await import("./comparisonWindowBoot");
+    const deployment = await import("./deploymentWindowBoot");
     boots = {
       diff: diff.bootDiffWindow,
       comparison: comparison.bootComparisonWindow,

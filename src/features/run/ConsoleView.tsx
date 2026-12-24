@@ -18,6 +18,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
+import { DOTNET_MESSAGE_INDENT, opensDotnetEntry } from "@/platform/logLevels";
 import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
@@ -57,6 +58,21 @@ export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
   if (line.level) return line.level;
   return line.kind === "system" ? null : detectLogLevel(line.text);
 }
+
+/** Keeps the lines of the chosen levels and those without one. A .NET message goes with its header line. */
+function levelFilter(levels: ReadonlySet<LogLevel>) {
+  // stdout and stderr interleave, so each stream has its own open entry
+  const streams = new Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>();
+  return (line: ConsoleLine) => {
+    const last = streams.get(line.kind);
+    let header = last && (last.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? last.header : null;
+    if (!header && line.kind !== "system" && opensDotnetEntry(line.text)) header = line;
+    streams.set(line.kind, { header, cut: cut(line) });
+    const level = consoleLineLevel(header ?? line);
+    return !level || levels.has(level);
+  };
+}
+
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -509,13 +525,7 @@ export function ConsoleView({
   const paused = model.paused;
   const allLines = paused ?? model.lines;
   const lines = useMemo(
-    () =>
-      levels
-        ? allLines.filter((line) => {
-            const level = consoleLineLevel(line);
-            return !level || levels.has(level);
-          })
-        : allLines,
+    () => (levels ? allLines.filter(levelFilter(levels)) : allLines),
     [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
   );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {

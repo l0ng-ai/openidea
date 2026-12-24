@@ -468,6 +468,10 @@ pub async fn run_start(
         let client = client.clone();
         Arc::new(move |chunk| client.emit_output(chunk))
     };
+    // Agents and plugins get a Ruby test run's text; the reporter's records are for the console's test tree.
+    let console = on_output.clone();
+    let records = ide_run::ruby_reporter::applies(&config).then(ide_run::ruby_reporter::RecordFilter::default);
+    let on_output: Emit<OutputChunk> = if records.is_some() { Arc::new(|_| {}) } else { on_output };
     let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
     let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
@@ -488,6 +492,16 @@ pub async fn run_start(
     let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
         Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
         None => (on_output, None),
+    };
+    let on_output: Emit<OutputChunk> = match records {
+        Some(records) => {
+            let records = parking_lot::Mutex::new(records);
+            Arc::new(move |chunk: OutputChunk| {
+                records.lock().chunks(&chunk).into_iter().for_each(|kept| on_output(kept));
+                console(chunk);
+            })
+        }
+        None => on_output,
     };
     let result = start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {

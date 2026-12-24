@@ -503,6 +503,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
   "file.exportToHtml": [],
+  "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
