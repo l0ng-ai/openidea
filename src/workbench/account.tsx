@@ -2,8 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { RequestId } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Spinner, T } from "@/ui";
 import styles from "./account.module.css";
@@ -81,5 +82,18 @@ export function AccountPicture({ name, url, size }: { name: string; url: string 
         (name.trim()[0] ?? "?").toUpperCase()
       )}
     </span>
+  );
+}
+
+/** Opens a policy of the account on the website. */
+export function PolicyLink({ page }: { page: "privacy" | "reviews" }) {
+  const open = () => {
+    const language = useI18n.getState().locale.startsWith("zh") ? "zh" : "en";
+    void openExternalUrl(`https://openidea.sh/${language}/policies/${page}`).catch(() => {});
+  };
+  return (
+    <button type="button" className={styles.link} onClick={open}>
+      {page === "privacy" ? tx("Privacy Policy") : tx("Review Rules")}
+    </button>
   );
 }

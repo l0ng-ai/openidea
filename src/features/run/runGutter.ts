@@ -173,9 +173,8 @@ const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   titles: target.pest || titledTests(path),
   spec: target.rubySpec
     ? { names: new RegExp(target.rubySpec, "u"), file: path }
-    : // An interpolated title (`test "adds #{i}"`) is matched by its path: the results have the values.
-      target.rubyTest && !target.name.includes("#{")
-      ? { names: new RegExp(target.rubyTest, "u") }
+    : target.rubyTest
+      ? { names: new RegExp(target.rubyTest, "u"), several: target.name.includes("#{") }
       : undefined,
   instances: target.cppInstances ? new RegExp(target.cppInstances) : undefined,
 });

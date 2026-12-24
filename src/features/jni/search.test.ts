@@ -3,13 +3,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const project = vi.hoisted(() => ({
   symbols: [] as { name: string; path: string }[],
   files: {} as Record<string, string>,
+  /** Runs once, at the start of the next search of that kind. */
+  onSymbols: null as (() => void) | null,
+  onText: null as (() => void) | null,
+  /** The text search ends without a summary, or with a cancelled one. */
+  summary: { cancelled: false } as { cancelled: boolean } | null,
 }));
 
 vi.mock("@/platform/ipc", () => ({
   call: (result: unknown) => result,
   commands: {
-    findSymbols: async (query: string) =>
-      project.symbols.filter((s) => s.name.includes(query)).map((s) => ({ ...s, range: s.name })),
+    findSymbols: async (query: string) => {
+      const found = project.symbols.filter((s) => s.name.includes(query)).map((s) => ({ ...s, range: s.name }));
+      const hook = project.onSymbols;
+      project.onSymbols = null;
+      hook?.();
+      return found;
+    },
   },
   nextRequestId: () => 1,
 }));
@@ -23,6 +33,10 @@ vi.mock("@/platform/textSearch", () => ({
       });
       if (matches.length) onFile({ path, matches });
     }
+    const hook = project.onText;
+    project.onText = null;
+    hook?.();
+    return project.summary;
   },
 }));
 
@@ -37,6 +51,9 @@ const define = (names: string[]) => names.map((name) => `JNIEXPORT void JNICALL 
 beforeEach(() => {
   project.symbols = [];
   project.files = {};
+  project.onSymbols = null;
+  project.onText = null;
+  project.summary = { cancelled: false };
   invalidateJniCache();
 });
 
@@ -73,5 +90,52 @@ describe("findJavaTargets", () => {
       ["/p/a/Codec.java", 0],
       ["/p/a/Codec.java", 1],
     ]);
+  });
+});
+
+describe("the cache", () => {
+  const fail = () => {
+    throw new Error("search failed");
+  };
+  const lines = async () => (await findCppTargets("Java_a_Codec_open")).map((t) => t.range.start.line);
+  const FOUND = { "/p/codec.cpp": define(["Java_a_Codec_open"]) };
+
+  it("keeps a finished search until files change", async () => {
+    expect(await lines()).toEqual([]);
+    project.files = FOUND;
+    expect(await lines()).toEqual([]);
+    invalidateJniCache();
+    expect(await lines()).toEqual([0]);
+  });
+
+  it("does not keep the result of a failed text search", async () => {
+    project.onText = fail;
+    expect(await lines()).toEqual([]);
+    project.files = FOUND;
+    expect(await lines()).toEqual([0]);
+  });
+
+  it.each([null, { cancelled: true }])("does not keep a text search that ended with %j", async (summary) => {
+    project.summary = summary;
+    expect(await lines()).toEqual([]);
+    project.summary = { cancelled: false };
+    project.files = FOUND;
+    expect(await lines()).toEqual([0]);
+  });
+
+  it("does not keep the result when the symbol index failed", async () => {
+    project.onSymbols = fail;
+    expect(await findJavaTargets("a.Codec", "open")).toEqual([]);
+    project.symbols = [{ name: "open", path: "/p/a/Codec.java" }];
+    expect(await findJavaTargets("a.Codec", "open")).toHaveLength(1);
+  });
+
+  it("does not keep a search during which files changed", async () => {
+    project.onText = () => {
+      project.files = FOUND;
+      invalidateJniCache();
+    };
+    expect(await lines()).toEqual([]);
+    expect(await lines()).toEqual([0]);
   });
 });
