@@ -25,7 +25,7 @@ import {
 import { choosePath } from "@/platform/choosePath";
 import { useMergeEditors } from "@/workbench/contributions";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
-import { useSetting } from "../components/context";
+import { useBackgroundOption, useSetting } from "../components/context";
 import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
@@ -683,6 +683,20 @@ const INCOMING: SelectOption[] = [
   { value: "check", label: "Check without fetching" },
   { value: "never", label: "Never" },
 ];
+
+function IncomingCheckRow() {
+  const background = useBackgroundOption(
+    "Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying.",
+  );
+  return (
+    <SettingSelect
+      k="vcs.git.incomingCheck"
+      label="Explicitly check for incoming commits on remotes"
+      options={INCOMING}
+      {...background}
+    />
+  );
+}
 
 const FETCH_TAGS: SelectOption<FetchTagsMode>[] = [
   { value: "auto", label: "Auto", detail: "Follow Git config" },
@@ -1356,14 +1370,7 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Explicitly check for incoming commits on remotes",
             keywords: ["Auto", "Always", "Never", "fetch", "check remote refs"],
-            component: () => (
-              <SettingSelect
-                k="vcs.git.incomingCheck"
-                label="Explicitly check for incoming commits on remotes"
-                options={INCOMING}
-                hint="Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying."
-              />
-            ),
+            component: IncomingCheckRow,
           },
           {
             kind: "number",

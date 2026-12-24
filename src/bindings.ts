@@ -13271,6 +13271,11 @@ export type GeneralSettings = {
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
 	updateChannel?: string,
 	autoCheckUpdates?: boolean,
+	/**
+	 *  System Settings › Block background network requests: OpenIDEA itself connects only for what
+	 *  the user opened or started. The settings of the individual checks keep their values.
+	 */
+	blockBackgroundRequests?: boolean,
 	/**  System Settings › Updates: open the What's New page after the app starts a new version. */
 	showWhatsNewAfterUpdate?: boolean,
 	/**  The version the app last started with, so the first start after an update is recognisable. */
