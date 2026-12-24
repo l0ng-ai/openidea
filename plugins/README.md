@@ -464,6 +464,10 @@ are always available. Calling a gated function without its capability returns
 API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
 
+**Editor syntax context (API 1.26, `events`).** Subscribe to `editor-context-changed` to observe the focused file's primary insertion point entering code, a comment, a string, an unknown/unparsed region, or a different document language. The SDK delivers `Event::Other { kind, data }`; JSON example: `{"path":"src/main.rs","context":"comment","language":"rust","documentVersion":4}`. The path is relative to the invoking project, and the revision is the visible editor model's change counter, not a saved-file or server version. Do not compare revisions across document opens. A Markdown fence or other embedded language does not change the document language. No text, key, caret position or selection is included. No permissions for executing programs, changing input sources or observing keyboard input are required.
+
+The first editor observer and each new focus lifetime receive an initial snapshot. A subscriber joining an already observed editor receives future transitions; subscribing is not a state query. Same-context movements/edits are silent. Delivery is asynchronous and best-effort: a busy plugin receives the latest pending state, and leaving the editor drops obsolete pending snapshots. This is not a before-input hook and does not block or guarantee delivery before the next keystroke.
+
 **Gated status bar items.** `when` on a `[[contributes.statusBar]]` entry hides the
 declared item while the clause is false (same expressions as `views.when`, including
 `workspaceContains:`), re-evaluated as files and context keys change. Items the code sets
@@ -2082,6 +2086,8 @@ lines are uncommitted; `line` is zero-based and dates are Unix seconds.
 log/blame return empty lists and diff returns `None`.
 
 ### Events
+
+For semantic transitions in the focused editor, see [editor syntax context in API 1.26](#api-126).
 
 | Kind                     | Capability     | Delivered                                                                                                                                                  |
 | ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -55,6 +55,10 @@ interface events {
     /// 0-based UTF-16 positions, when the caret moves in the focused editor;
     /// `settled` is true for the final position once the caret rests, so costly
     /// work waits for it; it requires `events`) through `other`.
+    /// API 1.26: `editor-context-changed` (`events`) delivers an `other` JSON snapshot:
+    /// {path, context: code|comment|string|unknown, language, documentVersion}. The path
+    /// is project-relative; the version is the editor model revision for this open document.
+    /// The focused editor's context or language changed, not every caret move or edit.
     /// API 1.18 also delivers `project-closed` (JSON project root string) and
     /// `watched-files-changed` (see `watch-paths`) through `other`.
     /// API 1.21 also delivers `run-started` (JSON {id, config, debug}) through `other`

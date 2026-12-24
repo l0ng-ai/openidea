@@ -7,7 +7,14 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, runScopeHandlers } from "@codemirror/view";
 import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
-import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
+import {
+  adjacentEditor,
+  externalHistory,
+  transientChange,
+  transientEditorText,
+  reportInputMode,
+  type EditorDocContext,
+} from "@/editor/api";
 import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
@@ -539,6 +546,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       vimInsert,
       imeKeyBoundary,
       imeHandlers,
+      transientEditorText.of((view) => imeCompositions.has(view)),
       imeKeydown,
       imeInput,
       imeTracker,

@@ -199,6 +199,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "files-changed",
     "editor-focused",
     "caret-moved",
+    "editor-context-changed",
     "action-performed",
     "vcs-changed",
     "problems-changed",
@@ -547,7 +548,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "problems-changed-paths" | "editor-context-changed"))
+            {
                 self.needs_api(&format!("`{event}`"), 26)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "input-method-changed" | "http-environment-changed"))
@@ -1297,16 +1299,18 @@ mod net_ask_api_tests {
     }
 
     #[test]
-    fn problems_changed_paths_requires_api_1_26() {
-        for engine in ["^1.25", "^1.26"] {
-            let manifest = format!(
-                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:problems-changed-paths\"]\n"
-            );
-            let parsed = Manifest::parse(&manifest);
-            if engine == "^1.26" {
-                parsed.unwrap();
-            } else {
-                assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{engine}");
+    fn semantic_editor_context_and_problem_paths_require_api_1_26() {
+        for event in ["editor-context-changed", "problems-changed-paths"] {
+            for engine in ["^1.25", "^1.26"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:{event}\"]\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.26" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{engine} {event}");
+                }
             }
         }
     }
