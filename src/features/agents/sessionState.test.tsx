@@ -801,6 +801,10 @@ describe("working status", () => {
     running([tool("one", { status: "running" }), { type: "agent", text: "Found it" }]);
     await act(async () => {});
     expect(status).toHaveTextContent("Writing…");
+
+    const task = useAgents.getState().tasks.get("A")!;
+    act(() => useAgents.setState({ tasks: new Map([["A", { ...task, turnEnded: true }]]) }));
+    expect(status).toHaveTextContent("Running a subagent…");
   });
 });
 
