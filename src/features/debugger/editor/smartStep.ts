@@ -1,11 +1,12 @@
 /**
  * Smart Step Into in the editor, as in IDEA: the calls on the current line are
  * highlighted in place; ←/→ (or Tab / ⇧Tab) move between them, Enter or a
- * click steps into the chosen one, Esc cancels. Hovering a call selects it.
+ * click steps into the chosen one, Esc or a change to the file cancels.
+ * Hovering a call selects it.
  * Falls back to the chooser dialog when the calls cannot be placed on the line.
  */
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { editorsFor, activeEditor, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
 import { call, commands, type DebugSessionId, type StepInTarget } from "@/platform/ipc";
 import { suspendKeyboardDispatch } from "@/platform/keymap";
@@ -186,8 +187,8 @@ function targetIdOf(e: Event): number | null {
 
 /**
  * While picking: shortcuts are suspended and keys / clicks go to the picker
- * (window capture, ahead of the editor). Any other key, a click elsewhere or
- * the debugger moving on cancels.
+ * (window capture, ahead of the editor). Any other key, a click elsewhere, a
+ * change to the file or the debugger moving on cancels.
  */
 export function installSmartStepPicking(target: Window = window): () => void {
   let teardown: (() => void) | null = null;
@@ -286,7 +287,9 @@ export function smartStepTargets(ctx: EditorDocContext): Extension {
           queueMicrotask(() => !this.destroyed && this.view.dispatch({}));
         });
       }
-      update() {
+      update(u: ViewUpdate) {
+        const picking = useOverlays.getState().smartStep?.inline?.path === path;
+        if (picking && u.docChanged && !u.startState.doc.eq(u.state.doc)) cancelSmartStep();
         this.decorations = decorations(this.view, path);
       }
       destroy() {
