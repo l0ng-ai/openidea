@@ -14,14 +14,16 @@ import {
   classItem,
   isPythonPath,
   projectPythonHierarchy,
-  pythonAncestors,
+  librarySubtypes,
+  pythonAncestorsWithLibraries,
   pythonSubtypes,
+  type LibraryDeps,
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
 import { baseName, outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
 import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
 import { rangeContains } from "@/editor/lsp/positions";
-import { IpcError, call, commands, nextRequestId } from "@/platform/ipc";
+import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
 import { basename } from "@/platform/project";
 import {
@@ -30,6 +32,7 @@ import {
   hint,
   isUnavailable,
   lspRequest,
+  readManyFileLines,
   reportError,
   withDocument,
   type CaretContext,
@@ -289,6 +292,18 @@ function mergeItems(first: readonly HierarchyItem[], more: readonly HierarchyIte
   return [...first, ...more.filter((item) => !seen.has(itemKey(item)))];
 }
 
+/** The classes of installed packages. An older remote server lacks these commands: only the project's classes then. */
+const PYTHON_LIBRARIES: LibraryDeps = {
+  readFiles: readManyFileLines,
+  moduleFile: (module, from) => call(commands.navPythonLibraryModule(module, from)),
+  fileClasses: (path) => call(commands.navPythonFileClasses(path)),
+  relatedClasses: (path, pos) =>
+    inflightRequest((id) => call(commands.navPythonLibraryClasses(path, pos, id))).catch((e: unknown) => {
+      if (isCancelled(e)) throw e;
+      return [];
+    }),
+};
+
 /**
  * Type hierarchy items of the type at `pos`. A Python server's answer is merged with the
  * IDE's inheritance graph rather than trusted: pyrefly answers only what it resolved in
@@ -313,12 +328,17 @@ async function typeHierarchyItems(
   if (!python) return served;
   const hierarchy = await projectPythonHierarchy();
   const cls = classAt(hierarchy, path, pos);
-  if (!cls) {
+  // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
+  const graph =
+    direction === "incoming"
+      ? await pythonAncestorsWithLibraries(hierarchy, PYTHON_LIBRARIES, path, pos)
+      : cls
+        ? await pythonSubtypes(hierarchy, cls)
+        : await librarySubtypes(hierarchy, PYTHON_LIBRARIES, path, pos);
+  if (!graph) {
     if (unavailable) throw new IpcError({ kind: "notFound", message: "No type at the caret" });
     return served;
   }
-  // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
-  const graph = direction === "incoming" ? await pythonAncestors(hierarchy, cls) : await pythonSubtypes(hierarchy, cls);
   return mergeItems(served, graph.map(classItem));
 }
 

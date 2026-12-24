@@ -402,6 +402,23 @@ describe("Bookmarks tool window actions", () => {
     expect(openGroup).toHaveBeenCalledTimes(1);
   });
 
+  it("doesn't preview a group node whose line is gone, but opens it", () => {
+    const { file, custom } = testNodes();
+    const gone = { ...custom, gone: true };
+    useTestGroup.setState({ nodes: [{ ...file, children: [gone] }], detail: "1 item" });
+    const openGroup = vi.fn();
+    registerBookmarkGroup(testGroup({ open: openGroup }));
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Editor Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    act(() => useBookmarkTreeState.setState({ autoscroll: true }));
+    selectRow(/Custom leaf/);
+    expect(screen.queryByTestId("bookmark-preview")).not.toBeInTheDocument();
+    expect(openGroup).not.toHaveBeenCalled();
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /Custom leaf/ }));
+    expect(openGroup).toHaveBeenLastCalledWith(gone, undefined);
+  });
+
   it("offers Jump to Source, toggle and remove actions for group nodes", async () => {
     const { file, custom } = testNodes();
     useTestGroup.setState({ nodes: [file], detail: "2 items" });

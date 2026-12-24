@@ -839,6 +839,15 @@ describe("keymap", () => {
         expect(split).not.toHaveBeenCalled();
         expect(dialogCommit.defaultPrevented).toBe(false);
 
+        // Neither must one inside a diff, where a review comment is written.
+        setContext("popupOpen", false);
+        setContext("diffEditorFocus", true);
+        const comment = press(dialogContent, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(comment.defaultPrevented).toBe(false);
+        setContext("popupOpen", true);
+
         // An embedded CodePreview inside a dialog publishes `embeddedEditorFocus` and must keep
         // its editor shortcuts (e.g. Duplicate Line in Find in Files).
         dialogField.removeAttribute("data-editor-text-field");
