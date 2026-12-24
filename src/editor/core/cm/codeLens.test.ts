@@ -111,7 +111,10 @@ describe("code lens position", () => {
 
 describe("held code lens rows", () => {
   const doc = "class A {}\nclass B {}\n";
-  const view = (lenses: { pos: number; title: string; kind?: string; placeholder?: boolean }[], positions = {}) =>
+  const view = (
+    lenses: { pos: number; title: string; tooltip?: string; kind?: string; placeholder?: boolean }[],
+    positions = {},
+  ) =>
     new EditorView({
       state: EditorState.create({
         doc,
@@ -119,6 +122,15 @@ describe("held code lens rows", () => {
       }),
       parent: document.body,
     });
+
+  it("shows a lens tooltip through the global tooltip host, not a native title", () => {
+    const v = view([{ pos: 6, title: "1 usage", tooltip: "Show usages of A", kind: "usages" }]);
+    const item = v.dom.querySelector(".cm-openidea-lensItem")!;
+    expect(item.getAttribute("data-tooltip")).toBe("Show usages of A");
+    expect(item.hasAttribute("data-tooltip-verbatim")).toBe(true);
+    expect(item.hasAttribute("title")).toBe(false);
+    v.destroy();
+  });
 
   it("draws a held row invisibly with the text it holds for, hidden from screen readers", () => {
     const v = view([{ pos: 6, title: "no usages", kind: "usages", placeholder: true }]);

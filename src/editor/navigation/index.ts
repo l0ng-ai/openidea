@@ -32,6 +32,8 @@ import {
   memberAt,
   methodSignature,
   methodStop,
+  placeItem,
+  promptOutline,
   superMethods,
   topLevelTypeAt,
   withdrawnLevelsEmpty,
@@ -136,7 +138,10 @@ async function openSuper(
     );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
-    locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
+    const placed = await Promise.all(
+      supers.map((s) => placeItem(s, (path) => withDoc(path, (doc) => promptOutline(outlineOf(doc))))),
+    );
+    locs = placed.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
   }
   if (!locs.length && method) locs = await superFallback(ctx, method.selection_range.start);
   if (superseded?.()) return;
