@@ -138,23 +138,29 @@ The **Logcat** tool window shows the log of a device or emulator through `adb`. 
 
 Type a query in the filter field. Every match is case-insensitive.
 
-| Query                              | Matches                                                                                        |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `tag:glide`                        | The tag contains `glide`                                                                       |
-| `message:boom`                     | The message contains `boom` (`msg:` works too)                                                 |
-| `package:com.example`              | The app that wrote the line, including its other processes such as `com.example:remote`        |
-| `package:mine`                     | The apps of the project, see below                                                             |
-| `process:MyApp`                    | The process name contains `MyApp`                                                              |
-| `pid:4242`                         | The process ID, or the thread ID, is `4242`                                                    |
-| `level:error`                      | The level; several are separated by commas (`level:warn,error`) and letters work (`level:w,e`) |
-| `-tag:chatty`                      | Not: leaves out the lines that match (`!` works as well as `-`)                                |
-| `tag:Net level:error`              | Both: a space, or `&`, is "and"                                                                |
-| `tag:Net\|tag:Http`                | Either: `\|` is "or"                                                                           |
-| `(tag:Net\|tag:Http) -level:debug` | Parentheses group terms                                                                        |
-| `message~:^Tile.*`                 | `~:` makes the value a regular expression                                                      |
-| `message:"two words"`              | A quoted value, with single or double quotes                                                   |
+| Query                              | Matches                                                                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tag:glide`                        | The tag contains `glide`                                                                                                                                         |
+| `message:boom`                     | The message contains `boom` (`msg:` works too)                                                                                                                   |
+| `package:com.example`              | The app that wrote the line, including its other processes such as `com.example:remote`                                                                          |
+| `package:mine`                     | The apps of the project, see below                                                                                                                               |
+| `process:MyApp`                    | The process name contains `MyApp`                                                                                                                                |
+| `pid:4242`                         | The process ID, or the thread ID, is `4242`                                                                                                                      |
+| `level:error`                      | The level or a more severe one. A list is exact (`level:warn,error`), and so is one level with a comma after it (`level:error,`). Letters work too (`level:w,e`) |
+| `age:5m`                           | Logged in the last 5 minutes: a number and `s`, `m`, `h` or `d`, see below                                                                                       |
+| `is:crash`                         | A line of an app crash, Java or native                                                                                                                           |
+| `is:stacktrace`                    | A line of a Java stack trace, at any level                                                                                                                       |
+| `-tag:chatty`                      | Not: leaves out the lines that match (`!` works as well as `-`)                                                                                                  |
+| `tag:Net level:error`              | Both: a space, or `&`, is "and"                                                                                                                                  |
+| `tag:Net tag:Http`                 | Either: a field repeated without an operator; `tag:Net & tag:Http` is "and"                                                                                      |
+| `tag:Net\|tag:Http`                | Either: `\|` is "or"                                                                                                                                             |
+| `(tag:Net\|tag:Http) -level:debug` | Parentheses group terms                                                                                                                                          |
+| `message~:^Tile.*`                 | `~:` makes the value a regular expression                                                                                                                        |
+| `message:"two words"`              | A quoted value, with single or double quotes                                                                                                                     |
 
 A bare word without a field matches the tag, the message or the process name, and `#4242` matches a process or thread ID. A `key:value` with an unknown key is taken as plain text. When a query is invalid, the field is marked and every line is shown until it is fixed. The level chooser applies on top of the query.
+
+`age:` counts back from the moment the query is applied, and lines already shown stay as they get older. Press **Enter** to count from now. Times are compared with this computer's clock, so a device set to another time or time zone gives wrong results. So does the hour that repeats when daylight saving time ends.
 
 Press **Enter** to keep a query in the history. **↑** and **↓** in the field step through the history, and **Filter history** opens it as a menu (it holds the last 20 queries and survives a restart).
 

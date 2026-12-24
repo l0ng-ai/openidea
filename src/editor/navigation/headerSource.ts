@@ -2,8 +2,8 @@
 import type { RelatedItem } from "@/editor/relatedProviders";
 import { tx } from "@/platform/i18n";
 
-const HEADERS = ["h", "hh", "hpp", "hxx", "h++", "cuh"];
-const SOURCES = ["c", "cc", "cpp", "cxx", "c++", "m", "mm", "cu"];
+export const HEADERS = ["h", "hh", "hpp", "hxx", "h++", "cuh"];
+export const SOURCES = ["c", "cc", "cpp", "cxx", "c++", "m", "mm", "cu"];
 
 function split(path: string): { dir: string; stem: string; ext: string } | null {
   const slash = path.lastIndexOf("/");

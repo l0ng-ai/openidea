@@ -16,6 +16,31 @@
   font-size: var(--fs-small);
 }
 
+/* open core dump */
+.coreDump {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+}
+
+.pathRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.pathInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.coreDumpHint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
 /* breakpoint popover */
 .bpPopover {
   display: flex;
@@ -237,6 +262,25 @@
   flex: none;
 }
 
+/* A reload took its line away. */
+.bpMissing :is(.bpName, .bpLine) {
+  color: var(--fg-subtle);
+}
+.bpMissing .bpDot {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+/* Read out by screen readers only. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
 .bpDir {
   flex: 1;
   min-width: 0;
@@ -246,6 +290,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+
+.bpDescription {
+  text-align: left;
 }
 
 .bpCond {
@@ -286,6 +334,11 @@
 .statusLine {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+
+.bpDescribed {
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-wrap: anywhere;
 }
 
 .unsupportedField {

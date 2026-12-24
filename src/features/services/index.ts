@@ -12,6 +12,7 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
   SERVICES_WINDOW,
+  notifications,
   provideServicesActionService,
   registerEditorBanner,
   registerEditorKind,
@@ -35,8 +36,10 @@ import {
 } from "./compose";
 import { composeEditorExtension } from "./composeEditor";
 import { dockerGutter } from "./dockerGutter";
+import { pullImageIntention, type ImageReference } from "./imageReference";
 import { gutterActions, registerDockerRunTypes } from "./runTypes";
 import { ServicesDialogHost } from "./dialogs";
+import { openCreateContainerDialog } from "./createContainer";
 import { dockerProvider, selectedTarget } from "./docker";
 import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
@@ -44,6 +47,7 @@ import {
   canRemove,
   canStart,
   canStop,
+  execPrompt,
   execShell,
   pullPrompt,
   prunePrompt,
@@ -60,6 +64,8 @@ import {
   connectionState,
   connections,
   disconnectConnection,
+  loadSettings,
+  pullImage,
   refresh,
   setDockerFilters,
   useServices,
@@ -112,6 +118,7 @@ export function activate(): () => void {
     registerEditorBanner(composeAutoDetectBanner),
     registerEditorContribution({ id: "services.dockerGutter", order: 56, extensions: dockerGutter }),
     registerEditorContribution({ id: "services.composeEditor", order: 57, extensions: composeEditorExtension }),
+    registerEditorContribution({ id: "services.pullImage", order: 58, extensions: pullImageIntention }),
     registerDockerRunTypes(),
     () => provideServicesActionService(undefined),
     registerActions([
@@ -357,14 +364,55 @@ export function activate(): () => void {
         run: () => execShell(selectedTarget(), true),
       },
       {
+        id: "docker.exec",
+        title: "Run Command in Container…",
+        category: "Docker",
+        icon: "terminal",
+        keywords: ["exec"],
+        when: PROJECT,
+        run: () => execPrompt(selectedTarget()),
+      },
+      {
+        id: "docker.createContainer",
+        title: "Create Container…",
+        description: "Run a container from the image selected in the Services tool window",
+        category: "Docker",
+        icon: "plus",
+        keywords: ["docker run", "run image"],
+        when: PROJECT,
+        enabled: () => selectedTarget()?.node.kind === "image",
+        run: () => {
+          const t = selectedTarget();
+          if (t?.node.kind === "image") openCreateContainerDialog(t.conn, t.node.image);
+        },
+      },
+      {
         id: "docker.pullImage",
         title: "Pull Docker Image…",
         category: "Docker",
         icon: "docker-pull",
         when: PROJECT,
-        run: () => {
-          const conn = currentConnection();
-          return conn ? pullPrompt(conn) : undefined;
+        run: async ({ arg }) => {
+          // From an editor, the Services tool window may not have been opened yet.
+          await loadSettings();
+          const image = typeof arg === "object" ? (arg as ImageReference | null) : null;
+          if (!image) {
+            const conn = currentConnection();
+            return conn ? pullPrompt(conn) : undefined;
+          }
+          // The progress and its Cancel button are there, and the way to connect.
+          showServiceView(SERVICES_TREE_VIEW);
+          const selected = connections().find((c) => c.id === selectedTarget()?.conn);
+          const conn = (selected ? [selected] : connections()).find((c) => !connectionState(c.id).disconnected)?.id;
+          if (!conn) {
+            notifications().notify({
+              group: "run",
+              level: "warning",
+              title: "Connect to Docker to pull the image",
+              key: "docker-op",
+            });
+          } else if (image.resolved) await pullImage(conn, image.reference, image.platform);
+          else await pullPrompt(conn, image.reference, image.platform);
         },
       },
       {

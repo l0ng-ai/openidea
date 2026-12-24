@@ -276,6 +276,7 @@ export const phonePair = (code: string, deviceName: string) =>
 export const phoneConnect = (desktop: string, start = false) =>
   invokeRuntime<PhoneSession>("phone_connect", { desktop, start });
 export const cancelPhoneConnect = () => invokeRuntime<null>("phone_cancel_connect");
+export const phoneNetworkChange = () => invokeRuntime<null>("phone_network_change");
 export const phoneForget = (desktop: string) => invokeRuntime<null>("phone_forget", { desktop });
 export function releaseChannels(session: PhoneSession) {
   const feed = workbenchFeeds.get(session);

@@ -47,6 +47,8 @@ pub struct Invocation {
     pub selected_paths: Vec<PathBuf>,
     /// Git menu selection captured by the invoking workbench.
     pub git_action: Option<GitActionContext>,
+    /// A destructive MCP tool call the user confirmed (or lets run without confirmation).
+    pub confirmed_tool_call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -783,6 +785,11 @@ pub struct Limits {
     /// Edit-path calls still running after this are interrupted (the instance
     /// is rebuilt on next use).
     pub edit_hard: Duration,
+    /// Navigation the user asked for (Go to Definition, Implementation, Type Definition), in place
+    /// of `edit_soft`: nobody types meanwhile, and a dropped answer looks like a dead shortcut.
+    pub navigation_soft: Duration,
+    /// In place of `edit_hard` for the same calls.
+    pub navigation_hard: Duration,
     /// Total bytes across all linear memories of the plugin.
     pub memory_bytes: usize,
     /// Total elements across all tables of the plugin.
@@ -803,6 +810,8 @@ impl Default for Limits {
             background: Duration::from_secs(60),
             edit_soft: Duration::from_millis(50),
             edit_hard: Duration::from_millis(500),
+            navigation_soft: Duration::from_millis(500),
+            navigation_hard: Duration::from_secs(2),
             memory_bytes: 256 << 20,
             table_elements: 1 << 20,
             restart_backoff: Duration::from_secs(1),

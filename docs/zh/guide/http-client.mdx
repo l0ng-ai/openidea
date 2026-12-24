@@ -10,6 +10,20 @@ HTTP 客户端运行写在 `.http` 和 `.rest` 文件里的请求，格式与 In
 - **工具 › 新建 HTTP 请求** 会在 IDE 的草稿目录中创建草稿文件 `requests.http`（已存在时依次为 `requests_2.http` 等）。
 - 在项目工具窗口中，**新建 › HTTP 请求** 会在所选文件夹中创建 `.http` 文件。
 - 任何以 `.http` 或 `.rest` 结尾的文件都可以。
+- 在字符串字面量中，或在 JSON、YAML、TOML、`.properties`、`.env` 文件中的 `http://` 或 `https://` URL 上按 `Alt+Enter`，会提供 **在 HTTP 客户端中生成请求**：向该 URL 的 `GET` 请求会追加到草稿文件 `generated-requests.http` 并打开它。插值的名称会变成变量（`${id}` 写成 `{{id}}`）。
+
+在可以开始请求的行上，可以用[实时模板](/zh/guide/templates#实时模板)写出请求。输入缩写后按 `⇥` / `Tab`：
+
+| 缩写   | 请求                                     |
+| ------ | ---------------------------------------- |
+| `gtr`  | `GET`                                    |
+| `gtrp` | 带查询参数的 `GET`                       |
+| `ptr`  | 带 JSON 请求体的 `POST`                  |
+| `ptrp` | 带表单参数的 `POST`                      |
+| `fptr` | 从文件读取请求体的 `POST`                |
+| `mptr` | 带 `multipart/form-data` 请求体的 `POST` |
+
+在另一个请求下方，先单独输入一行 `###`：在此之前，该行属于上面的请求。
 
 ## 语法
 
@@ -40,11 +54,18 @@ Content-Type: application/json
 | 名称      | `# @name createUser` 或 `// @name createUser`（优先于分隔符后的文字）。                                                                     |
 | 注释      | 请求行之前以及请求头之间以 `#` 或 `//` 开头的行。请求体里的行会原样发送。                                                                   |
 | 请求行    | `METHOD URL [HTTP/版本]`，只写 URL 时为 `GET`。支持的方法：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`、`TRACE`、`CONNECT`。 |
-| 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面。                                                                                            |
+| 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面；上一行以 `?` 或 `&` 结尾时，任何缩进行都会接上。                                            |
 | 相对 URL  | `GET /path` 需要 `Host:` 请求头。没有协议的 URL 会补上 `http://`。                                                                          |
 | 请求头    | 第一个空行之前的 `Name: value` 行。`Authorization: Basic user password` 会以 Base64 编码发送。                                              |
 | 请求体    | 空行之后的所有内容，但 `< {% … %}` 块除外：它不属于请求体，也不会执行。`< ./file` 按原始字节发送文件内容，路径相对于 `.http` 文件。         |
 | Multipart | `Content-Type` 为 `multipart/*` 时，请求体各行用 CRLF 连接。边界需要自己写。                                                                |
+
+要把较长的查询或表单请求体拆成多行，在其中按 <kbd>Alt</kbd>+<kbd>Enter</kbd>：
+
+- **将查询参数放在单独的行中**：用于 URL 的查询部分，各行按文件的缩进设置缩进。
+- **将 form-urlencoded 参数放在单独的行中**：用于 `Content-Type` 为 `application/x-www-form-urlencoded` 的请求体。
+
+发送的请求不变。
 
 ## 变量
 
@@ -76,6 +97,14 @@ Content-Type: application/json
 | `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ`                                |
 | `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                                                       |
 | `{{$random.integer(from, to)}}`         | 不小于 `from`、小于 `to` 的随机整数，例如 `{{$random.integer(100, 500)}}` |
+| `{{$random.float}}`                     | 不小于 0、小于 1000 的随机数                                              |
+| `{{$random.float(from, to)}}`           | 不小于 `from`、小于 `to` 的随机数，例如 `{{$random.float(10.5, 20.3)}}`   |
+| `{{$random.alphabetic(length)}}`        | `length` 个随机大小写字母                                                 |
+| `{{$random.alphanumeric(length)}}`      | `length` 个随机字母、数字或下划线                                         |
+| `{{$random.hexadecimal(length)}}`       | `length` 个随机十六进制数字（`0`–`9`、`a`–`f`）                           |
+| `{{$random.email}}`                     | `example.com`（保留给示例使用的域名）下的随机邮箱地址                     |
+
+`length` 的取值范围是 1 到 65536。
 
 ### 环境
 
@@ -126,6 +155,7 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 - 状态码、HTTP 版本、总耗时（悬停可看收到响应头的时间）和大小。
 - **响应**：响应体。JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
+- 对于 HTML 响应体，**预览** 会显示渲染后的页面。预览不运行脚本，也不通过网络加载任何内容，因此只显示页面自带的样式和图片。**在浏览器中打开** 会用默认浏览器打开该响应，其中的脚本可以运行（例如 Laravel `dd()` 输出中可折叠的节点）。页面以相对地址引用的样式和脚本不会加载。
 - **标头**：响应头。
 - **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
 - **测试**：请求前脚本的日志（有日志时）以及响应处理脚本的测试和日志。请求有其中之一时就会出现这个标签页。
@@ -145,9 +175,14 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 - 支持 HTTP/1.1 和 HTTP/2，自动解码 gzip、deflate 和 brotli。
 - TLS 证书按系统信任库校验。
-- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。
+- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。要把重定向本身作为响应返回，在请求行之前写 `# @no-redirect`。
 - 请求之间会保留 Cookie，见 [Cookie](#cookie)。
-- 连接超时为 30 秒，没有整体请求超时。
+- 连接超时为 30 秒，没有整体请求超时。要为某个请求单独设置，在它的请求行之前写标签：
+  - `# @connection-timeout 2 m`：建立连接最多用多长时间。
+  - `# @timeout 600`：等待响应开始的最长时间（包括建立连接和发送请求体），以及之后等待响应体每一部分的最长时间。
+
+  数值以秒为单位，也可以在后面写单位：`ms`、`s` 或 `m`。`0` 表示不限制。标签也可以写在 `//` 之后，但必须在请求行之前。**转换为 cURL 并复制** 不包含这些标签。
+
 - 代理使用 **设置 › 外观与行为 › 系统设置 › HTTP 代理** 中的配置。
 
 HTTP 客户端没有单独的设置页面。
@@ -161,7 +196,7 @@ OpenIDEA 会为 Java 和 Kotlin 中的 Spring Web 端点（带 `@RequestMapping`
 - 生成的请求使用 `http://localhost:<server.port>` 加上 `application.properties` 或 `application.yml` 中的上下文路径（端口默认 8080）。路径变量变成 `{{var}}`，并按 `@RequestBody` 类型填好 JSON 骨架。
 - HTTP 客户端环境定义了 `host`（或 `baseUrl`）时，各框架生成的请求都用 `{{host}}` 代替地址。该变量必须能在 `generated-requests.http` 中解析：在此文件所选的环境里，未选环境时在 `$shared` 里。生效的环境文件是 scratches 文件夹中的，否则是项目根目录中的；子文件夹中的文件不生效。没有这样的变量时，请求保留原地址。请先选择环境再生成。生成的写法在切换环境后仍然有效：只要有一个值带协议，`http` 请求就写成 `{{host}}/…`，客户端会给不带协议的值补上 `http://`。没有一种写法适用于所有值时（有的以 `/` 结尾、有的不是，或只有部分值包含上下文路径，或服务器是 `https` 且只有部分值带协议），请求保留原地址。
 - 随处搜索中有 **端点** 标签页。
-- 在 `.http` 文件中，方法后面的 URL 补全会提示已知端点。
+- 在 `.http` 文件中，补全会提示请求开头的方法、请求头名称和常见的请求头值；方法后面的 URL 补全会提示已知端点。
 
 ### JAX-RS
 
@@ -173,23 +208,46 @@ Java 和 Kotlin 中的 JAX-RS（`jakarta.ws.rs` 与 `javax.ws.rs`）资源也会
 - 正则路径模板（如 `{id: \d+}`）会规范为 `{id}`，`@Consumes` / `@Produces`、`@QueryParam` / `@HeaderParam` / `@DefaultValue` 以及请求体类型会一并用于生成 HTTP 请求（并读取 `quarkus.http.port` / `quarkus.http.root-path` 或 `server.port`）。
 - 这些端点会出现在 **端点** 工具窗口（**JAX-RS** 框架筛选项下）与随处搜索的 **端点** 标签页中，支持 `.http` 文件 URL 补全与跳转，并在 `@Path` 路径字面量旁提供边栏图标与 **URL 操作**。
 
+### Micronaut
+
+Java 和 Kotlin 中的 Micronaut 控制器也会与 Spring 一并建立索引：
+
+- `@Controller` 类中带 `@Get`、`@Post`、`@Put`、`@Delete`、`@Patch`、`@Head`、`@Options`、`@Trace` 或 `@CustomHttpMethod` 注解的方法，包括从接口或基类继承的方法。`uris` 中的每个路径都会列出。
+- URI 模板会被简化：`{id:[0-9]+}` 和 `{+id}` 变为 `{id}`，`{/id}` 变为 `/{id}`，`{?max,offset}` 中的变量会成为所生成请求的查询参数。`${api.path:/v1}` 这样的占位符会替换为其默认值。
+- 生成的请求会使用方法上的 `@QueryValue`、`@Header`、`@Body` 和媒体类型，以及 `application.properties` 或 `application.yml` 中的 `micronaut.server.port`、`micronaut.server.context-path` 和 TLS 设置。
+- 这些路由会出现在 **端点** 工具窗口（**Micronaut** 框架筛选项下）和随处搜索中，支持 `.http` 文件中的补全与跳转，并提供边栏图标与 **URL 操作**。
+
+Micronaut 为每个 `@Get` 自动添加的 `HEAD` 路由、管理端点（`@Endpoint`）、在代码中构建的路由以及 Groovy 控制器不会列出。如果继承链中位于控制器与该方法之间的类没有导入 `io.micronaut.http.annotation`，继承的方法也不会列出。
+
 ### Flask 和 FastAPI
 
 Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框架之一的 Python 文件（跳过虚拟环境和排除的文件夹）：
 
 - Flask：`@app.route(path, methods=[...])`、`@app.get` / `post` / `put` / `patch` / `delete` 以及 `app.add_url_rule(...)`，应用和蓝图上的都算，带上蓝图的 `url_prefix`，或 `register_blueprint(...)` 指定的前缀。
 - FastAPI：`@app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` 和 `@app.api_route(path, methods=[...])`，应用和 `APIRouter` 上的都算，路由器的 `prefix` 加上 `include_router(...)` 给的前缀，支持嵌套路由器和子应用（`app.mount(...)`）。
-- 在其他模块注册的蓝图和路由器会顺着导入找到。路径、前缀或方法列表可以是模块常量或配置属性（`settings = Settings()` 时的 `settings.API_V1_STR`）；只有运行时才能确定路径或前缀的路由（f-string、计算出的值）不会列出，以免显示错误的 URL。
+- 在其他模块注册的蓝图和路由器会顺着导入找到，经由包的 `__init__.py` 转手导入的也一样。路径、前缀或方法列表可以是模块常量或配置属性（`settings = Settings()` 时的 `settings.API_V1_STR`）；只有运行时才能确定路径或前缀的路由（f-string、计算出的值）不会列出，以免显示错误的 URL。
 - 只有已知应用、蓝图或路由器上的装饰器才算路由，测试里的 `@mock.patch(...)` 不算。
 - 路径参数写成 `{name}`（Flask 的 `<int:id>` 变成 `{id}`）。这些路由会出现在随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全，请求 URL 也能跳转到对应的视图函数。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:5000`（Flask）或 `http://127.0.0.1:8000`（FastAPI）。
+
+### Django
+
+Django 的路由也会建立索引，来源是项目的 URLconf（跳过虚拟环境和排除的文件夹）：
+
+- `urlpatterns` 中的 `path()`、`re_path()` 和 `url()` 条目，加上通向它们的各层 `include()` 的前缀。`include()` 可以写模块名，也可以传入导入的模块或模式列表。
+- URL 从设置中的 `ROOT_URLCONF` 开始，没有被包含的 URLconf 不会显示路由。项目中没有 `ROOT_URLCONF` 时（可复用应用），从每个未被其他 URLconf 包含的 URLconf 开始。
+- `urlpatterns` 可以用 `+`、`+=`、`append`、`extend` 和 `*other` 拼成。`i18n_patterns()` 下的语言是一个参数，如 `/{language_code}/about/`；设置 `prefix_default_language=False` 时，显示默认语言的 URL，不带前缀。
+- 参数写成 `{name}`（`<int:pk>` 和 `(?P<pk>\d+)` 变成 `{pk}`），正则表达式中未命名的分组写成 `{var}`。
+- 路径只有运行时才能确定（f-string、`settings.BASE_PATH`），或正则表达式没有唯一形式（`a|b`）的路由不会列出，以免显示错误的 URL。已安装软件包、admin 以及 Django REST framework 路由器（`router.urls`）的路由不会列出。
+- Django 会把任何方法的请求交给视图，因此路由的方法显示为 `*`，生成的是 `GET` 请求。
+- 这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `manage.py runserver` 监听的地址。
 
 ### Laravel 和 Symfony
 
 Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP 和 YAML 文件（跳过 `vendor`、`node_modules`、Symfony 的 `var`、Laravel 的 `storage` 以及排除的文件夹）：
 
-- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`，还有 `Route::resource` / `apiResource` 及其 `only` 和 `except`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
-- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
+- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` / `redirect`，还有 `Route::resource` / `apiResource` / `singleton` / `apiSingleton`（或它们的列表 `Route::apiResources([…])`）及其 `only`、`except`、`parameters` 和 `shallow`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
+- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法，属性中本地化路由的每个路径各列一条；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
 - 路径只有在运行时才能确定的路由（变量、字符串拼接）会被略过，而不是显示在错误的 URL 下。其他文件添加的前缀无法得知：服务提供者中的 `Route::prefix()`，或带 `prefix` 的 YAML `resource:` 导入。
 - 路径参数写成 `{name}`（Laravel 的 `{user?}` 和 `{post:slug}` 变成 `{user}` 和 `{post}`）。这些路由会出现在随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `artisan serve` 和 **Symfony server** 配置监听的地址。
@@ -219,6 +277,18 @@ Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS
 - 路径和前缀可以是字符串字面量、静态模板字符串、`+` 拼接或常量（含导入的常量、对象常量和字符串枚举）。路径或前缀只有在运行时才能确定的路由（动态模板插值、正则路径、环境变量）会被略过，而不是显示在错误的 URL 下。
 - 路径参数写成 `{name}`（`:id`、`:id?`、`:id(\d+)`、Hono 的 `:id{[0-9]+}` 和 `*splat` 会变成 `{id}` 和 `{splat}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（默认发往 `http://localhost:3000`）。
 
+### Go
+
+Go 的路由也会建立索引，来源是使用 `net/http`、Gin、Chi 或 Gorilla mux 路由器，或注册路由的 `.go` 文件（跳过 `_test.go` 文件、`vendor`、`testdata` 以及排除的文件夹）：
+
+- `net/http`：`ServeMux` 和默认 mux 上的 `HandleFunc` 与 `Handle`，支持模式中的方法、主机和通配符（`GET /tasks/{id}/`），以及 `http.StripPrefix` 在转交给另一个路由器之前去掉的前缀。
+- Gin：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS`、`Any`、`Handle` 和 `Match`，并加上嵌套 `Group` 的前缀。
+- Chi：`Get` / `Post` / …、`Method`、`MethodFunc`、`Handle` 和 `HandleFunc`，并加上 `Route` 和 `Mount` 的前缀，`Group` 内以及 `With` 之后的路由同样支持。
+- Gorilla mux：`HandleFunc` 和 `Handle`（方法由 `Methods` 指定）、`PathPrefix(…).Subrouter()`，以及由 `Path(…)` 构建的路由。
+- 路由器会沿着变量、结构体字段、函数参数和返回值继续追踪，也包括项目中的其他包：`users.Register(r.Group("/users"))` 会把 `Register` 中的路由放到 `/users` 下。
+- 路径可以是字符串字面量、常量、由调用方传入这些值的函数参数，或它们的 `+` 拼接。通过自己编写的函数（`a.Get("/users", h)`）注册的路由，会列在调用该函数的位置。路径、方法或前缀只有在运行时才能确定的路由（配置值、遍历路由表的循环）会被略过，而不是显示在错误的 URL 下。项目中没有任何地方传入的 Gin 路由组上的路由也是如此。
+- 路径参数写成 `{name}`（`:id`、`*path`、`{id:[0-9]+}` 和 `{path...}` 会变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（发往 `http://localhost:8080`）。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航
@@ -226,6 +296,8 @@ Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS
 在 Java 或 Kotlin 的 `@FeignClient` 接口中，点击装订线上的 **跳转到 Feign 端点** 箭头，或从编辑器菜单、查找操作中执行同名操作。在 `@GetMapping("/users/{id}")` 等字面量路径上，也可以使用修饰键点击或跳转到声明。有多个候选时会显示已有的声明选择器；方法声明仍保留原来的查找用法行为。
 
 内置索引按 HTTP 方法和字面量路径匹配控制器，支持完整的 `{variable}` 路径段。Feign 的字面量 `name` 或 `value` 会与目标模块 `src/main/resources` 或其 `config` 子目录中 `application.properties`、`.yml`、`.yaml` 的明确 `spring.application.name` 比较。不会继承父模块或测试资源的配置。配置身份缺失、动态或有冲突，以及客户端指定显式或动态 `url` 时，仍保留方法和路径匹配的候选。导航不会发送 HTTP 请求。
+
+如果控制器把映射写在它实现的接口上（`class UserController implements UserApi`），也能找到，并打开控制器中的实现方法。该接口必须是项目中的源码。类级别的 `@RequestMapping` 优先取控制器自己的，没有时取接口上的。
 
 要查看哪些代码调用了 Spring 端点，请打开端点的装订线菜单并选择**查找客户端**。光标位于控制器方法中时，也可以从编辑器菜单或查找操作中执行。选择器会同时列出 Feign 接口方法，以及 URL 为单个字符串字面量的 `RestTemplate`、`WebClient`、`RestClient` 调用，调用以所在的方法命名。只有执行该操作时才会在项目中搜索这些调用。只有一个服务匹配时会直接打开该声明。若有文件无法读取、搜索提前结束或找到超过 256 个客户端，会提示结果可能不完整，并改为显示选择器；**跳转到 Feign 端点**也是如此。无法确认目标服务的客户端（例如调用 `localhost` 或不带主机的路径）排在已知匹配之后，并标为**可能匹配**，即便只有一个候选也会显示选择器。明确指向其他服务的客户端会被排除。
 
@@ -363,6 +435,16 @@ client.global.set("token", response.body.token);
 
 给智能体用的 HTTP 客户端工具会列出每条记录的 `kind`（`request` 或 `run`）。它不会运行 `run` 记录：请把 `run` 指向的请求逐个运行。
 
+## 将请求移动到其他文件
+
+在请求文件中执行 **移动…**（`F6`），或在请求上按 `⌥Enter`（`Alt+Enter`）选择 **移动 HTTP 请求…**，可以把请求移动到另一个 `.http` 或 `.rest` 文件。对话框列出文件中的请求和 `run` 块，光标处或选区内的默认勾选。在 **目标文件** 中选择项目里的请求文件，或输入路径（相对于项目，或绝对路径）；文件不存在时会创建。请求添加到目标文件末尾，整个移动是一个撤销步骤。
+
+- `@name = value` 行和 `import` 行留在原文件中。移动的请求所读取的变量也会添加到目标文件，除非其中已有定义。
+- 目标文件位于其他文件夹时，`<`、`>`、`>>` 和 `run` 后面的相对路径会被改写；脚本中的路径不变。
+- **检测到问题** 会列出受影响的内容并请你确认：目标文件中值不同的变量、一方的请求将改从另一方的 `@name` 行读取的变量、将找不到请求或找到其他请求的 `run`、以变量开头的路径、目标文件中已存在的请求名称，以及目标文件中的错误。只检查这两个文件，不检查导入它们的其他文件。
+
+环境文件从目标文件所在的文件夹开始查找，因此移动到其他文件夹的请求可能使用不同的 `http-client.env.json`。
+
 ## 暂不支持
 
 - 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
@@ -370,7 +452,7 @@ client.global.set("token", response.body.token);
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
-- 按请求配置 SSL、客户端证书和关闭重定向。
+- 按请求配置 SSL 和客户端证书。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
 - `sleep()`、`setTimeout()`、`clearTimeout()`，以及请求前脚本顶层的 `await`。顶层 `await` 的错误是 `await is not supported in pre-request scripts`。

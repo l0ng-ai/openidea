@@ -108,6 +108,7 @@ import {
   useDebug,
   type DebugSession,
 } from "./state";
+import { addInlineWatch } from "./inlineWatches";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -121,6 +122,7 @@ import {
   openSmartStepChooser,
   useOverlays,
 } from "./ui/popoverStore";
+import { promptInput } from "@/workbench/inputDialogs";
 import { tx } from "@/platform/i18n";
 import { openAttachPopup } from "./attachPopup";
 
@@ -566,7 +568,8 @@ const MCP_START_WAIT_MS = 120_000;
 
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
-  const paused = "debugSessionPaused && !debugStreamTracing";
+  // A core dump has no program to move.
+  const paused = "debugSessionPaused && !debugStreamTracing && !debugCoreDump";
   const step = (id: string, title: string, kind: "over" | "into" | "out", icon: string): Action => ({
     id,
     title,
@@ -728,7 +731,8 @@ export function registerDebugActions(): () => void {
         const { path, breakpoint } = arg as { path: string; breakpoint: McpBreakpoint };
         await flushBreakpoints();
         const line = Math.max(0, breakpoint.line - 1);
-        const list = breakpointsOf(path).filter((b) => b.line !== line);
+        const current = breakpointsOf(path);
+        const list = current.filter((b) => b.line !== line);
         setFileBreakpoints(
           path,
           sortByLine([
@@ -740,6 +744,8 @@ export function registerDebugActions(): () => void {
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
+              // The user's note about the line isn't part of the agent's edit.
+              description: current.find((b) => b.line === line)?.description,
             }),
           ]),
         );
@@ -1286,6 +1292,16 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.markObject?.(),
     },
     {
+      id: "debug.pinToTop",
+      title: "Pin to Top",
+      category: "Debug",
+      icon: "pin",
+      description: "Show the selected field first in every object of its type, or unpin it",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.togglePin?.(),
+    },
+    {
       // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
       id: "debug.moveWatchUp",
       title: "Move Watch Up",
@@ -1337,6 +1353,16 @@ export function registerDebugActions(): () => void {
       run: () => void openAttachPopup(),
     },
     {
+      id: "debug.openCoreDump",
+      title: "Open Core Dump…",
+      category: "Debug",
+      icon: "debug",
+      description: "Examine the goroutines, frames and variables of a crashed Go program",
+      keywords: ["core", "crash", "post-mortem", "delve", "go"],
+      when: "projectOpen",
+      run: () => useOverlays.setState({ coreDump: true }),
+    },
+    {
       id: "debug.attachUnity",
       title: "Attach to Unity Process",
       category: "Run",
@@ -1385,6 +1411,42 @@ export function registerDebugActions(): () => void {
             tx("Force Run to Cursor failed"),
             resumeExecution(t.s.id, () => call(commands.debugRunTo(t.s.id, t.thread, c.path, c.line, true))),
           );
+      },
+    },
+    {
+      // Rider's and Visual Studio's; IDEA itself has no counterpart.
+      id: "debug.setNextStatement",
+      title: "Set Next Statement",
+      category: "Debug",
+      keywords: ["jump to cursor", "move execution point", "skip"],
+      description: "Continue from the caret's line without running the code in between",
+      when: paused,
+      run: () => {
+        const t = pausedTarget();
+        const c = cursor();
+        if (!t || !c) return;
+        if (!sessionSupports("gotoTargets", t.s)) {
+          notSupported("Set Next Statement", t.s);
+          return;
+        }
+        // The adapter moves the thread's top frame and doesn't compare its file with the caret's. A thread
+        // that didn't report the stop may be blocked in native code: it would take the jump later.
+        const top = t.s.frames[0];
+        const stopped = t.thread === t.s.stoppedThread || t.s.suspendedThreads?.some((x) => x.id === t.thread);
+        if (!stopped || !top || selectedFrame(t.s) !== top || c.path !== top.path) {
+          notifications().notify({
+            group: "run",
+            level: "info",
+            key: "debug.setNextStatement",
+            title: "Can't set the next statement here",
+            body: "Select the thread that stopped and its top frame, and put the caret in the function shown there.",
+          });
+          return;
+        }
+        void report(
+          tx("Set Next Statement failed"),
+          resumeExecution(t.s.id, () => call(commands.debugSetNextStatement(t.s.id, t.thread, c.path, c.line))),
+        );
       },
     },
     {
@@ -1547,6 +1609,26 @@ export function registerDebugActions(): () => void {
       category: "Debug",
       when: "debugSessionActive",
       run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
+    },
+    {
+      id: "debug.addInlineWatch",
+      title: "Add Inline Watch",
+      category: "Debug",
+      icon: "eye",
+      description: "Show the value of the selected expression, or the one at the caret, at the end of its line",
+      when: "debugSessionPaused && textEditorActive",
+      run: async () => {
+        const ed = activeEditor();
+        if (!ed) return;
+        const { doc, selection } = ed.view.state;
+        const { from, to, head, empty } = selection.main;
+        // A line selected with its line break ends on the next one.
+        const end = empty ? head : from + doc.sliceString(from, to).trimEnd().length;
+        const line = doc.lineAt(end).number - 1;
+        const expression =
+          evaluateSeed().trim() || (await promptInput({ title: tx("Add Inline Watch"), label: tx("Expression:") }));
+        if (expression) addInlineWatch(ed.ctx.path, line, expression);
+      },
     },
     {
       id: "debug.traceStreamChain",

@@ -8,6 +8,7 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { anchorLine } from "@/editor/navigationProviders";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, type DocumentLink } from "@/platform/ipc";
 import { onOtherShare } from "@/platform/paths";
@@ -15,6 +16,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { CJK_PUNCTUATION } from "@/platform/urlText";
 import { executeAction } from "@/platform/actions";
 import { editorService } from "@/workbench/contributions";
+import { workflowUsesReference } from "./githubWorkflows";
 import { lspRequest } from "./lsp";
 import { npmDependencyReference } from "./npmDependencies";
 import { rangeToOffsets } from "./positions";
@@ -76,7 +78,18 @@ export function linkReference(
 // --- references found in the text -------------------------------------------
 
 const URL_END = `\\s"'\`<>()[\\]{}${CJK_PUNCTUATION}`;
-const URL_RE = new RegExp(`\\b(?:https?:\\/\\/|mailto:)[^${URL_END}]+[^${URL_END},.;:!?]`, "g");
+const URL_CHAR = `[^${URL_END}]`;
+const URL_LAST = `[^${URL_END},.;:!?]`;
+const GROUP_CHAR = `(?!https?:\\/\\/|mailto:)${URL_CHAR}`;
+/** Balanced parentheses, around no other URL. */
+const URL_GROUP = `\\((?:${GROUP_CHAR}|\\((?:${GROUP_CHAR})*\\))*\\)`;
+/** Parentheses right after punctuation are not part of the URL: `/Foo_(bar)` is whole, `/Foo.(bar)` ends at `Foo`. */
+const URL_PART = `[,.;:!?]*${URL_LAST}(?:${URL_GROUP})*`;
+const URL_RE = new RegExp(
+  `\\b(?:https?:\\/\\/[^${URL_END}/?#]+(?:[/#](?:${URL_GROUP})*(?:${URL_PART})*|\\?(?:${URL_PART})+)` +
+    `|(?:https?:\\/\\/|mailto:)${URL_CHAR}+${URL_LAST})`,
+  "g",
+);
 const QUOTED_RE = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g;
 /** Unquoted targets: Markdown `[x](path)` / `![x](path "title")`, CSS `url(path)`. */
 const BARE_RE = /\]\(([^()\s]+)(?:\s+"[^"]*")?\)|\burl\(\s*([^()'"\s]+)\s*\)/g;
@@ -97,6 +110,20 @@ function contextRooted(value: string): { path: string; offset: number } | null {
   return looksLikePath(path) ? { path, offset: root[0].length } : null;
 }
 
+/** A Terraform path from its module's folder, without interpolations after it: `"${path.module}/user.tftpl"`. */
+const MODULE_PATH = /"\$\{\s*path\.module\s*\}(\/(?:[^"\\$%\n]|[$%](?!\{))+)"/g;
+
+/** The path after `${path.module}` at `col` of `line`, also in a string nested in an interpolation. */
+function modulePath(line: string, col: number): { value: string; from: number; to: number } | null {
+  for (const m of line.matchAll(MODULE_PATH)) {
+    const to = m.index + m[0].length - 1;
+    const from = to - m[1]!.length;
+    // It has no query, fragment or percent escapes: those characters belong to the file name.
+    if (from <= col && col <= to) return { value: `.${m[1]!.replace(/[%?#]/g, encodeURIComponent)}`, from, to };
+  }
+  return null;
+}
+
 /** Whether a string literal looks like a file path rather than prose or an identifier. */
 export function looksLikePath(value: string): boolean {
   if (!value || value.length > MAX_PATH || /^[a-z][\w+.-]*:/i.test(value) || /[\s<>|*?]/.test(value)) return false;
@@ -112,6 +139,8 @@ export function textReference(text: Text, offset: number): Reference | null {
     if (col >= m.index && col <= m.index + m[0].length)
       return { kind: "url", from: line.from + m.index, to: line.from + m.index + m[0].length, url: m[0] };
   }
+  const module = modulePath(line.text, col);
+  if (module) return { kind: "path", from: line.from + module.from, to: line.from + module.to, value: module.value };
   const strings = [
     ...[...line.text.matchAll(QUOTED_RE)].map((m) => ({
       value: m[1] ?? m[2] ?? m[3] ?? "",
@@ -147,20 +176,26 @@ async function isFile(path: string): Promise<boolean> {
   }
 }
 
+const percentDecoded = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+};
+
 /** Resolves a `path` reference (in the backend, like IDEA's file references); null when nothing exists there. */
 export async function resolvePath(ref: Reference, from: string): Promise<Reference | null> {
   if (ref.kind !== "path") return ref;
   if (ref.value.startsWith("#")) {
-    try {
-      return { kind: "file", from: ref.from, to: ref.to, path: from, fragment: decodeURIComponent(ref.value.slice(1)) };
-    } catch {
-      return null;
-    }
+    const fragment = percentDecoded(ref.value.slice(1));
+    return fragment === null ? null : { kind: "file", from: ref.from, to: ref.to, path: from, fragment };
   }
   if (!isTauri()) return null;
   const path = await call(commands.fsResolveReference(from, ref.value)).catch(() => null);
   if (!path) return null;
-  const fragment = ref.value.split("#")[1] ?? null;
+  const raw = ref.value.split("#")[1] ?? null;
+  const fragment = raw && (percentDecoded(raw) ?? raw);
   return (await isFile(path))
     ? { kind: "file", from: ref.from, to: ref.to, path, fragment }
     : { kind: "folder", from: ref.from, to: ref.to, path };
@@ -168,35 +203,41 @@ export async function resolvePath(ref: Reference, from: string): Promise<Referen
 
 // --- following ----------------------------------------------------------------
 
-/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, an element id or a Markdown heading. */
-export function fragmentOffset(text: string, path: string, fragment: string): number | null {
-  const line = /^L(\d+)(?:[,:C](\d+))?$/i.exec(fragment);
-  const lines = text.split("\n");
-  if (line) {
-    const n = Math.min(Number(line[1]) - 1, lines.length - 1);
-    if (n < 0) return null;
-    const col = Math.min(Math.max(Number(line[2] ?? 1) - 1, 0), lines[n]!.length);
-    return lines.slice(0, n).reduce((a, l) => a + l.length + 1, 0) + col;
-  }
-  const esc = fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (/\.(md|markdown|mdx)$/i.test(path)) {
-    let offset = 0;
-    for (const l of lines) {
-      const h = /^#{1,6}\s+(.*?)\s*#*$/.exec(l);
-      if (h && slug(h[1]!) === fragment.toLowerCase()) return offset;
-      offset += l.length + 1;
-    }
-  }
-  const m = new RegExp(`\\b(?:id|name)\\s*=\\s*["']?${esc}(?=["'\\s>])`).exec(text);
-  return m ? m.index : null;
+/**
+ * The attribute of the element a browser scrolls to for `#fragment`: the first one with that `id`, else the
+ * first `<a name>`. Any other `id` or `name`, then a commented-out one, counts only when there is none.
+ */
+function elementOffset(text: string, fragment: string): number | null {
+  const value = `\\s*=\\s*["']?${fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=["'\\s>])`;
+  // Not `data-id`, `:id`, `[id]` or a URL's `?id=`.
+  const id = new RegExp(`(^|[^\\w:.?&;-])(?:xml:)?[iI][dD]${value}`);
+  const named = new RegExp(`(<[aA](?=\\s)(?:"[^"<]*"|'[^'<]*'|[^"'<>])*?\\s)[nN][aA][mM][eE]${value}`);
+  const visible = text.replace(/<!--(?:-?>|[\s\S]*?(?:-->|$))/g, (comment) => " ".repeat(comment.length));
+  const any = new RegExp(`(\\b)(?:id|name)${value}`);
+  const m = id.exec(visible) ?? named.exec(visible) ?? any.exec(visible) ?? any.exec(text);
+  return m && m.index + m[1]!.length;
 }
 
-const slug = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .trim()
-    .replace(/\s+/g, "-");
+/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, a Markdown heading, an element id or the start of `L12-L20`. */
+export async function fragmentOffset(text: string, path: string, fragment: string): Promise<number | null> {
+  const lines = text.split("\n");
+  const lineStart = (n: number) => lines.slice(0, n).reduce((a, l) => a + l.length + 1, 0);
+  const position = (m: RegExpExecArray) => {
+    const n = Math.min(Number(m[1]) - 1, lines.length - 1);
+    if (n < 0) return null;
+    const col = Math.min(Math.max(Number(m[2] ?? 1) - 1, 0), lines[n]!.length);
+    return lineStart(n) + col;
+  };
+  const line = /^L(\d+)(?:[,:C](\d+))?$/i.exec(fragment);
+  if (line) return position(line);
+  const anchor = await anchorLine(path, text, fragment);
+  if (anchor !== null) return lineStart(anchor);
+  const element = elementOffset(text, fragment);
+  if (element !== null) return element;
+  // Last: `L1-L2` can also be a heading.
+  const range = /^L(\d+)(?:C(\d+))?-L?\d+(?:C\d+)?$/i.exec(fragment);
+  return range && position(range);
+}
 
 export async function followReference(ref: Reference): Promise<void> {
   if (ref.kind === "missing") throw new Error(`Cannot find file '${ref.value}'`);
@@ -212,7 +253,7 @@ export async function followReference(ref: Reference): Promise<void> {
   let selection: { line: number; col: number } | undefined;
   if (ref.fragment) {
     const text = await call(commands.fsReadText(ref.path)).catch(() => null);
-    const offset = text === null ? null : fragmentOffset(text, ref.path, ref.fragment);
+    const offset = text === null ? null : await fragmentOffset(text, ref.path, ref.fragment);
     if (text !== null && offset !== null) {
       const before = text.slice(0, offset);
       const line = before.split("\n").length - 1;
@@ -236,6 +277,8 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
     if (!doc.virtual) {
       const npm = await npmDependencyReference(view.state.doc, offset, doc.path);
       if (npm) return npm;
+      const uses = await workflowUsesReference(view.state.doc, offset, doc.path);
+      if (uses) return uses;
     }
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);

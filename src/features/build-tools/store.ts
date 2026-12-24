@@ -315,7 +315,7 @@ async function readModel(recheck: boolean): Promise<void> {
       followUp = false;
       // The automatic reload's own conditions; a reload started by hand arms its follow-up only when they hold too.
       const reloads = !!maven?.stale && maven.syncedAt !== null && roots?.length !== 0;
-      if (reloads && !running) void syncTool("maven", null, roots);
+      if (reloads && !running) void syncTool("maven", null, roots, true);
       // The running reload skips members outside its list: pick them up once it ends.
       // A follow-up that finds another reload running hands itself to that one.
       else if (
@@ -852,11 +852,15 @@ export function requestSync(tool: BuildTool, buildDir: string | null = null) {
   } else void syncTool(tool, buildDir);
 }
 
-/** Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null. */
+/**
+ * Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null.
+ * `changedOnly` lets Maven skip the top-level projects nothing changed for.
+ */
 export async function syncTool(
   tool: BuildTool,
   buildDir: string | null = null,
   staleRoots?: readonly string[] | null,
+  changedOnly = false,
 ): Promise<void> {
   const state = useBuild.getState();
   const gen = generation;
@@ -925,7 +929,9 @@ export async function syncTool(
       // Only the last model is kept: the members before it skip building theirs.
       const skipModel = replies >= 0 && i < replies;
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      const reply = await call(commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel));
+      const reply = await call(
+        commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel, changedOnly),
+      );
       if (!skipModel) next = reply;
     }
     if (!next) return;

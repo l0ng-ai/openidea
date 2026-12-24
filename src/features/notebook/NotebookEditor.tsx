@@ -9,22 +9,50 @@ import {
   type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { NotebookCell, NotebookCellDoc } from "@/bindings";
 import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
-import type { EditorInput } from "@/workbench/contributions";
+import {
+  Button,
+  copyMenuFor,
+  Dialog,
+  EmptyState,
+  IconButton,
+  Select,
+  selectableText,
+  showContextMenu,
+  Spinner,
+  textFieldMenuFor,
+  type SelectOption,
+} from "@/ui";
+import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
 import { trackNotebookFocus } from "./runCell";
+import { SPLIT_MERGE_MENU } from "./splitMerge";
 import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
+
+/** Structure outline of a notebook: one row per cell, named by its first heading or line. */
+function cellOutlineLabel(cell: NotebookCell, index: number): string {
+  const line = cell.source.match(/^\s*\S.*$/m)?.[0].trim();
+  if (!line) return `${tx("Cell")} ${index + 1}`;
+  const heading = cell.cellType === "markdown" ? /^#{1,6}\s+(.+)$/.exec(line)?.[1] : undefined;
+  const label = heading ?? line;
+  return label.length > 80 ? `${label.slice(0, 80)}…` : label;
+}
+
+function notebookOutlineNodes(cells: readonly NotebookCell[]): EditorOutlineNode[] {
+  return cells.map((cell, index) => ({ id: cell.id, label: cellOutlineLabel(cell, index), children: [] }));
+}
 
 export function NotebookEditor({ input }: { input: EditorInput }) {
   if (!input.path) return <EmptyState title="Notebook path is missing" />;
@@ -32,9 +60,11 @@ export function NotebookEditor({ input }: { input: EditorInput }) {
 }
 
 function NotebookDocument({ session }: { session: NotebookSession }) {
+  const tabId = useEditorTabId();
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const publishedOutline = useRef<string | null>(null);
   const [selected, select] = useState<string | null>(session.selectedCell);
   const [view] = useState<NotebookView>(() => ({}));
   // A notebook shown again keeps the cell selected since its last reveal.
@@ -54,6 +84,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     refold();
   };
   const cells = session.cells();
+  const outlineKey = tabId ? JSON.stringify(cells.map((cell, index) => [cell.id, cellOutlineLabel(cell, index)])) : "";
   const active = cells.find((cell) => cell.id === selected) ?? cells.find((cell) => cell.cellType === "code");
   const invoke = useCallback(
     (work: Promise<unknown>) => {
@@ -93,6 +124,21 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     invoke(session.load());
   }, [session, invoke]);
   useLayoutEffect(() => (root.current ? trackNotebookFocus(root.current, session, view) : undefined), [session, view]);
+  useEffect(() => {
+    if (!tabId || publishedOutline.current === outlineKey) return;
+    publishedOutline.current = outlineKey;
+    setEditorOutline(tabId, {
+      nodes: notebookOutlineNodes(session.cells()),
+      navigate: (id, focus = true) => session.reveal(id, undefined, "start", { target: "cell", view, focus }),
+    });
+  }, [tabId, outlineKey, session, view]);
+  useEffect(() => {
+    if (!tabId) return;
+    return () => {
+      publishedOutline.current = null;
+      setEditorOutline(tabId, null);
+    };
+  }, [tabId]);
   const reveal = state.reveal && (state.reveal.view ?? view) === view ? state.reveal : null;
   useEffect(() => {
     if (!reveal || reveal.seq <= revealedBefore) return;
@@ -459,6 +505,7 @@ function NotebookCellView({
   const structuralDisabled = frozen || running;
   useLayoutEffect(() => {
     if (reveal?.target !== "cell" || !session.takeReveal(reveal)) return;
+    if (reveal.focus === false) return;
     section.current?.focus({ preventScroll: true });
     // A cell editor removed while it has focus (rendered Markdown) never reports losing it.
     if (!focusedCellEditor()) {
@@ -473,6 +520,23 @@ function NotebookCellView({
       tabIndex={-1}
       onFocusCapture={onSelect}
       onClick={onSelect}
+      onContextMenu={(event) => {
+        const target = event.target as HTMLElement;
+        // A gutter breakpoint opens its own popover; React also nests the cell type's popup here.
+        if (event.defaultPrevented || !event.currentTarget.contains(target)) return;
+        event.preventDefault();
+        onSelect();
+        const editor = target.closest<HTMLElement>(".cm-editor");
+        const view = editor && EditorView.findFromDOM(editor);
+        // Its focus event comes only after the menu has taken the focus.
+        if (view) session.addView(cell.id, view, true);
+        // Outside the selection a right-click moves the caret, as in the editor.
+        const pos = view?.posAtCoords({ x: event.clientX, y: event.clientY }) ?? null;
+        if (view && pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
+          view.dispatch({ selection: EditorSelection.cursor(pos) });
+        const text = copyMenuFor(target) ?? textFieldMenuFor(target);
+        showContextMenu(event, [...(text ? [...text, { kind: "separator" as const }] : []), ...SPLIT_MERGE_MENU]);
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

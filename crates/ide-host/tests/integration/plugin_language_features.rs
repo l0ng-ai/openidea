@@ -259,6 +259,10 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     );
     assert!(p.language_signature_help(&doc, Pos::default()).is_none());
     assert!(p.info_of(ID).unwrap().stats.slow_calls > 0);
+    // Navigation the user waits for isn't dropped with them; the gutter markers' requests are.
+    assert!(!p.language_implementation(&doc, Pos::default()).is_empty());
+    assert!(!p.language_type_definition(&doc, Pos::default()).is_empty());
+    assert!(p.language_implementation_markers(&doc, Pos::default()).is_empty());
 }
 
 // Same TCP fake-server pattern as plugin_refactoring; the real Wasm export supplies the range.

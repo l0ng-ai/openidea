@@ -58,7 +58,7 @@
 
 .kpiGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-3);
   padding: var(--space-4) var(--usage-inset);
   border-bottom: 1px solid var(--border);

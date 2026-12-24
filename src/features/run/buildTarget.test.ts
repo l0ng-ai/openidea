@@ -31,6 +31,14 @@ const GRADLE: GradleModel = {
 };
 
 describe("selectedBuildTarget", () => {
+  it("resolves the modules of a project on a network share", () => {
+    const root = "//?/UNC/nas/work/app";
+    for (const module of ["api", `${root}/api`]) {
+      const app = cfg({ module });
+      expect(selectedBuildTarget(app, [app], root).target, module).toBe(`${root}/api`);
+    }
+  });
+
   it("resolves Java and Spring Boot application modules against the project root", () => {
     const sub = cfg({ name: "App", kind: "application", module: "fixtures/java-app" });
     expect(selectedBuildTarget(sub, [sub], "/repo")).toEqual({

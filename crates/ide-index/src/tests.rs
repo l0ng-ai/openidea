@@ -897,6 +897,37 @@ fn symbols_named_any_resolves_directory_case_aliases() {
 }
 
 #[test]
+fn symbols_named_any_handles_long_names_duplicates_and_large_batches() {
+    let long_name = "VeryLongSymbolIdentifierExceedingSixtyFourCharactersForLengthBitsetCoverage";
+    assert!(long_name.len() > 64);
+    let mut source = format!("struct {long_name};\n");
+    for i in 0..60 {
+        source.push_str(&format!("fn sym_{i}() {{}}\n"));
+    }
+    let fixture = Fixture::new(&[
+        ("app/sub/a.rs", source.as_str()),
+        ("app/sub/b.rs", &format!("struct {long_name};\nfn sym_0() {{}}\nfn sym_0() {{}}\n")),
+        ("app/sub2/c.rs", &format!("struct {long_name};\nfn sym_0() {{}}\n")),
+    ]);
+    let idx = fixture.open();
+    let sub = fixture.root.join("app/sub");
+    assert!(idx.symbols_named_any(&[], &sub, 10).is_empty());
+    assert!(idx.symbols_named_any(&["sym_0".to_string()], &sub, 0).is_empty());
+
+    let mut names: Vec<String> = (0..60).map(|i| format!("sym_{i}")).collect();
+    names.push(long_name.to_string());
+    names.push("sym_0".to_string()); // duplicate
+    names.push("missing_name".to_string());
+    // Trailing slash and boundary check: `app/sub/` must not match `app/sub2/`.
+    let sub_with_slash = PathBuf::from(format!("{}/", sub.display()));
+    let found = idx.symbols_named_any(&names, &sub_with_slash, 2);
+    assert!(found.iter().all(|m| m.rel_path.starts_with("app/sub/")));
+    assert_eq!(found.iter().filter(|m| m.name == long_name).count(), 2);
+    assert_eq!(found.iter().filter(|m| m.name == "sym_0").count(), 2);
+    assert_eq!(found.len(), 60 + 1 + 2);
+}
+
+#[test]
 fn inheritance_reports_python_classes_and_their_bases() {
     let f = Fixture::new(&[(
         "app.py",

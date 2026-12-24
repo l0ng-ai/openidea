@@ -406,6 +406,7 @@ describe("items and rows", () => {
     expect(sectionsFor("all", true)).toEqual(["recent", "recentActions"]);
     expect(sectionsFor("classes", true)).toEqual([]);
     expect(sectionsFor("all", false)).toEqual([
+      "calculator",
       "classes",
       "files",
       "symbols",

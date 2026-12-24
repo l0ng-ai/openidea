@@ -20,10 +20,10 @@ import { typeRows } from "./AddConfigPopup";
 import { runBeforeLaunch } from "./beforeLaunch";
 import { buildRows } from "./ConfigChooser";
 import { ConfigForm, memberRows } from "./ConfigForm";
-import { compoundChildren, compoundCycle, formatEnv, parseEnv, validateConfig } from "./configs";
+import { compoundChildren, compoundCycle, formatEnv, parseEnv, parsePastedEnv, validateConfig } from "./configs";
 import { contextConfig } from "./context";
 import { EditConfigsOverlay, moveConfig, treeRows } from "./EditConfigsDialog";
-import { pasteRows } from "./EnvDialog";
+import { EnvDialog, pasteRows, rowsText } from "./EnvDialog";
 import {
   CURRENT_FILE,
   prepareLaunch,
@@ -1005,7 +1005,7 @@ describe("environment variables", () => {
       { key: "A", value: "1" },
       { key: "B", value: "x;y\\z" },
     ]);
-    expect(parseEnv('# comment\nexport A=1\nB = "two words"\n\nbad\n')).toEqual([
+    expect(parsePastedEnv('# comment\nexport A=1\nB = "two words"\n\nbad\n')).toEqual([
       { key: "A", value: "1" },
       { key: "B", value: "two words" },
     ]);
@@ -1013,6 +1013,128 @@ describe("environment variables", () => {
       { key: "A", value: "1" },
       { key: "C", value: "3" },
     ]);
+  });
+
+  const pasted = (text: string) => parsePastedEnv(text).map((v) => [v.key, v.value]);
+
+  it("reads pasted .env lines without their comments and quotes", () => {
+    const text = [
+      "\ufeff# database",
+      'TITLE="My app"   # shown in the header',
+      "PORT=8080\t# local",
+      "EMPTY= # optional",
+      "COLOR=#fff",
+      "ANCHOR=/docs#top",
+      "HASH='a # b'",
+      'JSON="{\\"a\\": \\"b\\"}"',
+      'LINES="a\\tb\\nc"',
+      "RAW='a\\nb'",
+      "URL=http://${HOST}/x",
+      "PATHS=a;b\\\\c",
+    ].join("\r\n");
+    expect(pasted(text)).toEqual([
+      ["TITLE", "My app"],
+      ["PORT", "8080"],
+      ["EMPTY", ""],
+      ["COLOR", "#fff"],
+      ["ANCHOR", "/docs#top"],
+      ["HASH", "a # b"],
+      ["JSON", '{"a": "b"}'],
+      ["LINES", "a\tb\nc"],
+      ["RAW", "a\\nb"],
+      ["URL", "http://${HOST}/x"],
+      ["PATHS", "a;b\\\\c"],
+    ]);
+  });
+
+  it("reads a pasted quoted value that spans lines", () => {
+    expect(pasted('KEY="-----BEGIN KEY-----\r\nabc==\r\n# not a comment\r\n-----END KEY-----" # key\r\nB=2')).toEqual([
+      ["KEY", "-----BEGIN KEY-----\nabc==\n# not a comment\n-----END KEY-----"],
+      ["B", "2"],
+    ]);
+    expect(pasted("A=\"x\nB='y\nC=3")).toEqual([
+      ["A", '"x'],
+      ["B", "'y"],
+      ["C", "3"],
+    ]);
+    expect(pasted('DIR="C:\\app\\"\nB="2"\nMSG=\'tis\nN=\'bob\'')).toEqual([
+      ["DIR", '"C:\\app\\"'],
+      ["B", "2"],
+      ["MSG", "'tis"],
+      ["N", "bob"],
+    ]);
+  });
+
+  it("tells one pasted .env line from the text of the field", () => {
+    expect(pasted('export TITLE="My app" # title')).toEqual([["TITLE", "My app"]]);
+    expect(pasted("PORT=8080 # local\n")).toEqual([["PORT", "8080"]]);
+    expect(pasted('A="x;y"')).toEqual([["A", "x;y"]]);
+    expect(pasted("# A=1")).toEqual([]);
+    expect(pasted("A=C:\\dir")).toEqual([["A", "C:\\dir"]]);
+    expect(pasted("A=C:\\\\dir")).toEqual([["A", "C:\\dir"]]);
+    expect(pasted('A="x";B=y\\;z # 1')).toEqual([
+      ["A", '"x"'],
+      ["B", "y;z # 1"],
+    ]);
+  });
+
+  it("copies rows as lines that paste back unchanged", () => {
+    const values = [
+      "",
+      "1",
+      "a b",
+      " a ",
+      "a # b",
+      "#a",
+      "a;b",
+      "a\\\\b",
+      '"a"',
+      "it's",
+      "'",
+      ' "x',
+      "'a' # \"$b\"",
+      "a \nb",
+      "a\r\nb='",
+    ];
+    const rows = values.map((value, i) => ({ key: `V${i}`, value }));
+    expect(pasteRows([], rowsText(rows))).toEqual(rows);
+    for (const row of rows) expect(pasteRows([], rowsText([row]))).toEqual([row]);
+    expect(
+      rowsText([
+        { key: "A", value: "a b" },
+        { key: "B", value: "a # b" },
+      ]),
+    ).toBe("A=a b\nB='a # b'");
+  });
+
+  it("keeps a quoted value typed in the field as written", () => {
+    expect(parseEnv('A="x y" # c')).toEqual([{ key: "A", value: '"x y" # c' }]);
+  });
+
+  it("keeps the line breaks of a value when another variable is edited in the field", () => {
+    const type = typeFor("shell")!;
+    const config = { ...newConfigOfType(type, []), env: { KEY: "a\r\nb;c", B: "2" } };
+    const changed = vi.fn();
+    render(<ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={changed} modifyRequest={0} />);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Environment variables" });
+    const edit = (value: string) => {
+      fireEvent.change(field, { target: { value } });
+      return changed.mock.lastCall![0].env;
+    };
+    expect(edit(`${field.value}1`)).toEqual({ KEY: "a\r\nb;c", B: "21" });
+    expect(edit("KEY=ab;B=2")).toEqual({ KEY: "ab", B: "2" });
+  });
+
+  it("pastes a .env file into the Environment Variables dialog", async () => {
+    const readText = vi.fn(async () => 'TITLE="My app" # title\nPORT=8080 # local\n');
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { readText } }));
+    const ok = vi.fn();
+    render(<EnvDialog env={{ PORT: "1" }} includeSystemEnv onOk={ok} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    expect(await screen.findByDisplayValue("My app")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(ok).toHaveBeenCalledWith({ PORT: "8080", TITLE: "My app" }, true);
+    vi.unstubAllGlobals();
   });
 });
 

@@ -16,7 +16,12 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeCommitService, notifications, type NotificationService } from "@/workbench/contributions";
+import {
+  maybeCommitService,
+  notifications,
+  type CommitMessageTarget,
+  type NotificationService,
+} from "@/workbench/contributions";
 import { REGISTRY_PAGE, isBusy } from "./model";
 import { modeIcon, modeOption } from "./composerModel";
 import {
@@ -293,18 +298,17 @@ function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "key" | "g
 let running = false;
 
 /** Asks the agent for the message of the commit being prepared and puts it in the commit field. */
-export async function generateCommitMessage(): Promise<void> {
+export async function generateCommitMessage(target?: CommitMessageTarget): Promise<void> {
   if (running) return;
   running = true;
   try {
-    await generate();
+    await generate(target ?? maybeCommitService());
   } finally {
     running = false;
   }
 }
 
-async function generate(): Promise<void> {
-  const service = maybeCommitService();
+async function generate(service: CommitMessageTarget | undefined): Promise<void> {
   if (!service) return;
   let changes;
   try {

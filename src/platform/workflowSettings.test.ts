@@ -159,6 +159,16 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ vcs: { commit: { fixOnCommit: "true" } } }).vcs.commit.fixOnCommit).toBe(false);
   });
 
+  it("keeps go fix on commit opt-in", () => {
+    expect(DEFAULT_WORKFLOW.vcs.commit.goFix).toBe(false);
+    expect(validateWorkflow({ vcs: { commit: { goFix: true } } }).vcs.commit).toMatchObject({
+      goFix: true,
+      fixOnCommit: false,
+      reformat: false,
+    });
+    expect(validateWorkflow({ vcs: { commit: { goFix: "true" } } }).vcs.commit.goFix).toBe(false);
+  });
+
   it("keeps the double-click choice unset until it is made", () => {
     expect(DEFAULT_WORKFLOW.vcs.commit.doubleClickOpensDiff).toBeNull();
     expect(validateWorkflow(undefined).vcs.commit.doubleClickOpensDiff).toBeNull();
@@ -174,16 +184,24 @@ describe("validateWorkflow", () => {
       openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
+      javacVmOptions: "",
       javacOptions: "",
     });
     expect(
       validateWorkflow({
-        build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false, javacOptions: "-g" },
+        build: {
+          openToolWindow: "always",
+          focusToolWindow: "always",
+          xcodeIndexBuild: false,
+          javacVmOptions: "-Xss8m",
+          javacOptions: "-g",
+        },
       }).build,
     ).toEqual({
       openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
+      javacVmOptions: "-Xss8m",
       javacOptions: "-g",
     });
     expect(
@@ -261,7 +279,9 @@ describe("validateWorkflow", () => {
       debug: "var(--ansi-cyan)",
       trace: "var(--ansi-magenta)",
     });
-    expect(v.terminal).toMatchObject({ cursorShape: "bar", env: { A: "1" }, tabName: "Local" });
+    expect(v.terminal).toMatchObject({ cursorShape: "bar", env: { A: "1" }, tabName: "" });
+    // A typed "Local" is not the default: a remote window would otherwise replace it.
+    expect(validateWorkflow({ terminal: { tabName: "Local" } }).terminal.tabName).toBe("Local");
     expect(v.externalTools.map((t) => [t.id, t.name])).toEqual([
       ["x", "Lint"],
       ["x_", "Again"],

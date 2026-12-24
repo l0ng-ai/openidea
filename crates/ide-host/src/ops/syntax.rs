@@ -11,10 +11,12 @@ use crate::Project;
 use ide_command::command;
 
 use super::blocking;
-use ide_core::{CancellationToken, DocId, IdeError, IdeResult, LanguageId, Pos, Range, RequestId};
+use ide_core::{
+    CancellationToken, DocId, IdeError, IdeResult, LanguageId, OutlineItem, Pos, Range, RequestId, SymbolKind,
+};
 use ide_syntax::{
     ExpressionAt, FileIdentifiers, IdentifierOccurrence, Locals, NodeAt, Snapshot, StructuralRanges, StructureResult,
-    StructureService, StructureSupport, SyntaxErrors,
+    StructureService, StructureSupport, SyntaxErrors, SyntaxRewrite,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,6 +144,46 @@ pub async fn syntax_identifiers_in_files(
     result
 }
 
+/// A function or method of a file and its whole extent.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct FunctionExtent {
+    pub name: String,
+    pub range: Range,
+}
+
+/// The functions, methods and constructors `path` declares, an enclosing one before those nested in
+/// it, from the syntax tree: which function a search result is in. An open buffer wins over disk;
+/// a file without a grammar, or too large to parse, has none.
+#[command(trust = always)]
+pub async fn syntax_functions(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FunctionExtent>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let mut found = Vec::new();
+        if let Some(doc) = project.documents.by_path(&path) {
+            let snap = project.documents.text_snapshot(doc)?;
+            if !snap.large {
+                push_functions(&project.syntax.outline(doc, &snap.language, snap.version, &snap.text), &mut found);
+            }
+        } else if std::fs::metadata(&path)?.len() <= project.documents.max_code_insight_bytes() {
+            let text = project.text_of(&path)?;
+            let language = project.languages.detect(&path, text.lines().next());
+            push_functions(&syntax.outline(&language, &text), &mut found);
+        }
+        Ok(found)
+    })
+    .await
+}
+
+fn push_functions(items: &[OutlineItem], found: &mut Vec<FunctionExtent>) {
+    for item in items {
+        if matches!(item.kind, SymbolKind::Function | SymbolKind::Method | SymbolKind::Constructor) {
+            found.push(FunctionExtent { name: item.name.clone(), range: item.range });
+        }
+        push_functions(&item.children, found);
+    }
+}
+
 /// Extend Selection chain plus statement / declaration ranges at `pos`
 /// (Move Statement, Complete Statement for languages without a Lezer grammar).
 #[command(trust = always)]
@@ -155,14 +197,29 @@ pub async fn syntax_structural_ranges(
     on_doc(host, window, doc, request, move |s, snap, c| s.structural_ranges(snap, pos, c)).await
 }
 
+/// The statement at `pos` written with the opposite keyword where that reads better (Ruby's
+/// `if !a` as `unless a`), or nothing.
+#[command(trust = always)]
+pub async fn syntax_rewrite_at(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: Option<RequestId>,
+) -> IdeResult<Option<SyntaxRewrite>> {
+    on_doc(host, window, doc, request, move |s, snap, c| s.rewrite_at(snap, pos, c)).await
+}
+
 ide_command::domain!(
     syntax:
     syntax_errors,
     syntax_expression_at,
+    syntax_functions,
     syntax_identifiers,
     syntax_identifiers_in_files,
     syntax_locals,
     syntax_node_at,
+    syntax_rewrite_at,
     syntax_structural_ranges,
     syntax_support,
 );

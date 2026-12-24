@@ -3,8 +3,13 @@
 //! fingerprints of its API and constants ([`super::classfile`]). A build compiles the changed
 //! sources, then the sources of classes that refer to a class whose API changed (or to a
 //! subclass of one), round after round until no API changes. Sets compiled against this one
-//! read its log of API changes; a changed compile-time constant, which javac copies into the
-//! classes that use it, recompiles the whole set and every set compiled against it.
+//! read its log of API changes. What javac resolves without leaving a reference is followed by
+//! other means: a source's imports count as references (a new overload in a statically imported
+//! class can win a call), and a changed compile-time constant, or a class that came or went and
+//! may take over a simple name, recompiles the sources that mention its name.
+//!
+//! A changed library compiles a set from scratch, unless every package javac asked the class
+//! path for still holds the same classes ([`SetState::lookups`]).
 use super::*;
 use std::collections::BTreeSet;
 
@@ -20,10 +25,17 @@ pub(super) struct ClassRecord {
     #[serde(default)]
     pub refs: Vec<String>,
     pub api: u64,
-    pub constants: u64,
+    /// Field name → fingerprint of the constant.
+    #[serde(default)]
+    pub constants: BTreeMap<String, u64>,
 }
 
 impl ClassRecord {
+    /// The names other sources can use this class's constants and the class `name` itself by.
+    pub fn source_names(&self, name: &str) -> impl Iterator<Item = String> + '_ {
+        self.constants.keys().cloned().chain(source_name(name))
+    }
+
     pub fn new(class: classfile::ClassFile, file: PathBuf, source: Option<PathBuf>) -> (String, Self) {
         let record = ClassRecord {
             source,
@@ -36,14 +48,7 @@ impl ClassRecord {
         };
         (class.name, record)
     }
-
-    fn has_constants(&self) -> bool {
-        self.constants != NO_CONSTANTS
-    }
 }
-
-/// The constant fingerprint of a class without compile-time constants.
-pub(super) const NO_CONSTANTS: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// The classes whose API one compilation of a set changed.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -52,24 +57,78 @@ pub(super) struct ApiChange {
     pub since: u64,
     pub generation: u64,
     pub classes: Vec<String>,
-    /// Everything counts as changed: a constant changed, or there was nothing to compare with.
+    /// The names whose meaning changed: compile-time constants, and classes that came or went.
+    #[serde(rename = "constants")]
+    pub names: Vec<String>,
+    /// Everything counts as changed: there was nothing to compare with.
     pub all: bool,
+}
+
+/// What changed in a set since the sets compiled against it last saw it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Changes {
+    pub classes: BTreeSet<String>,
+    pub names: BTreeSet<String>,
 }
 
 /// How many compilations' API changes a set keeps for the sets compiled against it; one that
 /// fell further behind compiles from scratch.
 const CHANGE_LOG: usize = 64;
 
+/// Changes when the recorded state gains something a build relies on.
+pub(super) const STATE_FORMAT: u32 = 1;
+
 /// The inputs of a source set that, when changed, compile it from scratch.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct SetStamp {
+    #[serde(default)]
+    pub format: u32,
+    /// Without the class path, which `class_path` has.
     pub options: Vec<String>,
+    /// The compiler's JVM options, except for its memory: processors can read them.
+    #[serde(default)]
+    pub jvm_args: Vec<String>,
+    #[serde(default)]
+    pub class_path: String,
     /// Classpath entries outside the reactor's outputs, with their stamps (folders have none).
     pub libraries: Vec<(PathBuf, Option<FileStamp>)>,
     /// The reactor outputs on the classpath, in order.
     pub reactor: Vec<PathBuf>,
     pub processor_path: Vec<(PathBuf, Option<FileStamp>)>,
     pub java_home: PathBuf,
+}
+
+impl SetStamp {
+    /// Whether only the libraries differ from `other`'s.
+    pub fn same_but_libraries(&self, other: &SetStamp) -> bool {
+        let with_libraries =
+            SetStamp { class_path: other.class_path.clone(), libraries: other.libraries.clone(), ..self.clone() };
+        with_libraries == *other
+    }
+}
+
+/// `options` without the class path the IDE sets, and that class path. `None` when the options
+/// name another one too, or a module path: javac then doesn't look where the IDE thinks.
+pub(super) fn split_class_path(options: &[String]) -> Option<(Vec<String>, String)> {
+    const PATHS: [&str; 10] = [
+        "-classpath",
+        "-cp",
+        "--class-path",
+        "-p",
+        "--module-path",
+        "-bootclasspath",
+        "-Xbootclasspath",
+        "-extdirs",
+        "-Djava.ext.dirs",
+        "--upgrade-module-path",
+    ];
+    let at = options.iter().position(|o| o == "-classpath").filter(|at| at + 1 < options.len())?;
+    let mut rest = options.to_vec();
+    let class_path = rest.remove(at + 1);
+    rest.remove(at);
+    let named =
+        |o: &String| PATHS.iter().any(|p| o == p || o.strip_prefix(p).is_some_and(|v| v.starts_with(['=', ':', '/'])));
+    (!rest.iter().any(named)).then_some((rest, class_path))
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -94,31 +153,37 @@ pub(super) struct SetState {
     #[serde(default)]
     pub generated_origins: BTreeMap<PathBuf, PathBuf>,
     pub unowned: Vec<PathBuf>,
+    /// Package → fingerprint of its classes in the libraries, for every package javac listed on
+    /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
+    #[serde(default)]
+    pub lookups: Option<BTreeMap<String, String>>,
     pub success: bool,
 }
 
 impl SetState {
-    /// The classes whose API changed since generation `since`; `None` when unknown (the log
+    /// The API and constant changes since generation `since`; `None` when unknown (the log
     /// doesn't reach back that far) or when everything counts as changed.
-    pub fn changes_since(&self, since: u64) -> Option<BTreeSet<String>> {
-        let mut changed = BTreeSet::new();
+    pub fn changes_since(&self, since: u64) -> Option<Changes> {
+        let mut changed = Changes::default();
         let mut at = since;
         while at != self.generation {
             let change = self.changes.iter().find(|c| c.since == at)?;
             if change.all {
                 return None;
             }
-            changed.extend(change.classes.iter().cloned());
+            changed.classes.extend(change.classes.iter().cloned());
+            changed.names.extend(change.names.iter().cloned());
             at = change.generation;
         }
         Some(changed)
     }
 
-    pub fn log(&mut self, generation: u64, classes: BTreeSet<String>, all: bool) {
+    pub fn log(&mut self, generation: u64, changed: Changes, all: bool) {
         self.changes.push(ApiChange {
             since: self.generation,
             generation,
-            classes: classes.into_iter().collect(),
+            classes: changed.classes.into_iter().collect(),
+            names: changed.names.into_iter().collect(),
             all,
         });
         if self.changes.len() > CHANGE_LOG {
@@ -167,29 +232,72 @@ pub(super) fn dependent_sources(
         .collect()
 }
 
-/// The sources of the classes that refer to a class with the same simple name as one of
-/// `added`: a new class can take a simple name over from an on-demand import.
-pub(super) fn shadowed_sources(classes: &BTreeMap<String, ClassRecord>, added: &BTreeSet<String>) -> BTreeSet<PathBuf> {
-    let names: BTreeSet<&str> = added.iter().map(|n| classfile::simple_name(n)).collect();
-    if names.is_empty() {
-        return BTreeSet::new();
+/// The class names an import of `name` can mean: `a.B.C` is `a/B/C` or, nested, `a/B$C` or `a$B$C`.
+pub(super) fn import_refs(name: &str) -> impl Iterator<Item = String> + '_ {
+    let parts: Vec<&str> = if name.starts_with("java.") { Vec::new() } else { name.split('.').collect() };
+    (1..=parts.len()).rev().map(move |packages| {
+        let nested = &parts[packages..];
+        let mut class = parts[..packages].join("/");
+        for part in nested {
+            class.push('$');
+            class.push_str(part);
+        }
+        class
+    })
+}
+
+/// The name a top-level class goes by in the sources that can see it. Nested classes are reached
+/// through the class that declares them, whose API lists them.
+fn source_name(class: &str) -> Option<String> {
+    let name = class.rsplit('/').next().unwrap_or(class);
+    (!name.contains('$') && name != "package-info" && name != "module-info").then(|| name.to_owned())
+}
+
+/// Whether a Java source may use one of `names`, constants or classes: javac leaves no trace of a
+/// constant in the class, nor of the class a simple name would now mean, so the text tells.
+pub(super) fn mentions(source: &[u8], names: &BTreeSet<String>) -> bool {
+    // UTF-16, or a name whose bytes depend on the source's encoding.
+    if source.contains(&0) || names.iter().any(|n| !n.is_ascii()) {
+        return true;
     }
-    classes
-        .iter()
-        .filter(|(name, r)| {
-            !added.contains(*name)
-                && r.refs.iter().any(|x| !added.contains(x) && names.contains(classfile::simple_name(x)))
-        })
-        .filter_map(|(_, r)| r.source.clone())
-        .collect()
+    let unescaped = source.windows(2).any(|w| w == b"\\u").then(|| unescape(source));
+    unescaped
+        .as_deref()
+        .unwrap_or(source)
+        .split(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+        .any(|word| !word.is_empty() && std::str::from_utf8(word).is_ok_and(|word| names.contains(word)))
+}
+
+/// `source` with its ASCII `\uXXXX` escapes (JLS §3.3) replaced.
+fn unescape(source: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(source.len());
+    let mut rest = source;
+    while let Some((&first, after)) = rest.split_first() {
+        let digits = after.iter().position(|b| *b != b'u').filter(|n| first == b'\\' && *n > 0);
+        let code = digits
+            .and_then(|n| after.get(n..n + 4))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok())
+            .filter(u8::is_ascii);
+        match (code, digits) {
+            (Some(code), Some(n)) => {
+                out.push(code);
+                rest = &after[n + 4..];
+            }
+            _ => {
+                out.push(first);
+                rest = after;
+            }
+        }
+    }
+    out
 }
 
 /// What one round's classes changed, compared with the classes the round replaced.
 #[derive(Debug, Default)]
 pub(super) struct RoundDiff {
     pub api: BTreeSet<String>,
-    pub added: BTreeSet<String>,
-    pub constants: bool,
+    /// The names of the constants that changed, and of the constants and classes that came or went.
+    pub names: BTreeSet<String>,
 }
 
 pub(super) fn diff(old: &BTreeMap<String, ClassRecord>, new: &BTreeMap<String, ClassRecord>) -> RoundDiff {
@@ -200,20 +308,23 @@ pub(super) fn diff(old: &BTreeMap<String, ClassRecord>, new: &BTreeMap<String, C
                 if before.api != record.api {
                     out.api.insert(name.clone());
                 }
-                if before.constants != record.constants {
-                    out.constants = true;
-                }
+                let (a, b) = (&before.constants, &record.constants);
+                let changed = a
+                    .iter()
+                    .filter(|(n, c)| b.get(*n) != Some(*c))
+                    .chain(b.iter().filter(|(n, _)| !a.contains_key(*n)));
+                out.names.extend(changed.map(|(n, _)| n.clone()));
             }
             None => {
                 out.api.insert(name.clone());
-                out.added.insert(name.clone());
+                out.names.extend(record.source_names(name));
             }
         }
     }
     for (name, before) in old {
         if !new.contains_key(name) {
             out.api.insert(name.clone());
-            out.constants |= before.has_constants();
+            out.names.extend(before.source_names(name));
         }
     }
     out

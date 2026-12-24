@@ -745,9 +745,12 @@ const startupInteractive: Scenario = {
   title: "First shortcut and file open right after first paint",
   blank: true,
   async run(h) {
-    await h.page.goto("/");
-    await h.page.waitForFunction(() => "__openideaPerf" in window && "__perf" in window);
-    await h.inPage((p) => p.waitShown('[role="tree"][aria-label="Project"] [role="treeitem"]', null, 30_000));
+    const load = async () => {
+      await h.page.goto("/");
+      await h.page.waitForFunction(() => "__openideaPerf" in window && "__perf" in window);
+      await h.inPage((p) => p.waitShown('[role="tree"][aria-label="Project"] [role="treeitem"]', null, 30_000));
+    };
+    await load();
     // The first shortcut is pressed as soon as the first frame is on screen.
     const firstShortcutMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
     await h.page.keyboard.press("Escape");
@@ -755,8 +758,17 @@ const startupInteractive: Scenario = {
     const paletteOpenMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
     await h.page.keyboard.press("Escape");
     await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    // Opening a file waits for the session restore, which waits for every feature, as it always did.
+    await h.page.evaluate(() =>
+      (window as never as { __openideaPerf: { settled(): Promise<void> } }).__openideaPerf.settled(),
+    );
     const openFileMs = await h.openFile(SAMPLE);
-    return { firstShortcutMs, paletteOpenMs, openFileMs };
+
+    // A shortcut of a feature that is still loading is held, not lost: it runs once that feature is in.
+    await load();
+    // Settings opens from a feature that loads after the first-interaction ones.
+    const loadingFeatureShortcutMs = await h.measure(() => h.pressAction("file.settings"), '[role="dialog"]');
+    return { firstShortcutMs, paletteOpenMs, openFileMs, loadingFeatureShortcutMs };
   },
 };
 

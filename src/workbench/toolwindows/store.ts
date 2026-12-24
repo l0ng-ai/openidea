@@ -871,16 +871,16 @@ export function hideAllToolWindows() {
 /**
  * Entering Distraction Free Mode: remembers the visible windows and hides
  * them. Windows can still be opened meanwhile (by shortcut); exiting
- * restores the remembered layout. No-op without a project layout loaded.
+ * restores the remembered layout, also when a second mode is entered meanwhile.
+ * No-op without a project layout loaded.
  */
 export function enterDistractionFreeLayout() {
   const s = useToolWindowLayout.getState();
-  if (!s.scope || s.distractionFreeStash) return;
+  if (!s.scope) return;
   const hadFocus = !!s.focused;
   update({
-    distractionFreeDetached: s.detached,
+    ...(!s.distractionFreeStash && { distractionFreeDetached: s.detached, distractionFreeStash: { ...s.visible } }),
     detached: [],
-    distractionFreeStash: { ...s.visible },
     visible: { ...NONE },
     maximized: null,
     stashed: null,
@@ -947,7 +947,8 @@ export function collapseSidesForNarrowWindow() {
 export function restoreSidesAfterNarrowWindow() {
   const s = useToolWindowLayout.getState();
   if (!s.narrowStash) return;
-  const visible = { ...s.visible };
+  // Distraction Free and Presentation Mode keep them hidden until the mode ends.
+  const visible = { ...(s.distractionFreeStash ?? s.visible) };
   const mounted = new Set(s.mounted);
   for (const slot of SIDE_SLOTS) {
     const id = s.narrowStash[slot];
@@ -955,7 +956,8 @@ export function restoreSidesAfterNarrowWindow() {
     visible[slot] = id;
     mounted.add(id);
   }
-  update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
+  if (s.distractionFreeStash) update({ distractionFreeStash: visible, narrowStash: null });
+  else update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
 }
 
 export function hideActiveToolWindow() {

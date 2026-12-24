@@ -17,6 +17,16 @@ export interface EditorInput {
   data?: unknown;
 }
 
+/** A logical path for the active editor in place of its file system path. */
+export interface EditorNavigationSegment {
+  label: string;
+  icon?: string;
+  run(): void;
+}
+export const useEditorNavigation = create<{ trail: { inputKey: string; segments: EditorNavigationSegment[] } | null }>(
+  () => ({ trail: null }),
+);
+
 /** Editor tab types other than text files: diff viewer, settings, welcome… */
 export interface EditorKindContribution {
   kind: string;
@@ -185,7 +195,8 @@ export interface EditorOutlineNode {
 
 export interface EditorOutline {
   nodes: EditorOutlineNode[];
-  navigate: (id: string) => void;
+  /** Shows `id`; `focus` is false while selecting to autoscroll, true (the default) on explicit activation. */
+  navigate: (id: string, focus?: boolean) => void;
 }
 
 export const useEditorOutlines = create<{ byTab: ReadonlyMap<string, EditorOutline> }>(() => ({ byTab: new Map() }));

@@ -32,6 +32,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
 import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
@@ -899,6 +900,8 @@ export function ProjectView() {
   const decorationProviders = useFileDecorations((s) => s.providers);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
+  // Flatten Packages reads the build modules to tell source roots.
+  useBuildPresentation((s) => s.modules);
   const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
   const facets = useProject((s) => s.settings?.projectStructure?.facets);
   const webRoots = useMemo(
@@ -1093,7 +1096,8 @@ export function ProjectView() {
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||
@@ -1117,7 +1121,13 @@ export function ProjectView() {
             : loadOutline(n.path),
     [],
   );
-  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
+  const showLoadingRow = useCallback(
+    (node: ProjectNode) =>
+      !node.dir ||
+      slowListings.has(node.path) ||
+      !!model.unreadPackages?.get(node.key)?.some((path) => slowListings.has(path)),
+    [slowListings, model.unreadPackages],
+  );
 
   const getChildren = useCallback(
     (n: ProjectNode) => {

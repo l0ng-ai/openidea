@@ -15,7 +15,11 @@ description: "展开缩写、包围代码、使用后缀补全和 Emmet、编写
 
 展开后光标位于第一个字段，`⇥` / `Tab` 跳到下一个字段，同名字段会同步变化，`Esc` 退出模板。
 
-内置模板覆盖 Rust、JavaScript / TypeScript、Python、Go、Java、Kotlin、PHP 和 SQL，另有几个通用模板（`todo`、`fixme`、`hack`、`date`）。**插入实时模板…** 列出在光标处适用的模板。默认情况下模板只在代码中展开，在注释和字符串中不会展开。
+内置模板覆盖 Rust、JavaScript / TypeScript、Python、Go、Java、Kotlin、PHP 和 SQL，另有几个通用模板（`todo`、`fixme`、`hack`、`date`）。**插入实时模板…** 列出在光标处适用的模板；在点号之后，它会列出适用于点号前表达式的后缀模板。默认情况下模板只在代码中展开，在注释和字符串中不会展开。
+
+Django 和 Jinja HTML 模板提供一组 Django 模板标签（`autoescape`、`block`、`comment`、`csrf_token`、`cycle`、`extends`、`filter`、`firstof`、`for`、`if`、`ifchanged`、`include`、`load`、`now`、`spaceless`、`static`、`templatetag`、`url`、`verbatim`、`with`）。
+
+`.http` 文件有一组 HTTP 请求模板，参见[创建请求文件](/zh/guide/http-client#创建请求文件)。
 
 ### 从 JetBrains 导入
 
@@ -38,15 +42,29 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java 和 Kotlin。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
+后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java、Kotlin、C#、C 和 C++。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
 
-在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。
+在 Go 中，`err.rr`（或 `.reterr`）检查错误并从所在函数返回它，其余返回值使用零值：`if err != nil { return 0, err }`。用在函数调用上时会先声明 `err`。`os.Open(name).varCheckError` 还会为调用的返回值声明一个变量。
+
+C# 使用 Rider 的关键字：`foreach` 遍历集合，`for` 和 `forr` 按索引循环（集合使用 `Count` 时，直接改写 `Length`），另有 `notnull`、`await`、`throw`、`switch`、`lock`、`using`、`while`、`yield`、`typeof`、`new`、`cast`、`parse`、`tryparse`、`arg` 和 `to`（赋值给变量）。
+
+C 和 C++ 另有 `while`、`do` 和 `switch`。在 C 中，`cast` 在表达式前加上类型，`var` 会让你填写变量类型。C++ 使用 Rider 的关键字：`foreach` 是基于范围的 `for`，`items.beg` 生成 `items.begin(), items.end()`（`cbeg` 对应 `cbegin` 和 `cend`），另有 `static_cast`、`dynamic_cast`、`const_cast`、`reinterpret_cast`、`forward`、`co_await`、`co_yield` 和 `co_return`。在类型之后可以使用 `new`、`make_unique` 和 `make_shared`：`Point.make_unique` 生成 `std::make_unique<Point>()`。
+
+在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。在点号之后，**插入实时模板…**（`⌘J` / `Ctrl+J`）也会列出适用于点号前表达式的后缀模板。
 
 要添加自己的模板，在那里选择语言后点击 **+**：填写键、描述和模板文本，其中 `$EXPR$` 是点号前的表达式，`$END$` 是光标位置。其他变量（`$NAME$`）会成为要填写的字段；给变量设置 `suggestVariableName()` 之类的表达式即可自动填好。例如，Java 模板 `new` 的文本为 `$EXPR$ $NAME$ = new $EXPR$();$END$`、`NAME` 的表达式为 `suggestVariableName()`，就会把 `Customer.new` 变成 `Customer customer = new Customer();`。自己的模板与内置模板同键时，使用自己的模板。
+
+内置模板可以直接编辑；**恢复默认值** 会撤销修改，**复制模板** 会在同一语言组中创建一个自定义副本。用 **表达式类型** 可将模板限定为只匹配相应表达式，例如字符串或数字字面量、数组、函数或调用；全部不选则适用于任意表达式。
 
 ## Emmet
 
 在 HTML、Vue、Svelte、JSX、TSX 文件以及 CSS、SCSS、Less、Sass 中，`⇥` / `Tab` 会展开 Emmet 缩写，例如 `ul>li*3` 或 `m10`。在标记语言文件中，编辑器右键菜单还提供 **使用 Emmet 更新标签**，用一个缩写改写光标所在的标签。
+
+要用新标签包围已有内容，选中它，按 `⌥⌘J` / `Ctrl+Alt+J`，选择 **Emmet** 并输入缩写。选中的内容会放进最内层的元素：`section>div.card` 会把它放进 `div`。不带数字的 `*` 会为选中的每一行重复该元素，因此 `ul>li*` 可以把多行文本变成列表。
+
+**下一个 Emmet 编辑点**（`⌃⌥→` / `Alt+Shift+]`）和 **上一个 Emmet 编辑点**（`⌃⌥←` / `Alt+Shift+[`）在 HTML、XML 和 JSX 标记中待填写的位置之间移动光标：空的属性值、相邻的标签（如 `<li></li>`）以及内容中的空行。
+
+在 **设置 › 编辑器 › 常规 › Emmet** 中可以关闭 Emmet 展开、选择用 `Tab` 还是 `Enter` 展开缩写，并决定 Emmet 是把不认识的 CSS 属性按原样展开（`foo-bar` → `foo: bar;`）还是忽略；Emmet 认识的属性（包括 `m10` 这类简写）始终会展开。使用 `Tab` 时，Emmet 在实时模板和后缀补全之后尝试。页面上还会显示 HTML 和 CSS 的简短输出预览。
 
 ## 编写自己的模板
 
@@ -101,4 +119,4 @@ items.for         →  for (var item : items) { … }
 
 **编辑宏…** 用来重命名或删除已保存的宏，也可以移除宏中选中的录制步骤。每个保存的宏也是一个以宏名命名的命令，可以在查找操作中找到，并在 **设置 › 按键映射** 中为它分配快捷键。宏相关命令默认都没有快捷键。
 
-如果某个录制的步骤在当前上下文中无法执行，回放会停止并给出通知。带有无法保存的参数的命令（例如作用于树中选中节点的菜单项）不会被录制。
+如果某个录制的步骤在当前上下文中无法执行，回放会停止并给出通知。带有无法保存的参数的命令（例如作用于树中选中节点的菜单项）不会被录制，接受补全时插入的文本也不会被录制。

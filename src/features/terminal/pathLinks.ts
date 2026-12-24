@@ -20,7 +20,7 @@ import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService } from "@/workbench/contributions";
 import { isHomePath, terminalHome } from "./home";
-import { LINK_DECORATION_CLASS, linkCells } from "./linkHighlights";
+import { LINK_DECORATION_CLASS, isGroupedLinkCell, linkCells } from "./linkHighlights";
 import { findPathCandidates, normalizeCandidatePath, resolvePath, type PathCandidate } from "./links";
 
 export const PATH_LINK_DECORATION_CLASS = "openidea-terminal-path-link";
@@ -31,6 +31,8 @@ const CACHE_TTL_MS = 2_000;
 export interface ResolvedPathTarget {
   kind: "file" | "dir";
   path: string;
+  line?: number;
+  col?: number;
 }
 
 export interface ResolvePathOptions {
@@ -143,7 +145,9 @@ export async function resolvePathTarget(
  */
 export async function openPathTarget(target: ResolvedPathTarget): Promise<void> {
   if (target.kind === "file") {
-    await editorService().openFile(target.path, { focus: true });
+    const { line, col } = target;
+    const selection = line ? { line: line - 1, col: Math.max(0, (col ?? 1) - 1) } : undefined;
+    await editorService().openFile(target.path, { ...(selection && { selection }), focus: true });
     return;
   }
   const handled = await executeAction("navigate.selectIn", {
@@ -190,10 +194,21 @@ function candidatesAtCell(term: Terminal, bufferRow: number, col: number): RowCa
   const line = term.buffer.active.getLine(bufferRow);
   if (!line) return [];
   const text = line.translateToString(true);
-  if (!text) return [];
+  // `12:5` under its file is a link already.
+  if (!text || isGroupedLinkCell(term.buffer.active, bufferRow, col)) return [];
+  // Only this row is read: a location cut by a soft wrap would open another line, or another file.
+  const cutAtEnd = !!term.buffer.active.getLine(bufferRow + 1)?.isWrapped;
+  const isCut = (m: RowCandidateMatch) => (line.isWrapped && m.start === 0) || (cutAtEnd && m.end >= line.length);
   return findPathCandidates(text)
     .map((candidate) => ({ candidate, ...linkCells(line, candidate) }))
-    .filter((m) => m.end > m.start && col >= m.start && col < m.end);
+    .filter((m) => m.end > m.start && col >= m.start && col < m.end)
+    .filter((m) => m.candidate.line === undefined || !isCut(m));
+}
+
+/** What `candidate` opens, given what its path is on disk: a folder has no lines, so `api:8080` isn't one. */
+function candidateTarget(candidate: PathCandidate, found: ResolvedPathTarget | null): ResolvedPathTarget | null {
+  if (!found || candidate.line === undefined) return found;
+  return found.kind === "file" ? { ...found, line: candidate.line, col: candidate.col } : null;
 }
 
 export interface ModifierPathLinksController extends IDisposable {
@@ -287,6 +302,8 @@ export function installModifierPathLinks(
       active.endCol === endCol &&
       active.target.kind === target.kind &&
       active.target.path === target.path &&
+      active.target.line === target.line &&
+      active.target.col === target.col &&
       !active.marker?.isDisposed
     ) {
       return;
@@ -359,7 +376,7 @@ export function installModifierPathLinks(
     disposeDecoration();
     for (const match of matches) {
       // oxlint-disable-next-line no-await-in-loop -- outer quoted path takes precedence; probe inner token only if outer misses
-      const target = await probe(match.candidate.path);
+      const target = candidateTarget(match.candidate, await probe(match.candidate.path));
       if (disposed || seq !== hoverSeq || !modifierHeld) return;
       if (target) {
         const now = pointer ? cellFromClientPoint(term, pointer.x, pointer.y) : null;
@@ -405,7 +422,7 @@ export function installModifierPathLinks(
     // Only intercept an unprobed / positive candidate; known non-existent tokens pass straight to xterm.
     const couldMatch = matches.some((m) => {
       const c = peekCached(m.candidate.path);
-      return !c.hit || c.value !== null;
+      return !c.hit || candidateTarget(m.candidate, c.value) !== null;
     });
     if (!couldMatch) {
       downPoint = null;
@@ -440,7 +457,7 @@ export function installModifierPathLinks(
     void (async () => {
       for (const match of matches) {
         // oxlint-disable-next-line no-await-in-loop -- outer quoted path takes precedence over inner token
-        const target = await probe(match.candidate.path);
+        const target = candidateTarget(match.candidate, await probe(match.candidate.path));
         if (disposed) return;
         if (target) {
           // oxlint-disable-next-line no-await-in-loop -- the first candidate that resolves is opened, then the loop stops

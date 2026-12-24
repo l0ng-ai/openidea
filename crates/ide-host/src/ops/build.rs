@@ -8,8 +8,8 @@ pub(crate) use starters::StarterSession;
 pub(super) mod workspace;
 
 use super::dependencies::{
-    GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions,
-    gradle_project_files, is_declared_gradle_catalog,
+    GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralArtifactsByName, MavenCentralGroups,
+    MavenCentralVersions, gradle_project_files, is_declared_gradle_catalog,
 };
 use super::{blocking, blocking_value};
 use crate::ops::Channel;
@@ -19,11 +19,13 @@ use ide_command::command;
 use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{
-    PomCompletion, PomCompletionKind, PomCompletionOption, PomCompletionTarget, local_options,
+    PomCompletion, PomCompletionKind, PomCompletionOption, PomCompletionTarget, completion_target,
+    completion_target_with_properties, local_options, managed_options,
 };
 use ide_build::maven::sources;
 use ide_build::maven::{
-    PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
+    PomDuplicateDependency, PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo,
+    local_repository_of, user_settings_file,
 };
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
@@ -269,6 +271,7 @@ fn sync_options(
         maven_options: ide_sdk::apply::maven_options(root, settings),
         maven_settings: settings.languages.java.maven.clone(),
         gradle_command: None,
+        changed_only: false,
     }
 }
 
@@ -1116,7 +1119,8 @@ fn cached_maven_sources(
 /// Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 /// background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 /// Returns the refreshed model, none with `skip_model` (a reload of several members wants only
-/// the last one's); a failed build is reported in its `syncError`.
+/// the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
+/// automatic reload) Maven runs only on the top-level projects whose inputs changed.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_sync(
@@ -1128,8 +1132,9 @@ pub async fn build_sync(
     profiles: Vec<String>,
     build_dir: Option<String>,
     on_progress: Channel<SyncProgress>,
-    // Clients before it send none.
+    // Clients before them send none.
     #[default] skip_model: bool,
+    #[default] changed_only: bool,
 ) -> IdeResult<Option<BuildModel>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -1175,7 +1180,7 @@ pub async fn build_sync(
                     false
                 });
             }
-            let options = sync_options(root, settings, &current, offline, &profiles);
+            let options = SyncOptions { changed_only, ..sync_options(root, settings, &current, offline, &profiles) };
             let progress = |p: SyncProgress| {
                 let _ = on_progress.send(p);
             };
@@ -1665,6 +1670,34 @@ pub async fn maven_managed_declarations(
     result
 }
 
+/// Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+/// resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn maven_duplicate_dependencies(
+    host: &Host,
+    window: &str,
+    pom: String,
+    request: RequestId,
+) -> IdeResult<Vec<PomDuplicateDependency>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let settings = project.settings.effective();
+        let options = pom_navigation_options(&project, &settings);
+        let duplicates = ide_build::maven::duplicate_dependencies_with(&text, &path, options);
+        if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(duplicates) }
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
     ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
 }
@@ -1703,13 +1736,25 @@ fn catalog_dir_names(dir: &Path, prefix: &str, budget: &mut usize, limit: usize)
 }
 
 fn dedupe_options(options: Vec<PomCompletionOption>) -> Vec<PomCompletionOption> {
-    let mut out: Vec<PomCompletionOption> = Vec::new();
+    let mut out: Vec<PomCompletionOption> =
+        Vec::with_capacity(options.len().min(ide_build::maven::completion::MAX_OPTIONS));
+    let mut index: HashMap<(String, Option<String>), usize> = HashMap::new();
     for option in options {
-        if !out.iter().any(|existing| existing.label == option.label) {
+        let key = (option.label.clone(), option.group_id.clone());
+        if let Some(&i) = index.get(&key) {
+            let existing = &mut out[i];
+            if existing.version.is_none() && option.version.is_some() {
+                existing.version = option.version;
+            }
+            if existing.detail.is_none() && option.detail.is_some() {
+                existing.detail = option.detail;
+            }
+            existing.managed |= option.managed;
+        } else if out.len() < ide_build::maven::completion::MAX_OPTIONS {
+            index.insert(key, out.len());
             out.push(option);
         }
     }
-    out.truncate(ide_build::maven::completion::MAX_OPTIONS);
     out
 }
 
@@ -1724,7 +1769,7 @@ fn gradle_cache_options(
     match target.kind {
         CompletionKind::Group => {
             for group in catalog_dir_names(root, &target.typed, &mut budget, max) {
-                out.push(PomCompletionOption { label: group, detail: None });
+                out.push(PomCompletionOption::simple(group, None));
             }
         }
         CompletionKind::Name => {
@@ -1732,7 +1777,7 @@ fn gradle_cache_options(
                 && safe_cache_name(group)
             {
                 for artifact in catalog_dir_names(&root.join(group), &target.typed, &mut budget, max) {
-                    out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                    out.push(PomCompletionOption::simple(artifact, Some(group.clone())));
                 }
             }
         }
@@ -1751,7 +1796,7 @@ fn gradle_cache_options(
                 }
                 let remaining = max - out.len();
                 for artifact in catalog_dir_names(&root.join(&group), artifact_prefix, &mut budget, remaining) {
-                    out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                    out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                     if out.len() >= max {
                         break 'groups;
                     }
@@ -1780,7 +1825,12 @@ fn local_catalog_options(
             typed,
             kind,
             group,
+            group_unresolved: false,
             artifact: None,
+            dep_type: "jar".into(),
+            classifier: None,
+            qualifier_unresolved: false,
+            management_applies: false,
         };
         match target.kind {
             CompletionKind::Group => {
@@ -1788,10 +1838,12 @@ fn local_catalog_options(
             }
             CompletionKind::Name => {
                 if let Some(group) = &target.group {
-                    out.extend(local_options(
+                    for option in local_options(
                         repo,
                         &synthetic(PomCompletionKind::ArtifactId, target.typed.clone(), Some(group.clone())),
-                    ));
+                    ) {
+                        out.push(PomCompletionOption::simple(option.label, option.detail));
+                    }
                 }
             }
             CompletionKind::Module => {
@@ -1805,10 +1857,7 @@ fn local_catalog_options(
                                 Some(group.to_owned()),
                             ),
                         ) {
-                            out.push(PomCompletionOption {
-                                label: format!("{group}:{}", option.label),
-                                detail: option.detail,
-                            });
+                            out.push(PomCompletionOption::simple(format!("{group}:{}", option.label), option.detail));
                         }
                     }
                 } else if !target.typed.is_empty() {
@@ -1819,10 +1868,10 @@ fn local_catalog_options(
                             repo,
                             &synthetic(PomCompletionKind::ArtifactId, String::new(), Some(group.label.clone())),
                         ) {
-                            out.push(PomCompletionOption {
-                                label: format!("{}:{}", group.label, option.label),
-                                detail: option.detail,
-                            });
+                            out.push(PomCompletionOption::simple(
+                                format!("{}:{}", group.label, option.label),
+                                option.detail,
+                            ));
                         }
                     }
                 }
@@ -1838,6 +1887,7 @@ fn remote_catalog_options(
     cancel: &CancellationToken,
 ) -> Vec<PomCompletionOption> {
     use ide_workspace::dependencies::gradle::CompletionKind;
+    use ide_workspace::dependencies::maven::decode_artifact_version;
     let mut out = Vec::new();
     match target.kind {
         CompletionKind::Group => {
@@ -1846,7 +1896,7 @@ fn remote_catalog_options(
                     if cancel.is_cancelled() {
                         break;
                     }
-                    out.push(PomCompletionOption { label: group, detail: None });
+                    out.push(PomCompletionOption::simple(group, None));
                 }
             }
             if !target.typed.is_empty()
@@ -1856,7 +1906,7 @@ fn remote_catalog_options(
                     if cancel.is_cancelled() {
                         break;
                     }
-                    out.push(PomCompletionOption { label: group, detail: None });
+                    out.push(PomCompletionOption::simple(group, None));
                 }
             }
         }
@@ -1870,18 +1920,19 @@ fn remote_catalog_options(
                         if cancel.is_cancelled() {
                             break;
                         }
-                        out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                        out.push(PomCompletionOption::simple(artifact, Some(group.clone())));
                     }
                 }
                 if !cancel.is_cancelled()
                     && let Ok(artifacts) =
                         cache.versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, cancel)
                 {
-                    for artifact in artifacts {
+                    for raw in artifacts {
                         if cancel.is_cancelled() {
                             break;
                         }
-                        out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                        let (artifact, _) = decode_artifact_version(&raw);
+                        out.push(PomCompletionOption::simple(artifact.to_owned(), Some(group.clone())));
                     }
                 }
             }
@@ -1893,14 +1944,15 @@ fn remote_catalog_options(
                         cache.versions(&GoogleMavenArtifacts { group: group.to_owned() }, group, cancel)
                     {
                         for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(artifact_prefix)) {
-                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                         }
                     }
                     if let Ok(artifacts) =
                         cache.versions(&MavenCentralArtifacts { group: group.to_owned() }, artifact_prefix, cancel)
                     {
-                        for artifact in artifacts {
-                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                        for raw in artifacts {
+                            let (artifact, _) = decode_artifact_version(&raw);
+                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                         }
                     }
                 }
@@ -1917,7 +1969,7 @@ fn remote_catalog_options(
                             if cancel.is_cancelled() {
                                 break;
                             }
-                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                         }
                     }
                 }
@@ -1931,11 +1983,12 @@ fn remote_catalog_options(
                         if let Ok(artifacts) =
                             cache.versions(&MavenCentralArtifacts { group: group.clone() }, "", cancel)
                         {
-                            for artifact in artifacts {
+                            for raw in artifacts {
                                 if cancel.is_cancelled() {
                                     break;
                                 }
-                                out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                                let (artifact, _) = decode_artifact_version(&raw);
+                                out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                             }
                         }
                     }
@@ -1948,6 +2001,32 @@ fn remote_catalog_options(
 
 /// How long completion waits for Maven Central before answering from the local repository.
 const CENTRAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<u32>);
+type PomContextCacheEntry = (PomContextCacheKey, Instant, Arc<ide_build::maven::PomCompletionContext>);
+
+/// Caches the most recent POM parent/BOM completion context briefly so consecutive keystrokes
+/// inside `<dependencies>` don't re-read dozens of BOM POMs from disk.
+fn cached_pom_completion_context(
+    text: &str,
+    path: &Path,
+    options: PomNavigationOptions,
+) -> Arc<ide_build::maven::PomCompletionContext> {
+    static CACHE: Mutex<Option<PomContextCacheEntry>> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(10);
+    let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let stamp = ide_build::maven::completion_context_stamp(text);
+    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version);
+    if let Some((cached_key, at, ctx)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+        && *cached_key == key
+        && at.elapsed() < TTL
+    {
+        return ctx.clone();
+    }
+    let ctx = Arc::new(ide_build::maven::completion_context(text, path, options));
+    *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, Instant::now(), ctx.clone()));
+    ctx
+}
 
 /// Completion of the `<dependency>` coordinate the caret (`offset`, UTF-16) sits
 /// in the value of in the POM `doc`, from the local repository and Maven Central.
@@ -2015,13 +2094,45 @@ pub async fn maven_dependency_completion(
             if !snap.path.file_name().is_some_and(|name| name == "pom.xml") {
                 return Ok(None);
             }
-            let Some(target) = ide_build::maven::completion::completion_target(&snap.text, offset) else {
+            let Some(initial_target) = completion_target(&snap.text, offset) else {
                 return Ok(None);
             };
             let settings = project.settings.effective();
-            let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
-                .or_else(ide_build::maven::default_local_repo);
-            let mut options = repo.map_or_else(Vec::new, |repo| local_options(&repo, &target));
+            // Resolve inherited properties + `<dependencyManagement>` (including parent POMs and
+            // imported BOMs) only when completing `<artifactId>` (or `<version>` with an unresolved
+            // sibling), skipping `pom_navigation_options` disk reads on plain `<groupId>`/`<version>`.
+            let needs_context = initial_target.kind == PomCompletionKind::ArtifactId
+                || (initial_target.kind == PomCompletionKind::Version
+                    && (initial_target.group.is_none() || initial_target.artifact.is_none()));
+            let (repo, pom_ctx) = if needs_context {
+                let nav_opts = pom_navigation_options(&project, &settings);
+                let repo = nav_opts.local_repo.clone();
+                (repo, Some(cached_pom_completion_context(&snap.text, &snap.path, nav_opts)))
+            } else {
+                let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+                    .or_else(ide_build::maven::default_local_repo);
+                (repo, None)
+            };
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let target = match &pom_ctx {
+                Some(ctx) => completion_target_with_properties(&snap.text, offset, Some(&ctx.properties))
+                    .unwrap_or(initial_target),
+                None => initial_target,
+            };
+            let mut options = Vec::new();
+            if target.kind == PomCompletionKind::ArtifactId
+                && let Some(ctx) = &pom_ctx
+            {
+                options.extend(managed_options(&ctx.managed, &target));
+            }
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if let Some(repo) = repo {
+                options.extend(local_options(&repo, &target));
+            }
             // Central's answers are cached for the session (the shared version cache).
             // The local repository answers at once: Central gets `CENTRAL_WAIT`, then the
             // lookup finishes in the background and fills the cache for the next request.
@@ -2034,20 +2145,53 @@ pub async fn maven_dependency_completion(
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let detached = ide_core::CancellationToken::new();
-                    let found = match target.kind {
-                        PomCompletionKind::GroupId if !target.typed.is_empty() => {
-                            cache.versions(&MavenCentralGroups, &target.typed, &detached).unwrap_or_default()
-                        }
+                    let found: Vec<PomCompletionOption> = match target.kind {
+                        PomCompletionKind::GroupId if !target.typed.is_empty() => cache
+                            .versions(&MavenCentralGroups, &target.typed, &detached)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|label| PomCompletionOption::simple(label, None))
+                            .collect(),
                         PomCompletionKind::ArtifactId => match &target.group {
                             Some(group) => cache
                                 .versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, &detached)
-                                .unwrap_or_default(),
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|raw| {
+                                    let (artifact, version) =
+                                        ide_workspace::dependencies::maven::decode_artifact_version(&raw);
+                                    let version = version.map(str::to_owned);
+                                    PomCompletionOption {
+                                        label: artifact.to_owned(),
+                                        detail: version.clone(),
+                                        group_id: Some(group.clone()),
+                                        version,
+                                        managed: false,
+                                    }
+                                })
+                                .collect(),
+                            None if !target.group_unresolved && !target.typed.is_empty() => cache
+                                .versions(&MavenCentralArtifactsByName, &target.typed, &detached)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter_map(|raw| ide_workspace::dependencies::maven::decode_artifact_entry(&raw))
+                                .map(|item| PomCompletionOption {
+                                    label: item.artifact_id,
+                                    detail: Some(item.group_id.clone()),
+                                    group_id: Some(item.group_id),
+                                    version: item.version,
+                                    managed: false,
+                                })
+                                .collect(),
                             None => Vec::new(),
                         },
                         PomCompletionKind::Version => match (&target.group, &target.artifact) {
                             (Some(group), Some(artifact)) => cache
                                 .versions(&MavenCentralVersions, &format!("{group}:{artifact}"), &detached)
-                                .unwrap_or_default(),
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|label| PomCompletionOption::simple(label, None))
+                                .collect(),
                             _ => Vec::new(),
                         },
                         _ => Vec::new(), // A group id from nothing: the search endpoint has no such query.
@@ -2059,14 +2203,36 @@ pub async fn maven_dependency_completion(
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
-            let known: std::collections::HashSet<String> = options.iter().map(|o| o.label.clone()).collect();
-            options.extend(
-                remote
-                    .into_iter()
-                    .filter(|label| !known.contains(label))
-                    .map(|label| PomCompletionOption { label, detail: None }),
-            );
-            options.truncate(ide_build::maven::completion::MAX_OPTIONS);
+            options.extend(remote);
+            let mut options = dedupe_options(options);
+            if target.kind == PomCompletionKind::ArtifactId
+                && target.management_applies
+                && !target.qualifier_unresolved
+                && let Some(ctx) = &pom_ctx
+                && !ctx.managed.is_empty()
+            {
+                let managed_lookup: HashMap<(&str, &str), (bool, Option<&str>)> = ctx
+                    .managed
+                    .iter()
+                    .filter(|d| d.dep_type == target.dep_type && d.classifier == target.classifier)
+                    .map(|d| ((d.group_id.as_str(), d.artifact_id.as_str()), (d.has_version, d.version.as_deref())))
+                    .collect();
+                for opt in &mut options {
+                    if let Some(group) = opt.group_id.as_deref()
+                        && let Some(&(has_version, managed_version)) = managed_lookup.get(&(group, opt.label.as_str()))
+                    {
+                        if has_version {
+                            opt.managed = true;
+                        }
+                        if let Some(v) = managed_version {
+                            opt.version = Some(v.to_owned());
+                            if target.group.is_some() {
+                                opt.detail = Some(v.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
             Ok(Some(PomCompletion { from: target.from, to: target.to, kind: target.kind, options }))
         })
         .await;
@@ -2227,6 +2393,7 @@ pub(crate) fn structure_launch_build(
         jdk: &jdk,
         language_level: &settings.languages.java.language_level,
         javac_heap_mb: settings.build.javac_heap_mb,
+        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
         cache,
         jar: &jar,
         service,
@@ -2415,21 +2582,20 @@ pub async fn build_run(
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
-            for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
+            // An attached project's folder stands for that whole project, and for no other.
+            let whole = file.as_ref().filter(|f| **f != root && workspace.projects.contains(f));
+            let module = file.as_deref().filter(|_| whole.is_none());
+            let built = |p: &std::path::PathBuf| match whole {
+                Some(whole) => p == whole,
+                None => module.is_none_or(|f| f.starts_with(p)),
+            };
+            for member in workspace.projects.iter().filter(|p| built(p)) {
                 let settings = reader.effective(member);
                 let member_cache = workspace::cache_at(&root, &cache, member);
                 let model = with_profiles(load(member, &member_cache, &settings), &member_cache);
                 launch_caches.push(member_cache);
                 let plan = prepare_plan(
-                    compile::plan(
-                        member,
-                        &model,
-                        kind,
-                        file.as_deref(),
-                        Some(plan_settings(member, &settings)),
-                        None,
-                        &token,
-                    )?,
+                    compile::plan(member, &model, kind, module, Some(plan_settings(member, &settings)), None, &token)?,
                     member,
                     &settings,
                     &docker_dir,
@@ -2486,6 +2652,7 @@ pub async fn build_run(
                             jdk,
                             language_level: &settings.languages.java.language_level,
                             javac_heap_mb: settings.build.javac_heap_mb,
+                            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
                             cache: &cache,
                             jar: &jar,
                             service: &service,
@@ -3684,7 +3851,7 @@ mod maven_completion_tests {
     }
 
     const GROUPS: &str = "maven-central-groups";
-    const ARTIFACTS: &str = "maven-central-artifacts";
+    const ARTIFACTS: &str = "maven-central-artifacts-v2";
     const VERSIONS: &str = "maven-central-versions";
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3846,6 +4013,223 @@ mod maven_completion_tests {
         assert!(complete(0).await.unwrap().is_none());
         host.close_project("main");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn completes_pom_artifact_id_without_group_id_and_marks_managed_coordinates() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        for rel in [
+            "org/projectlombok/lombok/1.18.36/lombok-1.18.36.jar",
+            "org/springframework/boot/spring-boot-starter-web/3.2.5/spring-boot-starter-web-3.2.5.jar",
+        ] {
+            let file = repo.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"").unwrap();
+        }
+        let text = r#"<project>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+        <version>3.2.5</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-redis</artifactId>
+        <version>3.2.5</version>
+      </dependency>
+      <dependency>
+        <artifactId>spring-boot-starter-w</artifactId>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId></groupId>
+      <artifactId>lom</artifactId>
+    </dependency>
+    <dependency>
+      <artifactId>spring-boot-starter-</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#;
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+
+        let token = CancellationToken::new();
+        const ARTIFACTS_BY_NAME: &str = "maven-central-artifacts-by-name";
+        host.dependency_versions
+            .versions(
+                &FakeSource(
+                    ARTIFACTS_BY_NAME,
+                    vec!["org.projectlombok\tlombok\t1.18.38", "org.openrewrite.tools\tlombok\t1.18.37"],
+                ),
+                "lom",
+                &token,
+            )
+            .unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource(ARTIFACTS_BY_NAME, vec!["org.springframework.boot\tspring-boot-starter-web\t3.5.3"]),
+                "spring-boot-starter-",
+                &token,
+            )
+            .unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource(ARTIFACTS_BY_NAME, vec!["org.springframework.boot\tspring-boot-starter-web\t3.5.3"]),
+                "spring-boot-starter-w",
+                &token,
+            )
+            .unwrap();
+
+        let next = std::sync::atomic::AtomicU32::new(700);
+        let complete = |offset: u32| {
+            maven_dependency_completion(
+                &host,
+                "main",
+                info.id,
+                offset,
+                RequestId(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            )
+        };
+
+        // 1. Groupless `<artifactId>lom` returns local + remote across distinct groups without collapsing same label.
+        let lom_offset = (text.find("<artifactId>lom").unwrap() + "<artifactId>lom".len()) as u32;
+        let lom = complete(lom_offset).await.unwrap().unwrap();
+        assert_eq!(lom.kind, PomCompletionKind::ArtifactId);
+        let lom_summary: Vec<(&str, Option<&str>, Option<&str>, bool)> = lom
+            .options
+            .iter()
+            .map(|o| (o.label.as_str(), o.group_id.as_deref(), o.version.as_deref(), o.managed))
+            .collect();
+        assert_eq!(
+            lom_summary,
+            vec![
+                ("lombok", Some("org.projectlombok"), Some("1.18.36"), false),
+                ("lombok", Some("org.openrewrite.tools"), Some("1.18.37"), false),
+            ]
+        );
+
+        // 2. Managed entries in `<dependencyManagement>` surface even if not downloaded locally, and carry `managed = true`.
+        let sb_needle = "<artifactId>spring-boot-starter-</artifactId>";
+        let sb_offset = (text.find(sb_needle).unwrap() + "<artifactId>spring-boot-starter-".len()) as u32;
+        let sb = complete(sb_offset).await.unwrap().unwrap();
+        let sb_summary: Vec<(&str, Option<&str>, Option<&str>, bool)> = sb
+            .options
+            .iter()
+            .map(|o| (o.label.as_str(), o.group_id.as_deref(), o.version.as_deref(), o.managed))
+            .collect();
+        assert_eq!(
+            sb_summary,
+            vec![
+                ("spring-boot-starter-redis", Some("org.springframework.boot"), Some("3.2.5"), true),
+                ("spring-boot-starter-web", Some("org.springframework.boot"), Some("3.2.5"), true),
+            ]
+        );
+
+        // 3. Inside `<dependencyManagement>` itself, `managed` stays `false` so `<version>` can be filled.
+        let mgmt_needle = "<artifactId>spring-boot-starter-w</artifactId>";
+        let mgmt_offset = (text.find(mgmt_needle).unwrap() + "<artifactId>spring-boot-starter-w".len()) as u32;
+        let mgmt = complete(mgmt_offset).await.unwrap().unwrap();
+        assert_eq!(mgmt.options.len(), 1);
+        assert_eq!(mgmt.options[0].label, "spring-boot-starter-web");
+        assert!(!mgmt.options[0].managed);
+
+        // 4. Real parent POM + imported BOM + same-POM `${...}` own-vs-BOM override + versionless + unresolved classifier/type.
+        let bom_path = repo.join("com/acme/acme-bom/1.0/acme-bom-1.0.pom");
+        std::fs::create_dir_all(bom_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &bom_path,
+            r#"<project>
+  <groupId>com.acme</groupId><artifactId>acme-bom</artifactId><version>1.0</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-bom-lib</artifactId><version>1.5.0</version></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-bom-override</artifactId><version>1.0.0</version></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-native</artifactId><version>4.1.0</version><classifier>${os.detected.classifier}</classifier></dependency>
+  </dependencies></dependencyManagement>
+</project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("parent.xml"),
+            r#"<project>
+  <groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1.0</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-bom</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-core</artifactId><version>1.0.0</version></dependency>
+  </dependencies></dependencyManagement>
+</project>"#,
+        )
+        .unwrap();
+        let child_dir = root.join("child");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        let child_text = r#"<project>
+  <parent><groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1.0</version><relativePath>../parent.xml</relativePath></parent>
+  <artifactId>acme-child</artifactId>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>acme-core</artifactId><version>2.0.0</version></dependency>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>acme-bom-override</artifactId><version>3.0.0</version></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-bom</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-scope-only</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>acme-core</artifactId><version>0.1.0</version><type>${custom.type}</type></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><artifactId>acme-</artifactId></dependency>
+  </dependencies>
+</project>"#;
+        let child_pom = child_dir.join("pom.xml");
+        std::fs::write(&child_pom, child_text).unwrap();
+        let child_info = project.documents.open(&child_pom).unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS_BY_NAME, vec!["com.acme\tacme-remote\t9.0"]), "acme-", &token)
+            .unwrap();
+        let child_offset =
+            (child_text.find("<artifactId>acme-</artifactId>").unwrap() + "<artifactId>acme-".len()) as u32;
+        let child_res = maven_dependency_completion(
+            &host,
+            "main",
+            child_info.id,
+            child_offset,
+            RequestId(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let child_summary: Vec<(&str, Option<&str>, Option<&str>, bool)> = child_res
+            .options
+            .iter()
+            .map(|o| (o.label.as_str(), o.group_id.as_deref(), o.version.as_deref(), o.managed))
+            .collect();
+        // `acme-native` (unresolved `<classifier>`) is omitted, `acme-core` stays 2.0.0 (not overwritten
+        // by unresolved `<type>` entry), and child's `${project.groupId}:acme-bom-override:3.0.0` beats
+        // same-POM imported BOM's `1.0.0`.
+        assert_eq!(
+            child_summary,
+            vec![
+                ("acme-bom-lib", Some("com.acme"), Some("1.5.0"), true),
+                ("acme-bom-override", Some("com.acme"), Some("3.0.0"), true),
+                ("acme-core", Some("com.acme"), Some("2.0.0"), true),
+                ("acme-scope-only", Some("com.acme"), None, false),
+                ("acme-bom", Some("com.acme"), Some("1.0"), false),
+                ("acme-remote", Some("com.acme"), Some("9.0"), false),
+            ]
+        );
+        host.close_project("main");
+    }
 }
 
 ide_command::domain!(
@@ -3870,6 +4254,7 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_duplicate_dependencies,
     maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
@@ -4072,5 +4457,78 @@ mod structure_encoding_tests {
 
         settings.editor.encodings.mappings.insert("legacy/src/main/java".into(), "utf-16le".into());
         assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &legacy_src), "UTF-16");
+    }
+}
+
+#[cfg(test)]
+mod maven_duplicate_dependencies_tests {
+    use super::maven_duplicate_dependencies;
+    use crate::ops::doc::doc_open;
+    use crate::{Host, HostConfig};
+    use ide_core::{Pos, Range, RequestId, TextEdit};
+
+    #[tokio::test]
+    async fn reads_unsaved_open_document_edits_and_inherits_parent_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("host");
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId>
+  <artifactId>parent</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <properties>
+    <shared.group>org.acme.shared</shared.group>
+  </properties>
+</project>"#,
+        )
+        .unwrap();
+        let child_path = root.join("app/pom.xml");
+        let clean_child = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>${shared.group}</groupId>
+      <artifactId>core</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#;
+        std::fs::write(&child_path, clean_child).unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+
+        // Clean POM on disk has no duplicates.
+        let initial = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(1)).await.unwrap();
+        assert!(initial.is_empty());
+
+        // Open the child POM and insert a duplicate resolved through the parent's `<properties>` without saving.
+        let opened = doc_open(&host, "main", child_path.clone()).await.unwrap();
+        let insert_line = 12; // right before `  </dependencies>`
+        project
+            .documents
+            .apply_edits(
+                opened.id,
+                &[TextEdit {
+                    range: Range::new(Pos::new(insert_line, 0), Pos::new(insert_line, 0)),
+                    new_text: "    <dependency>\n      <groupId>org.acme.shared</groupId>\n      <artifactId>core</artifactId>\n    </dependency>\n".into(),
+                }],
+            )
+            .unwrap();
+
+        let dups = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(2)).await.unwrap();
+        assert_eq!(dups.len(), 2);
+        assert_eq!(dups[0].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[0].other_lines, vec![13]);
+        assert_eq!(dups[1].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[1].other_lines, vec![9]);
     }
 }

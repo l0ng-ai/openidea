@@ -10,7 +10,7 @@
 //! thread-local matcher and one UTF-32 buffer per scan rather than per candidate.
 
 use crate::data::{DirRow, FileEntry, FileRow, IndexData, SymTable, char_mask};
-use crate::{FileMatch, SymbolFilter, SymbolMatch};
+use crate::{ClassDecl, FileMatch, SymbolFilter, SymbolMatch};
 use ide_core::SymbolKind;
 use nucleo_matcher::{Config, Matcher, Utf32Str, Utf32String};
 use rayon::prelude::*;
@@ -839,6 +839,69 @@ pub(crate) fn find_symbols_until(
     (!stopped()).then_some(results)
 }
 
+/// Every class declaration with the base names written in its source.
+pub(crate) fn class_decls(data: &IndexData) -> Vec<ClassDecl> {
+    let classes: usize = data
+        .files
+        .iter()
+        .flatten()
+        .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+        .sum();
+    let mut out = Vec::with_capacity(classes);
+    for entry in data.files.iter().flatten() {
+        for i in entry.sym_start..entry.sym_start + entry.sym_len {
+            if data.syms.kind(i) != SymbolKind::Class {
+                continue;
+            }
+            out.push(ClassDecl {
+                path: entry.path.to_path_buf(),
+                name: data.syms.name(i).to_owned(),
+                range: data.syms.range(i),
+                bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+            });
+        }
+    }
+    out
+}
+
+/// Normalized byte prefix of `root` for fast Unix prefix matching without re-parsing
+/// `Path::components()` on every indexed file.
+#[cfg(unix)]
+fn root_prefix(root: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let clean: PathBuf = root.components().collect();
+    let bytes = clean.as_os_str().as_bytes();
+    (!bytes.is_empty()).then(|| bytes.to_vec())
+}
+
+#[cfg(not(unix))]
+fn root_prefix(_root: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[inline]
+fn path_starts_with(path: &Path, root: &Path, prefix: Option<&[u8]>) -> bool {
+    #[cfg(unix)]
+    if let Some(prefix) = prefix {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.starts_with(prefix) {
+            return bytes.len() == prefix.len() || prefix == b"/" || bytes[prefix.len()] == b'/';
+        }
+        // Only fall back to `Path::starts_with` if `path` itself has unnormalized segments.
+        if !bytes.windows(2).any(|w| w == b"//" || w == b"/.") {
+            return false;
+        }
+    }
+    let _ = prefix;
+    path.starts_with(root)
+}
+
+#[inline]
+fn exact_sym_hash(mask: u64, len: u32) -> u64 {
+    mask.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (len as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+}
+
 /// Symbols named exactly `name` (and of `kind`, when given), by path then position.
 pub(crate) fn symbols_named(data: &IndexData, name: &str, kind: Option<SymbolKind>, limit: usize) -> Vec<SymbolMatch> {
     symbols_named_within(data, name, kind, &[], limit)
@@ -854,34 +917,65 @@ pub(crate) fn symbols_named_within(
     roots: &[PathBuf],
     limit: usize,
 ) -> Vec<SymbolMatch> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mask = char_mask(name);
-    let within = |e: &FileEntry| roots.is_empty() || roots.iter().any(|root| e.path.starts_with(root));
+    let name_len = name.len() as u32;
+    let prefixes: Vec<Option<Vec<u8>>> = roots.iter().map(|r| root_prefix(r)).collect();
     let syms = &data.syms;
-    let mut out: Vec<SymbolMatch> = data
-        .files
-        .iter()
-        .flatten()
-        .filter(|e| within(e))
-        .flat_map(|e| {
-            (e.sym_start..e.sym_start + e.sym_len)
-                .filter(|&i| syms.mask(i) == mask && syms.name(i) == name && kind.is_none_or(|k| syms.kind(i) == k))
-                .map(move |i| SymbolMatch {
-                    name: syms.name(i).to_string(),
-                    kind: syms.kind(i),
-                    container: syms.container(i).map(str::to_owned),
-                    path: e.path.to_path_buf().into(),
-                    rel_path: e.rel.to_string(),
-                    range: syms.range(i),
-                    definition: syms.definition(i),
-                    flavor: syms.flavor(i),
-                    score: 0,
-                    indices: Vec::new(),
-                })
+    let mut hits: Vec<(u32, u32)> = data
+        .hot
+        .rows
+        .par_iter()
+        .enumerate()
+        .with_min_len(256)
+        .fold(Vec::new, |mut acc, (slot, row)| {
+            if !row.live || row.sym_len == 0 || (mask & row.sym_mask) != mask {
+                return acc;
+            }
+            let e = file(data, slot as u32);
+            if !roots.is_empty()
+                && !roots.iter().zip(&prefixes).any(|(root, p)| path_starts_with(&e.path, root, p.as_deref()))
+            {
+                return acc;
+            }
+            for (k, head) in syms.heads(row.sym_start, row.sym_len).iter().enumerate() {
+                if head.name.len != name_len || head.mask != mask {
+                    continue;
+                }
+                let at = row.sym_start + k as u32;
+                if kind.is_none_or(|want| syms.kind(at) == want) && syms.name(at) == name {
+                    acc.push((slot as u32, at));
+                }
+            }
+            acc
         })
-        .collect();
-    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path).then_with(|| a.range.cmp(&b.range)));
-    out.truncate(limit);
-    out
+        .reduce(Vec::new, |mut a, b| {
+            a.extend(b);
+            a
+        });
+    hits.sort_by(|&(sa, ia), &(sb, ib)| {
+        data.hot.rel(sa).cmp(data.hot.rel(sb)).then_with(|| syms.range(ia).cmp(&syms.range(ib)))
+    });
+    hits.truncate(limit);
+    hits.into_iter()
+        .map(|(slot, i)| {
+            let e = file(data, slot);
+            SymbolMatch {
+                name: syms.name(i).to_string(),
+                kind: syms.kind(i),
+                container: syms.container(i).map(str::to_owned),
+                path: e.path.to_path_buf().into(),
+                rel_path: e.rel.to_string(),
+                range: syms.range(i),
+                definition: syms.definition(i),
+                flavor: syms.flavor(i),
+                score: 0,
+                indices: Vec::new(),
+            }
+        })
+        .collect()
 }
 
 /// Symbols of `kind` whose name starts with `prefix` (CSS custom properties: `--`), by path
@@ -915,39 +1009,99 @@ pub(crate) fn symbols_prefixed(data: &IndexData, prefix: &str, kind: SymbolKind,
 }
 
 /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per
-/// name, by path then position: one walk over the index for every name an agent reply shows.
+/// name, by path then position: one parallel walk over the index for every name an agent reply shows.
 pub(crate) fn symbols_named_any(data: &IndexData, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
-    let wanted: Vec<(u64, &str)> = names.iter().map(|name| (char_mask(name), name.as_str())).collect();
+    if names.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut wanted: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(names.len());
+    let mut len_bits = 0u64;
+    let mut bloom = [0u64; 32];
+    let mut single_mask = 0u64;
+    for name in names {
+        let s = name.as_str();
+        if !wanted.insert(s) {
+            continue;
+        }
+        let mask = char_mask(s);
+        let len = s.len() as u32;
+        single_mask = mask;
+        len_bits |= 1u64 << len.min(63);
+        let h = exact_sym_hash(mask, len);
+        let b1 = ((h >> 53) & 2047) as usize;
+        let b2 = ((h >> 42) & 2047) as usize;
+        bloom[b1 >> 6] |= 1u64 << (b1 & 63);
+        bloom[b2 >> 6] |= 1u64 << (b2 & 63);
+    }
+    let only_one = (wanted.len() == 1).then_some(single_mask);
+    let prefix = root_prefix(root);
     let syms = &data.syms;
-    let mut out: Vec<SymbolMatch> = data
-        .files
-        .iter()
-        .flatten()
-        .filter(|entry| entry.path.starts_with(root))
-        .flat_map(|entry| {
-            (entry.sym_start..entry.sym_start + entry.sym_len)
-                .filter(|&at| wanted.iter().any(|&(mask, name)| syms.mask(at) == mask && syms.name(at) == name))
-                .map(move |at| SymbolMatch {
-                    name: syms.name(at).to_string(),
-                    kind: syms.kind(at),
-                    container: syms.container(at).map(str::to_owned),
-                    path: entry.path.to_path_buf().into(),
-                    rel_path: entry.rel.to_string(),
-                    range: syms.range(at),
-                    definition: syms.definition(at),
-                    flavor: syms.flavor(at),
-                    score: 0,
-                    indices: Vec::new(),
-                })
+    let mut hits: Vec<(u32, u32)> = data
+        .hot
+        .rows
+        .par_iter()
+        .enumerate()
+        .with_min_len(256)
+        .fold(Vec::new, |mut acc, (slot, row)| {
+            if !row.live || row.sym_len == 0 {
+                return acc;
+            }
+            if let Some(m) = only_one
+                && (m & row.sym_mask) != m
+            {
+                return acc;
+            }
+            let entry = file(data, slot as u32);
+            if !path_starts_with(&entry.path, root, prefix.as_deref()) {
+                return acc;
+            }
+            for (k, head) in syms.heads(row.sym_start, row.sym_len).iter().enumerate() {
+                if (len_bits & (1u64 << head.name.len.min(63))) == 0 {
+                    continue;
+                }
+                let h = exact_sym_hash(head.mask, head.name.len);
+                let b1 = ((h >> 53) & 2047) as usize;
+                let b2 = ((h >> 42) & 2047) as usize;
+                if (bloom[b1 >> 6] & (1u64 << (b1 & 63))) == 0 || (bloom[b2 >> 6] & (1u64 << (b2 & 63))) == 0 {
+                    continue;
+                }
+                let at = row.sym_start + k as u32;
+                if wanted.contains(syms.name(at)) {
+                    acc.push((slot as u32, at));
+                }
+            }
+            acc
         })
-        .collect();
-    out.sort_by(|left, right| left.rel_path.cmp(&right.rel_path).then_with(|| left.range.cmp(&right.range)));
-    let mut kept: HashMap<String, usize> = HashMap::new();
-    out.retain(|symbol| {
-        let count = kept.entry(symbol.name.clone()).or_default();
-        *count += 1;
-        *count <= limit
+        .reduce(Vec::new, |mut a, b| {
+            a.extend(b);
+            a
+        });
+    hits.sort_by(|&(sa, ia), &(sb, ib)| {
+        data.hot.rel(sa).cmp(data.hot.rel(sb)).then_with(|| syms.range(ia).cmp(&syms.range(ib)))
     });
+    let mut kept: HashMap<&str, usize> = HashMap::with_capacity(wanted.len());
+    let mut out = Vec::with_capacity(hits.len().min(wanted.len().saturating_mul(limit)));
+    for (slot, at) in hits {
+        let name = syms.name(at);
+        let count = kept.entry(name).or_default();
+        if *count >= limit {
+            continue;
+        }
+        *count += 1;
+        let entry = file(data, slot);
+        out.push(SymbolMatch {
+            name: name.to_string(),
+            kind: syms.kind(at),
+            container: syms.container(at).map(str::to_owned),
+            path: entry.path.to_path_buf().into(),
+            rel_path: entry.rel.to_string(),
+            range: syms.range(at),
+            definition: syms.definition(at),
+            flavor: syms.flavor(at),
+            score: 0,
+            indices: Vec::new(),
+        });
+    }
     out
 }
 

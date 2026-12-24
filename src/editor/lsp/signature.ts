@@ -1,7 +1,9 @@
 /**
  * Parameter info (⌘P, and automatically after `(` / `,`): a tooltip above the
- * caret listing the signatures with the active parameter in bold. While open
- * it follows the caret and closes when the server reports no signature;
+ * caret listing the signatures with the active parameter in bold. With
+ * "Show full method signatures" a row shows the whole signature, name and
+ * return type included; otherwise only the parameter list. While open it
+ * follows the caret and closes when the server reports no signature;
  * ⇥ / ⇧⇥ move to the next / previous argument.
  */
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
@@ -79,8 +81,9 @@ function listClose(label: string, at: number): number {
 }
 
 /**
- * What a row shows: the parameter list alone, without the name and return type, its ranges
- * moved along; `<no parameters>` for none. Shown whole when the parameters aren't in it.
+ * What a row shows unless "Show full method signatures" is on: the parameter list
+ * alone, without the name and return type, its ranges moved along; `<no parameters>`
+ * for none. Shown whole when the parameters aren't in it.
  */
 export function parameterList(sig: Sig): Sig {
   const ranges = sig.parameters;
@@ -130,6 +133,7 @@ function signatureTooltip(s: SigState): Tooltip {
       dom.className = "cm-lsp-signature";
       dom.classList.toggle("cm-lsp-signature-overloads", signatures.length > 1);
       dom.setAttribute("role", "tooltip");
+      const full = editorPrefs().completion.showFullMethodSignatures;
       let active: HTMLElement | null = null;
       signatures.forEach((sig, i) => {
         const row = document.createElement("div");
@@ -139,7 +143,7 @@ function signatureTooltip(s: SigState): Tooltip {
           row.setAttribute("aria-current", "true");
           active = row;
         } else if (!acceptsParameter(sig, activeParameter)) row.classList.add("cm-lsp-signature-disabled");
-        const shown = parameterList(sig);
+        const shown = full ? sig : parameterList(sig);
         const parts = splitSignature(shown.label, shown.parameters, parameterAt(sig, activeParameter));
         row.append(parts.before);
         if (parts.param) {
@@ -153,7 +157,8 @@ function signatureTooltip(s: SigState): Tooltip {
       });
       const doc = signatures[activeSignature]?.documentation;
       if (doc && !isEmptyMarkup(doc) && signatures.length === 1) {
-        const d = renderMarkup(doc);
+        const context = docOf(view);
+        const d = renderMarkup(doc, context?.uiMode ?? context?.language ?? null);
         d.classList.add("cm-lsp-signature-doc");
         dom.appendChild(d);
       }

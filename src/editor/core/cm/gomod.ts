@@ -61,6 +61,13 @@ export const goModParser: StreamParser<GoModState> = {
       state.currentKeyword = null;
       return "paren";
     }
+    // A version range: retract [v1.0.0, v1.9.9]
+    if (stream.match(/^[[\]]/)) {
+      return "squareBracket";
+    }
+    if (stream.eat(",")) {
+      return "separator";
+    }
 
     // String literals
     if (stream.match(/^"(?:[^"\\]|\\.)*"/)) {
@@ -71,7 +78,7 @@ export const goModParser: StreamParser<GoModState> = {
     }
 
     // Check words/tokens
-    const wordMatch = stream.match(/^[^\s()]+/) as RegExpMatchArray | null;
+    const wordMatch = stream.match(/^[^\s()[\],]+/) as RegExpMatchArray | null;
     if (!wordMatch) {
       stream.next();
       return null;
@@ -85,8 +92,10 @@ export const goModParser: StreamParser<GoModState> = {
       return "keyword";
     }
 
-    // Semantic versions: v1.2.3, 1.22, 1.22.0, v0.0.0-2023..., v4.4.0+incompatible
-    const isVersion = /^v?[0-9]+(\.[0-9]+)*([+-][a-zA-Z0-9_.-]+)*$/.test(token) || /^\[v?[0-9]+.*\]$/.test(token);
+    // Semantic versions: v1.2.3, 1.22, 1.22.0, v0.0.0-2023..., v4.4.0+incompatible, and Go releases: 1.26rc1
+    const isVersion =
+      /^v?[0-9]+(\.[0-9]+)*([+-][a-zA-Z0-9_.-]+)*$/.test(token) ||
+      /^[0-9]+\.[0-9]+(\.[0-9]+)?[a-z]+[0-9]+$/.test(token);
 
     if (isVersion) {
       state.expectVersion = false;

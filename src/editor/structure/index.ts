@@ -33,6 +33,7 @@ import type {
   StructuralRanges,
   StructureSupport,
   SyntaxErrors,
+  SyntaxRewrite,
 } from "@/bindings";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 
@@ -51,16 +52,18 @@ export type {
 export interface QueryOptions {
   /** Aborting cancels the backend query (it rejects with `cancelled`). */
   signal?: AbortSignal;
+  /** Caller-owned backend request id so `cancelRequest(request)` cancels this query too. */
+  request?: RequestId;
 }
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError };
 
 async function query<T>(run: (request: RequestId | null) => Promise<Result<T>>, opts?: QueryOptions): Promise<T> {
   const signal = opts?.signal;
-  if (!signal) return call(run(null));
+  if (!signal) return call(run(opts?.request ?? null));
   if (signal.aborted) throw new IpcError({ kind: "cancelled", message: "cancelled" });
-  const id = nextRequestId();
-  const onAbort = () => void commands.cancelRequest(id);
+  const id = opts?.request ?? nextRequestId();
+  const onAbort = () => void commands.cancelRequest(id).catch(() => {});
   signal.addEventListener("abort", onAbort, { once: true });
   try {
     return await call(run(id));
@@ -105,6 +108,9 @@ export const structure = {
   /** Selection chain + statement / declaration ranges at `pos`. */
   structuralRanges: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<StructuralRanges> =>
     query((r) => commands.syntaxStructuralRanges(doc, pos, r), opts),
+  /** The statement at `pos` with the opposite keyword, where that reads better (Ruby: `if !a` as `unless a`). */
+  rewriteAt: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<SyntaxRewrite | null> =>
+    query((r) => commands.syntaxRewriteAt(doc, pos, r), opts),
 };
 
 /** When `withFallback` switches from the language server to the structure service. */

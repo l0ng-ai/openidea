@@ -10,6 +10,7 @@ import {
   IndentContext,
   StreamLanguage,
   StringStream,
+  ensureSyntaxTree,
   forceParsing,
   getIndentation,
   indentString,
@@ -159,6 +160,9 @@ export function findClosingBlock(state: EditorState, head: number, language?: st
   if (!match?.matched || !match.end) return null;
   if (match.end.from >= bracePos || state.sliceDoc(match.end.from, match.end.to) !== "{") return null;
   if (isInsideLiteral(state, tree, match.end.from)) return null;
+  // `<% if (a) { %> … <% } %>`: what is between the scriptlets is markup, not a block of code.
+  const element = (pos: number) => tree.topNode.childAfter(pos)?.from;
+  if (language === "gsp" && element(match.end.from) !== element(bracePos)) return null;
 
   const openLine = state.doc.lineAt(match.end.from);
   const closeLine = state.doc.lineAt(bracePos);
@@ -207,11 +211,14 @@ function isStringToken(tok: string | null): boolean {
   return tok.split(" ").some((name) => name === "string" || name === "stringRaw" || name.startsWith("string."));
 }
 
-function hasActiveLiteralFrame(st: unknown): boolean {
+/** Whether the interpolating parser is in a string: in any of its frames, or only in the `innermost` one. */
+function hasActiveLiteralFrame(st: unknown, innermost = false): boolean {
   if (!st || typeof st !== "object" || !("frames" in st)) return false;
   const frames = (st as { frames?: unknown }).frames;
   if (!Array.isArray(frames)) return false;
-  return frames.some((f) => !!f && typeof f === "object" && !!(f as { literal?: unknown }).literal);
+  return (innermost ? frames.slice(-1) : frames).some(
+    (f) => !!f && typeof f === "object" && !!(f as { literal?: unknown }).literal,
+  );
 }
 
 interface InternalStreamParser {
@@ -252,7 +259,13 @@ function findStreamCheckpoint(
  * 1-based line numbers in `[from, to]` that begin inside an unclosed string literal
  * (resuming from the nearest cached `stateAfter` checkpoint on `tree` in O(block)).
  */
-function streamStringContinuationLines(state: EditorState, tree: Tree, from: number, to: number): Set<number> | null {
+function streamStringContinuationLines(
+  state: EditorState,
+  tree: Tree,
+  from: number,
+  to: number,
+  innermost = false,
+): Set<number> | null {
   const out = new Set<number>();
   const lang = state.facet(languageFacet);
   if (!(lang instanceof StreamLanguage)) return out;
@@ -271,7 +284,10 @@ function streamStringContinuationLines(state: EditorState, tree: Tree, from: num
   const scanStartLine = state.doc.lineAt(resumePos).number;
   for (let n = scanStartLine; n <= endLine; n++) {
     if (n >= startLine && n > 1) {
-      if (hasActiveLiteralFrame(st) || isStringToken(parser.token(new StringStream("x", unit, unit), copy(st)))) {
+      if (
+        hasActiveLiteralFrame(st, innermost) ||
+        isStringToken(parser.token(new StringStream("x", unit, unit), copy(st)))
+      ) {
         out.add(n);
       }
     }
@@ -287,6 +303,32 @@ function streamStringContinuationLines(state: EditorState, tree: Tree, from: num
         stream.start = stream.pos;
       }
     }
+  }
+  return out;
+}
+
+/**
+ * 1-based numbers of the lines after the first in `[from, to]` whose indentation is part of the value
+ * of a multi-line string literal. Code interpolated in a string doesn't count. Empty when the parser
+ * can't reach `to` within its time budget.
+ */
+export function stringContinuationLines(state: EditorState, from: number, to: number): ReadonlySet<number> {
+  const first = state.doc.lineAt(from).number;
+  const last = state.doc.lineAt(to).number;
+  if (first === last) return new Set();
+  const tree = ensureSyntaxTree(state, to, PARSE_BUDGET_MS) ?? syntaxTree(state);
+  const out = streamStringContinuationLines(state, tree, from, to, true) ?? new Set<number>();
+  out.delete(first);
+  const strings = literalRanges(state).filter(
+    (r) =>
+      r.kind === "string" &&
+      // Zig, highlighted by the backend, starts every line of a string with `\\`; the indent before it is code.
+      (tree.length > 0 || state.sliceDoc(r.from, r.from + 2) !== "\\\\"),
+  );
+  for (let n = first + 1; n <= last; n++) {
+    const start = state.doc.line(n).from;
+    // By the line break: the line itself may open with an interpolation (`${x}`) or an escape.
+    if (structuralStringAt(tree, start - 1) || strings.some((r) => r.from < start && r.to >= start)) out.add(n);
   }
   return out;
 }

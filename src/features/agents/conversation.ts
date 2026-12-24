@@ -48,8 +48,28 @@ export interface PathLink {
   col?: number;
 }
 
-const PATH = /^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?::(\d+))?|#L(\d+))?$/;
+/** `:12`, `:12:5`; and `#L12`, `#L12C5`, `#L12-L20`. A range opens at its start. */
+const COLON = String.raw`:(\d+)(?::(\d+))?`;
+const HASH = String.raw`#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?`;
+const RANGE_END = String.raw`-\d+(?::\d+)?`;
+const EXTENSION = String.raw`\.[A-Za-z][A-Za-z0-9]*`;
+const PATH = new RegExp(
+  String.raw`^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`,
+);
+const HREF = new RegExp(`^(.*?)(?:${COLON}|${HASH})?$`);
+/** Only after an extension: `logs/2026-12-23T10:15:30-0500` is a name. */
+const HREF_RANGE = new RegExp(`^(.*${EXTENSION})${COLON}${RANGE_END}$`);
 const HOME_REL = /^~(?:[\\/]|$)/;
+
+/** `path` at the location a match of the patterns above names. */
+function linkAt(path: string, m: RegExpExecArray): PathLink {
+  const link: PathLink = { path };
+  const line = m[2] ?? m[4];
+  const col = m[3] ?? m[5];
+  if (line) link.line = Math.max(0, Number(line) - 1);
+  if (col) link.col = Math.max(0, Number(col) - 1);
+  return link;
+}
 
 /** Expands a `~/...` or `~\...` path against `home`, returning `null` when `home` is unknown or only `~` is given. */
 export function expandHomePath(raw: string, home?: string | null): string | null {
@@ -74,7 +94,7 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
   decoded = decoded.replace(/^\/(?=[a-z]:[\\/])/i, "");
   const windows = /^[a-z]:[\\/]/i.test(decoded);
   if (!windows && /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
-  const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+))?$/.exec(decoded);
+  const match = HREF_RANGE.exec(decoded) ?? HREF.exec(decoded);
   if (!match?.[1] || [...decoded].some((char) => char.charCodeAt(0) < 32)) return null;
   let path: string;
   if (HOME_REL.test(match[1])) {
@@ -89,16 +109,12 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
         : `${cwd.replace(/\/$/, "")}/${match[1]}`;
   }
   if (opensOtherShare(path, match[1], cwd)) return null;
-  const link: PathLink = { path };
-  const line = match[2] ?? match[4];
-  if (line) link.line = Math.max(0, Number(line) - 1);
-  if (match[3]) link.col = Math.max(0, Number(match[3]) - 1);
-  return link;
+  return linkAt(path, match);
 }
 
 /**
  * The file an inline code span names (`src/lib.rs`, `src/main.rs:12`, `a/b.ts:3:5`,
- * `~/notes/todo.md`, `/abs/x.py#L7`), resolved against `cwd` (or `home` for `~/` paths);
+ * `~/notes/todo.md`, `/abs/x.py#L7`, `a.ts:10-20`), resolved against `cwd` (or `home` for `~/` paths);
  * null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
  */
 export function pathLink(text: string, cwd: string, home?: string | null): PathLink | null {
@@ -108,23 +124,14 @@ export function pathLink(text: string, cwd: string, home?: string | null): PathL
     const m = PATH.exec(t.slice(2).replace(/\\/g, "/"));
     if (!m) return null;
     const expanded = expandHomePath(`~/${m[1]!}`, home);
-    if (!expanded) return null;
-    const out: PathLink = { path: expanded };
-    const line = m[2] ?? m[4];
-    if (line) out.line = Math.max(0, Number(line) - 1);
-    if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-    return out;
+    return expanded ? linkAt(expanded, m) : null;
   }
   const absolute = t.startsWith("/");
   const m = PATH.exec(absolute ? t.slice(1) : t);
   if (!m) return null;
   const rel = m[1]!;
   const path = absolute ? `/${rel}` : `${cwd.replace(/\/$/, "")}/${rel}`;
-  const line = m[2] ?? m[4];
-  const out: PathLink = { path };
-  if (line) out.line = Math.max(0, Number(line) - 1);
-  if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-  return out;
+  return linkAt(path, m);
 }
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
@@ -201,6 +208,29 @@ export function symbolRef(text: string): SymbolRef | null {
   return null;
 }
 
+/** Minimum gap (ms) before an intermediate agent step shows a time-gap divider or a completed turn shows a start–end range. */
+export const TIME_GAP_MS = 15 * 60_000;
+
+/** Whether two epoch timestamps fall on the same local calendar day. */
+export function sameCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/** Whether a completed turn spanned enough wall-clock time (or crossed midnight) to show a start–end range. */
+export function isLongTurn(sentMs: number, doneMs: number): boolean {
+  return doneMs >= sentMs && (doneMs - sentMs >= TIME_GAP_MS || !sameCalendarDay(sentMs, doneMs));
+}
+
+function formatClock(d: Date): string {
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateClock(d: Date): string {
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${formatClock(d)}`;
+}
+
 /** `850ms`, `12s`, `1m 05s`, `2h 03m`. */
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
@@ -211,13 +241,43 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** Relative idle age (`1m`, `14m`, `2h`, `2h 05m`) for the live heartbeat while a turn runs. */
+export function formatIdleAge(ms: number): string {
+  const mins = Math.max(1, Math.floor(ms / 60_000));
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${String(rem).padStart(2, "0")}m` : `${hrs}h`;
+}
+
 /** Clock time of a message: `14:03` today, else with the date. */
 export function formatSentAt(ms: number, now = Date.now()): string {
   const d = new Date(ms);
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return new Date(now).toDateString() === d.toDateString()
-    ? time
-    : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+  return sameCalendarDay(ms, now) ? formatClock(d) : formatDateClock(d);
+}
+
+/** Start–end clock range for a long turn: omits redundant dates on the same day, shows both across midnight. */
+export function formatTimeRange(sentMs: number, doneMs: number, now = Date.now()): string {
+  const start = new Date(sentMs);
+  const end = new Date(doneMs);
+  if (!sameCalendarDay(sentMs, doneMs)) return `${formatDateClock(start)} – ${formatDateClock(end)}`;
+  return `${formatSentAt(sentMs, now)} – ${formatClock(end)}`;
+}
+
+/** Label for an inline time-gap divider: includes the date whenever a day boundary was crossed. */
+export function formatTimeDivider(ms: number, prevMs: number | null): string {
+  const d = new Date(ms);
+  return prevMs == null || !sameCalendarDay(prevMs, ms) ? formatDateClock(d) : formatClock(d);
+}
+
+/** Full locale clock time (or range) for hover tooltips on steps and messages. */
+export function formatClockTooltip(startMs: number, endMs?: number | null): string {
+  const start = new Date(startMs);
+  if (endMs == null || endMs <= startMs) return start.toLocaleString();
+  const end = new Date(endMs);
+  return sameCalendarDay(startMs, endMs)
+    ? `${start.toLocaleString()} – ${end.toLocaleTimeString()}`
+    : `${start.toLocaleString()} – ${end.toLocaleString()}`;
 }
 
 /** Start offsets of `query` in `text`, ignoring case; empty for an empty query. */

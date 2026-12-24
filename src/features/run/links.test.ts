@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { findOutputLinks, joinPath, type OutputLink } from "./links";
+import { findJvmLoggerLinks, findOutputLinks, joinPath, type OutputLink } from "./links";
 
 function files(text: string) {
   return findOutputLinks(text)
@@ -69,6 +69,41 @@ describe("findOutputLinks", () => {
       },
     ]);
     expect(files("/Users/Work in Progress/test.php:15")).toMatchObject([{ path: "/Users/Work in Progress/test.php" }]);
+  });
+
+  it.each([
+    ["/Users/me/My%20Project/index.mjs", "/Users/me/My Project/index.mjs"],
+    ["/w/%5Bx%5D%20(%C3%A9)%25/index.mjs", "/w/[x] (é)%/index.mjs"],
+    ["/C:/Users/me/My%20Project/index.mjs", "C:/Users/me/My Project/index.mjs"],
+    ["/w/app/[id]/page.mjs", "/w/app/[id]/page.mjs"],
+    ["/w/my%20app/server", "/w/my app/server"],
+  ])("decodes the file URL file://%s", (encoded, path) => {
+    const url = `file://${encoded}`;
+    const at = { path, line: 3, col: 9, resolve: "path", text: `${url}:3:9` };
+    expect(files(`    at ${url}:3:9`)).toEqual([at]);
+    expect(files(`    at async run (${url}:3:9)`)).toEqual([at]);
+    expect(files(`${url}:3`)).toEqual([{ path, line: 3, col: undefined, resolve: "path", text: `${url}:3` }]);
+  });
+
+  it("finds every encoded file URL in a line, but not one inside a web address", () => {
+    expect(files("file:///a%20b/x.mjs:1:2 file:///a%20b/y.mjs:3:4 src/z.ts:5:6")).toMatchObject([
+      { path: "/a b/x.mjs", line: 1 },
+      { path: "/a b/y.mjs", line: 3 },
+      { path: "src/z.ts", line: 5 },
+    ]);
+    expect(files("https://example.org/?u=file:///a%20b/x.mjs:1:2")).toEqual([]);
+    expect(files("see file:///a%20b/x.mjs")).toEqual([]);
+  });
+
+  it("does not link a file URL cut short or run into the next path", () => {
+    expect(files("file:///w/10:30/x.mjs:3:9")).toMatchObject([{ path: "30/x.mjs", line: 3 }]);
+    expect(files("file:///w/a.mjs?t=170:3:9")).toEqual([]);
+    expect(files("见file:///w/a.ts，src/c.ts:3")).toMatchObject([{ path: "src/c.ts", line: 3 }]);
+    expect(files("e: file:///w/a%20b.kt:3:5: error")).toMatchObject([{ path: "/w/a b.kt", line: 3, col: 5 }]);
+  });
+
+  it("does not decode a file URL with a broken escape", () => {
+    expect(files("file:///w/100%/a.mjs:1:2")).toMatchObject([{ path: "/a.mjs" }]);
   });
 
   it("stops at earlier file names and URLs without coordinates", () => {
@@ -215,6 +250,45 @@ describe("findOutputLinks", () => {
     expect(files(prefix + path + suffix + " failed")).toMatchObject([{ path, line, col, text: path + suffix }]);
   });
 
+  it.each([
+    "./app/[id]/page.tsx",
+    "app/(shop)/cart/page.tsx",
+    "/w/app/[[...slug]]/page.tsx",
+    "src/app/@modal/(..)(..)photo/[id]/page.tsx",
+    "src/routes/[year=integer]-[slug]/+page.ts",
+    "app/(home,search)/[user].tsx",
+    "pages/posts/[...slug].vue",
+    "app\\(shop)\\[id]\\page.tsx",
+    "C:\\w\\app\\[id]\\page.tsx",
+    "app/[编号]/page.tsx",
+  ])("keeps brackets in the folder and file names of %s", (path) => {
+    expect(files(`${path}:3:5`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+    expect(files(`    at Page (${path}:3:5)`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+    expect(files(`${path}(3,5): error TS2322: no`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+  });
+
+  it("keeps brackets around or against a path out of it", () => {
+    const link = { path: "src/a.ts", line: 1, col: 2, resolve: "path" };
+    for (const text of [
+      "(src/a.ts:1:2)",
+      "[src/a.ts:1:2]",
+      "[vite]src/a.ts:1:2",
+      "x(src/a.ts:1:2)",
+      "(see) src/a.ts:1:2",
+    ]) {
+      expect(files(text)).toMatchObject([link]);
+    }
+    for (const text of ["[ERROR]/w/a.ts:1:2", "at x (/w/a.ts:1:2)", "ok)/w/a.ts:1:2", "a/b(/w/a.ts:1:2"]) {
+      expect(files(text)).toMatchObject([{ ...link, path: "/w/a.ts" }]);
+    }
+    for (const label of ["turbopack:///[project]", "webpack-internal:///(rsc)", "webpack://(rsc)"]) {
+      expect(files(`    at Page (${label}/app/[id]/page.tsx:1:2)`)).toMatchObject([
+        { ...link, path: "/app/[id]/page.tsx" },
+      ]);
+    }
+    expect(files("a/(b]/w/a.ts:1:2")).toMatchObject([{ ...link, path: "/w/a.ts" }]);
+  });
+
   it("keeps CJK text written against a relative path out of it", () => {
     expect(files("在src/a.ts:3行")).toMatchObject([{ path: "src/a.ts", line: 3 }]);
     expect(files("ファイルsrc/main.ts:10でエラー")).toMatchObject([{ path: "src/main.ts", line: 10 }]);
@@ -329,5 +403,67 @@ describe("joinPath", () => {
     expect(joinPath("/p/app", "./a/../b.ts")).toBe("/p/app/b.ts");
     expect(joinPath("/p/app", "/abs/x.py")).toBe("/abs/x.py");
     expect(joinPath("/p/app/", "file:///abs/y.js")).toBe("/abs/y.js");
+  });
+
+  // The host hands out a share's paths as `//?/UNC/server/share/…`, the dialogs as `//server/share/…`.
+  it.each(["//nas/work", "//?/UNC/nas/work"])("keeps the share of a project on %s", (share) => {
+    const base = `${share}/app`;
+    expect(joinPath(base, "src/main.rs")).toBe(`${share}/app/src/main.rs`);
+    expect(joinPath(base, "../lib/./a.rs")).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "")).toBe(base);
+    expect(joinPath(share, "a.rs")).toBe(`${share}/a.rs`);
+    // `..` stops at the share.
+    expect(joinPath(base, "../../../evil/share/a.rs")).toBe(`${share}/evil/share/a.rs`);
+    // An absolute path of the same share, however it is spelled, gets the project's spelling.
+    for (const path of [String.raw`\\nas\work\lib\a.rs`, "//NAS/Work/lib/a.rs", "//?/UNC/nas/work/lib/a.rs"])
+      expect(joinPath(base, path), path).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "C:/lib/a.rs")).toBe("C:/lib/a.rs");
+  });
+
+  // On Windows, opening `//server/share` signs in to that server with the user's credentials.
+  it("leads to no share but the base's own", () => {
+    for (const base of ["/p/app", "C:/p/app", "//nas/work/app", "//?/UNC/nas/work/app"]) {
+      for (const path of [
+        "//evil/share/a.rs",
+        String.raw`\\evil\share\a.rs`,
+        "file:////evil/share/a.rs",
+        "//?/UNC/evil/share/a.rs",
+        "//nas/private/../../evil/share/a.rs",
+      ])
+        expect(joinPath(base, path), `${path} from ${base}`).toMatch(/^\/[^/]/);
+    }
+  });
+});
+
+describe("logger classes", () => {
+  const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
+
+  it("reads the class name in the usual log layouts", () => {
+    // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.
+    expect(classes("2026-01-02T10:00:00.1+08:00  INFO 7 --- [main] c.acme.shop.ShopApplication   : Started")).toEqual([
+      "c.acme.shop.ShopApplication",
+    ]);
+    expect(classes("10:00:00.123 [main] DEBUG com.acme.OrderService$Item -- saved")).toEqual([
+      "com.acme.OrderService$Item",
+    ]);
+    expect(classes("[WARN ] c.a.OrderService.save(OrderService.java:42) - slow")).toEqual(["c.a.OrderService"]);
+    expect(classes("INFO c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]")).toEqual(["c.t.c.m.m.M"]);
+    expect(classes("INFO [com.acme.Заказы] открыт")).toEqual(["com.acme.Заказы"]);
+  });
+
+  it("takes the line from the link after the class", () => {
+    const [link] = findJvmLoggerLinks("INFO com.acme.OrderService.save(OrderService.kt:42) - started");
+    expect(link).toMatchObject({ target: { className: "com.acme.OrderService", line: 42 } });
+  });
+
+  it("leaves other dotted text and the pass over streaming output alone", () => {
+    expect(classes("INFO https://a.example.com/x.Y config.yaml v1.2.Final /srv/app.Main 10.0.0.1")).toEqual([]);
+    expect(findOutputLinks("INFO com.acme.OrderService - started")).toEqual([]);
+  });
+
+  it("reads a long line of dotted names in linear time", () => {
+    const started = performance.now();
+    findJvmLoggerLinks(`INFO ${"a.".repeat(1900)}`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

@@ -232,7 +232,12 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> IdeResult<()> {
     let parent = path.parent().ok_or_else(|| IdeError::internal("no parent folder"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(file.as_file_mut(), value).map_err(|e| IdeError::internal(e.to_string()))?;
+    {
+        use std::io::Write as _;
+        let mut writer = std::io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut writer, value).map_err(|e| IdeError::internal(e.to_string()))?;
+        writer.flush()?;
+    }
     ide_core::replace::persist(file, path).map_err(|e| {
         let mut error = IdeError::from(e);
         error.message = format!("Cannot save the build state {}: {}", path.display(), error.message);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { suggestNames, uniqueNames } from "./names";
+import { isKeyword, suggestNames, uniqueNames } from "./names";
 import {
   constantDeclaration,
   isLiteral,
@@ -30,7 +30,7 @@ describe("suggestNames", () => {
   it("names calls whose node kind mentions functions after the callee, not as lambdas", () => {
     expect(s("get_user_name(id)", "function_call", "lua")).toEqual(["user_name", "name", "value"]);
     expect(s("getUserName($id)", "function_call_expression", "php")).toEqual(["userName", "name", "value"]);
-    expect(s("function(x) return x end", "function_definition", "lua")).toEqual(["callback"]);
+    expect(s("function(x) return x end", "function_definition", "lua")).toEqual(["fn", "callback"]);
     expect(s("fn($x) => $x * 2", "arrow_function", "php")).toEqual(["callback"]);
   });
 
@@ -59,6 +59,46 @@ describe("suggestNames", () => {
     expect(s("(a + b)", "parenthesized_expression")).toEqual(["value"]);
   });
 
+  it.each([
+    ["addresses", "address"],
+    ["statuses", "status"],
+    ["aliases", "alias"],
+    ["movies", "movie"],
+    ["categories", "category"],
+    ["caches", "cache"],
+    ["branches", "branch"],
+    ["boxes", "box"],
+    ["databases", "database"],
+    ["responses", "response"],
+    ["causes", "cause"],
+    ["archives", "archive"],
+    ["leaves", "leaf"],
+    ["heroes", "hero"],
+    ["shoes", "shoe"],
+    ["analyses", "analysis"],
+    ["ellipses", "ellipse"],
+    ["indices", "index"],
+    ["services", "service"],
+    ["ids", "id"],
+    ["lens", "len"],
+  ])("names an element of %s %s", (plural, one) => {
+    expect(s(`${plural}[0]`, "subscript")).toEqual([one, "item", "element"]);
+    expect(s(`${plural}.get(0)`)).toEqual([one, "value"]);
+  });
+
+  it("singularizes the last word only and drops a singular that is a keyword", () => {
+    expect(s("this.shippingAddresses[i]", "array_access")).toEqual(["address", "item", "element"]);
+    expect(s("order_statuses[i]", "subscript", "python")).toEqual(["status", "item", "element"]);
+    expect(s("classes[0]", "array_access")).toEqual(["item", "element"]);
+  });
+
+  it("doesn't cut the s off a word that isn't a plural", () => {
+    for (const name of ["pos", "canvas", "series", "axis", "analysis", "status", "address"])
+      expect(s(`${name}[0]`, "subscript")).toEqual(["item", "element"]);
+    for (const name of ["this", "axios", "redis", "https"]) expect(s(`${name}.get(key)`)).toEqual(["value"]);
+    expect(s("Canvas.create()", "call_expression", "kotlin")).toEqual(["canvas"]);
+  });
+
   it("gives UPPER_SNAKE_CASE constants and drops keywords", () => {
     expect(s('"max retries"', "string_literal", "java", true)).toEqual(["MAX_RETRIES", "S", "TEXT"]);
     expect(s("100", "integer", "python", true)).toEqual(["I", "VALUE"]);
@@ -66,11 +106,66 @@ describe("suggestNames", () => {
     expect(s("getClass()")).toEqual(["value"]);
   });
 
+  it.each([
+    ["go", "x.Type()"],
+    ["go", "db.Select()"],
+    ["go", "ast.Range"],
+    ["go", "uuid.Nil"],
+    ["go", "cache.Delete(k)"],
+    ["c", "node.getClass()"],
+    ["rust", "x.type()"],
+    ["rust", "node.get_ref()"],
+    ["csharp", "args.Object"],
+    ["csharp", "reader.GetString()"],
+    ["javascript", "getDebugger()"],
+    ["typescriptreact", "getEnum()"],
+    ["swift", "node.getExtension()"],
+    ["cpp", "node.getTemplate()"],
+  ])("suggests no %s keyword for %s", (language, text) => {
+    expect(s(text, "", language)).toEqual(["value"]);
+  });
+
+  it("suggests a word reserved only in other languages", () => {
+    expect(s("range.end", "member_expression", "typescript")).toEqual(["end", "value"]);
+    expect(s("getMatch()", "call_expression", "javascript")).toEqual(["match", "value"]);
+    expect(s("event.type", "attribute", "python")).toEqual(["type", "value"]);
+    expect(s("getModule()")).toEqual(["module", "value"]);
+    expect(s('"default"', "string_literal", "java", true)).toEqual(["DEFAULT", "S", "TEXT"]);
+    expect(s("x.Int()", "call_expression", "go")).toEqual(["value"]);
+  });
+
   it("drops taken names and numbers the best one when all are taken", async () => {
     const taken = new Set(["user", "value", "user1"]);
     const isTaken = (n: string) => Promise.resolve(taken.has(n));
     expect(await uniqueNames(["user", "name", "value"], isTaken)).toEqual(["name"]);
     expect(await uniqueNames(["user", "value"], isTaken)).toEqual(["user2"]);
+  });
+});
+
+describe("isKeyword", () => {
+  it("goes by the words of the language", () => {
+    for (const name of ["end", "from", "of", "match", "begin", "fn"]) {
+      expect(isKeyword(name, "typescript")).toBe(false);
+      expect(isKeyword(name, "go")).toBe(false);
+    }
+    expect(isKeyword("end", "ruby")).toBe(true);
+    expect(isKeyword("match", "rust")).toBe(true);
+    expect(isKeyword("from", "python")).toBe(true);
+    expect(isKeyword("range", "go")).toBe(true);
+    expect(isKeyword("lock", "csharp")).toBe(true);
+    expect(isKeyword("lock", "java")).toBe(false);
+    // An extracted method or type is named through the same check.
+    expect(isKeyword("yield", "java")).toBe(true);
+    expect(isKeyword("boolean", "typescript")).toBe(true);
+  });
+
+  it("minds the case only where the language's words are known", () => {
+    expect(isKeyword("None", "python")).toBe(true);
+    expect(isKeyword("none", "python")).toBe(false);
+    expect(isKeyword("Type", "go")).toBe(false);
+    expect(isKeyword("CLASS", "php")).toBe(true);
+    expect(isKeyword("Class")).toBe(true);
+    expect(isKeyword("constructor", "javascript")).toBe(false);
   });
 });
 
@@ -131,6 +226,42 @@ describe("templates", () => {
     expect(replacesBareStatement("rust", "call_expression")).toBe(false);
     expect(replacesBareStatement("kotlin", "call_expression")).toBe(false);
     expect(replacesBareStatement("ruby", "call")).toBe(false);
+  });
+
+  it("types C integer literals so the value survives", () => {
+    const type = (text: string) => literalType("c", text.startsWith("-") ? "unary_expression" : "number_literal", text);
+    for (const text of ["0", "42", "-1", "2147483647", "0x7FFFFFFF", "0b101", "0777", "017777777777"])
+      expect(type(text), text).toBe("int");
+    for (const text of ["0x80000000", "0xFFFFFFFF", "037777777777", "0b11111111111111111111111111111111"])
+      expect(type(text), text).toBe("unsigned int");
+    for (const text of ["10L", "-10l", "0x7FFFFFFFL", "017L"]) expect(type(text), text).toBe("long");
+    for (const text of [
+      "2147483648",
+      "3000000000",
+      "-3000000000",
+      "9223372036854775807",
+      "0x100000000",
+      "3000000000L",
+      "0xFFFFFFFFL",
+      "1LL",
+      "1ll",
+    ])
+      expect(type(text), text).toBe("long long");
+    for (const text of ["0x8000000000000000", "0xFFFFFFFFFFFFFFFFLL", "01777777777777777777777"])
+      expect(type(text), text).toBe("unsigned long long");
+    for (const text of ["9223372036854775808", "0x10000000000000000", "3U", "3UL", "3LU", "089"])
+      expect(type(text), text).toBeNull();
+    expect(type("1e3")).toBe("double");
+    expect(type("1.5f")).toBe("float");
+  });
+
+  it("types C character and string literals by their prefix and length", () => {
+    const char = (text: string) => literalType("c", "char_literal", text);
+    for (const text of ["'c'", "'\\n'", "'\\''", "'\"'", "'\\x41'", "'\\101'"]) expect(char(text), text).toBe("char");
+    for (const text of ["'ab'", "'RIFF'", "'\\0a'", "'é'"]) expect(char(text), text).toBe("int");
+    for (const text of ["L'c'", "u'c'", "U'c'", "u8'c'"]) expect(char(text), text).toBeNull();
+    expect(literalType("c", "string_literal", 'u8"x"')).toBe("const char *");
+    for (const text of ['L"x"', 'u"x"', 'U"x"']) expect(literalType("c", "string_literal", text), text).toBeNull();
   });
 
   it("types literals and plain constructions", () => {

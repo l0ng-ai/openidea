@@ -9,13 +9,17 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   | Request                                                                  | Meaning                                         |
   | ------------------------------------------------------------------------ | ----------------------------------------------- |
   | `{"id":1,"op":"compile","options":[…],"sources":[…],"encoding":"UTF-8"}` | Compile with javac (`ToolProvider`), in process |
+  | `{"id":2,"op":"inspect","options":[…],"packages":[…],"libraries":[…]}`   | Fingerprint packages of the class path          |
   | `{"op":"cancel","id":1}`                                                 | Stop that compilation at javac's next phase     |
   | `{"op":"exit"}`                                                          | Finish the queued requests, then exit           |
 
   Replies carry the request's `id`: `diagnostic` (1-based line, 0-based UTF-16 column),
   `output` (a class file and the source it came from), `generated` (a source an annotation
-  processor wrote, with the source of its originating element when there is one), `output-text`,
-  then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
+  processor wrote, with the source of its originating element when there is one), `imports` (what
+  a source imports), `lookups` (the packages javac listed on the class path), `output-text`,
+  then `done`. `inspect` answers with `libraries`: a changed library recompiles a module only when
+  a package its compilation listed now holds other classes (`Libraries.java`). Requests run in
+  parallel, but only as many compilations as the heap holds (`HeapGate.java`). `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
   originating elements, the server wraps the annotation processors' `Filer` to find that source
   (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
   nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;

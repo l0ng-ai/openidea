@@ -3,8 +3,9 @@
  * class / function names, comment tokens, whether the caret is inside a
  * string or comment. Syntax tree first, text scanning as a fallback.
  */
-import { syntaxTree } from "@codemirror/language";
+import { language as languageFacet, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import { C_LANGS, TS_LANGS } from "./live/builtins";
 import { camelCase, decapitalize, snakeCase, type TemplateFunctions } from "./live/model";
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
@@ -55,10 +56,13 @@ export function enclosingName(state: EditorState, pos: number, kind: "class" | "
 const COMMENT_OR_STRING = /Comment|String|Docstring|Template|Char(acter)?Literal|RawString/i;
 
 export function inCommentOrString(state: EditorState, pos: number): boolean {
+  const cpp = state.facet(languageFacet)?.name === "cpp";
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
     if (
       !n.type.isTop &&
       COMMENT_OR_STRING.test(n.name) &&
+      // `template <class T> …` and `a<b>`, not a template string.
+      !(cpp && n.name.startsWith("Template")) &&
       n.from < pos &&
       (n.to > pos || !/String|Literal/.test(n.name))
     ) {
@@ -102,7 +106,37 @@ const STOP_WORDS = new Set([
   "valueOf",
   "build",
   "of",
+  "static_cast",
+  "dynamic_cast",
+  "const_cast",
+  "reinterpret_cast",
 ]);
+
+/** Where a variable can't be read in its own initializer; Rust, Go and Kotlin still see the outer one there. */
+const HIDES_ITSELF = new Set([...C_LANGS, ...TS_LANGS, "python", "java", "csharp", "zig"]);
+
+const STRING = /`(?:[^`\\]|\\[^])*`|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g;
+
+/** Whether `expr` uses `name` itself, not a member, an argument label or a word in a string. */
+function usesName(expr: string, name: string, language: string): boolean {
+  const cFamily = C_LANGS.includes(language);
+  const ts = TS_LANGS.includes(language);
+  // `...user` and `0..user` use it, `a.user`, `A::user` and C's `a->user` don't. Java looks methods up apart from variables.
+  const uses = new RegExp(
+    `(?:^|[^\\w$.:>]|\\.\\.|[^:]:|${cFamily ? "[^-]>" : ">"})${name.replace(/\$/g, "\\$&")}(?![\\w$]${language === "java" ? "|\\s*\\(" : ""})`,
+  );
+  if (cFamily) return uses.test(expr);
+  // Strings that may interpolate the name; one with quotes inside its braces comes in pieces.
+  const interpolated: string[] = [];
+  let code = expr.replace(STRING, (s) => {
+    if (ts ? s.startsWith("`") : language === "python" || language === "csharp")
+      if (/[{}]/.test(s)) interpolated.push(s);
+    return '""';
+  });
+  if (ts || language === "csharp") code = code.replace(/([{(,]\s*)[\w$]+(?=\s*:(?!:))/g, "$1");
+  if (language === "python") code = code.replace(/([(,]\s*)\w+(?=\s*=(?!=))/g, "$1");
+  return uses.test(code) || interpolated.some((s) => uses.test(s));
+}
 
 /**
  * Variable name for an expression, IDEA-style: `getUserName()` → `userName`,
@@ -110,7 +144,12 @@ const STOP_WORDS = new Set([
  */
 export function suggestVariableName(expr: string, language: string, fallback = "value"): string {
   const snake = language === "rust" || language === "python";
-  const cleaned = expr
+  const cFamily = C_LANGS.includes(language);
+  // An initializer (C# `new Person { Name = n }`, C++ `Point{x, y}`) doesn't name the value.
+  let source = language === "csharp" || cFamily ? expr.replace(/\{[^]*\}/, "") : expr;
+  // `std::map<int, std::vector<int>>`
+  if (cFamily) while (/<[^<>]*>/.test(source)) source = source.replace(/<[^<>]*>/g, "");
+  const cleaned = source
     .replace(/<[^<>()]*>/g, "")
     .replace(/\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]])*\]/g, "")
     .replace(/[?!&*]/g, "");
@@ -120,10 +159,85 @@ export function suggestVariableName(expr: string, language: string, fallback = "
   const m = /^(get|is|has|to|as)([A-Z_].*)$/.exec(word);
   if (m) word = m[2]!.replace(/^_/, "");
   if (STOP_WORDS.has(word)) word = parts[parts.length - 2] ?? "";
-  if (!word || /^\d/.test(word)) return fallback;
-  const name = snake ? snakeCase(word) || fallback : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
-  return KEYWORDS.has(name) ? `${name}Value` : name;
+  // C and C++ code uses either style: `get_name()` → `name`, `make_unique()` stays as it is.
+  const asSnake = snake || (cFamily && word.includes("_"));
+  const name = asSnake ? snakeCase(word) : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
+  // `const user = user(id)`: the new name hides the function in its own initializer.
+  const taken = (n: string) =>
+    KEYWORDS.has(n) ||
+    LANGUAGE_KEYWORDS[language]?.has(n) ||
+    (language === "zig" && /^[iuf]\d+$/.test(n)) ||
+    (HIDES_ITSELF.has(language) && usesName(expr, n, language));
+  let free = name;
+  if (!name || /^\d/.test(name)) {
+    if (!taken("value")) return fallback;
+    free = "result";
+  }
+  while (taken(free)) free += asSnake ? "_value" : "Value";
+  return free;
 }
+
+/** Keywords that are ordinary names elsewhere (Go `db.Select()`, C# `args.Object`). */
+const LANGUAGE_KEYWORDS: Record<string, ReadonlySet<string>> = {
+  ...Object.fromEntries(
+    C_LANGS.map((l) => [
+      l,
+      new Set(
+        (
+          "alignas alignof and asm auto bool catch char concept consteval constexpr constinit decltype delete " +
+          "double explicit export extern float friend goto inline int long mutable namespace noexcept not nullptr " +
+          "operator or private protected public register requires restrict short signed sizeof static template " +
+          "throw typedef typeid typename union unsigned using virtual void volatile xor"
+        ).split(" "),
+      ),
+    ]),
+  ),
+  ...Object.fromEntries(
+    TS_LANGS.map((l) => [
+      l,
+      new Set(
+        (
+          "arguments await debugger delete eval export extends finally function implements instanceof interface " +
+          "private protected public static throw typeof void with yield"
+        ).split(" "),
+      ),
+    ]),
+  ),
+  python: new Set(
+    "and assert async await del elif except finally from global lambda nonlocal not or pass raise with yield".split(
+      " ",
+    ),
+  ),
+  rust: new Set(
+    (
+      "abstract async await become box crate do dyn extern final gen macro mod move mut override priv pub ref static " +
+      "typeof unsafe unsized use virtual where yield"
+    ).split(" "),
+  ),
+  java: new Set(
+    (
+      "abstract assert boolean byte char double extends final finally float goto implements instanceof int interface " +
+      "long native private protected public short static strictfp synchronized throw throws transient void volatile"
+    ).split(" "),
+  ),
+  kotlin: new Set(["fun", "interface", "object", "throw", "typealias", "typeof", "when"]),
+  zig: new Set(
+    (
+      "addrspace align allowzero and anyerror anyframe anyopaque anytype asm async await bool callconv comptime defer " +
+      "errdefer error export extern inline isize linksection noalias noinline noreturn nosuspend opaque or orelse " +
+      "packed pub resume suspend test threadlocal undefined union unreachable usize usingnamespace void volatile"
+    ).split(" "),
+  ),
+  go: new Set(["chan", "defer", "fallthrough", "go", "goto", "interface", "map", "range", "select"]),
+  csharp: new Set(
+    (
+      "abstract base bool byte char checked decimal delegate double event explicit extern finally fixed float foreach " +
+      "goto implicit int interface internal lock long namespace object operator out override params private protected " +
+      "public readonly ref sbyte sealed short sizeof stackalloc static string throw typeof uint ulong unchecked unsafe " +
+      "ushort using virtual void volatile"
+    ).split(" "),
+  ),
+};
 
 const KEYWORDS = new Set([
   "if",

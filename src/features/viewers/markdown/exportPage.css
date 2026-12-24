@@ -1,0 +1,94 @@
+/* The exported page: what the preview adds to MarkdownProse.module.css, for a page of its own. */
+body {
+  margin: 0;
+  background: var(--bg-editor, var(--bg-app));
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+main {
+  box-sizing: border-box;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 24px 32px;
+}
+main > div:first-child > :first-child {
+  margin-top: 0;
+}
+img,
+video {
+  max-width: 100%;
+}
+img[width],
+video {
+  height: auto;
+}
+img[height]:not([width]) {
+  object-fit: contain;
+}
+audio {
+  width: 100%;
+}
+[role="doc-footnote"] {
+  display: flex;
+  gap: var(--space-2);
+}
+[role="doc-footnote"] > div > :first-child {
+  margin-top: 0;
+}
+[role="doc-footnote"] > div > :last-child {
+  margin-bottom: 0;
+}
+[data-math-svg] {
+  position: relative;
+}
+[data-math-svg="display"] {
+  display: block;
+  margin: 1em 0;
+  overflow: auto hidden;
+  padding: 2px 0;
+  text-align: center;
+}
+mjx-assistive-mml {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+[data-mermaid] {
+  margin: 0 0 1em;
+  overflow: auto hidden;
+  text-align: center;
+}
+[data-mermaid] > pre {
+  text-align: left;
+}
+details,
+aside[data-mdx-callout] {
+  margin: 0 0 1em;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-editor-inline, var(--bg-elev));
+}
+summary,
+[data-mdx-callout-title] {
+  font-weight: 600;
+}
+aside[data-mdx-callout] {
+  border-left: 4px solid var(--info);
+}
+aside[data-mdx-callout="tip"] {
+  border-left-color: var(--success);
+}
+aside[data-mdx-callout="important"] {
+  border-left-color: var(--accent);
+}
+aside[data-mdx-callout="warning"] {
+  border-left-color: var(--warning);
+}
+aside[data-mdx-callout="danger"] {
+  border-left-color: var(--danger);
+}
+aside[data-mdx-callout] > :last-child {
+  margin-bottom: 0;
+}

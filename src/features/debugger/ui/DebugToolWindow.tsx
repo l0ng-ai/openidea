@@ -65,6 +65,7 @@ import { memoryViewRevealed, useMemoryView } from "../memoryView/memoryViewState
 import { DisassemblyPane } from "../disassembly/DisassemblyPane";
 import { disassemblyRevealed, useDisassembly } from "../disassembly/disassemblyState";
 import { DebugConsole } from "./DebugConsole";
+import { useInlineWatches } from "../inlineWatches";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
@@ -98,6 +99,7 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "separator" },
   { kind: "action", action: "debug.runToCursor", icon: "run-to-cursor" },
   { kind: "action", action: "debug.forceRunToCursor", icon: "force-run-to-cursor" },
+  { kind: "action", action: "debug.setNextStatement" },
   { kind: "separator" },
   { kind: "action", action: "debug.showExecutionPoint", icon: "show-execution-point" },
   { kind: "separator" },
@@ -701,6 +703,8 @@ interface EvalRow {
 
 function VariablesPane({ session }: { session: DebugSession }) {
   const watches = useDebug((s) => s.watches);
+  const inlineWatches = useInlineWatches((s) => s.watches);
+  const inlineResults = useInlineWatches((s) => s.results);
   const stopSeq = useDebug((s) => s.stopSeq);
   const variablesEpoch = useDebug((s) => s.variablesEpoch);
   const settings = useProject((s) => s.settings);
@@ -723,6 +727,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
     rows: [],
   });
   const frame = session.status === "paused" ? session.selectedFrame : null;
+  const framePath = session.frames.find((f) => f.id === frame)?.path;
   // The stop, refresh and frame the variables are shown for. Variable references are only valid within it.
   const generation = (stopSeq * 1000 + (variablesEpoch % 1000)) * 100000 + (frame ?? 0);
   const historyOpen = frame != null && history?.sessionId === session.id && history.stopSeq === stopSeq;
@@ -792,6 +797,19 @@ function VariablesPane({ session }: { session: DebugSession }) {
         variable: lastEval.result,
         error: lastEval.error,
       });
+    for (const w of inlineWatches) {
+      if (frame == null || w.path !== framePath) continue;
+      const r = inlineResults[w.id];
+      out.push({
+        // An edited watch is another row: nothing loaded for the old expression applies to it.
+        key: `inline:${w.id}:${w.expression}`,
+        kind: "watch",
+        name: w.expression,
+        variable: r?.variable ?? null,
+        error: r?.error ?? null,
+        inlineWatch: w,
+      });
+    }
     // While the program runs, a debugger that evaluates without suspending gives the values.
     const watchRows = frame == null ? liveWatches : watchData.generation === generation ? watchData.rows : [];
     for (const w of watches) {
@@ -829,7 +847,19 @@ function VariablesPane({ session }: { session: DebugSession }) {
       }
     }
     return out;
-  }, [lastEval, watches, watchData, scopeData, frame, generation, live, liveWatches]);
+  }, [
+    lastEval,
+    inlineWatches,
+    inlineResults,
+    framePath,
+    watches,
+    watchData,
+    scopeData,
+    frame,
+    generation,
+    live,
+    liveWatches,
+  ]);
 
   const run = async () => {
     const e = expression.trim();
