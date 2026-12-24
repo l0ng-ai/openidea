@@ -19,6 +19,7 @@ import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
 import { pythonCopyStringIntentions } from "./copyString";
+import { pythonTripleQuotedIntentions } from "./tripleQuoted";
 import { pythonCollectionIntentions } from "./collections";
 import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
@@ -78,6 +79,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
       ...pythonCopyStringIntentions(view),
+      ...pythonTripleQuotedIntentions(view),
       ...pythonCollectionIntentions(view),
       ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),

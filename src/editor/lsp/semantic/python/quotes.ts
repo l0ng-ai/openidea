@@ -158,7 +158,7 @@ function stringAt(state: EditorState, pos: number): SyntaxNode | null {
 }
 
 /** Whether `literal` (a string or an implicit concatenation) is the docstring of a module, class or function. */
-function isDocstring(state: EditorState, literal: SyntaxNode): boolean {
+export function isDocstring(state: EditorState, literal: SyntaxNode): boolean {
   const parts = literal.name === "ContinuedString" ? literal.getChildren("String") : [literal];
   // Bytes and f-strings never become `__doc__`.
   if (literal.getChildren("FormatString").length || literal.name === "FormatString") return false;

@@ -108,7 +108,7 @@ export const structure = {
   /** Selection chain + statement / declaration ranges at `pos`. */
   structuralRanges: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<StructuralRanges> =>
     query((r) => commands.syntaxStructuralRanges(doc, pos, r), opts),
-  /** The statement at `pos` with the opposite keyword, where that reads better (Ruby: `if !a` as `unless a`). */
+  /** The code at `pos` written the other way (Ruby: `if !a` as `unless a`, a `{ }` block as `do end`). */
   rewriteAt: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<SyntaxRewrite | null> =>
     query((r) => commands.syntaxRewriteAt(doc, pos, r), opts),
 };
