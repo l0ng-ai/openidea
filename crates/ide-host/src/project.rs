@@ -4054,8 +4054,14 @@ fn overlay_reported_roots(
     let mut out: Vec<SourceFolder> = Vec::new();
     // Another Android build variant's folders: static detection must not mark them either.
     let mut hidden: Vec<String> = Vec::new();
+    // An Android build reports every variant's folders of every module, most of them absent, and
+    // the same project with each: look at a parent folder and a project once.
+    let mut parents: HashMap<PathBuf, bool> = HashMap::new();
+    let mut projects: HashMap<PathBuf, PathBuf> = HashMap::new();
     for (dir, kind, project) in reported {
-        if !dir.is_dir() {
+        let parent_exists =
+            dir.parent().is_none_or(|p| *parents.entry(p.to_path_buf()).or_insert_with_key(|p| p.is_dir()));
+        if !parent_exists || !dir.is_dir() {
             continue;
         }
         let path = ide_workspace::roots::normalize(&dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy());
@@ -4076,12 +4082,13 @@ fn overlay_reported_roots(
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
             // of the root (opened from a subproject) or a filesystem/drive root, which stay
             // `<tag>` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
-            let project = ide_core::canonicalize(&project).unwrap_or(project);
+            let project =
+                projects.entry(project).or_insert_with_key(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone()));
             let detected_from = match project.strip_prefix(root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => {
                     format!("{}/{}", ide_workspace::roots::normalize(&rel.to_string_lossy()), tag)
                 }
-                Err(_) if !root.starts_with(&project) && project.parent().is_some() => {
+                Err(_) if !root.starts_with(&*project) && project.parent().is_some() => {
                     let raw = project.to_string_lossy().replace('\\', "/");
                     let owner = raw.trim_end_matches('/');
                     let drive_root =
