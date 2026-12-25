@@ -422,6 +422,47 @@ impl Fixture {
 }
 
 #[test]
+fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
+    let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
+    let fixtures = APP_POM
+        .replace("<artifactId>app</artifactId>", "<artifactId>fixtures</artifactId><version>3.1.0-local</version>")
+        .replace(
+            "</build>",
+            "<plugins><plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+             <executions><execution><phase>package</phase><goals><goal>test-jar</goal></goals></execution></executions>
+             </plugin></plugins></build>",
+        );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>fixtures</artifactId><version>3.1.0-local</version>
+         <type>test-jar</type><scope>test</scope></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("fixtures/pom.xml", &fixtures),
+        ("fixtures/src/test/java/Helper.java", "public class Helper { Lib lib; }"),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("lib/src/test/java/Bad.java", "class Bad { Missing error; }"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; }"),
+        ("app/src/test/java/Bad.java", "class Bad { Missing error; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let cancel = CancellationToken::new();
+    let built = crate::compile::build_for_launch(&f.root, &f.model, &module, false, BuildKind::Build, &cancel, &|_| {})
+        .unwrap();
+    assert_eq!(built.failure, None);
+    assert!(module.join("target/classes/App.class").is_file());
+    assert!(f.root.join("fixtures/target/test-classes/Helper.class").is_file());
+    assert!(!f.root.join("fixtures/target/fixtures-3.1.0-local-tests.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(!cp.contains("test-classes"), "{cp}");
+}
+
+#[test]
 fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
     let pom = APP_POM.replace(
         "</build>",
