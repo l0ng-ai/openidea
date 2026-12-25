@@ -156,6 +156,35 @@ it("leaves reference and implementation counts to Code Vision's Usages and Inher
   project.setState({ settings: null });
 });
 
+it("does not fall back to Java implementation counts with Inheritors off", async () => {
+  vi.useFakeTimers();
+  const inlay = { codeVision: true, codeVisionInheritors: false };
+  project.setState({ settings: { editor: { inlay } } as never });
+  try {
+    const lens = (title: string) => ({
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      command: { title, command: "test", arguments: [] },
+    });
+    ipc.lspCodeLens.mockResolvedValue({
+      status: "ok",
+      data: [lens("2 implementations"), lens("1 个实现"), lens("Run test")],
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "interface A {}",
+        extensions: serverCodeLenses({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false }),
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(ipc.lspCodeLens).toHaveBeenCalledWith(1, false);
+    expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["Run test"]);
+  } finally {
+    project.setState({ settings: null });
+  }
+});
+
 it("keeps the shown lenses while the server is busy answering empty or failing, until it settles", async () => {
   vi.useFakeTimers();
   ipc.lspCodeLens.mockResolvedValue({

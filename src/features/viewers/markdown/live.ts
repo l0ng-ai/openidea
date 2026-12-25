@@ -387,9 +387,31 @@ export function markdownLivePlugin(path: string) {
         });
       }
 
+      private selectionTimer: ReturnType<typeof setTimeout> | undefined;
+      private pendingNav = false;
+
+      private publishSelection() {
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        const nav = this.pendingNav;
+        this.pendingNav = false;
+        const editorSelection = editorSelectionOf(this.view.state);
+        if ((useLiveMarkdown.getState()[path]?.editorSelection ?? "") !== editorSelection)
+          publish(path, { editorSelection });
+        this.publishCaret(nav);
+        if (nav && !this.destroyed) this.view.requestMeasure(this.measureSource);
+      }
+
       update(u: ViewUpdate) {
         const zoom = u.state.field(fontZoom, false) ?? 0;
         if (zoom !== (u.startState.field(fontZoom, false) ?? 0)) publish(path, { fontZoom: zoom });
+
+        // Every step of a drag selects something else. The preview renders and searches its whole
+        // text for each, so it waits for a pause (#13733).
+        const dragging =
+          !u.docChanged &&
+          !u.state.selection.main.empty &&
+          u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
 
         const findChanged =
           u.docChanged ||
@@ -405,7 +427,7 @@ export function markdownLivePlugin(path: string) {
           const nextEditorSel = editorSelectionOf(u.state);
           const patch: Partial<LiveMarkdown> = {};
           if (!sameFind(prev?.find, nextFind)) patch.find = nextFind;
-          if ((prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
+          if (!dragging && (prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
           if (u.selectionSet && nextEditorSel && this.previewSel) {
             this.previewSel = "";
             patch.previewSelection = "";
@@ -432,12 +454,16 @@ export function markdownLivePlugin(path: string) {
         }
         if (!u.docChanged) {
           if (u.selectionSet && !fromPreview) {
-            const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
-            this.publishCaret(isNav);
-            if (isNav) u.view.requestMeasure(this.measureSource);
+            this.pendingNav ||= u.transactions.some((tr) => tr.selection && isNavigation(tr));
+            clearTimeout(this.selectionTimer);
+            if (dragging) this.selectionTimer = setTimeout(() => this.publishSelection(), TEXT_DELAY);
+            else this.publishSelection();
           }
           return;
         }
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        this.pendingNav = false;
         const pending = this.pendingEdit;
         this.pendingEdit = {
           before: pending?.before ?? u.startState.doc,
@@ -457,6 +483,7 @@ export function markdownLivePlugin(path: string) {
 
       destroy() {
         this.destroyed = true;
+        if (this.selectionTimer) this.publishSelection();
         clearTimeout(this.timer);
         this.clearScrollSuppression();
         this.unsubscribe();

@@ -185,6 +185,37 @@ describe("implementationsLens", () => {
     expect(titles(view)).toEqual([]);
   });
 
+  it("stops automatic implementation and hierarchy requests after disabling Inheritors", async () => {
+    const setInheritors = (codeVisionInheritors: boolean) => {
+      const inlay = { codeVision: true, codeVisionInheritors, codeVisionUsages: true, codeVisionAuthor: true };
+      useProject.setState({ settings: { editor: { inlay, gutterIconsDisabled: ["inheritors", "supers"] } } as never });
+    };
+    const refresh = async () => {
+      ipc.lspImplementations.mockClear();
+      ipc.lspTypeHierarchy.mockClear();
+      for (let n = 0; n < 12; n++) {
+        noteOtherChanges();
+        emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/Another.java"], removed: [] });
+        // oxlint-disable-next-line no-await-in-loop -- let the editor settle between distinct refreshes
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      return ipc.lspImplementations.mock.calls.length;
+    };
+    setInheritors(true);
+    const view = editor();
+    await settle();
+    expect(await refresh()).toBe(12);
+    setInheritors(false);
+    await settle();
+    expect(await refresh()).toBe(0);
+    expect(titles(view)).toEqual([]);
+    expect(ipc.lspTypeHierarchy).not.toHaveBeenCalled();
+    setInheritors(true);
+    await settle();
+    expect(ipc.lspImplementations).toHaveBeenCalledOnce();
+    expect(titles(view)).toContain("2 implementations");
+  });
+
   it("recomputes when another file changes", async () => {
     editor();
     await settle();

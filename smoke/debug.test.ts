@@ -204,14 +204,12 @@ const CASES: Record<string, Case> = {
       { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
     ],
   },
+  // The pinned kotlin-lsp opens a debug server but refuses to debug.
   kotlin: {
     ...kotlin,
-    tools: ["kotlin-lsp"],
-    adapter: "kotlin-lsp",
-    // kotlin-lsp evaluates for itself after each stop, which the inspector's link waits out.
-    retryTimedOut: true,
-    // First "Collecting data…", then the `toString` kotlin-lsp invokes.
-    filledValue: /Library@/,
+    tools: ["kotlin-lsp", "kotlin-debug-adapter"],
+    adapter: "kotlin-debug-adapter",
+    notice: "Debugging Kotlin with kotlin-debug-adapter",
   },
   "kotlin-fwcd": {
     ...kotlin,

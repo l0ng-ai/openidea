@@ -3,18 +3,33 @@ import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
-const ipc = vi.hoisted(() => ({ files: {} as Record<string, string>, invalidate: vi.fn() }));
+const ipc = vi.hoisted(() => ({
+  files: {} as Record<string, string>,
+  unreadable: new Set<string>(),
+  invalidate: vi.fn(),
+}));
 vi.mock("@/editor/navigationProviders", () => ({ invalidateNavigationProviders: ipc.invalidate }));
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   commands: {
     findFilesNamed: (name: string) => ok(Object.keys(ipc.files).filter((p) => p.endsWith(`/${name}`))),
-    fsReadText: (path: string) => ok(ipc.files[path]),
+    fsReadText: (path: string) =>
+      ipc.unreadable.has(path) ? Promise.reject(new Error("unreadable")) : ok(ipc.files[path] ?? ""),
   },
 }));
 
-const { forgetUrlNames, parseUrls, projectUrlNames, resolveUrlNames, urlCompletion, urlNameAt, urlNavigation } =
-  await import("./urls");
+const {
+  forgetUrlNames,
+  onUrlNamesForgotten,
+  parseUrls,
+  projectUrlIndex,
+  projectUrlNames,
+  resolveUrlIndex,
+  resolveUrlNames,
+  urlCompletion,
+  urlNameAt,
+  urlNavigation,
+} = await import("./urls");
 
 const SHOP = `from django.urls import include, path
 
@@ -50,8 +65,15 @@ const names = (files: Record<string, string>, manageDirs?: string[]) =>
 
 beforeEach(() => {
   forgetUrlNames();
+  ipc.unreadable.clear();
   ipc.invalidate.mockClear();
 });
+
+const index = (files: Record<string, string>, manageDirs?: string[]) =>
+  resolveUrlIndex(
+    Object.entries(files).map(([p, t]) => parseUrls(p, t)),
+    manageDirs,
+  );
 
 describe("URL names", () => {
   it("reads named patterns: not comments, not other calls' name=", () => {
@@ -325,5 +347,153 @@ a += [path("", v, name="late")]
   it("leaves navigation alone when no URL name was read", () => {
     forgetUrlNames();
     expect(ipc.invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe("URL index completeness", () => {
+  const site = (urlpatterns: string) => ({
+    "/p/site/urls.py": `urlpatterns = [\n${urlpatterns}\n]\n`,
+    "/p/shop/urls.py": SHOP,
+    "/p/shop/api/urls.py": API,
+    "/p/blog/urls.py": BLOG,
+  });
+
+  it("is complete for a project whose modules and pattern lists are read statically", () => {
+    const full = index({
+      "/p/site/urls.py": ROOT,
+      "/p/shop/urls.py": SHOP,
+      "/p/shop/api/urls.py": API,
+      "/p/blog/urls.py": BLOG,
+    });
+    expect(full).toMatchObject({ openBare: false, openNamespaces: [], readFailed: false, complete: true });
+    expect(full.names.map((u) => u.name)).toContain("shop:api:item");
+    // Several plain list assignments and `+=` with list literals stay static.
+    const grown = index({
+      "/p/site/urls.py": `urlpatterns = [path("", home, name="home")]
+urlpatterns += [path("about/", about, name="about")]
+`,
+    });
+    expect(grown).toMatchObject({ openBare: false, openNamespaces: [], complete: true });
+    expect(grown.names.map((u) => u.name).sort()).toEqual(["about", "home"]);
+  });
+
+  it("marks external includes open under their namespace, or bare without one", () => {
+    const bare = index(
+      site(`    path("accounts/", include("django.contrib.auth.urls")),
+    path("login/", include("allauth.urls")),
+    path("", home, name="home"),`),
+    );
+    expect(bare).toMatchObject({ openBare: true, openNamespaces: [], readFailed: false, complete: false });
+    expect(bare.names.map((u) => u.name)).toContain("home");
+    const named = index(
+      site(`    path("accounts/", include("django.contrib.auth.urls", namespace="account")),
+    path("", home, name="home"),`),
+    );
+    expect(named).toMatchObject({ openBare: false, openNamespaces: ["account"], complete: false });
+    // The namespace around the pattern list holding the external include applies.
+    const within = index({
+      "/p/site/urls.py": `extra = [path("", include("allauth.urls"))]
+urlpatterns = [path("accounts/", include((extra, "accounts"))), path("", home, name="home")]
+`,
+    });
+    expect(within).toMatchObject({ openBare: false, openNamespaces: ["accounts"], complete: false });
+    expect(within.names.map((u) => u.name)).toContain("home");
+  });
+
+  it("marks dynamic includes and names open in their enclosing namespace or bare", () => {
+    for (const include of ["router.urls", "variable", "get_patterns()"]) {
+      const dynamic = index(site(`    path("api/", include(${include})),\n    path("", home, name="home"),`));
+      expect(dynamic).toMatchObject({ openBare: true, openNamespaces: [], complete: false });
+      expect(dynamic.names.map((u) => u.name)).toContain("home");
+    }
+    const named = index(site(`    path("x/", v, name=NAME),\n    path("", home, name="home"),`));
+    expect(named).toMatchObject({ openBare: true, openNamespaces: [], complete: false });
+    expect(named.names.map((u) => u.name)).toContain("home");
+    const starred = index(site(`    path("x/", *ARGS),\n    path("", home, name="home"),`));
+    expect(starred).toMatchObject({ openBare: true, openNamespaces: [], complete: false });
+    expect(starred.names.map((u) => u.name)).toContain("home");
+    const nested = index({
+      "/p/urls.py": `api_patterns = [path("x/", v, name=NAME), path("y/", v, name="y")]
+urlpatterns = [path("api/", include((api_patterns, "api"))), path("", home, name="home")]
+`,
+    });
+    expect(nested).toMatchObject({ openBare: false, openNamespaces: ["api"], complete: false });
+    expect(nested.names.map((u) => u.name).sort()).toEqual(["api:y", "home"]);
+    const dynamicInList = index({
+      "/p/urls.py": `api_patterns = [path("", include(router.urls)), path("", v, name="item")]
+urlpatterns = [path("api/", include((api_patterns, "api")))]
+`,
+    });
+    expect(dynamicInList).toMatchObject({ openBare: false, openNamespaces: ["api"], complete: false });
+    expect(dynamicInList.names.map((u) => u.name)).toEqual(["api:item"]);
+  });
+
+  it("marks pattern lists and urlpatterns built by code open", () => {
+    const grown = index({
+      "/p/urls.py": `api_patterns = [path("", v, name="item")]
+api_patterns += [*extra]
+urlpatterns = [path("api/", include((api_patterns, "api")))]
+`,
+    });
+    expect(grown).toMatchObject({ openBare: false, openNamespaces: ["api"], complete: false });
+    const built = index({
+      "/p/urls.py": `api_patterns = build()
+urlpatterns = [path("api/", include((api_patterns, "api")))]
+`,
+    });
+    expect(built).toMatchObject({ openBare: false, openNamespaces: ["api"], complete: false });
+    for (const urlpatterns of [
+      `urlpatterns = build()`,
+      `urlpatterns = patterns + [path("", home, name="home")]`,
+      `urlpatterns = [*patterns, path("", home, name="home")]`,
+      `urlpatterns = [path("", home, name="home") for x in patterns]`,
+      `urlpatterns = []\nurlpatterns += router.urls`,
+      `urlpatterns = []\nurlpatterns.append(path("", home, name="home"))`,
+      `urlpatterns = []\nurlpatterns[0] = path("", home, name="home")`,
+    ]) {
+      const dynamic = index({ "/p/urls.py": urlpatterns });
+      expect(dynamic).toMatchObject({ openBare: true, complete: false });
+    }
+  });
+
+  it("marks read failures incomplete and keeps the readable names", async () => {
+    ipc.files = {
+      "/p/site/wsgi.py": "",
+      "/p/site/urls.py": ROOT,
+      "/p/shop/urls.py": SHOP,
+      "/p/shop/api/urls.py": API,
+      "/p/blog/urls.py": BLOG,
+    };
+    ipc.unreadable.add("/p/shop/api/urls.py");
+    const partial = await projectUrlIndex();
+    expect(partial).toMatchObject({ readFailed: true, complete: false });
+    expect(partial.names.map((u) => u.name)).toContain("shop:product");
+    expect(partial.names.map((u) => u.name)).not.toContain("shop:api:item");
+    forgetUrlNames();
+    ipc.unreadable.clear();
+    const full = await projectUrlIndex();
+    expect(full).toMatchObject({ readFailed: false, complete: true });
+    expect(full.names.map((u) => u.name)).toContain("shop:api:item");
+
+    ipc.files = { "/p/home/wsgi.py": "", "/p/home/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    ipc.unreadable.add("/p/home/urls.py");
+    forgetUrlNames();
+    const failed = await projectUrlIndex();
+    expect(failed).toMatchObject({ names: [], readFailed: true, complete: false });
+    await Promise.resolve();
+    ipc.unreadable.clear();
+    const retried = await projectUrlIndex();
+    expect(retried).toMatchObject({ readFailed: false, complete: true });
+    expect(retried.names.map((u) => u.name)).toEqual(["home"]);
+  });
+
+  it("notifies when URL names are forgotten", () => {
+    const heard = vi.fn();
+    const off = onUrlNamesForgotten(heard);
+    forgetUrlNames();
+    expect(heard).toHaveBeenCalledTimes(1);
+    off();
+    forgetUrlNames();
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 });
