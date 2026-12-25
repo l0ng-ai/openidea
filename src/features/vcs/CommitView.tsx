@@ -93,6 +93,7 @@ import {
   ignoreTargets,
   commitsStagedPart,
   planCommit,
+  selectedChangeNodes,
   stagingPatchEntries,
   toggledCheck,
   type ChangeNode,
@@ -160,6 +161,7 @@ import {
   openDiff,
   openVcsDiff,
   opensDiffOnActivate,
+  targetsDiffData,
   type DiffData,
 } from "./diffInput";
 import { DiffEditor } from "./DiffEditor";
@@ -170,7 +172,7 @@ import {
   selectPreviewFile,
   useChangesPreview,
 } from "./changesPreview";
-import { KIND_COLOR, KIND_LABEL, fileCount, stripSlash } from "./model";
+import { KIND_COLOR, KIND_LABEL, effectiveKind, fileCount, stripSlash } from "./model";
 import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
@@ -508,6 +510,9 @@ export function copyChangePaths(nodes: ChangeNode[], kind: "absolute" | "name") 
   if (text) void writeClipboardText(text);
 }
 
+/** Not committed yet, so without a history. */
+const isNew = (file: FileStatus) => ["untracked", "added"].includes(effectiveKind(file) ?? "");
+
 export function nodeMenu(
   nodes: ChangeNode[],
   repos: readonly string[],
@@ -531,6 +536,10 @@ export function nodeMenu(
       { kind: "action", action: "vcs.showDiffInNewWindow", arg: data },
     ];
   }
+  // The menu holds the focus, so the diff actions could not read the selected folders themselves.
+  const roots = opts?.roots;
+  const below = first || !roots ? [] : changeFileNodes(selectedChangeNodes(roots, new Set(nodes.map((n) => n.key))));
+  const folderDiff = roots && below.length ? targetsDiffData(roots, below) : undefined;
   const associatedPaths = [
     ...new Set(
       nodes
@@ -709,20 +718,20 @@ export function nodeMenu(
     ...primary,
     { kind: "separator" },
     // The node itself, like double-click: under Staged or Unstaged its side of the index.
-    opts?.roots && first
+    opts?.roots && (first || folderDiff)
       ? {
           label: "Show Diff",
           icon: "diff",
           shortcut: shortcutLabel("vcs.showDiff"),
           // An explicit Show Diff always opens the diff, whatever Show on Double-Click says.
-          run: () => openNode(first, opts.roots!, true),
+          run: () => (first ? openNode(first, opts.roots!, true) : void openVcsDiff(folderDiff!, { preview: true })),
         }
       : { kind: "action", action: "vcs.showDiff", arg: first?.path },
     {
       kind: "action",
       action: "vcs.showDiffInNewWindow",
-      arg: first?.path ? (opts?.roots ? changeNodeDiffData(opts.roots, first) : changeNodeDiff(first)) : undefined,
-      disabled: !first?.path,
+      arg: first?.path ? (opts?.roots ? changeNodeDiffData(opts.roots, first) : changeNodeDiff(first)) : folderDiff,
+      disabled: !first?.path && !folderDiff,
     },
     ...(staging && files.some((file) => file.unstaged !== "ignored" && file.staged !== "ignored")
       ? [{ kind: "action" as const, action: SHOW_THREE_SIDE_DIFF, arg: paths }]
@@ -745,7 +754,12 @@ export function nodeMenu(
     { kind: "action", action: "vcs.shelve", arg: paths },
     ...(staging ? [] : [stash]),
     { kind: "separator" },
-    { kind: "action", action: "vcs.showHistory", arg: paths.map(stripSlash), disabled: !first?.path },
+    {
+      kind: "action",
+      action: "vcs.showHistory",
+      arg: paths.map(stripSlash),
+      disabled: !first?.path && files.every(isNew),
+    },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     { kind: "separator" },
