@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
-import { useRemote, type RemoteSession } from "@/platform/remote";
+import type { RemoteSession } from "@/bindings";
+import { useRemote } from "@/platform/remote";
 import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
 import { provideEditorService } from "@/workbench/contributions";
 import { detailsKey, disconnect, openDdl, prefetchDdl, reloadDdl, useDatabase } from "./store";
@@ -116,7 +117,7 @@ describe("DDL prefetch cache", () => {
       }
       return Promise.resolve(null);
     });
-    useRemote.setState({ session: { id: "r1" } as RemoteSession });
+    useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
     try {
       await openDdl("s1", "main", "goods");
       expect(deleted).toEqual([file]);
