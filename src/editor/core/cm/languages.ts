@@ -1202,6 +1202,10 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     data.commentTokens = tokens;
     if (lang && FLAT_BLOCK_COMMENT_LANGS.has(lang)) data.flatBlockComments = true;
   }
+  if (needsIndent && !findLanguageDescription(info?.uiMode ?? null, path ?? "")) {
+    // No CodeMirror mode: indentation comes from `fallbackIndent` (see prefs.ts).
+    data.indentFromFallback = true;
+  }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
   const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];
   if (hasComments && lang && SCRIPT_RANGE_LANGUAGES.has(lang)) out.push(scriptRangesField);
