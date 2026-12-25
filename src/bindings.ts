@@ -4194,6 +4194,12 @@ export const commands = {
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
 	/**
+	 *  Queries or changes this Settings window's native owner relationship.
+	 *  A pinned Settings frame floats only above its own IDE window; it is not globally topmost.
+	 *  None reads actual ownership, Some changes it without recreating the window.
+	 */
+	windowSettingsPin: (pinned: boolean | null) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_settings_pin", { pinned })),
+	/**
 	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
 	 *  voice typing). Unavailable on other systems.
 	 */

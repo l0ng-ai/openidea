@@ -99,6 +99,22 @@ describe("WindowControls", () => {
     expect(labels()).toEqual(["Close"]);
   });
 
+  it("exposes minimize only for an independent dialog, keeping the desktop close side", () => {
+    for (const [layout, side, buttons] of [
+      [layouts.default, "right", ["minimize", "close"]],
+      [layouts.kdeLeft, "left", ["close", "minimize"]],
+      [layouts.split, "left", ["close", "minimize"]],
+    ] as const) {
+      expect(captionButtons(layout, side, true, false, true)).toEqual(buttons);
+      expect(captionButtons(layout, side, true)).toEqual(["close"]);
+      expect(captionButtons(layout, side === "left" ? "right" : "left", true, false, true)).toEqual([]);
+    }
+    const { rerender } = render(<WindowControls side="right" dialog minimize />);
+    expect(labels()).toEqual(["Minimize", "Close"]);
+    rerender(<WindowControls side="right" dialog />);
+    expect(labels()).toEqual(["Close"]);
+  });
+
   it("gives a maximizable dialog maximize beside its close button", async () => {
     usePlatform.setState({ windowButtons: layouts.default });
     render(<WindowControls side="right" dialog maximize />);

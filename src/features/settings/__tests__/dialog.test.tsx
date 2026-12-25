@@ -6,6 +6,7 @@ import { commands, type Settings } from "@/platform/ipc";
 const settingsSet = vi.fn();
 const settingsGet = vi.fn();
 const settingsGetGlobal = vi.fn();
+const windowSettingsPin = vi.fn();
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -17,6 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       settingsSet: (...a: unknown[]) => settingsSet(...a),
       settingsGet: () => settingsGet(),
       settingsGetGlobal: () => settingsGetGlobal(),
+      windowSettingsPin: (pinned: boolean | null) => windowSettingsPin(pinned),
     },
   };
 });
@@ -59,6 +61,11 @@ beforeEach(() => {
   });
   settingsGet.mockReset().mockImplementation(async () => current);
   settingsGetGlobal.mockReset().mockImplementation(async () => current);
+  let pinned = true;
+  windowSettingsPin.mockReset().mockImplementation(async (desired: boolean | null) => {
+    if (desired !== null) pinned = desired;
+    return { status: "ok", data: pinned };
+  });
   useProject.setState({ settings: current, project: null });
   dispose = activate();
 });

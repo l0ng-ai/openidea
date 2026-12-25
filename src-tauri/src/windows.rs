@@ -2805,15 +2805,15 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     let builder = WebviewWindowBuilder::from_config(app, &config);
     // Windows: an owned child (WS_POPUP) of a borderless parent gets no DWM
     // shadow, leaving the frameless window flat against its parent.
-    // Ownership is tracked by the `<kind>-<parent>` label instead
-    // (parent-close cleanup, menu modality), so only Linux keeps the native
-    // parent link. AppKit child windows can disappear when dragged to another
-    // display's Space, so macOS keeps it too. Linux links only dialogs: the
-    // window manager keeps a child above its parent, so a diff, comparison,
-    // editor or deployment window would cover the project window that Jump to
-    // Source raises and focuses (IDEA's diff windows are independent frames).
+    // Other auxiliary windows preserve their existing ownership policy. Settings
+    // is built as an independent frame on every platform, then acquires a
+    // reversible native owner below (a newly opened Settings window is pinned).
+    // AppKit child windows can disappear when dragged to another display's Space.
+    // Linux links other dialogs but leaves diff/comparison/editor/deployment
+    // windows independent so Jump to Source can raise the project.
     #[cfg(target_os = "linux")]
-    let builder = builder.and_then(|b| if aux.kind.dialog() { b.parent(&parent) } else { Ok(b) });
+    let builder = builder
+        .and_then(|b| if aux.kind.dialog() && aux.kind != AuxKind::Settings { b.parent(&parent) } else { Ok(b) });
     let dev_origin = dev_url_origin(app);
     let window = builder
         .and_then(|b| {
@@ -2859,6 +2859,13 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     }
     #[cfg(not(target_os = "linux"))]
     track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
+    if aux.kind == AuxKind::Settings {
+        if let Err(e) = crate::settings_pin::pin(&window, Some(true)) {
+            // Still open the independent Settings window on native failure. The
+            // frontend reads actual ownership, never assumes the pin succeeded.
+            tracing::warn!("cannot initially pin settings window: {e}");
+        }
+    }
     focus(&window);
     Ok(())
 }

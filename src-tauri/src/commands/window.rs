@@ -115,6 +115,20 @@ pub async fn window_open_settings(
     windows::open_settings_window(&app, &window, page, new_projects, background)
 }
 
+/// Queries or changes this Settings window's native owner relationship.
+/// A pinned Settings frame floats only above its own IDE window; it is not globally topmost.
+/// None reads actual ownership, Some changes it without recreating the window.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_settings_pin(window: WebviewWindow, pinned: Option<bool>) -> IdeResult<bool> {
+    // The shared helper also runs during native window creation, including
+    // callers already on the UI thread. Do not block the async executor here.
+    tauri::async_runtime::spawn_blocking(move || crate::settings_pin::pin(&window, pinned))
+        .await
+        .map_err(|e| IdeError::internal(format!("settings pin task failed: {e}")))?
+}
+
 /// Opens a window listing the files that differ between two revisions of this window's project.
 /// `background` (`#rrggbb`) paints it until its page has loaded.
 #[desktop_command(trust = always)]
@@ -1362,6 +1376,7 @@ ide_command::desktop_domain!(
     window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_settings_pin,
     window_start_dictation,
     window_take_launch,
     window_take_settings_init,

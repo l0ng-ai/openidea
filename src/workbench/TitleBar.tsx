@@ -1,5 +1,5 @@
 import { ContributedToolbar } from "./ContributedToolbar";
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useActions } from "@/platform/actions";
 import { isWebMode } from "@/platform/webBridge";
@@ -359,6 +359,8 @@ export function TitleBar({
   compact = false,
   dialog = false,
   maximize = false,
+  minimize = false,
+  dialogActions,
   lightEdit = false,
   title,
 }: {
@@ -368,6 +370,10 @@ export function TitleBar({
   dialog?: boolean;
   /** A dialog window that can maximize (the diff window): its caption row gains the maximize button. */
   maximize?: boolean;
+  /** An independent dialog (unpinned Settings) can be minimized. */
+  minimize?: boolean;
+  /** Controls in the minimal dialog title bar, before the right captions. */
+  dialogActions?: ReactNode;
   lightEdit?: boolean;
   title?: string;
 }) {
@@ -388,8 +394,8 @@ export function TitleBar({
   // Main menu › Separate toolbar: the menu row is the window's header, above the toolbar, and
   // carries the caption buttons.
   const menuRow = showMainMenu && !minimal && separateMenu && !bare && !compact;
-  const captionsAtLeft = frameless && captionButtons(windowButtons, "left", dialog).length > 0;
-  const captionsAtRight = frameless && captionButtons(windowButtons, "right", dialog).length > 0;
+  const captionsAtLeft = frameless && captionButtons(windowButtons, "left", dialog, maximize, minimize).length > 0;
+  const captionsAtRight = frameless && captionButtons(windowButtons, "right", dialog, maximize, minimize).length > 0;
   const className = clsx(
     styles.bar,
     overlay && styles.overlay,
@@ -429,7 +435,7 @@ export function TitleBar({
         showContextMenu(e, menu);
       }}
     >
-      {frameless && !menuRow && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
+      {frameless && !menuRow && <WindowControls side="left" dialog={dialog} maximize={maximize} minimize={minimize} />}
       {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
@@ -462,7 +468,8 @@ export function TitleBar({
           )}
         </>
       )}
-      {frameless && !menuRow && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
+      {minimal && dialogActions && <div className={styles.tools}>{dialogActions}</div>}
+      {frameless && !menuRow && <WindowControls side="right" dialog={dialog} maximize={maximize} minimize={minimize} />}
     </header>
   );
   if (!menuRow) return header;
