@@ -14,6 +14,7 @@ import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
 import { quotePropertyNamesIntentions } from "./quotePropertyNames";
+import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
@@ -224,8 +225,12 @@ const javascriptSemantics: LanguageSemantics = {
     ...shorthandPropertyIntentions(view),
     ...stringQuotesIntentions(view),
     ...quotePropertyNamesIntentions(view),
+    ...operatorAssignmentIntentions(view),
   ],
-  quickFixes: shorthandPropertyFixes,
+  quickFixes: (view, from, to) => [
+    ...shorthandPropertyFixes(view, from, to),
+    ...operatorAssignmentFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics(

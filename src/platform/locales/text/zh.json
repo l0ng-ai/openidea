@@ -16258,5 +16258,8 @@
   "The following arguments are missing: {names}": "缺少以下参数：{names}",
   "Unknown argument '{name}'": "未知参数 '{name}'",
   "Unexpected argument '{value}'": "意外的参数 '{value}'",
-  "Argument '{name}' does not match the URL pattern": "参数 '{name}' 与 URL 模式不匹配"
+  "Argument '{name}' does not match the URL pattern": "参数 '{name}' 与 URL 模式不匹配",
+  "Assignment can be replaced with operator assignment": "赋值可以替换为复合赋值运算符",
+  "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.": "报告在二元表达式左侧重复其目标的赋值，例如 x = x + 1，并提供替换为复合赋值 x += 1 的修复。支持 +、-、*、/、%、**、<<、>>、>>>、&、| 和 ^。目标必须是变量或 obj.count、this.total 之类的简单属性访问，不能包含函数调用、计算属性、可选链或类型断言，且二元表达式必须以同一目标开头。右侧重新赋值目标或其基对象的赋值、表达式内部含注释的代码以及不完整的代码不报告。比较运算以及 &&、|| 和 ?? 不报告。",
+  "Replace '=' with '{op}='": "将“=”替换为“{op}=”"
 }
