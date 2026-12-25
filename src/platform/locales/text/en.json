@@ -8453,6 +8453,7 @@
   "P2P uses iroh. The connection is encrypted, even when it uses a relay.": "P2P uses iroh. The connection is encrypted, even when it uses a relay.",
   "Pair a desktop over P2P to open its remote projects.": "Pair a desktop over P2P to open its remote projects.",
   "Parent Directory": "Parent Directory",
+  "Parent:": "Parent:",
   "Paste a one-time code": "Paste a one-time code",
   "Previous Workspace": "Previous Workspace",
   "Public key copied.": "Public key copied.",

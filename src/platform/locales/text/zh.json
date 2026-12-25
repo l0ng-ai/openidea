@@ -15250,6 +15250,7 @@
   "P2P uses iroh. The connection is encrypted, even when it uses a relay.": "P2P 使用 iroh。即使通过中继，连接也会加密。",
   "Pair a desktop over P2P to open its remote projects.": "请先通过 P2P 与桌面端配对，再打开它的远程项目。",
   "Parent Directory": "上级目录",
+  "Parent:": "父级：",
   "Paste a one-time code": "粘贴一次性配对码",
   "Previous Workspace": "上一个工作区",
   "Public key copied.": "公钥已复制。",
