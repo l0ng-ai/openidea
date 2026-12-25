@@ -626,6 +626,7 @@ lsp_open_typescript_file                     trusted_file       project_host bin
 lsp_prepare_rename                           trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
+lsp_rename_policy                            trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
 lsp_resolve_class_file                       trusted            project_host bindings async
 lsp_resolve_code_action                      trusted_file       project_host bindings async

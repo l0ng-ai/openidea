@@ -85,6 +85,7 @@ export const intellijWindows: Record<string, string[]> = {
   "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Ctrl+Alt+Shift+F7"],
   "find.highlightUsages": ["Ctrl+Shift+F7"],
 
   // Code

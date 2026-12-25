@@ -3,7 +3,7 @@ title: "API reference"
 description: "Every interface of the openidea:plugin WIT package, with a one-line summary and a link to its source."
 ---
 
-The plugin API is the WIT package `openidea:plugin@1.26.0` in [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit). The WIT files are the reference: each interface, type and function is documented in comments there. 1.26.0 is the version on `main`; the latest released version is 1.25.0, whose WIT is kept in [`sdk/rust/openidea-plugin/tests/api/released/`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin/tests/api/released).
+The plugin API is the WIT package `openidea:plugin@1.27.0` in [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit). The WIT files are the reference: each interface, type and function is documented in comments there. 1.27.0 is the version on `main`; 1.26.0 is frozen in the nightly, whose WIT is kept in [`sdk/rust/openidea-plugin/tests/api/released/`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin/tests/api/released).
 
 <Info>
   A generated API reference is planned. Until then, use the WIT files below, `cargo doc` for the Rust SDK
@@ -75,6 +75,7 @@ The IDE calls these. The first three are in every code plugin; the rest are opti
 | `inlay-hints-provider`         | [inlay.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/inlay.wit)                           | Inline hints in any language                                                                                           |
 | `semantic-tokens-provider`     | [semantic.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/semantic.wit)                     | Semantic colouring in any language                                                                                     |
 | `diagnostics-provider`         | [diagnostics.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/diagnostics.wit)               | Problems in the current, possibly unsaved document                                                                     |
+| `rename-policy-provider`       | [rename-policy.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/rename-policy.wit)           | Optional symbol rename refusal and proposed-name validation                                                            |
 | `file-actions`                 | [file-actions.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/file-actions.wit)             | Quick fixes and refactorings that create, rename or delete files                                                       |
 | `document-indexer`             | [indexing.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/indexing.wit)                     | Cross-file definitions, references and gutter markers, indexed in the background                                       |
 | `endpoints-provider`           | [endpoints.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/endpoints.wit)                   | A project's HTTP endpoints for Search Everywhere and the HTTP client                                                   |

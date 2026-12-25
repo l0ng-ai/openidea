@@ -72,15 +72,16 @@ import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
   changeNodeDiffData,
+  groupDiffData,
   isReviewDiff,
   openDiff,
   openVcsDiff,
   stagingGutterDiffData,
+  targetsDiffData,
   withChain,
-  workingDiffData,
   type DiffData,
 } from "./diffInput";
-import { buildChangeTree, changeFileNodes, changeGroupPaths, selectedChangeNodes, type ChangeNode } from "./changes";
+import { buildChangeTree, changeFileNodes, selectedChangeNodes, type ChangeNode } from "./changes";
 import { currentChangeModules } from "./changeModules";
 import { useChangelists } from "./changelists";
 import { openDialog } from "./dialogs";
@@ -219,29 +220,6 @@ export function currentChangeTree(): ChangeNode[] {
     // A working copy without an index lists its rows under Changes, as the Commit window does.
     (path) => hasIndex(path),
   );
-}
-
-/** A changed file's working diff, with the other files of its group (in tree order) as the F7 chain. */
-function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
-  const siblings = changeGroupPaths(tree, path);
-  return withChain(
-    siblings.map((p) => workingDiffData(p)),
-    Math.max(0, siblings.indexOf(path)),
-  );
-}
-
-/**
- * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
- * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
- */
-function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
-  const [first] = targets;
-  if (targets.length > 1)
-    return withChain(
-      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
-      0,
-    );
-  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
 }
 
 /**

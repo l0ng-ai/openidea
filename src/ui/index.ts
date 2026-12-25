@@ -51,6 +51,7 @@ export { Given, T } from "./T";
 export { selectableText, copyMenuFor, copyText, textFieldMenuFor } from "./selectableText";
 export { selectReadingPane, useSelectionBoundary, useSelectionVisibility } from "./useSelectionBoundary";
 export { lockDragCursor, type DragCursor } from "./dragCursor";
+export { pointerRests } from "./pointerRests";
 export { useSanitizedField } from "./useSanitizedField";
 export { useFrozenWhileWindowResizes } from "./useFrozenWhileWindowResizes";
 export * from "./rowSelection";

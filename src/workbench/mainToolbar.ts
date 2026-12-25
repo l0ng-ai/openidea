@@ -35,8 +35,36 @@ export const TOOLBAR_SIDES: readonly ToolbarSide[] = ["left", "center", "right"]
 /** The entries shown, per group. */
 export type ShownToolbar = Omit<ToolbarLayout, "hidden">;
 
+/** `separator:1`, `separator:2`…: a line between two entries. */
+const SEPARATOR_PREFIX = "separator:";
+export const isSeparatorEntry = (id: string) => id.startsWith(SEPARATOR_PREFIX);
+
 export const isActionEntry = (id: string) => id.startsWith(ACTION_PREFIX);
 export const entryAction = (id: string) => id.slice(ACTION_PREFIX.length);
+
+/** A separator entry `layout` doesn't have yet. */
+export function newSeparator(layout: ToolbarLayout): string {
+  const used = new Set(TOOLBAR_SIDES.flatMap((side) => layout[side]));
+  let n = 1;
+  while (used.has(`${SEPARATOR_PREFIX}${n}`)) n++;
+  return `${SEPARATOR_PREFIX}${n}`;
+}
+
+/** The entries of a side without separators that separate nothing: at its ends and next to another one. */
+export function withoutLooseSeparators(entries: readonly string[], shows: (id: string) => boolean): string[] {
+  const out: string[] = [];
+  let pending: string | undefined;
+  for (const id of entries) {
+    if (isSeparatorEntry(id)) {
+      if (out.length) pending ??= id;
+    } else if (shows(id)) {
+      if (pending !== undefined) out.push(pending);
+      pending = undefined;
+      out.push(id);
+    }
+  }
+  return out;
+}
 
 const byPriority = (a: TitleItemContribution, b: TitleItemContribution) =>
   a.priority - b.priority || a.id.localeCompare(b.id);
@@ -107,6 +135,7 @@ export function editableToolbar(
 
 export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemContribution>): string {
   if (id === PROJECT_WIDGET) return "Project Widget";
+  if (isSeparatorEntry(id)) return "Separator";
   if (id === VCS_WIDGET && !items.has(id)) return "VCS Widget";
   if (isActionEntry(id)) return getAction(entryAction(id))?.title ?? entryAction(id);
   return items.get(id)?.title ?? id;

@@ -203,6 +203,10 @@ pub struct AutoImportSettings {
     pub add_unambiguous: bool,
     pub optimize_on_the_fly: bool,
     pub imports_on_paste: ImportsOnPaste,
+    /// Python: show the import popup while the caret is on an unresolved name.
+    pub show_import_popup: bool,
+    /// Python: rank the preferred import statement first when a server offers both styles.
+    pub preferred_import_style: PreferredImportStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -212,6 +216,15 @@ pub enum ImportsOnPaste {
     Ask,
     Always,
     Never,
+}
+
+/// PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PreferredImportStyle {
+    #[default]
+    From,
+    Import,
 }
 
 /// Editor › General › Code Folding.
@@ -470,6 +483,8 @@ pub struct InlayHintsSettings {
     pub code_vision: bool,
     /// Code vision: usages above declarations.
     pub code_vision_usages: bool,
+    /// Code vision: counts of inheritors, implementations and overrides above declarations.
+    pub code_vision_inheritors: bool,
     /// Code vision: last author of a declaration (VCS blame) beside its usages.
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
@@ -502,6 +517,7 @@ impl Default for InlayHintsSettings {
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
+            code_vision_inheritors: true,
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
@@ -754,13 +770,15 @@ mod encoding_mappings_tests {
 
 #[cfg(test)]
 mod auto_import_tests {
-    use super::{AutoImportSettings, ImportsOnPaste};
+    use super::{AutoImportSettings, ImportsOnPaste, PreferredImportStyle};
 
     #[test]
     fn imports_on_paste_defaults_to_ask_for_existing_settings() {
         let settings: AutoImportSettings = serde_json::from_str(r#"{"addUnambiguous":true}"#).unwrap();
         assert!(settings.add_unambiguous);
         assert_eq!(settings.imports_on_paste, ImportsOnPaste::Ask);
+        assert!(!settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::From);
     }
 
     #[test]
@@ -770,6 +788,20 @@ mod auto_import_tests {
             let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["importsOnPaste"], mode);
         }
+    }
+
+    #[test]
+    fn python_import_popup_options_round_trip() {
+        let json = serde_json::json!({ "showImportPopup": true, "preferredImportStyle": "import" });
+        let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
+        assert!(settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::Import);
+        let out = serde_json::to_value(settings).unwrap();
+        assert_eq!(out["showImportPopup"], true);
+        assert_eq!(out["preferredImportStyle"], "import");
+        let default_style: AutoImportSettings =
+            serde_json::from_value(serde_json::json!({ "preferredImportStyle": "from" })).unwrap();
+        assert_eq!(default_style.preferred_import_style, PreferredImportStyle::From);
     }
 }
 

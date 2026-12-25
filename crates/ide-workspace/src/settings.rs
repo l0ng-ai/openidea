@@ -2146,6 +2146,24 @@ mod tests {
     }
 
     #[test]
+    fn code_vision_inheritors_can_be_disabled_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = "editor.inlay.codeVisionInheritors";
+        let store = SettingsStore::load(temp.path(), None);
+        assert!(store.effective().editor.inlay.code_vision_inheritors);
+        store.set(SettingsScope::Global, key, json!(false)).unwrap();
+
+        let reloaded = SettingsStore::load(temp.path(), None);
+        let hints = reloaded.effective().editor.inlay;
+        assert!(!hints.code_vision_inheritors);
+        assert!(hints.code_vision && hints.code_vision_usages && hints.code_vision_author);
+        assert_eq!(serde_json::to_value(&hints).unwrap()["codeVisionInheritors"], json!(false));
+
+        reloaded.set(SettingsScope::Global, key, Json::Null).unwrap();
+        assert!(reloaded.reload().editor.inlay.code_vision_inheritors);
+    }
+
+    #[test]
     fn unset_settings_keep_their_defaults_json_shape() {
         // `SettingsStore::set` validates a key path against this JSON: a new field that
         // serializes away when unset (`skip_serializing_if`) cannot be written.
