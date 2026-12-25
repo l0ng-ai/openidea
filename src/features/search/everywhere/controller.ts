@@ -23,6 +23,7 @@ import type {
   SettingsSearchEntry,
 } from "@/workbench/contributions";
 import { isClassFile } from "@/platform/classFiles";
+import { layoutAlternative } from "@/platform/keyboardLayout";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
@@ -431,6 +432,12 @@ export class SeController {
             return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));
           };
           let matches = await withLibraries(text, await search(text));
+          const alternate = layoutAlternative(text);
+          if (alternate && this.isLive(id, gen)) {
+            const seen = new Set(matches.map((entry) => entry.m.path));
+            const viaLayout = (await search(alternate)).filter((entry) => !seen.has(entry.m.path));
+            if (viaLayout.length) matches = [...matches, ...viaLayout];
+          }
           const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
           if (bare !== null && this.isLive(id, gen)) matches = await withLibraries(bare, await search(bare));
           show(matches, false);
@@ -482,7 +489,16 @@ export class SeController {
   /** Project endpoints by request path (`/menu/search`), ranked in memory. */
   private async startEndpoints(id: SectionId, gen: number, text: string, limit: number, req: SeRequest) {
     const routes = (await this.deps.routes?.().catch((): EndpointEntry[] => [])) ?? [];
-    const { items, hasMore } = matchRoutes(routes, text, limit);
+    const typed = matchRoutes(routes, text, limit);
+    let items = typed.items;
+    let hasMore = typed.hasMore;
+    const alternate = layoutAlternative(text);
+    if (alternate) {
+      const layout = matchRoutes(routes, alternate, limit);
+      const seen = new Set(items.map((item) => item.key));
+      items = [...items, ...layout.items.filter((item) => !seen.has(item.key))];
+      hasMore = hasMore || layout.hasMore;
+    }
     const keep = this.scopeFilter(req);
     this.set(id, gen, keep ? items.filter((i) => keep(i.path)) : items, hasMore, false);
   }
@@ -501,6 +517,8 @@ export class SeController {
     const fetch = filter ? limit * 4 + 1 : opts.excludeTypes ? limit * 2 + 1 : limit + 1;
     let index: SymbolMatch[] = [];
     let lsp: WorkspaceSymbol[] = [];
+    let indexLayout: SymbolMatch[] = [];
+    let lspLayout: WorkspaceSymbol[] = [];
     let indexDone = false;
     let lspDone = !this.deps.workspaceSymbols;
     const keep = this.scopeFilter(req);
@@ -509,26 +527,30 @@ export class SeController {
       items.filter((i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)));
     // As Files does: when nothing is shown for the query as typed, search again without its `*` wildcards.
     const bare = withoutWildcards(text);
+    const alternate = layoutAlternative(text);
     const shows = (idx: readonly SymbolMatch[], srv: readonly WorkspaceSymbol[]) =>
       shown(mergeSymbols(idx, srv, text, mergeOpts).items).length > 0;
     let indexBare: SymbolMatch[] | null = null;
     const publish = () => {
-      let used = index;
-      let merged = mergeSymbols(index, lsp, text, mergeOpts);
+      const merged = mergeSymbols(index, lsp, text, mergeOpts);
       let passed = shown(merged.items);
+      let more = merged.hasMore || index.length >= fetch;
+      let queryUsed = text;
       if (!passed.length && bare !== null) {
-        used = indexBare ?? index;
-        merged = mergeSymbols(used, lsp, bare, mergeOpts);
-        passed = shown(merged.items);
+        const used = indexBare ?? index;
+        const bareMerged = mergeSymbols(used, lsp, bare, mergeOpts);
+        passed = shown(bareMerged.items);
+        more = bareMerged.hasMore || used.length >= fetch;
+        queryUsed = bare;
+      }
+      if (alternate && queryUsed === text) {
+        const layoutMerged = mergeSymbols(indexLayout, lspLayout, alternate, mergeOpts);
+        const seen = new Set(passed.map((item) => item.key));
+        passed = [...passed, ...shown(layoutMerged.items).filter((item) => !seen.has(item.key))];
+        more = more || layoutMerged.hasMore || indexLayout.length >= fetch;
       }
       const items = filter ? passed.slice(0, limit) : passed;
-      this.set(
-        id,
-        gen,
-        items,
-        merged.hasMore || used.length >= fetch || passed.length > items.length,
-        !(indexDone && lspDone),
-      );
+      this.set(id, gen, items, more || passed.length > items.length, !(indexDone && lspDone));
     };
     const ws = this.deps.workspaceSymbols;
     // Servers match names, not `Class::method`: ask for the name and filter by container.
@@ -541,6 +563,7 @@ export class SeController {
               !shows([], r) &&
               (splitSymbolQuery(bare).name || bare) !== (splitSymbolQuery(text).name || text);
             lsp = retry && this.isLive(id, gen) ? [...r, ...(await askServer(bare).catch(() => []))] : r;
+            if (alternate && this.isLive(id, gen)) lspLayout = await askServer(alternate).catch(() => []);
           })
           .catch(() => {
             /* no language server / cancelled */
@@ -550,13 +573,15 @@ export class SeController {
             if (indexDone) publish();
           })
       : Promise.resolve();
-    try {
-      index = await this.deps.findSymbols(text, typesOnly ? "types" : "all", fetch);
-      if (bare !== null && !shows(index, []) && this.isLive(id, gen))
-        indexBare = await this.deps.findSymbols(bare, typesOnly ? "types" : "all", fetch);
-    } catch {
-      index = [];
-    }
+    const kind = typesOnly ? "types" : "all";
+    const [primary, viaLayout] = await Promise.all([
+      this.deps.findSymbols(text, kind, fetch).catch((): SymbolMatch[] => []),
+      alternate ? this.deps.findSymbols(alternate, kind, fetch).catch((): SymbolMatch[] => []) : Promise.resolve([]),
+    ]);
+    index = primary;
+    indexLayout = viaLayout;
+    if (bare !== null && !shows(index, []) && this.isLive(id, gen))
+      indexBare = await this.deps.findSymbols(bare, kind, fetch).catch(() => []);
     indexDone = true;
     publish();
     await lspPromise;
@@ -577,28 +602,34 @@ export class SeController {
     }
     const items: SeItem[] = [];
     let hasMore = false;
-    const request = this.track(id);
-    const query: SearchQuery = {
-      pattern: text,
-      isRegex: req?.filter?.isRegex ?? false,
-      caseSensitive: req?.filter?.caseSensitive ?? false,
-      wholeWord: req?.filter?.wholeWord ?? false,
-      include: req?.filter?.mask ? [req.filter.mask] : [],
-      exclude: [],
-      scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },
-      maxMatches: limit + 1,
-    };
-    await this.deps.searchText(request, query, (f) => {
+    const searchOne = async (pattern: string) => {
       if (!this.isLive(id, gen) || hasMore) return;
-      for (const t of textItems(f.path, f.relPath, f.matches)) {
-        if (items.length >= limit) {
-          hasMore = true;
-          break;
+      const request = this.track(id);
+      const query: SearchQuery = {
+        pattern,
+        isRegex: req?.filter?.isRegex ?? false,
+        caseSensitive: req?.filter?.caseSensitive ?? false,
+        wholeWord: req?.filter?.wholeWord ?? false,
+        include: req?.filter?.mask ? [req.filter.mask] : [],
+        exclude: [],
+        scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },
+        maxMatches: limit + 1,
+      };
+      await this.deps.searchText(request, query, (f) => {
+        if (!this.isLive(id, gen) || hasMore) return;
+        for (const t of textItems(f.path, f.relPath, f.matches)) {
+          if (items.length >= limit) {
+            hasMore = true;
+            break;
+          }
+          items.push(t);
         }
-        items.push(t);
-      }
-      this.set(id, gen, [...items], hasMore, true);
-    });
+        this.set(id, gen, [...items], hasMore, true);
+      });
+    };
+    await searchOne(text);
+    const alternate = layoutAlternative(text);
+    if (alternate && alternate.length >= TEXT_MIN_QUERY && this.isLive(id, gen)) await searchOne(alternate);
     this.set(id, gen, items, hasMore, false);
   }
 }
