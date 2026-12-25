@@ -1267,8 +1267,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
     const { checks: own, dialogList: chosen } = useCommit.getState();
     const lists = useChangelists.getState().state;
     // The list chosen in the Commit dialog is included by default, active or not.
-    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
-    const next = withListDefaults(others, r ?? "", lists, own);
+    // Only its own files are written: another list chosen next starts from its own defaults.
+    const next = chosen ? new Map(own) : withListDefaults(st, r ?? "", lists, own);
     const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
