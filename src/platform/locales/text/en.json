@@ -1348,6 +1348,7 @@
   "Choose up to {MAX_TABS} pages for the tab bar. Drag tabs to reorder them.": "Choose up to {MAX_TABS} pages for the tab bar. Drag tabs to reorder them.",
   "Choose where tool windows open": "Choose where tool windows open",
   "Choose whether a single newline inside a paragraph collapses into a space or renders as a line break.": "Choose whether a single newline inside a paragraph collapses into a space or renders as a line break.",
+  "Choosing a model also chooses its agent.": "Choosing a model also chooses its agent.",
   "Circular inheritance": "Circular inheritance",
   "Circular inheritance: '{name}' inherits from itself": "Circular inheritance: '{name}' inherits from itself",
   "Class '{name}' does not implement abstract method '{method}'": "Class '{name}' does not implement abstract method '{method}'",
@@ -8534,7 +8535,7 @@
   "Check for language server updates": "Check for language server updates",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
   "Download updates automatically": "Download updates automatically",
-  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
   "Language server updates are ready to install": "Language server updates are ready to install",
   "Install All": "Install All",
   "Downloading the {display} update": "Downloading the {display} update",
@@ -9279,5 +9280,10 @@
   "Cannot save the response": "Cannot save the response",
   "Saved response to {path}": "Saved response to {path}",
   "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string",
-  "Applies to this device only.": "Applies to this device only."
+  "Applies to this device only.": "Applies to this device only.",
+  "Template '{name}' not found": "Template '{name}' not found",
+  "Create template '{name}'": "Create template '{name}'",
+  "Cannot create template '{name}'": "Cannot create template '{name}'",
+  "Unresolved Django template reference": "Unresolved Django template reference",
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
 }

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { clearClipboardHistory, clipboardHistory, recordClipboard } from "@/editor/core/clipboardHistory";
+import { PasteHistoryDialogHost, registerPasteHistoryActions } from "@/editor/core/view/PasteHistoryDialog";
 import { copySourceOf, noteCopySource } from "@/platform/clipboardSource";
 import { EditorView } from "@codemirror/view";
 import { trackEditorCopies } from "./references";
@@ -898,4 +900,40 @@ describe("Composer @ context and symbols", () => {
     expect(textOf(box)).toBe("@src/api/client.ts:12 ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/api/client.ts"]);
   });
+});
+
+it("copies composer text and inserts a chosen history entry at the caret without submitting", async () => {
+  const dispose = registerPasteHistoryActions();
+  clearClipboardHistory();
+  const box = renderComposer();
+  render(<PasteHistoryDialogHost />);
+  const view = EditorView.findFromDOM(box)!;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    act(() => {
+      view.focus();
+      view.dispatch({ changes: { from: 0, insert: "copied text" }, selection: { anchor: 0, head: 11 } });
+    });
+    fireEvent.copy(box, { clipboardData: { clearData() {}, setData() {} } });
+    expect(clipboardHistory()[0]?.text).toBe("copied text");
+    recordClipboard("other");
+    fireEvent.contextMenu(box);
+    const item = useContextMenuStore
+      .getState()
+      .menu?.items.find((entry) => "label" in entry && entry.label === "Paste from History…");
+    expect(item && "run" in item && item.run).toBeTruthy();
+    act(() => {
+      if (item && "run" in item) item.run?.();
+    });
+    fireEvent.click(screen.getByRole("option", { name: /other/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste as Plain Text" }));
+    expect(textOf(box)).toBe("other");
+    expect(composerDraft(ID).text).toBe("other");
+    expect(writeText).toHaveBeenCalledWith("other");
+  } finally {
+    dispose();
+    clearClipboardHistory();
+    useContextMenuStore.setState({ menu: null });
+  }
 });

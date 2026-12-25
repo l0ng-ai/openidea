@@ -21,7 +21,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
   call: async (value: unknown) => value,
-  commands: { fsReadDir: async () => [entry("a.txt"), entry("b.txt")] },
+  commands: {
+    fsReadDir: async (path: string) =>
+      path === "/q" ? [{ ...entry("lib"), path: "/q/lib", kind: "dir" }] : [entry("a.txt"), entry("b.txt")],
+  },
 }));
 
 const { NavChildrenPopup } = await import("./NavBarPopup");
@@ -77,5 +80,32 @@ describe("deleting from the navigation bar", () => {
     fireEvent.keyDown(list, { key: "Delete" });
     await act(async () => {});
     expect(executeAction).toHaveBeenCalledWith("project.deletePaths", ["/p/a.txt"]);
+  });
+});
+
+describe("a folder in the navigation bar's list", () => {
+  it("opens on the first click, and a second press reveals it in the Project view", async () => {
+    executeAction.mockClear();
+    const anchor = document.createElement("button");
+    document.body.appendChild(anchor);
+    const onClose = vi.fn();
+    render(<NavChildrenPopup segment={{ kind: "dir", path: "/q", label: "q" }} anchor={anchor} onClose={onClose} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("option", { name: "lib" }), { detail: 1 });
+    await act(async () => {});
+    expect(screen.getByRole("listbox", { name: "lib" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The folder's row is gone: the second press lands elsewhere.
+    fireEvent.mouseDown(document.body, { detail: 2 });
+    expect(onClose).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith("navigate.selectInProjectView", "/q/lib"));
+
+    // Only that press: a later double-click reveals nothing.
+    executeAction.mockClear();
+    fireEvent.mouseDown(document.body, { detail: 2 });
+    await act(async () => {});
+    expect(executeAction).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

@@ -1266,7 +1266,7 @@ mod tests {
             )
             .unwrap();
 
-        // Initially no `.java` files exist; `has_java_sources` caches `false` under the active watcher.
+        // Initially no `.java` files exist; `has_sources` caches `false` under the active watcher.
         let initial = sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap();
         assert!(!initial.iter().any(|g| g.kind == "jdk"), "{initial:?}");
 
@@ -1285,7 +1285,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(found_jdk, "watcher should invalidate cached has_java_sources for nested .java creation");
+        assert!(found_jdk, "watcher should invalidate cached has_sources for nested .java creation");
         host.close_project("main");
     }
 }
