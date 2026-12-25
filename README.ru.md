@@ -1,91 +1,139 @@
-<p align="center">
+<h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
+    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="52">
   </picture>
-</p>
+</h1>
 
-<p align="center">
-  Знакомая вам IDE, переписанная на Rust.
-</p>
+OpenIDEA — IDE с открытым исходным кодом. Она сочетает раскладку клавиш и приёмы работы IntelliJ IDEA со средой для параллельного запуска ИИ-агентов. Бэкенд написан на Rust; поддерживаются macOS, Windows и Linux.
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · Русский · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
-</p>
+[Скачать](https://github.com/l0ng-ai/openidea/releases/latest) | [Документация](https://openidea.sh/en/introduction) | [Плагины](https://openidea.sh/plugins) | [Планы](https://openidea.sh/en/roadmap) | [Discord](https://discord.gg/AsZqMgxZm)
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Сайт</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Документация</a>
-  &nbsp;·&nbsp;
-  <a href="#сравнение-производительности">Производительность</a>
-  &nbsp;·&nbsp;
-  <a href="#плагины">Плагины</a>
-  &nbsp;·&nbsp;
-  <a href="#сообщество">Сообщество</a>
-</p>
+[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | Русский | [Türkçe](README.tr.md) | [Azərbaycanca](README.az.md) | [العربية](README.ar.md)
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+- **Полноценная IDE.** Анализ кода, отладчик, запуск тестов, Git, клиенты баз данных и HTTP уже встроены.
+- **Более 60 языков.** Java, Python, TypeScript, Go, Rust, C/C++, C#, PHP и другие в одном приложении.
+- **Параллельные агенты.** Claude Code, Codex, Antigravity и другие работают одновременно, каждый в своём Git worktree.
+- **Ваши учётные записи.** OpenIDEA управляет CLI-агентами, которые вы установили и в которые вошли. Модели она не перепродаёт.
+- **Локально или удалённо.** Работайте по SSH, в WSL или в dev-контейнере. После отключения агенты на удалённом хосте продолжают работу.
+- **Низкое потребление ресурсов.** 169 МБ памяти с открытым Python-проектом из 770 файлов против 2011 МБ у IntelliJ IDEA ([подробнее](#производительность)).
 
-OpenIDEA переносит привычные для пользователей IntelliJ IDEA сочетания клавиш, окна инструментов
-и глобальный поиск в нативное приложение с ядром на Rust.
-
-Редактор, средства анализа кода, отладчик, Git, терминал, клиенты для работы с базами данных и HTTP.
-Поддержка более 60 языков. Сборки для macOS, Windows и Linux.
-
-На macOS IDE также можно установить через Homebrew:
+## Установка
 
 ```bash
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Сравнение производительности
+Пакеты для Windows (`.exe`, `.msi`, `.zip`), Linux (`.deb`, `.rpm`, `.AppImage`) и `.dmg` для macOS есть на странице [Releases](https://github.com/l0ng-ai/openidea/releases/latest). Все они доступны для x64 и arm64.
 
-Открытие проекта [freqtrade](https://github.com/freqtrade/freqtrade) (Python, около 770 файлов)
-с прогретыми кешами, медиана пяти запусков:
+## Языки
 
-|                                                | OpenIDEA            | IntelliJ IDEA 2026.2.3 |
-| ---------------------------------------------- | ------------------- | ---------------------- |
-| Появление окна с проектом                      | **0,9 с**           | 3,1 с                  |
-| Готовность (нагрузка на CPU стабилизировалась) | **1,1 с**           | 13,2 с                 |
-| Память (USS, все процессы)                     | **169 МБ**          | 2011 МБ                |
-| Процессорное время до готовности               | **2,4 с**           | 47,9 с                 |
-| Загрузка CPU в простое                         | **4 %** одного ядра | 7 % одного ядра        |
-| Завершение работы                              | **0,3 с**           | 5,9 с                  |
+| Язык                                                                                                                                                                                                                                  | Языковой сервер                    | Отладчик                  | Тесты                             | Покрытие | Профилировщик |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------- | --------------------------------- | :------: | :-----------: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/java_dark.svg"><img src="src/ui/expui/fileTypes/java.svg" width="16" height="16" alt=""></picture>&nbsp;&nbsp;Java                               | java-analyzer, Eclipse JDT LS      | java-analyzer, java-debug | JUnit, TestNG                     |    ✓     |       ✓       |
+| <img src="src/ui/brands/kotlin.svg" width="16" height="16" alt="">&nbsp;&nbsp;Kotlin                                                                                                                                                  | Kotlin LSP                         | kotlin-debug-adapter      | JUnit, TestNG                     |    ✓     |       ✓       |
+| <img src="src/ui/brands/python.svg" width="16" height="16" alt="">&nbsp;&nbsp;Python                                                                                                                                                  | basedpyright, Pyright, ty, Pyrefly | debugpy                   | pytest, unittest                  |    ✓     |       ✓       |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/typeScript_dark.svg"><img src="src/ui/expui/fileTypes/typeScript.svg" width="16" height="16" alt=""></picture>&nbsp;&nbsp;TypeScript, JavaScript | vtsls, typescript-language-server  | vscode-js-debug           | Jest, Vitest, Playwright, Cypress |    ✓     |       ✓       |
+| <img src="src/ui/brands/go.svg" width="16" height="16" alt="">&nbsp;&nbsp;Go                                                                                                                                                          | gopls                              | Delve                     | `go test`, testify                |    ✓     |               |
+| <img src="src/ui/brands/rust.svg" width="16" height="16" alt="">&nbsp;&nbsp;Rust                                                                                                                                                      | rust-analyzer                      | CodeLLDB                  | `cargo test`, nextest             |    ✓     |     Linux     |
+| <img src="src/ui/brands/cpp.svg" width="16" height="16" alt="">&nbsp;&nbsp;C,&nbsp;C++                                                                                                                                                | clangd                             | lldb-dap, GDB             | CTest                             |          |     Linux     |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/brands/dotnet_dark.svg"><img src="src/ui/brands/dotnet.svg" width="16" height="16" alt=""></picture>&nbsp;&nbsp;C#                                               | Roslyn, csharp-ls                  | netcoredbg                | xUnit, NUnit, MSTest              |    ✓     |       ✓       |
+| <img src="src/ui/brands/php.svg" width="16" height="16" alt="">&nbsp;&nbsp;PHP                                                                                                                                                        | Intelephense, PHPantom, Phpactor   | Xdebug                    | PHPUnit, Pest                     |    ✓     |               |
+| <img src="src/ui/brands/ruby.svg" width="16" height="16" alt="">&nbsp;&nbsp;Ruby                                                                                                                                                      | Ruby LSP, Solargraph               | rdbg                      | Minitest, RSpec                   |    ✓     |               |
+| <img src="src/ui/brands/swift.svg" width="16" height="16" alt="">&nbsp;&nbsp;Swift                                                                                                                                                    | sourcekit-lsp                      | lldb-dap                  | XCTest, Swift Testing             |    ✓     |               |
 
-В тесте использовались релизная сборка OpenIDEA из ветки `main` и IDEA с настройками и плагинами по умолчанию.
-Окружение: Windows 11, 32-ядерный процессор AMD, 62 ГБ оперативной памяти.
-IDEA глубже анализирует Python-код, поэтому к моменту готовности обе IDE выполняют разный объём работы.
-Измерения обеих IDE проводились извне по одной методике: с помощью
-[`perf/compare`](perf/compare) можно повторить тест на своём компьютере со своими проектами.
+Всего более 60 языков, включая Vue, Svelte, Astro, Dart, Scala, Elixir, Zig, Lua и SQL: см. [полный список](https://openidea.sh/en/languages/index#support-matrix).
 
-## Плагины
+| Область         | Фреймворки и платформы                                       |
+| --------------- | ------------------------------------------------------------ |
+| JVM             | Spring, Micronaut, JAX-RS, MyBatis                           |
+| Python          | Django, Flask, FastAPI, Jupyter                              |
+| Веб             | React, Vue, Angular, Svelte, Astro, Express, NestJS, Fastify |
+| PHP, Ruby       | Laravel, Symfony, Rails                                      |
+| .NET            | ASP.NET Core, Aspire, EF Core                                |
+| Мобильные, игры | Android с предпросмотром Compose, Flutter, Unity, Godot      |
 
-Плагины добавляют действия, автодополнение кода, быстрые исправления, окна инструментов, пользовательские редакторы,
-темы оформления, значки файлов и поддержку языков. Они работают как компоненты WebAssembly в изолированной среде;
-для тем оформления, тем значков и языков писать код не нужно.
+## Встроенные инструменты
 
-Плагины можно установить в разделе «Настройки › Плагины» (Settings › Plugins) или создать собственный командой
-`openidea-plugin new`. См. [руководство по созданию плагинов OpenIDEA](https://openidea.sh/en/plugins/overview).
-API плагинов пока доступен в предварительной версии.
+| Инструмент       | Возможности                                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Поиск            | Поиск везде (Search Everywhere), структурный поиск и замена, поиск HTTP-эндпоинтов по пути                                                  |
+| Отладчик         | Условные точки останова, значения в строках кода, подключение к процессу; для JVM — перезагрузка классов, трассировка Stream и анализ кучи  |
+| Git              | Частичные коммиты, списки изменений, полка (shelf), интерактивный rebase, трёхстороннее слияние, локальная история                          |
+| GitHub           | Ревью, комментирование и создание pull request                                                                                              |
+| Базы данных      | PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, Snowflake, DuckDB; планы запросов, ER-диаграммы, соединения таблиц из разных баз |
+| HTTP-клиент      | Запускает файлы `.http` в формате IntelliJ                                                                                                  |
+| Контейнеры       | Docker и Docker Compose                                                                                                                     |
+| Раскладки клавиш | IntelliJ IDEA, VS Code, Eclipse; режим Vim с поддержкой `.ideavimrc`                                                                        |
+| Плагины          | Почти 400 в [маркетплейсе](https://openidea.sh/plugins), работают в песочнице WebAssembly                                                   |
 
-## Сообщество
+## ИИ-агенты
 
-- [Discord](https://discord.gg/AsZqMgxZm): вопросы, обратная связь и новости о релизах.
-- Группа QQ (номер `959996167`): отсканируйте QR-код, чтобы присоединиться.
+<table>
+  <tr>
+    <td align="center" width="160"><img src="src/ui/openidea/agents/claude.svg" width="28" height="28" alt=""><br>Claude Code</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="28" height="28" alt=""></picture><br>Codex</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="28" height="28" alt=""></picture><br>GitHub Copilot</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="28" height="28" alt=""></picture><br>Antigravity</td>
+    <td align="center" width="160"><img src="src/ui/openidea/agents/gemini.svg" width="28" height="28" alt=""><br>Gemini CLI</td>
+  </tr>
+  <tr>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="28" height="28" alt=""></picture><br>Cursor</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="28" height="28" alt=""></picture><br>OpenCode</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="28" height="28" alt=""></picture><br>Kimi CLI</td>
+    <td align="center" width="160"><img src="src/ui/openidea/agents/qwen.svg" width="28" height="28" alt=""><br>Qwen Code</td>
+    <td align="center" width="160"><img src="src/ui/openidea/agents/kiro.svg" width="28" height="28" alt=""><br>Kiro</td>
+  </tr>
+  <tr>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="28" height="28" alt=""></picture><br>Qoder</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="28" height="28" alt=""></picture><br>CodeBuddy</td>
+    <td align="center" width="160"><img src="src/ui/openidea/agents/vibe.svg" width="28" height="28" alt=""><br>Mistral Vibe</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="28" height="28" alt=""></picture><br>Goose</td>
+    <td align="center" width="160"><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/auggie_dark.svg"><img src="src/ui/openidea/agents/auggie.svg" width="28" height="28" alt=""></picture><br>Auggie</td>
+  </tr>
+</table>
 
-  <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
+Также поддерживаются Hermes Agent, Jcode, OMP и любые другие агенты, работающие по [Agent Client Protocol](https://agentclientprotocol.com). См. [руководство по настройке](https://openidea.sh/en/guide/agents#supported-agents).
 
-- Группа WeChat: отсканируйте QR-код, чтобы присоединиться.
+| Функция                                                                | Описание                                                                                     |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Параллельные задачи                                                    | Каждая задача выполняется в новом Git worktree или в текущей рабочей копии                   |
+| Состояние задач                                                        | Видно, какие задачи выполняются, ждут ответа или готовы к ревью                              |
+| Ревью изменений                                                        | Просмотр изменений всей задачи или последнего хода и отправка комментариев агенту            |
+| Откат                                                                  | Возврат к более раннему сообщению; изменённые агентом файлы тоже восстанавливаются           |
+| Сравнение моделей                                                      | Один запрос можно отправить максимум восьми моделям и сравнить результаты рядом              |
+| Смена агента                                                           | Продолжение разговора с другим агентом                                                       |
+| Импорт сеансов                                                         | Продолжение сеанса, начатого в терминале                                                     |
+| [Swarm](https://openidea.sh/en/guide/agents#swarms)                    | Координатор делит задачу между несколькими агентами, на этом компьютере или на других по SSH |
+| [Автоматизации](https://openidea.sh/en/guide/agents#agent-automations) | Запуск задач по расписанию cron без облачного сервиса                                        |
+| [Мобильное приложение](https://openidea.sh/en/guide/remote/mobile)     | Следить за задачами и отвечать агентам с iOS или Android (предварительная версия)            |
 
-  <img src=".github/assets/wechat-group-9.png" alt="QR-код группы WeChat" width="200">
+## Удалённая разработка
 
-- Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
+Индексация, языковые серверы, сборка и агенты работают там же, где находится код.
+
+| Подключение                                                      | Примечания                                                        |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [SSH](https://openidea.sh/en/guide/remote/ssh)                   | Хосты на Linux, macOS и Windows                                   |
+| WSL                                                              | Открывает дистрибутив напрямую, без SSH                           |
+| [Dev-контейнеры](https://openidea.sh/en/guide/remote/containers) | Использует `devcontainer.json` проекта                            |
+| [Peer-to-peer](https://openidea.sh/en/guide/remote/p2p)          | Доступ к хостам Linux и macOS за NAT без VPN                      |
+| [Браузер](https://openidea.sh/en/guide/web-server)               | Работает с вашего собственного компьютера                         |
+| [iOS и Android](https://openidea.sh/en/guide/remote/mobile)      | Следить за задачами агентов и отвечать им; предварительная версия |
+
+## Производительность
+
+Открытие [freqtrade](https://github.com/freqtrade/freqtrade) (Python, около 770 файлов):
+
+|                                   | OpenIDEA | IntelliJ IDEA 2026.2.3 |
+| --------------------------------- | -------: | ---------------------: |
+| Появление окна проекта            |    0.9 s |                  3.1 s |
+| Готовность (CPU стабилизировался) |    1.1 s |                 13.2 s |
+| Память (все процессы)             |   169 MB |                2011 MB |
+
+Прогретые кеши, медиана пяти запусков, настройки по умолчанию, Windows 11, 32-ядерный AMD, 62 ГБ ОЗУ. IDEA глубже анализирует Python, поэтому объём работы до готовности различается. Методика и скрипты: [`perf/compare`](perf/compare).
 
 ## Лицензия
 
-[Apache 2.0](LICENSE). Включённые в поставку сторонние ресурсы перечислены в [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
-
-<sub>OpenIDEA не связан с JetBrains. IntelliJ IDEA — товарный знак JetBrains s.r.o.</sub>
+[Apache 2.0](LICENSE). Проект не связан с JetBrains; IntelliJ IDEA — товарный знак JetBrains s.r.o.
