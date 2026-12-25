@@ -5031,6 +5031,8 @@
   "Project Dependencies": "Project Dependencies",
   "Project Directory": "Project Directory",
   "Project Files": "Project Files",
+  "Project and Libraries": "Project and Libraries",
+  "Library search incomplete. Narrow the file mask or try again.": "Library search incomplete. Narrow the file mask or try again.",
   "Project Libraries": "Project Libraries",
   "Project Resource Usage": "Project Resource Usage",
   "Project SDK": "Project SDK",

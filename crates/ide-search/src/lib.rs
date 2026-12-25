@@ -144,6 +144,9 @@ pub type Literals<'a> = &'a (dyn Fn(&Path, &str) -> Option<Vec<LiteralRange>> + 
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SearchScope {
     Project,
+    /// The project and the owning host's discovered library source / resource roots.
+    /// The filesystem walker treats this as Project; the host adds a read-only library pass.
+    ProjectAndLibraries,
     Directory {
         path: ide_core::IpcPath,
     },
@@ -210,6 +213,10 @@ pub struct LineMatch {
 pub struct FileMatches {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
+    /// The match is in a read-only dependency source/resource.
+    #[serde(default)]
+    #[specta(optional)]
+    pub library: bool,
     pub matches: Vec<LineMatch>,
     /// The open document they were found in; `None` for the file on disk.
     #[serde(default)]
@@ -231,6 +238,10 @@ pub struct SearchSummary {
     pub files: u32,
     pub matches: u32,
     pub limit_hit: bool,
+    /// The separate library pass reached its file/byte budget (not a match limit).
+    #[serde(default)]
+    #[specta(optional)]
+    pub library_limit_hit: bool,
     pub cancelled: bool,
     pub elapsed_ms: u32,
 }
@@ -353,6 +364,50 @@ pub fn search_prioritized(
         cancel,
         on_file,
     })
+}
+
+/// A compiled matcher for bounded, already decoded library texts. It uses the same
+/// match, context and UTF-16 line result machinery as the disk search.
+pub struct TextMatcher {
+    compiled: query::Compiled,
+    mask: FileMask,
+    context: SearchContext,
+}
+
+impl TextMatcher {
+    pub fn new(query: &SearchQuery) -> IdeResult<Self> {
+        Ok(Self {
+            compiled: query::compile(query)?,
+            mask: FileMask::new(&query.include, &query.exclude)?,
+            context: query.context,
+        })
+    }
+
+    /// Library entries are read-only text, even with an explicit binary file mask.
+    pub fn accepts(&self, path: &Path, relative: &str) -> bool {
+        !is_known_binary_file(path) && self.mask.matches(relative)
+    }
+
+    /// Return at most `remaining` matches from one already decoded file.
+    pub fn find(
+        &self,
+        path: &Path,
+        relative: String,
+        text: &str,
+        literals: Option<Literals<'_>>,
+        remaining: u32,
+        cancel: &CancellationToken,
+    ) -> Option<FileMatches> {
+        let matches =
+            engine::bounded_text_matches(&self.compiled, self.context, path, text, literals, remaining, cancel);
+        (!matches.is_empty()).then(|| FileMatches {
+            path: path.into(),
+            rel_path: relative,
+            library: true,
+            matches,
+            doc: None,
+        })
+    }
 }
 
 /// Checks the pattern and file masks without searching, so the UI can flag an

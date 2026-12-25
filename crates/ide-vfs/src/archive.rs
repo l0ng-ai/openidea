@@ -162,7 +162,7 @@ impl Archive {
             (tar_nodes(kind, &file)?, Contents::Tar(kind, Mutex::new(file)))
         } else {
             let mut zip = zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?;
-            let nodes = zip_nodes(&mut zip)?;
+            let nodes = zip_nodes(&mut zip, None)?;
             (nodes, Contents::Zip(Mutex::new(zip)))
         };
         Ok(Self { stamp, mtime_ms, nodes, contents })
@@ -170,13 +170,32 @@ impl Archive {
 }
 
 /// The directory tree of a zip, with each entry's central-directory index.
-fn zip_nodes(zip: &mut zip::ZipArchive<File>) -> IdeResult<HashMap<String, Node>> {
+fn zip_nodes(
+    zip: &mut zip::ZipArchive<File>,
+    cancel: Option<&ide_core::CancellationToken>,
+) -> IdeResult<HashMap<String, Node>> {
     let mut nodes: HashMap<String, Node> = HashMap::new();
     nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
+    let mut name_bytes = 0usize;
     for i in 0..zip.len() {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(IdeError::cancelled());
+        }
         let Ok(file) = zip.by_index_raw(i) else { continue };
         let Ok(name) = file.name() else { continue };
         let Some(name) = clean_name(&name) else { continue };
+        // Content search must bound central-directory expansion too: each
+        // implicit parent becomes a node in the normalized browsing tree.
+        if cancel.is_some() {
+            name_bytes = name_bytes.saturating_add(name.len());
+            if name.len() > 4096
+                || name.split('/').count() > 128
+                || name_bytes > 16 * 1024 * 1024
+                || nodes.len() > 200_000
+            {
+                return Err(IdeError::invalid("library archive directory exceeds search bounds"));
+            }
+        }
         let (dir, size) = (file.is_dir(), file.size());
         let modified = file
             .last_modified()
@@ -292,9 +311,46 @@ pub fn archive_file_names(path: &Path) -> IdeResult<Vec<String>> {
     let file = File::open(path)?;
     let nodes = match tar_kind(path) {
         Some(kind) => tar_nodes(kind, &file)?,
-        None => zip_nodes(&mut zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?)?,
+        None => zip_nodes(&mut zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?, None)?,
     };
     Ok(nodes.into_iter().filter(|(_, n)| !n.dir).map(|(name, _)| name).collect())
+}
+
+/// Visit files of a zip-based library archive once, without extracting them or
+/// evicting the browsing cache. Names and duplicate-entry resolution are exactly
+/// those used by the read-only archive editor. The visitor may return false to stop;
+/// None means the central directory exceeded the caller's entry budget.
+/// The caller bounds uncompressed bytes read from each entry.
+pub fn visit_zip_entries(
+    path: &Path,
+    max_entries: usize,
+    cancel: &ide_core::CancellationToken,
+    accepts: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> bool,
+) -> IdeResult<Option<usize>> {
+    let mut zip = zip::ZipArchive::new(File::open(path)?).map_err(|e| zip_error(path, e))?;
+    let count = zip.len();
+    if count > max_entries {
+        return Ok(None);
+    }
+    let nodes = zip_nodes(&mut zip, Some(cancel))?;
+    let mut files: Vec<_> = nodes.into_iter().filter(|(_, n)| !n.dir).collect();
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, node) in files {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !accepts(&name) {
+            continue;
+        }
+        let Some(index) = node.index else { continue };
+        let mut entry = zip.by_index(index).map_err(|e| zip_error(path, e))?;
+        let size = entry.size();
+        if !visit(&name, size, &mut entry) {
+            break;
+        }
+    }
+    Ok(Some(count))
 }
 
 /// Lists one folder of an archive (`dir` = `""` for its root): directories

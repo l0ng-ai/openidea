@@ -8967,6 +8967,7 @@
   "Project Widget": "项目微件",
   "Project actions": "项目操作",
   "Project and Libraries": "项目和库",
+  "Library search incomplete. Narrow the file mask or try again.": "库搜索未完成。请缩小文件掩码范围或重试。",
   "Project changed": "项目已切换",
   "Project color strength": "项目颜色强度",
   "Project configuration": "项目配置",

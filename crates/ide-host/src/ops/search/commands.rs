@@ -6,7 +6,7 @@ use ide_search::{LineMatch, ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceTa
 use ide_workspace::Documents;
 use std::path::{Path, PathBuf};
 
-struct DocumentsHost<'a>(&'a Documents);
+struct DocumentsHost<'a>(&'a Documents, &'a super::library_search::ReadOnlyLibraries);
 
 impl ReplaceHost for DocumentsHost<'_> {
     fn edit_file(
@@ -15,6 +15,9 @@ impl ReplaceHost for DocumentsHost<'_> {
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
         applied: &mut Vec<TextEdit>,
     ) -> IdeResult<bool> {
+        if self.1.contains(path) {
+            return Err(ide_core::IdeError::invalid("library search results are read-only"));
+        }
         let docs = self.0;
         let (doc, transient) = match docs.by_path(path) {
             Some(doc) => (doc, false),
@@ -78,7 +81,7 @@ pub async fn replace_in_files(
     host: &Host,
     window: &str,
     request: RequestId,
-    query: SearchQuery,
+    mut query: SearchQuery,
     replacement: String,
     preserve_case: bool,
     targets: Vec<ReplaceTarget>,
@@ -86,12 +89,25 @@ pub async fn replace_in_files(
     on_event: Channel<ReplaceEvent>,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let events = on_event.clone();
     let syntax = host.syntax();
+    let roots = host.mcp_reports.library_snapshot(host.owner_window(window), &project).unwrap_or_default();
+    // Replace All reruns the query past the visible cap, but never expands into
+    // dependency roots. Individual targets are independently checked by DocumentsHost.
+    if matches!(query.scope, ide_search::SearchScope::ProjectAndLibraries) {
+        query.scope = ide_search::SearchScope::Project;
+    }
     let summary = tokio::task::spawn_blocking(move || {
-        let targets = if all_in_scope { scope_targets(&project, &syntax, &query, targets, &cancel)? } else { targets };
-        let host = DocumentsHost(&project.documents);
+        let roots = super::library_search::ReadOnlyLibraries::new(&roots);
+        let targets = if all_in_scope {
+            let mut targets = scope_targets(&project, &syntax, &query, targets, &cancel)?;
+            targets.retain(|t| !roots.contains(&t.path.0));
+            targets
+        } else {
+            targets
+        };
+        let host = DocumentsHost(&project.documents, &roots);
         let literals = |path: &Path, text: &str| super::literals_of(&project, &syntax, path, text);
         ide_search::replace_files_in_context(
             &host,
@@ -186,8 +202,12 @@ pub async fn replace_preview(
     found: Option<Vec<LineMatch>>,
 ) -> IdeResult<ReplacePreview> {
     let project = host.project(window)?;
+    let roots = host.mcp_reports.library_snapshot(host.owner_window(window), &project).unwrap_or_default();
     let syntax = host.syntax();
     tokio::task::spawn_blocking(move || {
+        if super::library_search::read_only(&roots, &path) {
+            return Err(ide_core::IdeError::invalid("library search results are read-only"));
+        }
         let text = project.text_of(&path)?;
         let only = match (only, found) {
             (Some(only), Some(found)) => {

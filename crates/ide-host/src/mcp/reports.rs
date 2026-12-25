@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -34,8 +35,13 @@ struct State {
     /// Windows in the order they were last focused, the most recent last.
     focus_order: Vec<String>,
     remote: HashMap<String, PathBuf>,
-    libraries: HashMap<String, Vec<PathBuf>>,
+    libraries: HashMap<String, LibraryReport>,
 }
+struct LibraryReport {
+    project: Weak<crate::project::Project>,
+    roots: Vec<PathBuf>,
+}
+
 #[derive(Default)]
 struct Window {
     editors: Vec<PathBuf>,
@@ -88,12 +94,29 @@ impl Reports {
     pub fn remove_remote(&self, window: &str) {
         self.0.write().remote.remove(window);
     }
-    pub(crate) fn set_libraries(&self, window: &str, roots: Vec<PathBuf>) {
-        self.0.write().libraries.insert(window.into(), roots);
+    pub(crate) fn set_libraries(&self, window: &str, project: &Arc<crate::project::Project>, roots: Vec<PathBuf>) {
+        self.0.write().libraries.insert(window.into(), LibraryReport { project: Arc::downgrade(project), roots });
     }
+    /// The owning window's last completed trusted dependency discovery. An empty
+    /// snapshot is different from discovery not having finished yet.
+    pub(crate) fn library_snapshot(
+        &self,
+        window: &str,
+        project: &Arc<crate::project::Project>,
+    ) -> Option<Vec<PathBuf>> {
+        let state = self.0.read();
+        let report = state.libraries.get(window)?;
+        report.project.upgrade().filter(|old| Arc::ptr_eq(old, project)).map(|_| report.roots.clone())
+    }
+
     pub(super) fn libraries(&self, windows: &[String]) -> Vec<PathBuf> {
         let state = self.0.read();
-        windows.iter().filter_map(|w| state.libraries.get(w)).flatten().cloned().collect()
+        windows
+            .iter()
+            .filter_map(|w| state.libraries.get(w))
+            .filter(|r| r.project.strong_count() != 0)
+            .flat_map(|r| r.roots.iter().cloned())
+            .collect()
     }
     pub(super) fn remote_roots(&self) -> Vec<PathBuf> {
         self.0.read().remote.values().cloned().collect()

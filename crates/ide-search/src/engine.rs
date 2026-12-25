@@ -385,6 +385,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
         files: ctx.ctl.files.load(Relaxed),
         matches: ctx.ctl.matches.load(Relaxed),
         limit_hit: ctx.ctl.limit_hit.load(Relaxed),
+        library_limit_hit: false,
         cancelled,
         elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
     })
@@ -399,6 +400,53 @@ fn searcher_builder(compiled: &Compiled) -> SearcherBuilder {
         .heap_limit(Some(crate::MAX_SEARCH_BUFFER_BYTES))
         .binary_detection(BinaryDetection::quit(0));
     builder
+}
+
+/// Search a supplied text without resolving it as a disk path. The caller has
+/// already bounded and decoded it. Reuse FileSink's line offsets, whole-word
+/// policy, context filtering, match budget and cancellation checks.
+pub(crate) fn bounded_text_matches(
+    compiled: &Compiled,
+    context: SearchContext,
+    path: &Path,
+    text: &str,
+    literals: Option<Literals<'_>>,
+    remaining: u32,
+    cancel: &CancellationToken,
+) -> Vec<LineMatch> {
+    if remaining == 0 || cancel.is_cancelled() || text.contains('\0') {
+        return Vec::new();
+    }
+    let ctl = Control {
+        cancel,
+        stop: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        limit_hit: AtomicBool::new(false),
+        matches: AtomicU32::new(0),
+        files: AtomicU32::new(0),
+        max: remaining,
+        whole_word: compiled.whole_word,
+    };
+    let text = without_bom(text);
+    let ranges = if context == SearchContext::Any {
+        None
+    } else {
+        let ranges = literals.and_then(|f| f(path, text));
+        if ranges.is_none() && context.needs_literals() {
+            return Vec::new();
+        }
+        Some(ranges.unwrap_or_default())
+    };
+    let lone_crs = LoneCrs::default();
+    lone_crs.note(text.as_bytes());
+    let context = ranges.as_ref().map(|r| (context, r.as_slice(), text));
+    let mut sink = FileSink::new(&compiled.matcher, &ctl, context, &lone_crs);
+    let result = searcher_builder(compiled).build().search_slice(&compiled.matcher, text.as_bytes(), &mut sink);
+    if result.is_err() || sink.binary || cancel.is_cancelled() {
+        return Vec::new();
+    }
+    sink.settle();
+    sink.lines
 }
 
 /// What a search without a match limit reports on `lines` of `text`.
@@ -818,7 +866,10 @@ pub(crate) fn roots(root: &Path, scope: &SearchScope) -> IdeResult<Vec<PathBuf>>
         }
     };
     Ok(match scope {
-        SearchScope::Project | SearchScope::FileSet { .. } | SearchScope::Pattern { .. } => vec![dir(Path::new(""))?],
+        SearchScope::Project
+        | SearchScope::ProjectAndLibraries
+        | SearchScope::FileSet { .. }
+        | SearchScope::Pattern { .. } => vec![dir(Path::new(""))?],
         SearchScope::Directory { path } => vec![dir(path)?],
         SearchScope::Files { paths } => {
             let mut out: Vec<PathBuf> = Vec::with_capacity(paths.len());
@@ -939,7 +990,13 @@ impl Ctx<'_> {
             return;
         }
         self.ctl.files.fetch_add(1, Relaxed);
-        (self.on_file)(FileMatches { path: path.into(), rel_path: rel, matches: sink.lines, doc: None });
+        (self.on_file)(FileMatches {
+            path: path.into(),
+            rel_path: rel,
+            library: false,
+            matches: sink.lines,
+            doc: None,
+        });
     }
 
     /// Streams the file's bytes; a file that turns out not to be UTF-8 (GBK,

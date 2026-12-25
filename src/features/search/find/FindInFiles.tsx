@@ -131,6 +131,7 @@ const SCOPE_TABS: Array<{ id: ScopeTab; label: string; mnemonic: string }> = [
 
 const NAMED_SCOPES: Array<{ value: BuiltinScope; label: string }> = [
   { value: "projectFiles", label: "Project Files" },
+  { value: "projectAndLibraries", label: "Project and Libraries" },
   { value: "productionFiles", label: "Project Production Files" },
   { value: "testFiles", label: "Project Test Files" },
   { value: "openFiles", label: "Open Files" },
@@ -483,7 +484,7 @@ function FindInFilesDialog() {
     selectedEdits,
   ]);
   useEffect(() => {
-    if (!query || stale || !previewMode || !s.replace || !selected) return;
+    if (!query || stale || !previewMode || !s.replace || !selected || !pendingUsages([selected], marks).length) return;
     let alive = true;
     const key = diffPreviewKey;
     const usages = pendingUsages([selected], marks);
@@ -952,7 +953,7 @@ function FindInFilesDialog() {
                       : s.namedScope
                   }
                   options={[
-                    ...NAMED_SCOPES,
+                    ...NAMED_SCOPES.filter((scope) => !s.replace || scope.value !== "projectAndLibraries"),
                     ...(customScopes.length
                       ? [
                           { value: "custom:" as NamedScope, label: "Custom Scopes", section: true },
@@ -1076,14 +1077,20 @@ function FindInFilesDialog() {
               <div className={styles.footerGroup}>
                 <Button
                   title={formatBinding("Shift+Alt+Enter")}
-                  disabled={stale || !rows.length || busy || !!replacementError || state.status === "searching"}
+                  disabled={
+                    stale ||
+                    !pendingUsages(rows, marks).length ||
+                    busy ||
+                    !!replacementError ||
+                    state.status === "searching"
+                  }
                   onClick={() => void confirmReplaceAll()}
                 >
                   <Mnemonic text={tx("Replace All")} char="A" />
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={stale || !selected || busy || !!replacementError}
+                  disabled={stale || !pendingSelected || busy || !!replacementError}
                   onClick={() => void replaceSelected()}
                 >
                   {pendingSelected > 1 ? txt(`Replace ${pendingSelected} Occurrences`) : <T>Replace</T>}
@@ -1130,9 +1137,10 @@ function RowFunction({ row, active }: { row: MatchRow; active: boolean }) {
 }
 
 function statusText(s: FindState): string {
-  if (!s.matchCount) return "";
+  const warning = s.summary?.libraryLimitHit ? tx("Library search incomplete. Narrow the file mask or try again.") : "";
+  if (!s.matchCount) return warning;
   const key = s.summary?.limitHit ? "search.find.matchesIncomplete" : "search.find.matches";
-  return t(key, { matches: s.matchCount, files: s.files.length });
+  return t(key, { matches: s.matchCount, files: s.files.length }) + (warning ? ` · ${warning}` : "");
 }
 
 const REGEX_CHARS = /[.$|()[\]{}^?*+\\]/;

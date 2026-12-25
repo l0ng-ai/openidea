@@ -588,6 +588,49 @@ impl Documents {
         configured_fallback(&defaults, path, editorconfig.as_ref()).map(|f| f.encoding.to_owned())
     }
 
+    /// Decodes already-read, bounded dependency bytes using the same text rules
+    /// as opening this path. This lets archive search reuse its bounded reader
+    /// without reopening/decompressing an entry to obtain editor coordinates.
+    pub fn decode_search_bytes(&self, path: &Path, bytes: &[u8]) -> Option<String> {
+        // Content search does not force a binary entry open as text.
+        if ide_vfs::looks_binary(bytes) {
+            return None;
+        }
+        let defaults = self.file_defaults();
+        let native_to_ascii = defaults.native_to_ascii_for(path);
+        let configured = defaults.configured_encoding_for(&absolute(path));
+        if configured.source == EncodingSource::File {
+            let enc = encoding_rs::Encoding::for_label(configured.label.trim().as_bytes())?;
+            // As load_as: native-to-ascii files may contain only ASCII even if
+            // the selected source charset is UTF-16. Honor a matching BOM.
+            let ascii = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+            let mut text = if native_to_ascii && ascii.is_ascii() {
+                std::str::from_utf8(ascii).ok()?.to_owned()
+            } else {
+                let body = match encoding_rs::Encoding::for_bom(bytes) {
+                    Some((bom, len)) if bom == enc => &bytes[len..],
+                    _ => bytes,
+                };
+                enc.decode_without_bom_handling(body).0.into_owned()
+            };
+            if native_to_ascii {
+                text = ide_vfs::decode_properties_escapes(&text);
+            }
+            // As load_with_defaults, drop an obsolete explicit encoding choice
+            // if decoding it would display replacement characters.
+            if !text.contains(char::REPLACEMENT_CHARACTER) {
+                return Some(text);
+            }
+        }
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let fallback = configured_fallback(&defaults, path, editorconfig.as_ref());
+        let mut text = ide_vfs::decode_text(bytes, fallback.map(|f| f.encoding))?;
+        if native_to_ascii {
+            text = ide_vfs::decode_properties_escapes(&text);
+        }
+        Some(text)
+    }
+
     /// Bounded closed-file snapshots use the same project defaults as open documents.
     pub fn load_file_bounded(&self, path: &Path, max_bytes: usize) -> IdeResult<ide_vfs::LoadedText> {
         let defaults = self.file_defaults();

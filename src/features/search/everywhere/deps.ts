@@ -39,9 +39,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     databaseObjects: async () => (await database())?.objects() ?? [],
     findSymbols: (q, filter, limit) => call(commands.findSymbols(q, filter, limit)),
     workspaceSymbols: (request, q) => call(commands.lspWorkspaceSymbols(request, q)),
-    searchText: async (request, query, onFile) => {
-      await streamSearch(request, query, onFile);
-    },
+    searchText: streamSearch,
     cancel: cancelRequest,
     nextRequestId,
     actions: () => allActions(),

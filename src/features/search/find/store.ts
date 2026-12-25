@@ -14,7 +14,13 @@ import { loadJson, saveJson } from "../common/open";
 export { SEARCH_CONTEXTS };
 
 export type ScopeTab = "project" | "module" | "directory" | "scope";
-export type BuiltinScope = "projectFiles" | "productionFiles" | "testFiles" | "openFiles" | "recentFiles";
+export type BuiltinScope =
+  | "projectFiles"
+  | "projectAndLibraries"
+  | "productionFiles"
+  | "testFiles"
+  | "openFiles"
+  | "recentFiles";
 /** A built-in named scope or a user-defined one (`custom:<name>`, see `@/platform/search`). */
 export type NamedScope = BuiltinScope | `custom:${string}`;
 
@@ -161,6 +167,7 @@ export function runFindPopupCommand(c: FindPopupCommand): boolean {
 export interface FindArg {
   directory?: string;
   query?: string;
+  projectAndLibraries?: boolean;
 }
 
 export function parseFindArg(arg: unknown, ctx: ContextKeys = {}): FindArg {
@@ -175,12 +182,19 @@ export function parseFindArg(arg: unknown, ctx: ContextKeys = {}): FindArg {
             ? ctx.focusedDirectory
             : undefined,
     query: typeof a.query === "string" ? a.query : undefined,
+    projectAndLibraries: typeof a.projectAndLibraries === "boolean" ? a.projectAndLibraries : undefined,
   };
 }
 
 export function showFindPopup(replace: boolean, arg: FindArg & { selection?: string | null } = {}) {
   const s = useFindPopup.getState();
   const patch: Partial<FindPopupState> = { open: true, replace, session: s.session + 1 };
+  if ((replace || arg.projectAndLibraries === false) && s.namedScope === "projectAndLibraries")
+    patch.namedScope = "projectFiles";
+  if (!replace && arg.projectAndLibraries === true) {
+    patch.scopeTab = "scope";
+    patch.namedScope = "projectAndLibraries";
+  }
   const prefill = arg.query ?? arg.selection;
   if (prefill) patch.pattern = prefill;
   if (arg.directory) {
@@ -272,6 +286,7 @@ export function resolveFindScope(o: FindOptions, inputs: ScopeInputs): SearchSco
   if (o.scopeTab === "module")
     return o.module && root ? { kind: "directory", path: resolveDirectory(o.module, root) } : { kind: "project" };
   if (o.scopeTab !== "scope") return { kind: "project" };
+  if (o.namedScope === "projectAndLibraries") return { kind: "projectAndLibraries" };
   const custom = customScopeName(o.namedScope);
   if (custom !== null) {
     const scope = findCustomScope(custom);
@@ -288,6 +303,8 @@ export function describeQuery(q: SearchQuery, root: string | null): string {
     switch (q.scope.kind) {
       case "project":
         return "Project";
+      case "projectAndLibraries":
+        return "Project and Libraries";
       case "directory":
         return `Directory ${rel(q.scope.path)}`;
       case "fileSet":

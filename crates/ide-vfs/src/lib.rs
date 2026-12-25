@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 pub use archive::{
     ARCHIVE_EXTENSIONS, archive_entry_path, archive_file_names, archive_root, is_archive_file, is_archive_path,
-    read_archive_dir, read_archive_entry, split_archive_path,
+    read_archive_dir, read_archive_entry, split_archive_path, visit_zip_entries,
 };
 pub use bytes::{
     ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, first_line, image_mime,

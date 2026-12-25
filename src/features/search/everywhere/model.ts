@@ -222,6 +222,7 @@ export interface SectionState {
   items: SeItem[];
   hasMore: boolean;
   loading: boolean;
+  libraryLimitHit?: boolean;
 }
 
 // ---------------------------------------------------------------------------
