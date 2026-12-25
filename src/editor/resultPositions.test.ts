@@ -6,9 +6,10 @@ import { createMemoryBackend } from "@/editor/core/backend";
 import { deleteLine } from "@/editor/core/cm/editing";
 import { DocumentManager } from "@/editor/core/model/document";
 import { EditorSlot, type SlotHost } from "@/editor/core/model/slot";
-import { currentRange, followEdits, moveResults, resultEdits, type ResultRange } from "./resultPositions";
+import { currentRange, followEdits, moveResults, resultEdits, setReadFrom, type ResultRange } from "./resultPositions";
 
 const PATH = "/p/a.ts";
+const OPEN = { id: 1, version: 1 };
 const host: SlotHost = {
   onFocus: () => {},
   onBlur: () => {},
@@ -146,7 +147,7 @@ describe("deleted code and Undo", () => {
     cutLines(view, 1, 4);
     expect(lines(results)).toEqual([1, 1, 1, 2]);
     undo(view);
-    expect(lines(results)).toEqual([1, 4, 4, 5]);
+    expect(lines(results)).toEqual([1, 2, 3, 5]);
   });
 });
 
@@ -154,11 +155,26 @@ it("leaves results on the lines they had when their file is opened again with an
   const doc = Text.of(["foo", "foo"]);
   const results = search(doc, /foo/g);
   const first = ChangeSet.of({ from: 0, insert: "// 1\n" }, doc.length);
-  moveResults([PATH], doc, first, first.apply(doc));
+  moveResults([PATH], doc, first, first.apply(doc), OPEN);
   const reopened = Text.of(["a", "b", "c", "d"]);
   const next = ChangeSet.of({ from: 0, insert: "// 2\n" }, reopened.length);
-  moveResults([PATH], reopened, next, next.apply(reopened));
+  moveResults([PATH], reopened, next, next.apply(reopened), OPEN);
   expect(lines(results)).toEqual([2, 3]);
+});
+
+it.each([
+  ["the text they were found in", { id: 1, version: 3 }, { id: 1, version: 3 }, [1, 2]],
+  ["a later text", { id: 1, version: 2 }, { id: 1, version: 3 }, [0, 1]],
+  ["a later text with edits not sent yet", { id: 1, version: 3 }, { id: 1, version: null }, [0, 1]],
+  ["an earlier text: they have the edit", { id: 1, version: 4 }, { id: 1, version: 3 }, [0, 1]],
+  ["the file opened again since", { id: 1, version: 3 }, { id: 2, version: 1 }, [1, 2]],
+])("results that arrive before an edit of %s", (_name, found, edited, expected) => {
+  const doc = Text.of(["foo", "foo"]);
+  const results = search(doc, /foo/g);
+  setReadFrom(results, found);
+  const typed = ChangeSet.of({ from: 0, insert: "// 1\n" }, doc.length);
+  moveResults([PATH], doc, typed, typed.apply(doc), edited);
+  expect(lines(results)).toEqual(expected);
 });
 
 it("maps many changes at once as mapPos does", () => {
@@ -173,7 +189,7 @@ it("maps many changes at once as mapPos does", () => {
     doc.length,
   );
   const after = changes.apply(doc);
-  moveResults([PATH], doc, changes, after);
+  moveResults([PATH], doc, changes, after, OPEN);
   for (const [i, r] of results.entries()) {
     const { line, col, endCol } = currentRange(r);
     const { from: start, to: lineEnd } = after.line(line + 1);
@@ -195,7 +211,7 @@ it("maps a change right after text inserted at the same place as mapPos does", (
     ],
     doc.length,
   );
-  moveResults([PATH], doc, changes, changes.apply(doc));
+  moveResults([PATH], doc, changes, changes.apply(doc), OPEN);
   expect(results.map(currentRange)).toEqual([
     { line: 0, col: 0, endCol: changes.mapPos(3, -1) },
     { line: 0, col: changes.mapPos(7, 1), endCol: changes.mapPos(10, -1) },
@@ -206,7 +222,7 @@ it("handles a file with 600,000 results", () => {
   const doc = Text.of(["header", "x".repeat(600_000)]);
   const results = search(doc, /x/g);
   const changes = ChangeSet.of({ from: 0, insert: "A\n" }, doc.length);
-  moveResults([PATH], doc, changes, changes.apply(doc));
+  moveResults([PATH], doc, changes, changes.apply(doc), OPEN);
   expect(currentRange(results.at(-1)!)).toEqual({ line: 2, col: 599_999, endCol: 600_000 });
 });
 
@@ -216,11 +232,11 @@ it("reads no text for 5,000 deleted results when another line is edited", () => 
   const from = doc.line(2).to - 5000;
   const deleted = ChangeSet.of({ from, to: from + 5000 }, doc.length);
   const without = deleted.apply(doc);
-  moveResults([PATH], doc, deleted, without);
+  moveResults([PATH], doc, deleted, without, OPEN);
   const typed = ChangeSet.of({ from: without.length, insert: "a" }, without.length);
   const after = typed.apply(without);
   const reads = [without, after].flatMap((text) => [vi.spyOn(text, "lineAt"), vi.spyOn(text, "sliceString")]);
-  moveResults([PATH], without, typed, after);
+  moveResults([PATH], without, typed, after, OPEN);
   for (const read of reads) expect(read).not.toHaveBeenCalled();
   vi.restoreAllMocks();
   expect(currentRange(results[4999]!)).toEqual({ line: 1, col: 250_000, endCol: 250_000 });

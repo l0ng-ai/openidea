@@ -43,6 +43,12 @@ fn insert_git_inputs(out: &mut std::collections::BTreeSet<std::path::PathBuf>, g
     }
 }
 
+/// A path as text that no other path has, for comparing only, never to be read back as a path:
+/// `Debug` escapes what is not UTF-8.
+pub(crate) fn exact_text(path: &Path) -> String {
+    format!("{path:?}")
+}
+
 /// External ignore/config inputs, including candidates that do not exist yet.
 /// These are outside the directory manifest (`.git` is skipped), so the full
 /// path set must match at warm start.
@@ -79,6 +85,8 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
                 .join("git/config"),
         );
     }
+    #[cfg(test)]
+    out.extend(EXTRA_IGNORE.with(|extra| extra.borrow().clone()));
     out.into_iter().collect()
 }
 
@@ -109,6 +117,8 @@ const PARALLEL_STAT_DIRS: usize = 1024;
 
 #[cfg(test)]
 thread_local! {
+    /// One more outside ignore input for this thread, so a test need not set environment variables.
+    pub(crate) static EXTRA_IGNORE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Stat threads `par_map` started on this thread; `None` makes every start fail.
     pub(crate) static STAT_THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
 }
@@ -566,8 +576,8 @@ impl Store {
             tracing::warn!("index cache {}: {e}", cache_dir.display());
             return None;
         }
-        // `Debug` escapes what is not UTF-8, so roots whose names read alike get different stamps.
-        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{root:?}", env!("INDEX_SOURCE_HASH"));
+        // Roots whose names read alike get different stamps.
+        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), exact_text(root));
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
@@ -816,7 +826,7 @@ impl Store {
             // only compared, since the next start lists the same paths.
             let is_external = external.contains(&path);
             let saved = filter.saved_name(&path).filter(|_| !is_external);
-            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| path.to_string_lossy()));
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| exact_text(&path).into()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
             snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
@@ -948,6 +958,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::unix::ffi::OsStrExt;
+        let names: [&[u8]; 4] = [b"a\xfe", b"a\xff", "a\u{fffd}".as_bytes(), br"a\xFF"];
+        let texts: std::collections::BTreeSet<String> =
+            names.iter().map(|name| exact_text(Path::new(std::ffi::OsStr::from_bytes(name)))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::windows::ffi::OsStringExt;
+        let wide = |unit: u16| std::ffi::OsString::from_wide(&[u16::from(b'a'), unit]);
+        let names = [wide(0xD800), wide(0xD801), wide(0xFFFD), r"a\u{d800}".into()];
+        let texts: std::collections::BTreeSet<String> = names.iter().map(|name| exact_text(Path::new(name))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
 
     #[test]
     fn roundtrip_and_reset_on_new_fingerprint() {

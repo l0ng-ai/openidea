@@ -666,30 +666,41 @@ impl SymTable {
         self.dead_rows += len as usize;
     }
 
-    /// Rewrites the live rows in file order, reclaiming the space of replaced files.
-    /// `files` entries keep their range in sync; queries read rows, but persistence
-    /// and `FileEntry` accessors go through the entry.
-    fn compact(&mut self, rows: &mut [FileRow], files: &mut [Option<FileEntry>]) {
-        let mut text = String::with_capacity(self.text.len());
-        let mut head = Vec::with_capacity(self.head.len() - self.dead_rows);
-        let mut container = Vec::with_capacity(head.capacity());
-        let mut kind = Vec::with_capacity(head.capacity());
-        let mut range = Vec::with_capacity(head.capacity());
-        let mut definition = Vec::with_capacity(head.capacity());
-        let mut extras = Vec::with_capacity(self.extras.len());
+    /// Builds a compacted copy of the live symbol rows alongside each file slot's new
+    /// `sym_start` without mutating `self`, so callers can run the copy under a read lock
+    /// and swap the result in under a brief write lock.
+    fn build_compacted(&self, rows: &[FileRow], shrink: bool) -> (Self, Vec<u32>) {
+        let live_count = self.head.len() - self.dead_rows;
+        let text_cap = if self.head.is_empty() {
+            0
+        } else if shrink {
+            ((self.text.len() as u128 * live_count as u128) / self.head.len() as u128) as usize
+        } else {
+            self.text.len()
+        };
+        let extras_cap = if self.head.is_empty() {
+            0
+        } else {
+            ((self.extras.len() as u128 * live_count as u128) / self.head.len() as u128) as usize
+        };
+        let mut text = String::with_capacity(text_cap);
+        let mut head = Vec::with_capacity(live_count);
+        let mut container = Vec::with_capacity(live_count);
+        let mut kind = Vec::with_capacity(live_count);
+        let mut range = Vec::with_capacity(live_count);
+        let mut definition = Vec::with_capacity(live_count);
+        let mut extras = Vec::with_capacity(extras_cap);
+        let mut starts = Vec::with_capacity(rows.len());
         let mut live = 0u32;
         // The containers of the file being copied: old span to new.
         let mut containers = Containers::new();
-        for (slot, row) in rows.iter_mut().enumerate() {
+        for row in rows {
             if !row.live {
-                row.sym_start = 0;
+                starts.push(0);
                 continue;
             }
             let (start, end) = (row.sym_start, row.sym_start + row.sym_len);
-            row.sym_start = live;
-            if let Some(e) = files.get_mut(slot).and_then(Option::as_mut) {
-                e.sym_start = live;
-            }
+            starts.push(live);
             containers.clear();
             // Per file: a replaced file's rows lie after those of later slots.
             let mut file_extras = self.extras_from(start).iter().peekable();
@@ -726,14 +737,20 @@ impl SymTable {
                 live += 1;
             }
         }
-        self.head = head;
-        self.container = container;
-        self.kind = kind;
-        self.range = range;
-        self.definition = definition;
-        self.extras = extras;
-        self.text = text;
-        self.dead_rows = 0;
+        let mut compacted = Self { head, container, kind, range, definition, extras, text, dead_rows: 0 };
+        if shrink {
+            compacted.shrink();
+        }
+        (compacted, starts)
+    }
+
+    /// Rewrites the live rows in file order, reclaiming the space of replaced files.
+    /// `files` entries keep their range in sync; queries read rows, but persistence
+    /// and `FileEntry` accessors go through the entry.
+    fn compact(&mut self, rows: &mut [FileRow], files: &mut [Option<FileEntry>]) {
+        let (compacted, starts) = self.build_compacted(rows, false);
+        *self = compacted;
+        apply_sym_starts(rows, files, &starts);
     }
 
     fn shrink(&mut self) {
@@ -745,6 +762,23 @@ impl SymTable {
         self.extras.shrink_to_fit();
         self.text.shrink_to_fit();
     }
+}
+
+fn apply_sym_starts(rows: &mut [FileRow], files: &mut [Option<FileEntry>], starts: &[u32]) {
+    for (slot, (&start, row)) in starts.iter().zip(rows.iter_mut()).enumerate() {
+        row.sym_start = start;
+        if row.live
+            && let Some(e) = files.get_mut(slot).and_then(Option::as_mut)
+        {
+            e.sym_start = start;
+        }
+    }
+}
+
+/// Pre-built compacted symbol table ready to install if [`IndexData::mutation_gen`] still matches.
+pub(crate) struct CompactedSyms {
+    syms: SymTable,
+    starts: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -769,12 +803,25 @@ pub(crate) struct IndexData {
     pub symbol_count: u32,
     /// Files left out because a text arena had no room for them: the index is incomplete.
     pub skipped: u32,
+    /// Bumped whenever file slots or symbol ranges mutate, so off-write-lock symbol
+    /// compaction only swaps in its pre-built table when nothing changed meanwhile.
+    mutation_gen: u64,
     /// Full passes over `by_path` made to remove folders.
     #[cfg(test)]
-    pub key_scans: usize,
+    key_scans: std::sync::atomic::AtomicUsize,
 }
 
 impl IndexData {
+    #[cfg(test)]
+    pub(crate) fn key_scans(&self) -> usize {
+        self.key_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_key_scans(&self) {
+        self.key_scans.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn get(&self, path: &Path) -> Option<&FileEntry> {
         self.by_path.get(path).and_then(|&i| self.files[i as usize].as_ref())
     }
@@ -880,6 +927,7 @@ impl IndexData {
             self.dirs.insert(rel, (path, count, row));
         }
         self.free.clear();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
     }
 
     /// The persisted form of a file, rebuilt from [`IndexData::syms`].
@@ -904,17 +952,16 @@ impl IndexData {
         }
     }
 
-    /// Refreshes on-disk metadata of an unchanged-content file in place and
-    /// returns its persisted record.
-    pub(crate) fn refresh_metadata(&mut self, path: &Path, mtime: u64, size: u64, ignored: bool) -> Option<FileRecord> {
-        let slot = *self.by_path.get(path)?;
-        let e = self.files[slot as usize].as_mut()?;
+    /// Refreshes on-disk metadata of an unchanged-content file in place without
+    /// rebuilding its persisted [`FileRecord`] under the write lock.
+    pub(crate) fn refresh_metadata_in_place(&mut self, path: &Path, mtime: u64, size: u64, ignored: bool) -> bool {
+        let Some(&slot) = self.by_path.get(path) else { return false };
+        let Some(e) = self.files[slot as usize].as_mut() else { return false };
         e.mtime = mtime;
         e.size = size;
         e.ignored = ignored;
         self.hot.rows[slot as usize].ignored = ignored;
-        let e = self.files[slot as usize].as_ref()?;
-        Some(self.record(e))
+        true
     }
 
     /// The symbols of one file, in declaration order.
@@ -925,9 +972,16 @@ impl IndexData {
     /// Adds or replaces a file. A file whose text doesn't fit an arena is left out, along
     /// with its previous version, and counted in `skipped`.
     pub(crate) fn insert(&mut self, entry: FileEntry, symbols: Vec<StoredSymbol>) {
+        self.insert_without_compact(entry, symbols);
+        self.compact_if_needed();
+    }
+
+    /// Like [`Self::insert`], deferring opportunistic arena compaction until the end of a
+    /// bulk batch (arena-limit safety compaction inside `make_room` still runs immediately).
+    pub(crate) fn insert_without_compact(&mut self, entry: FileEntry, symbols: Vec<StoredSymbol>) {
         if !self.make_room(&entry, &symbols) {
             // The old version's text is reclaimable once it is gone.
-            let replaced = self.remove(&entry.path).is_some();
+            let replaced = self.remove_without_compact(&entry.path).is_some();
             if !replaced || !self.make_room(&entry, &symbols) {
                 if self.skipped == 0 {
                     tracing::warn!(
@@ -966,6 +1020,7 @@ impl IndexData {
         }
         if !fits(&self.syms.text, symbol_text) && self.syms.dead_rows > 0 {
             self.syms.compact(&mut self.hot.rows, &mut self.files);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
         }
         if !fits(&self.dirs_hot.text, dir_text) && self.dirs_hot.dead > 0 {
             self.dirs_hot.compact();
@@ -996,7 +1051,7 @@ impl IndexData {
                 self.add_name(entry.name(), slot);
             }
             self.files[slot as usize] = Some(entry);
-            self.compact_if_needed();
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
             return;
         }
         let (sym_start, sym_mask) = self.syms.push(&symbols);
@@ -1043,10 +1098,17 @@ impl IndexData {
         self.by_path.insert(path, slot);
         self.file_count += 1;
         self.symbol_count += sym_len;
-        self.compact_if_needed();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
     }
 
     pub(crate) fn remove(&mut self, path: &Path) -> Option<FileEntry> {
+        let old = self.remove_without_compact(path)?;
+        self.compact_if_needed();
+        Some(old)
+    }
+
+    /// Removes `path` without triggering opportunistic full-table compaction mid-batch.
+    pub(crate) fn remove_without_compact(&mut self, path: &Path) -> Option<FileEntry> {
         let slot = self.by_path.remove(path)?;
         let old = self.files[slot as usize].take()?;
         self.remove_name(old.name(), slot);
@@ -1064,46 +1126,50 @@ impl IndexData {
         }
         self.file_count -= 1;
         self.symbol_count -= old.sym_len;
-        self.compact_if_needed();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         Some(old)
     }
 
-    /// Removes every file at or below any of `dirs` in a single pass over the
-    /// indexed paths; returns their paths.
-    pub(crate) fn remove_trees(&mut self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    /// Collects every indexed file at or below any of `dirs` in a single read-only
+    /// pass over `by_path`, so callers can remove them in small write slices.
+    pub(crate) fn paths_in_trees(&self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
         #[cfg(test)]
         {
-            self.key_scans += 1;
+            self.key_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         // An atomic save often removes just one temporary path. Compare components
         // once per file instead of hashing every ancestor up to the filesystem root.
-        let doomed: Vec<PathBuf> = if dirs.len() == 1 {
+        if dirs.len() == 1 {
             let dir = dirs.iter().next().unwrap();
             self.by_path.keys().filter(|p| p.starts_with(dir)).map(|p| p.to_path_buf()).collect()
         } else {
             self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect()
-        };
-        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+        }
     }
 
-    /// Removes, in a single pass over the indexed paths, every file below one of `dirs` that
-    /// `stale` accepts given its nearest such folder; returns their paths.
-    pub(crate) fn remove_stale_below(
-        &mut self,
+    /// Removes every file at or below any of `dirs` in a single pass over the
+    /// indexed paths; returns their paths.
+    #[cfg(test)]
+    pub(crate) fn remove_trees(&mut self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        self.paths_in_trees(dirs).into_iter().filter(|p| self.remove(p).is_some()).collect()
+    }
+
+    /// Collects, in a single read-only pass over `by_path`, every indexed file below one of
+    /// `dirs` that `stale` accepts given its nearest such folder.
+    pub(crate) fn stale_paths_below(
+        &self,
         dirs: &HashMap<&Path, u32>,
         stale: impl Fn(&Path, &Path) -> bool,
     ) -> Vec<PathBuf> {
         #[cfg(test)]
         {
-            self.key_scans += 1;
+            self.key_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let doomed: Vec<PathBuf> = self
-            .by_path
+        self.by_path
             .keys()
             .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
             .map(|p| p.to_path_buf())
-            .collect();
-        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+            .collect()
     }
 
     #[cfg(feature = "bench-support")]
@@ -1111,41 +1177,121 @@ impl IndexData {
         self.syms.compact(&mut self.hot.rows, &mut self.files);
     }
 
-    /// Reclaims the space of replaced/removed files once it dominates a table.
-    fn compact_if_needed(&mut self) {
+    /// Whether the symbol table should be compacted (`threshold`: only once dead rows dominate;
+    /// otherwise whenever any dead rows exist).
+    pub(crate) fn syms_need_compact(&self, threshold: bool) -> bool {
+        if threshold {
+            self.syms.dead_rows > 4096 && self.syms.dead_rows * 2 > self.syms.head.len()
+        } else {
+            self.syms.dead_rows > 0
+        }
+    }
+
+    /// Builds a compacted symbol table under a read lock together with the `mutation_gen`
+    /// it was built from.
+    pub(crate) fn build_compacted_syms(&self, shrink: bool) -> (u64, CompactedSyms) {
+        let (syms, starts) = self.syms.build_compacted(&self.hot.rows, shrink);
+        (self.mutation_gen, CompactedSyms { syms, starts })
+    }
+
+    /// Installs a pre-built compacted symbol table when `mutation_gen` still matches, returning
+    /// the replaced table so the caller can drop it outside the write lock (on mismatch, leaves
+    /// `compacted` untouched for the caller to drop outside the write lock).
+    pub(crate) fn install_compacted_syms(
+        &mut self,
+        expected_gen: u64,
+        compacted: &mut Option<CompactedSyms>,
+    ) -> Option<SymTable> {
+        if self.mutation_gen != expected_gen {
+            return None;
+        }
+        let CompactedSyms { syms, starts } = compacted.take()?;
+        let old = std::mem::replace(&mut self.syms, syms);
+        apply_sym_starts(&mut self.hot.rows, &mut self.files, &starts);
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        Some(old)
+    }
+
+    /// Whether `hot` or `dirs_hot` should be compacted because dead bytes dominate.
+    pub(crate) fn text_arenas_need_compact(&self) -> bool {
+        (self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len())
+            || (self.dirs_hot.dead > 1 << 16 && self.dirs_hot.dead * 2 > self.dirs_hot.text.len())
+    }
+
+    /// Compacts `hot` and `dirs_hot` when dead bytes dominate them.
+    pub(crate) fn compact_text_arenas_if_needed(&mut self) {
         if self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len() {
             self.hot.compact();
-        }
-        if self.syms.dead_rows > 4096 && self.syms.dead_rows * 2 > self.syms.head.len() {
-            self.syms.compact(&mut self.hot.rows, &mut self.files);
         }
         if self.dirs_hot.dead > 1 << 16 && self.dirs_hot.dead * 2 > self.dirs_hot.text.len() {
             self.dirs_hot.compact();
         }
     }
 
-    /// Releases spare capacity (after large deletions).
-    pub(crate) fn shrink(&mut self) {
+    /// Reclaims the space of replaced/removed files once it dominates a table.
+    fn compact_if_needed(&mut self) {
+        self.compact_text_arenas_if_needed();
+        if self.syms_need_compact(true) {
+            self.syms.compact(&mut self.hot.rows, &mut self.files);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn shrink_file_slots(&mut self) {
+        let before = self.files.len();
         while matches!(self.files.last(), Some(None)) {
             self.files.pop();
-            let last = self.files.len() as u32;
-            self.free.retain(|&s| s != last);
         }
+        let len = self.files.len() as u32;
+        self.free.retain(|&s| s < len);
         self.files.shrink_to_fit();
         self.hot.rows.truncate(self.files.len());
+        self.free.shrink_to_fit();
+        if self.files.len() != before {
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn shrink_hot_files(&mut self) {
         self.hot.shrink();
+    }
+
+    pub(crate) fn shrink_dirs(&mut self) {
         self.dirs_hot.shrink();
+        self.dirs.shrink_to_fit();
+    }
+
+    pub(crate) fn compact_syms_if_dead(&mut self) {
         if self.syms.dead_rows > 0 {
             self.syms.compact(&mut self.hot.rows, &mut self.files);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
         }
+    }
+
+    pub(crate) fn shrink_syms(&mut self) {
         self.syms.shrink();
-        self.free.shrink_to_fit();
+    }
+
+    pub(crate) fn shrink_by_path(&mut self) {
         self.by_path.shrink_to_fit();
+    }
+
+    pub(crate) fn shrink_by_name(&mut self) {
         for slots in self.by_name.values_mut() {
             slots.shrink_to_fit();
         }
         self.by_name.shrink_to_fit();
-        self.dirs.shrink_to_fit();
+    }
+
+    /// Releases spare capacity (after large deletions).
+    pub(crate) fn shrink(&mut self) {
+        self.shrink_file_slots();
+        self.shrink_hot_files();
+        self.shrink_dirs();
+        self.compact_syms_if_dead();
+        self.shrink_syms();
+        self.shrink_by_path();
+        self.shrink_by_name();
     }
 
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -1643,5 +1789,27 @@ mod tests {
         insert(&mut d, "a/five.rs", 2);
         assert_consistent(&d);
         assert_eq!(d.file_count, 2);
+    }
+
+    #[test]
+    fn shrink_file_slots_trims_trailing_empty_slots_and_preserves_middle_free_slots() {
+        let mut d = IndexData::default();
+        for i in 0..10 {
+            insert(&mut d, &format!("f{i}.rs"), 1);
+        }
+        // Remove a middle slot (2) and all trailing slots (6..10).
+        assert!(d.remove(Path::new("/r/f2.rs")).is_some());
+        for i in 6..10 {
+            assert!(d.remove(Path::new(&format!("/r/f{i}.rs"))).is_some());
+        }
+        d.shrink_file_slots();
+        assert_eq!(d.files.len(), 6);
+        assert_eq!(d.hot.rows.len(), 6);
+        assert_eq!(d.free, vec![2]);
+        assert_consistent(&d);
+        // Re-inserting reuses slot 2 without out-of-bounds free indices.
+        insert(&mut d, "reused.rs", 2);
+        assert_eq!(d.slot(Path::new("/r/reused.rs")), Some(2));
+        assert_consistent(&d);
     }
 }
