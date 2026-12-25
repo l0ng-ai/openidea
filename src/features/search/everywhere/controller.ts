@@ -602,34 +602,28 @@ export class SeController {
     }
     const items: SeItem[] = [];
     let hasMore = false;
-    const searchOne = async (pattern: string) => {
-      if (!this.isLive(id, gen) || hasMore) return;
-      const request = this.track(id);
-      const query: SearchQuery = {
-        pattern,
-        isRegex: req?.filter?.isRegex ?? false,
-        caseSensitive: req?.filter?.caseSensitive ?? false,
-        wholeWord: req?.filter?.wholeWord ?? false,
-        include: req?.filter?.mask ? [req.filter.mask] : [],
-        exclude: [],
-        scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },
-        maxMatches: limit + 1,
-      };
-      await this.deps.searchText(request, query, (f) => {
-        if (!this.isLive(id, gen) || hasMore) return;
-        for (const t of textItems(f.path, f.relPath, f.matches)) {
-          if (items.length >= limit) {
-            hasMore = true;
-            break;
-          }
-          items.push(t);
-        }
-        this.set(id, gen, [...items], hasMore, true);
-      });
+    const request = this.track(id);
+    const query: SearchQuery = {
+      pattern: text,
+      isRegex: req?.filter?.isRegex ?? false,
+      caseSensitive: req?.filter?.caseSensitive ?? false,
+      wholeWord: req?.filter?.wholeWord ?? false,
+      include: req?.filter?.mask ? [req.filter.mask] : [],
+      exclude: [],
+      scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },
+      maxMatches: limit + 1,
     };
-    await searchOne(text);
-    const alternate = layoutAlternative(text);
-    if (alternate && alternate.length >= TEXT_MIN_QUERY && this.isLive(id, gen)) await searchOne(alternate);
+    await this.deps.searchText(request, query, (f) => {
+      if (!this.isLive(id, gen) || hasMore) return;
+      for (const t of textItems(f.path, f.relPath, f.matches)) {
+        if (items.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        items.push(t);
+      }
+      this.set(id, gen, [...items], hasMore, true);
+    });
     this.set(id, gen, items, hasMore, false);
   }
 }
