@@ -1092,6 +1092,14 @@ pub struct PluginHover {
     pub range: Option<ide_core::Range>,
 }
 
+/// The optional rename policy's decision for one anchor and proposed name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenamePolicyDecision {
+    NotApplicable,
+    Allowed,
+    Rejected(String),
+}
+
 /// Target range and optional placeholder returned by `rename-provider.prepare-rename` (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

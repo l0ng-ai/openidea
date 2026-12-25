@@ -16038,5 +16038,13 @@
   "Cannot save the response": "无法保存响应",
   "Saved response to {path}": "已将响应保存到 {path}",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串",
-  "Applies to this device only.": "仅应用于此设备。"
+  "Applies to this device only.": "仅应用于此设备。",
+  "the plugin rename target cannot be resolved": "无法解析插件的重命名目标",
+  "indexed rename target is no longer available": "索引中的重命名目标已不可用",
+  "indexed rename target changed": "索引中的重命名目标已更改",
+  "indexed rename target changed; wait for indexing": "索引中的重命名目标已更改，请等待索引更新",
+  "Too many indexed definitions to check rename policy safely": "索引中的定义过多，无法安全检查重命名策略",
+  "document changed while checking rename policy": "检查重命名策略时文档已更改",
+  "The plugin refused the rename": "插件拒绝了此重命名操作",
+  "A rename policy could not complete. Try again before renaming.": "重命名策略检查未完成，请重试后再重命名。"
 }
