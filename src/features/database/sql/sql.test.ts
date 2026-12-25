@@ -1348,6 +1348,7 @@ describe("params", () => {
     // A real bind keeps its `:name` form.
     expect(names("select * from t where a = :id")).toEqual([":id"]);
     expect(names("begin :new_id := 1; end;")).toEqual([":new_id"]);
+    expect(names("select * from t where a = :new")).toEqual([":new"]);
     // The pseudo-records are Oracle's alone: another dialect's `:new` bind keeps asking.
     expect(findParams("select * from t where a = :new", "sqlite").map((p) => p.name)).toEqual([":new"]);
   });
