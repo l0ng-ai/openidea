@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe("Find Usages Settings dialog", () => {
   it("shows the confirmed options and their defaults", () => {
-    render(<FindUsagesDialog initialScope="all" allowLibraries={false} />);
+    render(<FindUsagesDialog allowLibraries={false} />);
     expect(screen.getByRole("dialog", { name: "Find Usages" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Open results in new tab" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Search for text occurrences" })).not.toBeChecked();
@@ -42,19 +42,17 @@ describe("Find Usages Settings dialog", () => {
   it("reflects saved options when opened again", () => {
     saveFindUsagesOptions({ skipSingle: true, searchTextOccurrences: false, scope: "production" });
     useUsagesOptions.setState({ preview: true, autoscroll: false, openInNewTab: true });
-    render(<FindUsagesDialog initialScope="production" allowLibraries={false} />);
+    render(<FindUsagesDialog allowLibraries={false} />);
     expect(screen.getByRole("checkbox", { name: "Open results in new tab" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Search for text occurrences" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Skip results tab with one usage" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project Production Files");
   });
 
-  it("keeps edits local until OK: Cancel and Escape persist nothing", () => {
-    const onApply = vi.fn();
+  it("keeps edits local until Find: Cancel and Escape persist nothing", () => {
+    const onFind = vi.fn();
     const onClose = vi.fn();
-    const { unmount } = render(
-      <FindUsagesDialog initialScope="all" allowLibraries onApply={onApply} onClose={onClose} />,
-    );
+    const { unmount } = render(<FindUsagesDialog allowLibraries onFind={onFind} onClose={onClose} />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Skip results tab with one usage" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Search for text occurrences" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Open results in new tab" }));
@@ -62,7 +60,7 @@ describe("Find Usages Settings dialog", () => {
     fireEvent.click(screen.getByRole("option", { name: "Project Test Files" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledOnce();
-    expect(onApply).not.toHaveBeenCalled();
+    expect(onFind).not.toHaveBeenCalled();
     expect(useFindUsagesOptions.getState()).toEqual(DEFAULT_FIND_USAGES_OPTIONS);
     expect(useUsagesOptions.getState().openInNewTab).toBe(false);
     expect(useUsageFileSets.getState()).toEqual({});
@@ -70,7 +68,7 @@ describe("Find Usages Settings dialog", () => {
     unmount();
 
     const onCloseEscape = vi.fn();
-    render(<FindUsagesDialog initialScope="all" allowLibraries onClose={onCloseEscape} />);
+    render(<FindUsagesDialog allowLibraries onClose={onCloseEscape} />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Skip results tab with one usage" }));
     fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
     expect(onCloseEscape).toHaveBeenCalled();
@@ -78,23 +76,23 @@ describe("Find Usages Settings dialog", () => {
     expect(localStorage.getItem(FIND_USAGES_OPTIONS_KEY)).toBeNull();
   });
 
-  it("persists all options and applies the chosen scope on OK", () => {
+  it("persists all options and applies the chosen scope on Find", () => {
     useProject.setState({ project: { root: "/p" } as never });
-    const onApply = vi.fn();
+    const onFind = vi.fn();
     const onClose = vi.fn();
-    render(<FindUsagesDialog initialScope="all" allowLibraries onApply={onApply} onClose={onClose} />);
+    render(<FindUsagesDialog allowLibraries onFind={onFind} onClose={onClose} />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Skip results tab with one usage" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Search for text occurrences" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Open results in new tab" }));
     fireEvent.click(screen.getByRole("button", { name: "Scope" }));
     fireEvent.click(screen.getByRole("option", { name: "Project and Libraries" }));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
     const saved = { skipSingle: true, searchTextOccurrences: true, scope: "libraries" as const };
     expect(useFindUsagesOptions.getState()).toEqual(saved);
     expect(JSON.parse(localStorage.getItem(FIND_USAGES_OPTIONS_KEY)!)).toEqual(saved);
     expect(useUsagesOptions.getState().openInNewTab).toBe(true);
     expect(useUsageFileSets.getState()).toEqual({ "/p": "all" });
-    expect(onApply).toHaveBeenCalledWith(saved);
+    expect(onFind).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -115,7 +113,7 @@ describe("Find Usages Settings dialog", () => {
         scope: null,
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Find Usages Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find Usages Settings…" }));
     expect(screen.getByRole("dialog", { name: "Find Usages" })).toBeInTheDocument();
   });
 });

@@ -123,11 +123,8 @@ describe("Recent Find Usages", () => {
 
     it("registers Find Usages Settings under IDEA's ShowSettingsAndFindUsages", async () => {
       const action = getAction("find.usagesSettings")!;
-      expect(action).toMatchObject({ title: "Find Usages Settings", category: "Find" });
+      expect(action).toMatchObject({ title: "Find Usages Settings…", category: "Find" });
       expect(IDEA_ACTIONS.ShowSettingsAndFindUsages).toBe("find.usagesSettings");
-      expect(await executeAction("find.usagesSettings")).toBe(true);
-      const { closeFindUsagesSettings } = await import("./FindUsagesDialog");
-      closeFindUsagesSettings();
     });
 
     it("is disabled until something was searched", async () => {

@@ -1,6 +1,6 @@
 /**
- * Edit › Find Usages › Find Usages Settings: IDEA's Find Usages dialog. Changes
- * stay local until OK; Cancel and Escape do not persist or rerun anything.
+ * Edit › Find Usages › Find Usages Settings…: the options of a search, which Find then runs.
+ * Cancel and Escape neither save nor search.
  */
 import { useId, useState } from "react";
 import { create } from "zustand";
@@ -14,30 +14,25 @@ import {
   type FindUsagesOptionsState,
   type FindUsagesScope,
 } from "./findUsagesOptions";
-import {
-  activeUsageSearch,
-  currentUsagesAllowLibraries,
-  rerunShownUsagesPopup,
-  setUsagesPopupScope,
-  useUsages,
-  useUsagesOptions,
-  useUsagesPopup,
-} from "./usages";
+import { canSearchLibraries, findUsages, rerunShownUsagesPopup, useUsagesOptions, useUsagesPopup } from "./usages";
+import { caretContext, type CaretContext } from "./ipc";
 import styles from "./FindUsagesDialog.module.css";
 
 interface DialogState {
   open: boolean;
   allowLibraries: boolean;
-  reopenPopup: boolean;
+  search: () => void;
 }
 
-const useDialog = create<DialogState>(() => ({ open: false, allowLibraries: true, reopenPopup: false }));
+const useDialog = create<DialogState>(() => ({ open: false, allowLibraries: true, search: () => {} }));
 
-export function openFindUsagesSettings(options?: { allowLibraries?: boolean; reopenPopup?: boolean }) {
+/** Find searches again for the open Show Usages popup, else for the symbol at `caret`. */
+export function openFindUsagesSettings(caret: CaretContext | null = caretContext()) {
+  const popup = useUsagesPopup.getState();
   useDialog.setState({
     open: true,
-    allowLibraries: options?.allowLibraries ?? currentUsagesAllowLibraries(),
-    reopenPopup: options?.reopenPopup ?? false,
+    allowLibraries: popup.open ? popup.scope !== null : canSearchLibraries(caret?.path),
+    search: popup.open ? rerunShownUsagesPopup : () => void findUsages(caret),
   });
 }
 
@@ -46,43 +41,32 @@ export function closeFindUsagesSettings() {
 }
 
 function initialScope(): FindUsagesScope {
-  const popup = useUsagesPopup.getState();
-  if (popup.open && popup.scope === "libraries") return "libraries";
-  const active = activeUsageSearch(useUsages.getState());
-  if (active?.scope === "libraries") return "libraries";
-  const root = useProject.getState().project?.root ?? "";
-  const projectSet = useUsageFileSets.getState()[root];
-  if (projectSet) return projectSet;
-  return useFindUsagesOptions.getState().scope;
+  const { scope } = useFindUsagesOptions.getState();
+  if (scope === "libraries") return scope;
+  return useUsageFileSets.getState()[useProject.getState().project?.root ?? ""] ?? scope;
 }
 
 interface Draft extends FindUsagesOptionsState {
   openInNewTab: boolean;
 }
 
-export interface FindUsagesDialogProps {
-  onClose?: () => void;
-  /** Offer Project and Libraries; only servers that can widen their search have it. */
-  allowLibraries?: boolean;
-  initialScope?: FindUsagesScope;
-  /** Re-run the Show Usages popup after OK when it opened the dialog. */
-  reopenPopup?: boolean;
-  onApply?: (options: FindUsagesOptionsState) => void;
-}
-
 export function FindUsagesDialog({
   onClose = closeFindUsagesSettings,
   allowLibraries = true,
-  initialScope: givenScope,
-  reopenPopup = false,
-  onApply,
-}: FindUsagesDialogProps) {
+  onFind,
+}: {
+  onClose?: () => void;
+  /** Offer Project and Libraries; only servers that can widen their search have it. */
+  allowLibraries?: boolean;
+  /** Runs the search once the options are saved. */
+  onFind?: () => void;
+}) {
   const tx = useTx();
   const scopeId = useId();
   const [draft, setDraft] = useState<Draft>(() => ({
     skipSingle: useFindUsagesOptions.getState().skipSingle,
     searchTextOccurrences: useFindUsagesOptions.getState().searchTextOccurrences,
-    scope: givenScope ?? initialScope(),
+    scope: initialScope(),
     openInNewTab: useUsagesOptions.getState().openInNewTab,
   }));
 
@@ -94,26 +78,14 @@ export function FindUsagesDialog({
   if (allowLibraries || draft.scope === "libraries")
     scopeOptions.push({ value: "libraries", label: tx("Project and Libraries") });
 
-  const save = () => {
-    const next: FindUsagesOptionsState = {
-      skipSingle: draft.skipSingle,
-      searchTextOccurrences: draft.searchTextOccurrences,
-      scope: draft.scope,
-    };
-    saveFindUsagesOptions(next);
-    useUsagesOptions.setState({ openInNewTab: draft.openInNewTab });
-    const root = useProject.getState().project?.root ?? "";
+  const find = () => {
+    const { openInNewTab, ...options } = draft;
+    saveFindUsagesOptions(options);
+    useUsagesOptions.setState({ openInNewTab });
+    const root = useProject.getState().project?.root;
     if (root) setUsageFileSet(root, draft.scope === "libraries" ? "all" : draft.scope);
-    onApply?.(next);
-    if (reopenPopup) {
-      rerunShownUsagesPopup(draft.scope);
-    } else if (useUsagesPopup.getState().open) {
-      const current = useUsagesPopup.getState().scope;
-      const libraries = draft.scope === "libraries";
-      if (libraries !== (current === "libraries")) setUsagesPopupScope(libraries ? "libraries" : "project", true);
-      else setUsagesPopupScope(current === "libraries" ? "libraries" : "project", true);
-    }
     onClose();
+    onFind?.();
   };
 
   return (
@@ -123,7 +95,7 @@ export function FindUsagesDialog({
       onClose={onClose}
       width={460}
       buttons={[
-        { label: "OK", role: "default", autoFocus: true, onClick: save },
+        { label: "Find", role: "default", autoFocus: true, onClick: find },
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -160,12 +132,6 @@ export function FindUsagesDialog({
 }
 
 export function FindUsagesSettingsOverlay() {
-  const open = useDialog((s) => s.open);
-  const allowLibraries = useDialog((s) => s.allowLibraries);
-  const reopenPopup = useDialog((s) => s.reopenPopup);
-  return open ? (
-    <FindUsagesDialog allowLibraries={allowLibraries} reopenPopup={reopenPopup} onClose={closeFindUsagesSettings} />
-  ) : null;
+  const { open, allowLibraries, search } = useDialog();
+  return open ? <FindUsagesDialog allowLibraries={allowLibraries} onFind={search} /> : null;
 }
-
-export const FindUsagesSettingsDialog = FindUsagesDialog;

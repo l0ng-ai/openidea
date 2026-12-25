@@ -185,14 +185,18 @@ export function activate(): () => void {
         enabled: () => recentUsageSearches().length > 0,
         run: showRecentUsages,
       },
-      {
-        id: "find.usagesSettings",
-        title: "Find Usages Settings",
-        category: "Find",
-        icon: "settings",
-        keywords: ["find usages", "options", "skip one usage", "scope", "text occurrences"],
-        run: () => openFindUsagesSettings(),
-      },
+      alsoInDiff(
+        {
+          id: "find.usagesSettings",
+          title: "Find Usages Settings…",
+          category: "Find",
+          icon: "settings",
+          keywords: ["find usages", "options", "skip one usage", "scope", "text occurrences"],
+          when: EDITOR_WHEN,
+          run: () => openFindUsagesSettings(),
+        },
+        (view) => openFindUsagesSettings(viewContext(view)),
+      ),
       {
         // ⌘R in the Find Usages tool window, as in IDEA.
         id: "usages.rerun",

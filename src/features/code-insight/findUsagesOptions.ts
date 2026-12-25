@@ -45,14 +45,6 @@ export function loadFindUsagesOptions(): FindUsagesOptionsState {
 
 export const useFindUsagesOptions = create<FindUsagesOptionsState>(() => loadFindUsagesOptions());
 
-useFindUsagesOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(FIND_USAGES_OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
 /** Persists and applies Find Usages options (only from the dialog's OK). */
 export function saveFindUsagesOptions(options: FindUsagesOptionsState) {
   useFindUsagesOptions.setState(options, true);

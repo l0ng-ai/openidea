@@ -538,8 +538,8 @@ function UsagesPopupInner() {
             <IconButton
               icon="settings"
               size="small"
-              title="Find Usages Settings"
-              onClick={() => openFindUsagesSettings({ allowLibraries: scope !== null, reopenPopup: true })}
+              title="Find Usages Settings…"
+              onClick={() => openFindUsagesSettings()}
             />
           </div>
         </div>

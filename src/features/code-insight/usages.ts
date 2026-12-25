@@ -11,7 +11,7 @@ import { incompleteNote } from "@/editor/lsp/lsp";
 import { followEdits } from "@/editor/resultPositions";
 import { dedupeLocations } from "@/editor/lsp/navigation";
 import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overriddenReferences";
-import { commands, IpcError, isCancelled, nextRequestId, type FileMatches } from "@/platform/ipc";
+import { commands, IpcError, isCancelled, nextRequestId, type FileMatches, type SearchContext } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { streamSearch } from "@/platform/textSearch";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -33,7 +33,7 @@ import {
 } from "./ipc";
 import { currentRoots } from "@/platform/projectRoots";
 import { currentUsageFileSet, filterUsageAccess, useUsageAccessOptions } from "./UsageAccessFilter";
-import { useFindUsagesOptions, type FindUsagesScope } from "./findUsagesOptions";
+import { useFindUsagesOptions } from "./findUsagesOptions";
 import { syntaxUsages } from "./syntaxUsages";
 
 const ALL_ACCESS = { read: true, write: true, imports: true };
@@ -295,14 +295,12 @@ function sparseLines(cached: ReadonlyMap<number, string>, read?: readonly string
 interface TextOccurrenceResult {
   locs: Location[];
   lines: Map<string, Map<number, string>>;
-  limitHit: boolean;
   cancelled: boolean;
 }
 
 const emptyTextOccurrences = (cancelled = false): TextOccurrenceResult => ({
   locs: [],
   lines: new Map(),
-  limitHit: false,
   cancelled,
 });
 
@@ -331,9 +329,29 @@ function textMatchesToLocations(files: readonly FileMatches[]): Pick<TextOccurre
   return { locs, lines };
 }
 
-/** Whole-word, case-sensitive text occurrences across the project. */
-async function textOccurrences(word: string | null, signal?: AbortSignal): Promise<TextOccurrenceResult> {
-  if (!word) return emptyTextOccurrences();
+/**
+ * Whole-word, case-sensitive occurrences of `word` across the project that are not code the server
+ * answers for: in comments, string literals and files of other languages.
+ */
+async function textOccurrences(word: string, signal?: AbortSignal) {
+  const [all, code] = await Promise.all([
+    searchText(word, "any", signal),
+    searchText(word, "exceptCommentsAndStringLiterals", signal),
+  ]);
+  const inCode = new Set(code.locs.map(locationKey));
+  return {
+    lines: all.lines,
+    cancelled: all.cancelled || code.cancelled,
+    /** `searched`: the extensions of the files the server searched. */
+    outside: (searched: ReadonlySet<string>) =>
+      all.locs.filter((l) => !searched.has(extension(l.path)) || !inCode.has(locationKey(l))),
+  };
+}
+
+const extension = (path: string) => /\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase() ?? "";
+const locationKey = (l: Location) => `${l.path}:${l.range.start.line}:${l.range.start.col}`;
+
+async function searchText(word: string, context: SearchContext, signal?: AbortSignal): Promise<TextOccurrenceResult> {
   if (signal?.aborted) return emptyTextOccurrences(true);
   const request = nextRequestId();
   const files: FileMatches[] = [];
@@ -349,7 +367,7 @@ async function textOccurrences(word: string | null, signal?: AbortSignal): Promi
         exclude: [],
         scope: { kind: "project" },
         maxMatches: 0,
-        context: "any",
+        context,
         skipLargeFiles: true,
       },
       (file) => files.push(file),
@@ -357,7 +375,7 @@ async function textOccurrences(word: string | null, signal?: AbortSignal): Promi
     );
     if (signal?.aborted || summary?.cancelled) return emptyTextOccurrences(true);
     if (!summary) return emptyTextOccurrences();
-    return { ...textMatchesToLocations(files), limitHit: summary.limitHit, cancelled: false };
+    return { ...textMatchesToLocations(files), cancelled: false };
   } catch (e) {
     if (signal?.aborted || isCancelled(e)) return emptyTextOccurrences(true);
     // Text occurrences are supplementary: a server or host without text search must not fail Find Usages.
@@ -367,15 +385,8 @@ async function textOccurrences(word: string | null, signal?: AbortSignal): Promi
 }
 
 function mergeTextOccurrences(locs: readonly Location[], text: readonly Location[]): Location[] {
-  const seen = new Set(locs.map((l) => `${l.path}:${l.range.start.line}:${l.range.start.col}`));
-  const out = [...locs];
-  for (const l of text) {
-    const key = `${l.path}:${l.range.start.line}:${l.range.start.col}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(l);
-  }
-  return out;
+  const seen = new Set(locs.map(locationKey));
+  return [...locs, ...text.filter((l) => !seen.has(locationKey(l)))];
 }
 
 /**
@@ -512,7 +523,10 @@ export async function fetchUsages(
   if (signal?.aborted) throw new IpcError({ kind: "cancelled", message: "cancelled" });
   const text = textSearch ? await textSearch : null;
   if (signal?.aborted || text?.cancelled) throw new IpcError({ kind: "cancelled", message: "cancelled" });
-  if (text?.locs.length) locs = mergeTextOccurrences(locs, text.locs);
+  if (text) {
+    const searched = new Set([c.path, ...locs.map((l) => l.path)].map(extension));
+    locs = mergeTextOccurrences(locs, text.outside(searched));
+  }
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
   const needed = locationsToRead(locs, classified);
   // The search's request only now that the server has answered: reusing it sooner would cancel the search.
@@ -797,20 +811,9 @@ useUsagesPopup.subscribe((s) =>
   setContext("usagesWidenable", s.open && s.scope === "project" && !!popupTarget?.widenable),
 );
 
-/** Whether the server at `path` can widen a search to Project and Libraries. */
-export function canWidenUsagesAt(path: string | null | undefined): boolean {
-  return !!path && (inJdtls(path) || isLibraryPath(path));
-}
-
-/** Whether the dialog opened from the current popup/search/editor may offer Project and Libraries. */
-export function currentUsagesAllowLibraries(): boolean {
-  const popup = useUsagesPopup.getState();
-  if (popup.open) return popup.scope !== null;
-  const active = activeUsageSearch(useUsages.getState());
-  if (active) return active.scope !== null;
-  if (useFindUsagesOptions.getState().scope === "libraries") return true;
-  return canWidenUsagesAt(caretContext()?.path);
-}
+/** Whether a search from `path` can run in Project and Libraries. */
+export const canSearchLibraries = (path: string | undefined) =>
+  !!path && (startsInLibraries(path) || path.endsWith(".java"));
 
 export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
   const target = widenableTarget();
@@ -827,26 +830,18 @@ export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
 }
 
 /** The popup's scope chooser: searches its symbol again in `scope`. */
-export function setUsagesPopupScope(scope: UsageScope, force = false) {
+export function setUsagesPopupScope(scope: UsageScope) {
   const target = popupTarget;
-  if (!target || (!force && scope === useUsagesPopup.getState().scope)) return;
+  if (!target || scope === useUsagesPopup.getState().scope) return;
   void searchPopup(target.c, scope === "libraries", target.widenable);
 }
 
-/** Re-runs the Show Usages search after Find Usages Settings changed, reopening the popup. */
-export function rerunShownUsagesPopup(scope?: FindUsagesScope) {
+/** Searches again for the open Show Usages popup's symbol, with the saved options. */
+export function rerunShownUsagesPopup() {
   const target = popupTarget;
-  const chosen = scope ?? useFindUsagesOptions.getState().scope;
-  if (target) {
-    void searchPopup(target.c, chosen === "libraries", target.widenable);
-    return;
-  }
-  const popup = useUsagesPopup.getState();
-  if (popup.open) {
-    const libraries = chosen === "libraries";
-    if (libraries !== (popup.scope === "libraries")) setUsagesPopupScope(libraries ? "libraries" : "project", true);
-    else setUsagesPopupScope(popup.scope === "libraries" ? "libraries" : "project", true);
-  }
+  // The search still going on used the previous options.
+  popupSearch = null;
+  if (target) void searchPopup(target.c, useFindUsagesOptions.getState().scope === "libraries", target.widenable);
 }
 
 function searchPopup(c: CaretContext, libraries: boolean, widenable: boolean): Promise<void> {

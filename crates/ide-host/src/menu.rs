@@ -332,7 +332,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             SEP,
             act("find.usages", "Find Usages"),
             act("find.showUsages", "Show Usages"),
-            act("find.usagesSettings", "Find Usages Settings"),
+            act("find.usagesSettings", "Find Usages Settings…"),
         ],
     );
     let macros = || {

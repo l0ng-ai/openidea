@@ -1,4 +1,6 @@
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ClassifiedReference, FileMatches, Location, RequestId, SearchQuery } from "@/platform/ipc";
 import type { UsageSearch } from "./usages";
 
@@ -21,6 +23,7 @@ interface ReferenceAnswer {
 const lspReferences = vi.fn(async (..._args: unknown[]) => ({ status: "ok", data: null }));
 const cancelRequest = vi.fn(async () => {});
 const searchStart = vi.fn((_request: RequestId, _query: SearchQuery, channel: { onmessage: (ev: unknown) => void }) => {
+  const textHits = _query.context === "any" ? anyHits : codeHits;
   for (const file of textHits) channel.onmessage({ type: "file", file });
   const matches = textHits.reduce((n, f) => n + f.matches.reduce((m, line) => m + line.ranges.length, 0), 0);
   channel.onmessage({
@@ -63,13 +66,25 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-let textHits: FileMatches[] = [];
+let anyHits: FileMatches[] = [];
+let codeHits: FileMatches[] = [];
 
 const { useProject } = await import("@/platform/project");
 const { useProjectRoots } = await import("@/platform/projectRoots");
 const { saveFindUsagesOptions, FIND_USAGES_OPTIONS_KEY } = await import("./findUsagesOptions");
-const { resetUsages, findUsages, fetchUsages, activeUsageSearch, useUsages, useUsagesOptions, pinUsageTab } =
-  await import("./usages");
+const {
+  resetUsages,
+  findUsages,
+  fetchUsages,
+  activeUsageSearch,
+  showUsagesPopup,
+  useUsages,
+  useUsagesOptions,
+  useUsagesPopup,
+  pinUsageTab,
+} = await import("./usages");
+const { FindUsagesSettingsOverlay, closeFindUsagesSettings, openFindUsagesSettings } =
+  await import("./FindUsagesDialog");
 const { useUsageAccessOptions, useUsageFileSets } = await import("./UsageAccessFilter");
 
 const loc = (path: string, line: number, col: number, endCol = col + 4): Location => ({
@@ -115,7 +130,8 @@ beforeEach(() => {
   hide.mockClear();
   referenceResponse.mockReset();
   referenceResponse.mockResolvedValue({ locations: [], incomplete: null });
-  textHits = [];
+  anyHits = [];
+  codeHits = [];
   caret = { doc: 1, path: "/p/a.ts", line: 0, col: 0, word: "used", view: null };
   useUsagesOptions.setState({ preview: true, autoscroll: false, openInNewTab: false });
   useUsageFileSets.setState({}, true);
@@ -127,6 +143,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(closeFindUsagesSettings);
   resetUsages();
   localStorage.clear();
 });
@@ -290,11 +307,47 @@ describe("Find Usages scope", () => {
   });
 });
 
+describe("Find Usages Settings…", () => {
+  it("runs the search at the caret with the chosen options on Find", async () => {
+    render(createElement(FindUsagesSettingsOverlay));
+    act(() => openFindUsagesSettings());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Skip results tab with one usage" }));
+    expect(lspReferences).not.toHaveBeenCalled();
+    answer([loc("/p/b.rs", 1, 4)]);
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await vi.waitFor(() => expect(openLocation).toHaveBeenCalledWith("/p/b.rs", 1, 4));
+  });
+
+  it("searches again for the open Show Usages popup, also when only the options changed", async () => {
+    answer([loc("/p/b.rs", 1, 4), loc("/p/b.rs", 2, 4)]);
+    await showUsagesPopup();
+    expect(useUsagesPopup.getState().open).toBe(true);
+    render(createElement(FindUsagesSettingsOverlay));
+    act(() => openFindUsagesSettings());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search for text occurrences" }));
+    answer([loc("/p/b.rs", 1, 4), loc("/p/b.rs", 2, 4)]);
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await vi.waitFor(() => expect(searchStart).toHaveBeenCalled());
+    expect(lspReferences).toHaveBeenCalledTimes(2);
+    expect(useUsages.getState().tabs).toEqual([]);
+  });
+
+  it("keeps Project and Libraries chosen the next time", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    setOptions({ scope: "libraries" });
+    useUsageFileSets.setState({ "/p": "all" });
+    render(createElement(FindUsagesSettingsOverlay));
+    act(() => openFindUsagesSettings());
+    expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project and Libraries");
+  });
+});
+
 describe("Search for text occurrences", () => {
-  it("merges whole-word case-sensitive text hits, dedupes references, and keeps line previews", async () => {
+  it("adds text hits outside the code the server searched, dedupes references, and keeps line previews", async () => {
     setOptions({ searchTextOccurrences: true });
     answer([loc("/p/a.ts", 1, 4, 8)]);
-    textHits = [
+    anyHits = [
       {
         path: "/p/a.ts",
         relPath: "a.ts",
@@ -308,9 +361,16 @@ describe("Search for text occurrences", () => {
         relPath: "b.ts",
         matches: [{ line: 0, text: "used = 1;", ranges: [[0, 4]], textOffset: 0 }],
       },
+      {
+        path: "/p/notes.txt",
+        relPath: "notes.txt",
+        matches: [{ line: 0, text: "used here", ranges: [[0, 4]], textOffset: 0 }],
+      },
     ];
+    // The server answers for code: another `used` in b.ts is another symbol, or the declaration.
+    codeHits = [{ ...anyHits[0]!, matches: anyHits[0]!.matches.slice(0, 1) }, ...anyHits.slice(1)];
     await findUsages();
-    expect(searchStart).toHaveBeenCalledOnce();
+    expect(searchStart).toHaveBeenCalledTimes(2);
     const [, query] = searchStart.mock.calls[0]!;
     expect(query).toMatchObject({
       pattern: "used",
@@ -323,12 +383,12 @@ describe("Search for text occurrences", () => {
       context: "any",
     });
     const groups = activeUsageSearch(useUsages.getState())!.groups;
-    expect(groups.map((g) => g.path)).toEqual(["/p/a.ts", "/p/b.ts"]);
+    expect(groups.map((g) => g.path)).toEqual(["/p/a.ts", "/p/notes.txt"]);
     expect(groups[0]!.usages.map((u) => [u.line, u.col, u.endCol, u.text])).toEqual([
       [1, 4, 8, "    used();"],
       [3, 3, 7, "// used()"],
     ]);
-    expect(groups[1]!.usages.map((u) => [u.line, u.col, u.endCol, u.text])).toEqual([[0, 0, 4, "used = 1;"]]);
+    expect(groups[1]!.usages.map((u) => [u.line, u.col, u.endCol, u.text])).toEqual([[0, 0, 4, "used here"]]);
   });
 
   it("does not start a text search when the option is off", async () => {
