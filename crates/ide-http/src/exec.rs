@@ -685,6 +685,13 @@ impl RedirectWriter {
     }
 }
 
+/// Writes a response body received in full to its `>>` / `>>!` target.
+pub(crate) async fn save_body(redirect: &PreparedRedirect, body: &str) -> IdeResult<IpcPath> {
+    let mut writer = RedirectWriter::open(redirect).await?;
+    writer.write_chunk(body.as_bytes()).await?;
+    writer.finish().await.map(IpcPath::from)
+}
+
 /// Streams binary or truncated raw response bytes to a private `<history_dir>/<id>.bin` sidecar
 /// so the user can download/save the exact file after the request completes.
 struct RawHistoryWriter {

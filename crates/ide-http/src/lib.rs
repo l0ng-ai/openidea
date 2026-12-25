@@ -226,9 +226,20 @@ async fn execute_prepared_inner(
         None => RequestCookies::default(),
     };
     let mut exchange = if is_grpc {
-        let result = grpc::execute(&prepared.request, prepared.root.as_deref(), prepared.verify_certificate, cancel)
-            .await
-            .map(|response| exec::StreamedResponse { response, error: None });
+        let mut result =
+            grpc::execute(&prepared.request, prepared.root.as_deref(), prepared.verify_certificate, cancel)
+                .await
+                .map(|response| exec::StreamedResponse { response, error: None });
+        if let Some(redirect) = &prepared.response_redirect
+            && let Ok(exec::StreamedResponse { response, error }) = &mut result
+            && response.grpc.as_ref().is_some_and(grpc::GrpcStatus::is_ok)
+            && let Some(body) = &response.body
+        {
+            match exec::save_body(redirect, body).await {
+                Ok(path) => response.saved_to = Some(path),
+                Err(e) => *error = Some(e.message),
+            }
+        }
         exchange_of(prepared.request, file, new_id(), now_ms(), result)?
     } else {
         send_inner(

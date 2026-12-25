@@ -162,7 +162,7 @@ Authorization: Bearer {{token}}
 ```
 
 - The request line is `GRPC host:port/package.Service/Method`. Without a scheme, or with `grpc://` or `http://`, the connection is plaintext; `grpcs://` and `https://` use TLS.
-- Headers are sent as metadata. The body is the request message as JSON, with the field names of the `.proto` file or their camelCase form; an empty body sends an empty message. Variables and `< ./file` work as in HTTP requests. Saved cookies are not sent, and `# @timeout`, `# @connection-timeout` and `>>` / `>>!` do not apply.
+- Headers are sent as metadata. The body is the request message as JSON, with the field names of the `.proto` file or their camelCase form; an empty body sends an empty message. Variables and `< ./file` work as in HTTP requests. `>>` / `>>!` saves the JSON response to a file. Saved cookies are not sent, and `# @timeout` and `# @connection-timeout` do not apply.
 - Message types come from the server's reflection service. When the server has none, the IDE reads the `.proto` file in the project that declares the service; its imports resolve against the file's folder and each folder above it, up to the project root.
 - The response shows the gRPC status (`OK`, `NOT_FOUND: message`) in place of the HTTP status, and the message as JSON. A server-streaming method shows its messages as a JSON array once the stream ends; **Stop Request** cancels a stream that does not end. Trailers are listed after the headers under **Headers**.
 - **Convert to cURL and Copy** copies a `grpcurl` command.

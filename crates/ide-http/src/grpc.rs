@@ -15,7 +15,7 @@ use prost_reflect::prost_types::FileDescriptorProto;
 use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, SerializeOptions};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -250,6 +250,12 @@ async fn call(
         pending.extend_from_slice(&data);
         while pending.len() >= 5 {
             let length = u32::from_be_bytes([pending[1], pending[2], pending[3], pending[4]]) as usize;
+            if length > MAX_BODY {
+                return Err(IdeError::new(
+                    ErrorKind::Io,
+                    format!("the server sent a message of {length} bytes, more than the limit of {MAX_BODY}"),
+                ));
+            }
             if pending.len() < 5 + length {
                 break;
             }
@@ -327,6 +333,7 @@ async fn reflect(
         file_by_filename: None,
         file_containing_symbol: Some(target.service.clone()),
     }]);
+    let mut requested: HashSet<String> = HashSet::new();
     let mut version = 0;
     while let Some(request) = asked.pop_front() {
         let answer = loop {
@@ -362,8 +369,9 @@ async fn reflect(
             .filter(|d| !files.contains_key(*d) && pool.get_file_by_name(d).is_none())
             .cloned()
             .collect();
+        // Each file is asked for once: a server may answer without it.
         for name in missing {
-            if !asked.iter().any(|r| r.file_by_filename.as_deref() == Some(&name)) {
+            if requested.insert(name.clone()) {
                 asked.push_back(ReflectionRequest { file_by_filename: Some(name), file_containing_symbol: None });
             }
         }

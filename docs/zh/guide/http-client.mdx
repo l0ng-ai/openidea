@@ -163,7 +163,7 @@ Authorization: Bearer {{token}}
 ```
 
 - 请求行写作 `GRPC host:port/package.Service/Method`。不写协议，或使用 `grpc://`、`http://` 时为明文连接；`grpcs://` 和 `https://` 使用 TLS。
-- 请求头作为元数据发送。请求体是 JSON 形式的请求消息，字段名可用 `.proto` 文件中的写法或其 camelCase 形式；请求体为空时发送空消息。变量和 `< ./file` 的用法与 HTTP 请求相同。不会发送已保存的 Cookie，`# @timeout`、`# @connection-timeout` 以及 `>>` / `>>!` 也不生效。
+- 请求头作为元数据发送。请求体是 JSON 形式的请求消息，字段名可用 `.proto` 文件中的写法或其 camelCase 形式；请求体为空时发送空消息。变量和 `< ./file` 的用法与 HTTP 请求相同。`>>` / `>>!` 会把 JSON 响应保存到文件。不会发送已保存的 Cookie，`# @timeout` 和 `# @connection-timeout` 也不生效。
 - 消息类型来自服务器的反射服务。服务器没有反射服务时，IDE 读取项目中声明该服务的 `.proto` 文件；其导入相对于该文件所在目录及各级上层目录解析，直到项目根目录。
 - 响应显示 gRPC 状态（`OK`、`NOT_FOUND: message`）而不是 HTTP 状态，消息以 JSON 显示。服务端流式方法在流结束后以 JSON 数组显示全部消息；流不结束时可用**停止请求**取消。尾部元数据在**标头**中列在响应头之后。
 - **转换为 cURL 并复制** 会复制一条 `grpcurl` 命令。

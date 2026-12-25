@@ -252,6 +252,19 @@ async fn a_server_stream_is_collected_into_an_array() {
 }
 
 #[tokio::test]
+async fn a_response_is_saved_to_the_file_the_request_names() {
+    let (port, _received) = greeter_server().await;
+    let project = greeter_project();
+    let target = ide_core::canonicalize(project.path()).unwrap().join("out/hellos.json");
+    let text = format!("GRPC localhost:{port}/example.Greeter/Hellos\n\n{{}}\n\n>> {}\n", target.display());
+    let exchange = run(&text, Some(project.path())).await.unwrap();
+    assert_eq!(exchange.entry.error, None);
+    assert_eq!(exchange.response.as_ref().unwrap().saved_to.as_deref(), Some(target.as_path()));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+    assert_eq!(saved, json(&exchange));
+}
+
+#[tokio::test]
 async fn a_client_streaming_method_is_refused() {
     let (port, _received) = greeter_server().await;
     let project = greeter_project();
