@@ -13860,6 +13860,14 @@ export type GradleTestTask = {
 	sourceFolders: string[],
 };
 
+/**  How a call ended: `grpc-status` and `grpc-message`. */
+export type GrpcStatus = {
+	code: number,
+	/**  The code's name, `NOT_FOUND`. */
+	name: string,
+	message: string,
+};
+
 export type GtkFilter = {
 	name: string,
 	extensions: string[],
@@ -14346,6 +14354,8 @@ export type HttpHistoryEntry = {
 	/**  `None` when the request failed. */
 	status: number | null,
 	totalMs: number | null,
+	/**  The status name a gRPC call ended with (`OK`, `NOT_FOUND`); `None` for HTTP requests. */
+	grpcStatus?: string | null,
 	/**  The `.http` file the request came from. */
 	file: IpcPath | null,
 	error: string | null,
@@ -14415,6 +14425,8 @@ export type HttpResponse_Deserialize = {
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
 	totalMs: number | null,
+	/**  How a gRPC call ended; `None` for HTTP requests. */
+	grpc?: GrpcStatus | null,
 };
 
 export type HttpResponse_Serialize = {
@@ -14449,6 +14461,8 @@ export type HttpResponse_Serialize = {
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
 	totalMs: number | null,
+	/**  How a gRPC call ended; `None` for HTTP requests. */
+	grpc: GrpcStatus | null,
 };
 
 /**  Logs, tests and errors from the handlers of one request. */
