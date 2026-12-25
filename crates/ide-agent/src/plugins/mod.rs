@@ -211,8 +211,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
         }
 
         // Claude Code (`~/.claude/plugins/installed_plugins.json` + `~/.claude/plugins/cache/*`).
-        let claude_dir = claude_config_dir(Some(home)).unwrap_or_else(|| home.join(".claude"));
-        for discovered in discover_claude_plugins(&claude_dir) {
+        for discovered in discover_claude_plugins(&claude_config_dir(home)) {
             let ClaudeDiscoveredPlugin { dir, marketplace, enabled, scope, project_path } = discovered;
             if scope == McpScope::Workspace {
                 for workspace in &all_ws {
@@ -364,7 +363,7 @@ fn supports_harness(formats: &[AgentPluginFormat], harness: &str) -> bool {
 fn native_store_root(source: AgentPluginSource, user_home: Option<&Path>) -> IdeResult<PathBuf> {
     let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
     Ok(home.join(match source {
-        AgentPluginSource::ClaudeUser => ".claude/plugins/cache",
+        AgentPluginSource::ClaudeUser => return Ok(claude_config_dir(home).join("plugins/cache")),
         AgentPluginSource::CopilotUser => ".copilot/installed-plugins",
         AgentPluginSource::CodexUser => ".codex/plugins/cache",
         AgentPluginSource::GeminiUser => ".gemini/extensions",
@@ -423,9 +422,7 @@ fn native_settings_path(
         }
     };
     Ok(match (source, scope) {
-        (AgentPluginSource::ClaudeUser, McpScope::User) => {
-            claude_config_dir(Some(root)).unwrap_or_else(|| root.join(".claude")).join("settings.json")
-        }
+        (AgentPluginSource::ClaudeUser, McpScope::User) => claude_config_dir(root).join("settings.json"),
         (AgentPluginSource::ClaudeUser, McpScope::Workspace) => root.join(".claude/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::User) => root.join(".copilot/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::Workspace) => root.join(".github/copilot/settings.json"),
@@ -882,9 +879,7 @@ fn register_native_plugin(
     let _guard = native_config_guard();
     if plugin.source == AgentPluginSource::ClaudeUser {
         let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-        let path = claude_config_dir(Some(home))
-            .unwrap_or_else(|| home.join(".claude"))
-            .join("plugins/installed_plugins.json");
+        let path = claude_config_dir(home).join("plugins/installed_plugins.json");
         let mut root = read_json_object(&path)?;
         root.insert("version".to_owned(), json!(2));
         let plugins = root
@@ -1072,9 +1067,9 @@ pub fn discover_marketplaces(policy: &PluginsPolicy, home: Option<&Path>) -> Vec
             }
         }
     }
-    if let Some(claude_dir) = claude_config_dir(home) {
+    if let Some(home) = home {
         // Claude's `known_marketplaces.json`
-        if let Ok(text) = std::fs::read_to_string(claude_dir.join("plugins/known_marketplaces.json"))
+        if let Ok(text) = std::fs::read_to_string(claude_config_dir(home).join("plugins/known_marketplaces.json"))
             && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&ide_core::jsonc::strip(&text))
         {
             for (name, val) in map {
@@ -1718,8 +1713,10 @@ pub fn install_plugin(
         PathBuf::from(prov.local_path.as_deref().unwrap_or_default())
     } else {
         // Anchored at home, so a symlinked store root (e.g. `~/.claude/plugins`) is refused too.
+        let anchor = if target_parent.starts_with(home) { home.to_path_buf() } else { claude_config_dir(home) };
+        std::fs::create_dir_all(&anchor)?;
         write_staged_subtree(
-            home,
+            &anchor,
             &target_parent,
             &folder_name,
             req.overwrite,
@@ -3594,13 +3591,14 @@ struct ClaudeDiscoveredPlugin {
     project_path: Option<PathBuf>,
 }
 
-/// Claude Code's configuration directory: `$CLAUDE_CONFIG_DIR` when set (non-empty, `~` expanded),
-/// else `<home>/.claude` — the same location the Claude CLI itself reads.
-fn claude_config_dir(home: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(crate::provider::expand_home(&dir.to_string_lossy())));
-    }
-    home.map(|h| h.join(".claude"))
+/// Claude Code's configuration directory (see [`crate::native::claude::cli::config_dir`]). The user's
+/// environment only says where the one of their own home is.
+fn claude_config_dir(home: &Path) -> PathBuf {
+    claude_config_dir_of(home, crate::home_dir().as_deref(), crate::native::claude::cli::config_dir(&[]))
+}
+
+fn claude_config_dir_of(home: &Path, own_home: Option<&Path>, configured: Option<PathBuf>) -> PathBuf {
+    configured.filter(|_| own_home == Some(home)).unwrap_or_else(|| home.join(".claude"))
 }
 
 fn discover_claude_plugins(claude_dir: &Path) -> Vec<ClaudeDiscoveredPlugin> {
@@ -4196,14 +4194,10 @@ fn plugin_installed_in(
     match source {
         AgentPluginSource::ClaudeUser => {
             let (Some(home), Some(key)) = (user_home, key) else { return (false, false) };
-            let records = read_json_object(
-                &claude_config_dir(Some(home))
-                    .unwrap_or_else(|| home.join(".claude"))
-                    .join("plugins/installed_plugins.json"),
-            )
-            .ok()
-            .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
-            .unwrap_or_default();
+            let records = read_json_object(&claude_config_dir(home).join("plugins/installed_plugins.json"))
+                .ok()
+                .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
+                .unwrap_or_default();
             let user = records.iter().any(|r| r.get("scope").and_then(Value::as_str) == Some("user"));
             let workspace = workspace_root.is_some_and(|ws| {
                 let ws = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
