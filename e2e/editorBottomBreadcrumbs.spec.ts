@@ -1,6 +1,6 @@
 import { expect, openFromTree, test } from "./fixtures";
 
-test("editor keeps two lines of bottom padding and keeps bottom breadcrumbs mounted across empty chains", async ({
+test("editor keeps five empty lines below the last one and keeps bottom breadcrumbs mounted across empty chains", async ({
   workbench: page,
 }) => {
   const editor = await openFromTree(page, "README.md");
@@ -34,8 +34,7 @@ test("editor keeps two lines of bottom padding and keeps bottom breadcrumbs moun
     return { path, lineHeight, paddingBottom };
   });
 
-  // Bottom padding reserves two lines of space below the last line.
-  expect(metrics.paddingBottom).toBeGreaterThanOrEqual(metrics.lineHeight * 1.9);
+  expect(metrics.paddingBottom).toBeCloseTo(metrics.lineHeight * 5, 0);
 
   const crumbs = page.getByRole("navigation", { name: "Code breadcrumbs" });
   await expect(crumbs).toBeVisible();
@@ -67,5 +66,5 @@ test("editor keeps two lines of bottom padding and keeps bottom breadcrumbs moun
     const scroller = view.scrollDOM.getBoundingClientRect();
     return scroller.bottom - caret.bottom;
   });
-  expect(clearance).toBeGreaterThanOrEqual(metrics.lineHeight * 1.8);
+  expect(clearance).toBeGreaterThanOrEqual(metrics.lineHeight * 4.8);
 });
