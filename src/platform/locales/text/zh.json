@@ -16025,5 +16025,10 @@
   "Cannot save the response": "无法保存响应",
   "Saved response to {path}": "已将响应保存到 {path}",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串",
-  "Applies to this device only.": "仅应用于此设备。"
+  "Applies to this device only.": "仅应用于此设备。",
+  "Template '{name}' not found": "未找到模板 '{name}'",
+  "Create template '{name}'": "创建模板 '{name}'",
+  "Cannot create template '{name}'": "无法创建模板 '{name}'",
+  "Unresolved Django template reference": "未解析的 Django 模板引用",
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。"
 }
