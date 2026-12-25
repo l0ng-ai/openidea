@@ -9280,5 +9280,10 @@
   "Cannot save the response": "Cannot save the response",
   "Saved response to {path}": "Saved response to {path}",
   "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string",
-  "Applies to this device only.": "Applies to this device only."
+  "Applies to this device only.": "Applies to this device only.",
+  "Template '{name}' not found": "Template '{name}' not found",
+  "Create template '{name}'": "Create template '{name}'",
+  "Cannot create template '{name}'": "Cannot create template '{name}'",
+  "Unresolved Django template reference": "Unresolved Django template reference",
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
 }
