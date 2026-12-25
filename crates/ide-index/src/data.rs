@@ -1540,6 +1540,80 @@ mod tests {
     }
 
     #[test]
+    fn files_of_one_name_keep_the_order_removals_leave() {
+        let mut d = IndexData::default();
+        for path in ["a/x.rs", "b/x.rs", "c/x.rs"] {
+            insert(&mut d, path, 0);
+        }
+        assert_eq!(d.slots_named("x.rs"), [0, 1, 2]);
+        assert!(d.remove(Path::new("/r/a/x.rs")).is_some());
+        assert_eq!(d.slots_named("x.rs"), [2, 1]);
+        assert!(d.remove(Path::new("/r/c/x.rs")).is_some());
+        assert_eq!(d.slots_named("x.rs"), [1]);
+        insert(&mut d, "d/x.rs", 0);
+        assert_eq!(d.slots_named("x.rs"), [1, 2]);
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn a_file_replaced_under_another_name_moves_in_the_name_table() {
+        let mut d = IndexData::default();
+        insert(&mut d, "a/x.rs", 0);
+        insert(&mut d, "b/x.rs", 0);
+        let path = PathBuf::from("/r/a/x.rs");
+        let (e, s) = NewFile::new(path.clone(), "a/y.rs".to_owned(), FileRecord::default());
+        d.insert(e, s);
+        assert_eq!(d.slots_named("x.rs"), [1]);
+        assert_eq!(d.slots_named("y.rs"), [0]);
+        assert_eq!(d.by_name.len(), 2);
+        assert!(d.remove(&path).is_some());
+        assert!(d.slots_named("y.rs").is_empty());
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn every_name_resolves_after_the_file_arena_compacts() {
+        let mut d = IndexData::default();
+        for path in ["a/x.rs", "a/only.rs", "b/x.rs", "b/other.rs", "c/é.rs"] {
+            insert(&mut d, path, 0);
+        }
+        assert!(d.remove(Path::new("/r/a/x.rs")).is_some());
+        d.hot.compact();
+        assert_eq!(d.slots_named("x.rs"), [2]);
+        assert_eq!(d.slots_named("only.rs"), [1]);
+        assert_eq!(d.slots_named("other.rs"), [3]);
+        assert_eq!(d.slots_named("é.rs"), [4]);
+        d.shrink();
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn shared_and_single_names_resolve_as_their_tables_grow_and_shrink() {
+        let mut d = IndexData::default();
+        for (folder, name) in [("a", "f"), ("b", "f"), ("c", "only")] {
+            for i in 0..200 {
+                insert(&mut d, &format!("{folder}/{name}{i}.rs"), 0);
+            }
+        }
+        let resolves = |d: &IndexData, i: u32| {
+            assert_eq!(d.slots_named(&format!("f{i}.rs")), [i, 200 + i]);
+            assert_eq!(d.slots_named(&format!("only{i}.rs")), [400 + i]);
+        };
+        (0..200).for_each(|i| resolves(&d, i));
+        assert_consistent(&d);
+        for i in 20..200 {
+            for path in [format!("/r/a/f{i}.rs"), format!("/r/b/f{i}.rs"), format!("/r/c/only{i}.rs")] {
+                assert!(d.remove(Path::new(&path)).is_some());
+            }
+            assert!(d.slots_named(&format!("f{i}.rs")).is_empty());
+        }
+        d.shrink();
+        assert!(d.by_name.capacity() < 100, "{} names fit after a shrink", d.by_name.capacity());
+        (0..20).for_each(|i| resolves(&d, i));
+        assert_consistent(&d);
+    }
+
+    #[test]
     fn dirs_follow_inserts_and_removals() {
         let mut d = IndexData::default();
         insert(&mut d, "a/b/c.rs", 0);
