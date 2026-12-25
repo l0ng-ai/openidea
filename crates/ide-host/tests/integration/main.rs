@@ -116,6 +116,7 @@ mod run_configs;
 mod sbt_linkage;
 mod search_encoding;
 mod settings_file_watch;
+mod settings_folder_events;
 mod settings_sync;
 mod shared_project;
 mod spell_check;
