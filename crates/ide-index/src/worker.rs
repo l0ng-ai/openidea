@@ -815,6 +815,17 @@ impl Shared {
         let classify_started = Instant::now();
         let seen: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
         let stale_roots = ScanStaleRoots::new(dirs, shallow);
+        // Walking a folder leaves out the content roots nested below it: their files are not gone.
+        let nested: Vec<&Path> = dirs
+            .into_iter()
+            .flatten()
+            .flat_map(|dir| filter.roots_below(dir).map(|(_, root)| root))
+            .filter(|root| root.is_dir())
+            .collect();
+        let left_out = |p: &Path| {
+            nested.iter().any(|root| p.starts_with(root))
+                && !dirs.into_iter().flatten().any(|dir| p.starts_with(dir) && filter.root_of(dir) == filter.root_of(p))
+        };
         let (todo, stale) = {
             let d = self.data.read();
             let todo: Vec<(&Found, Option<ContentHash>)> =
@@ -822,7 +833,7 @@ impl Shared {
             let stale: Vec<PathBuf> = d
                 .paths()
                 .filter(|p| stale_roots.contains(p))
-                .filter(|p| !seen.contains(p))
+                .filter(|p| !seen.contains(p) && !left_out(p))
                 .map(Path::to_path_buf)
                 .collect();
             (todo, stale)
@@ -1421,18 +1432,19 @@ impl Shared {
                 RwLockWriteGuard::unlock_fair(filter);
                 break;
             }
+            let filter = self.filter();
             rule_dirs.sort();
             rule_dirs.dedup();
             let mut roots: Vec<PathBuf> = Vec::new();
             for dir in rule_dirs {
-                if !roots.iter().any(|root| dir.starts_with(root)) {
+                // A content root nested below another folder is walked on its own.
+                if !roots.iter().any(|root| dir.starts_with(root) && filter.root_of(&dir) == filter.root_of(root)) {
                     roots.push(dir);
                 }
             }
             if !rescan {
                 self.scan(Some(&roots), &[], None, SystemTime::now());
                 // That scan leaves out content roots nested below the folders: paths there stay queued.
-                let filter = self.filter();
                 let covered = |p: &PathBuf| {
                     roots.iter().any(|root| {
                         p.starts_with(root) && !filter.roots_below(root).any(|(_, nested)| p.starts_with(nested))

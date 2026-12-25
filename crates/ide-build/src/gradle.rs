@@ -590,8 +590,8 @@ fn claim(
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
-pub fn reported_source_roots(
-    reported: &[ReportedProject],
+pub fn reported_source_roots<'a>(
+    reported: impl IntoIterator<Item = &'a ReportedProject>,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
@@ -788,7 +788,11 @@ pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSet
     let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for dir in linked_dirs_cached(root, settings) {
-        let Ok(path) = ide_core::canonicalize(base.join(dir)) else { continue };
+        let path = base.join(dir);
+        if !crate::may_be_inside(&base, &path) {
+            continue;
+        }
+        let Ok(path) = ide_core::canonicalize(path) else { continue };
         if path != base && path.starts_with(&base) && !out.contains(&path) {
             out.push(path);
         }

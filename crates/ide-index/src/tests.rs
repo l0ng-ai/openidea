@@ -2102,6 +2102,38 @@ fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
     assert_eq!(idx.status().files, 4);
 }
 
+/// A project attached from an ignored folder of the open one, e.g. a Git worktree in `.wt/`.
+#[test]
+fn an_ignore_rule_change_keeps_the_files_of_nested_content_roots() {
+    let fx = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".gitignore", ".wt/\n"),
+        ("src/outer.ts", "export function outer() {}\n"),
+        (".wt/feature/inner.ts", "export function inner() {}\n"),
+        (".wt/feature/gen/made.ts", "export function made() {}\n"),
+    ]);
+    let idx = fx.open();
+    let nested = fx.root.join(".wt/feature");
+    idx.set_scope(vec![nested.clone()], Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+
+    fx.write(".gitignore", ".wt/\nother/\n");
+    idx.ignore_rules_changed(std::slice::from_ref(&fx.root));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+    assert_eq!(symbols(&idx, "outer", SymbolFilter::All), ["outer"]);
+
+    // Rules that change in both at once apply to both.
+    fx.write(".gitignore", ".wt/\nsrc/\n");
+    fx.write(".wt/feature/.gitignore", "gen/\n");
+    idx.ignore_rules_changed(&[fx.root.clone(), nested.clone()]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(symbols(&idx, "outer", SymbolFilter::All).is_empty());
+    assert!(symbols(&idx, "made", SymbolFilter::All).is_empty());
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+}
+
 #[test]
 fn replaced_subfolder_goes_while_a_content_root_nested_beside_it_stays() {
     let fx = Fixture::new(&[
