@@ -483,6 +483,8 @@ pub struct InlayHintsSettings {
     pub code_vision: bool,
     /// Code vision: usages above declarations.
     pub code_vision_usages: bool,
+    /// Code vision: counts of inheritors, implementations and overrides above declarations.
+    pub code_vision_inheritors: bool,
     /// Code vision: last author of a declaration (VCS blame) beside its usages.
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
@@ -515,6 +517,7 @@ impl Default for InlayHintsSettings {
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
+            code_vision_inheritors: true,
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
