@@ -10,3 +10,6 @@ ui-mode = "SQL"
 name = "sqls"
 command = "sqls"
 install-hint = "go install github.com/sqls-server/sqls@latest"
+# Not its code actions: Execute Query, Show Databases and the like need a connection of its own,
+# while statements run on the console's data source.
+features = ["completion", "hover", "signature-help", "definition", "rename", "formatting", "diagnostics"]

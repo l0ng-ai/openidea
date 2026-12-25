@@ -648,6 +648,42 @@ pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> I
     blocking(move || host.download_market_plugin(&id)).await
 }
 
+/// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+/// it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_download_update(
+    state: State<'_, AppState>,
+    id: String,
+) -> IdeResult<Option<ide_host::plugins::DownloadedPluginUpdate>> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_plugin_update(&id)).await
+}
+
+/// Whether a window of this process took the downloaded plugin updates already: they are
+/// installed once, at startup.
+static DOWNLOADED_UPDATES_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The plugin updates downloaded ahead, for the first window of this process to install;
+/// later calls get none, so updates downloaded while the IDE runs wait for the next start.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_take_downloaded_updates(
+    state: State<'_, AppState>,
+) -> IdeResult<Vec<ide_host::plugins::DownloadedPluginUpdate>> {
+    if DOWNLOADED_UPDATES_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
+    // Switched off since the download: nothing is installed without asking any more.
+    if !state.global_settings.read_effective(|s| s.general.auto_download_plugin_updates) {
+        return Ok(Vec::new());
+    }
+    let host = state.plugins.clone();
+    blocking(move || Ok(host.downloaded_plugin_updates())).await
+}
+
 /// The screenshots of a marketplace plugin, downloaded and checked.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -867,6 +903,7 @@ ide_command::desktop_domain!(
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
+    plugin_download_update,
     plugin_forget_net_setting,
     plugin_grant,
     plugin_install_dir,
@@ -895,6 +932,7 @@ ide_command::desktop_domain!(
     plugin_set_theme_frame,
     plugin_stage_package,
     plugin_subscribe,
+    plugin_take_downloaded_updates,
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
