@@ -440,8 +440,7 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return dir;
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    dir.join(format!("{hash:016x}"))
+    dir.join(crate::gradle::dir_key(build_dir))
 }
 
 /// The projects printed by the plugin file; malformed lines are skipped.

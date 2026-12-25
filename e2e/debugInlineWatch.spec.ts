@@ -42,7 +42,6 @@ test("a field picked in an inline value becomes an inline watch on that line", a
   const line = (n: number) => page.locator(".cm-editor .cm-line").nth(n);
   await line(0).getByText("order: Order(1001)").click();
   const hint = page.locator(".cm-lsp-hint");
-  await hint.getByRole("button", { name: "Expand value" }).click();
   await hint.getByRole("treeitem").filter({ hasText: "status" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Add as Inline Watch" }).click();
   await page.keyboard.press("Escape");

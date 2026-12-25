@@ -23,7 +23,13 @@ import {
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
-import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
+import {
+  dispatchOverrides,
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -355,7 +361,7 @@ function cachedBindings() {
   // so user overrides win over preset bindings on the same keystroke.
   const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(base).filter(([id]) => !isShortcutGroup(id) && !Object.hasOwn(dispatch, id)),
     ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
@@ -416,7 +422,7 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
   )
     return extensionCache.usable;
   const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
-  for (const id of shortcutFamilies.keys()) delete builtIn[id];
+  for (const id of Object.keys(builtIn).filter(isShortcutGroup)) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -889,9 +895,9 @@ export function shortcutKeyWhen(
 ): string | undefined {
   if (!action.sharedKeyWhen) return action.keyWhen;
   const parent = shortcutParent(action.id);
-  if (!binding || !parent) return action.sharedKeyWhen;
+  if (!binding || !(parent || shortcutFamilies.has(action.id))) return action.sharedKeyWhen;
   const preset = PRESETS[draft.preset];
-  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  const shared = [preset?.[action.id], ...(parent ? [preset?.[parent], draft.overrides[parent]] : [])];
   return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
     ? action.sharedKeyWhen
     : action.keyWhen;

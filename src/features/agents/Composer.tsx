@@ -45,6 +45,7 @@ import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/vi
 import { commandsRunElsewhere } from "@/platform/choosePath";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
+import { readDesktopFile } from "@/platform/desktopFiles";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { hasMachineRoute, invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
@@ -1273,13 +1274,85 @@ export function Composer(props: ComposerProps) {
     };
   }, [id]);
 
+  const notifyFileTooLarge = useCallback(
+    (name: string) =>
+      notifications().notify({ level: "warning", title: "File too large", body: tx`${name} is over 25 MB.` }),
+    [tx],
+  );
+
+  /** Uploads files to the project host, which attaches its read-only copies. */
+  const stageFiles = useCallback(
+    (picked: readonly File[]) => {
+      const taskId = useAgents.getState().tasks.has(id) ? id : null;
+      for (const file of picked) {
+        const name = file.name || "attachment";
+        if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
+          notifyFileTooLarge(name);
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+        reader.onloadend = () => {
+          const raw = typeof reader.result === "string" ? reader.result : "";
+          const comma = raw.indexOf(",");
+          const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
+          if (!dataBase64) return;
+          void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
+            (staged) => {
+              const current = composerDraft(id);
+              if (current.files.some((f) => f.path === staged.path)) return;
+              updateComposer(id, {
+                files: [
+                  ...current.files,
+                  {
+                    path: staged.path,
+                    rel: staged.name,
+                    attached: true,
+                    size: staged.size,
+                    mimeType: staged.mimeType ?? undefined,
+                    staged: true,
+                  },
+                ],
+              });
+            },
+            (error: unknown) =>
+              notifications().notify({ level: "error", title: tx("Cannot attach file"), body: String(error) }),
+          );
+        };
+        reader.readAsDataURL(file);
+      }
+    },
+    [id, notifyFileTooLarge, tx],
+  );
+
+  /**
+   * Attaches files of this computer (clipboard, drop or dialog). The host of a remote window
+   * cannot read their paths, so their contents are uploaded to it.
+   */
+  const attachLocalPaths = useCallback(
+    async (paths: readonly string[]) => {
+      if (!isRemoteWindow()) return addPaths(paths, true);
+      for (const path of paths) {
+        const name = basename(path);
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- one file of up to 25 MB in memory at a time
+          const file = await readDesktopFile(path, MAX_UPLOAD_ATTACHMENT_BYTES);
+          if (file) stageFiles([file]);
+          else notifyFileTooLarge(name);
+        } catch {
+          notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+        }
+      }
+    },
+    [addPaths, notifyFileTooLarge, stageFiles, tx],
+  );
+
   const addLocalFiles = useCallback(
     async (rawPaths: readonly string[], insert = rememberImageCaret()) => {
       const paths = rawPaths.map(ipcPath);
       if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
         insert([]);
-        addPaths(paths, true);
-        return;
+        return attachLocalPaths(paths);
       }
       const view = viewRef.current;
       const entries = await Promise.all(
@@ -1294,12 +1367,9 @@ export function Composer(props: ComposerProps) {
       );
       if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
       insert(entries.flatMap(([, image]) => (image ? [image] : [])));
-      addPaths(
-        entries.flatMap(([path, image]) => (image ? [] : [path])),
-        true,
-      );
+      await attachLocalPaths(entries.flatMap(([path, image]) => (image ? [] : [path])));
     },
-    [addPaths, rememberImageCaret],
+    [attachLocalPaths, rememberImageCaret],
   );
 
   const attachFiles = useCallback(() => {
@@ -1350,49 +1420,7 @@ export function Composer(props: ComposerProps) {
     const images = all.filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
     const others = all.filter((file) => !file.type.startsWith("image/") && !IMAGE_EXTENSIONS.test(file.name));
     if (images.length) void readImageFiles(images);
-    if (!others.length) return;
-    const taskId = useAgents.getState().tasks.has(id) ? id : null;
-    for (const file of others) {
-      const name = file.name || "attachment";
-      if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
-        notifications().notify({
-          level: "warning",
-          title: "File too large",
-          body: tx`${name} is over 25 MB.`,
-        });
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onerror = () => notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
-      reader.onloadend = () => {
-        const raw = typeof reader.result === "string" ? reader.result : "";
-        const comma = raw.indexOf(",");
-        const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
-        if (!dataBase64) return;
-        void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
-          (staged) => {
-            const current = composerDraft(id);
-            if (current.files.some((f) => f.path === staged.path)) return;
-            updateComposer(id, {
-              files: [
-                ...current.files,
-                {
-                  path: staged.path,
-                  rel: staged.name,
-                  attached: true,
-                  size: staged.size,
-                  mimeType: staged.mimeType ?? undefined,
-                  staged: true,
-                },
-              ],
-            });
-          },
-          (error: unknown) =>
-            notifications().notify({ level: "error", title: tx("Cannot attach file"), body: String(error) }),
-        );
-      };
-      reader.readAsDataURL(file);
-    }
+    stageFiles(others);
   };
 
   /**
