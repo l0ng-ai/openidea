@@ -1,4 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+
+vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Action } from "@/platform/actions";
@@ -8,7 +10,9 @@ import type { Worktree } from "@/bindings";
 import { useVcs, type RepoHead } from "@/features/vcs/store";
 import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { aboutRows } from "../AboutDialog";
+import { aboutRows, showAbout, useAbout, AboutOverlay } from "../AboutDialog";
+import { writeClipboardText } from "@/platform/clipboard";
+import { registerMessages, setLocale } from "@/platform/i18n";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
 
@@ -152,6 +156,44 @@ describe("about", () => {
       ["Runtime", "Tauri 2.12.4"],
       ["Configuration", "/cfg"],
     ]);
+  });
+
+  it("copies the info in English even in another UI language", async () => {
+    const user = userEvent.setup();
+    vi.mocked(writeClipboardText).mockClear();
+    const remove = registerMessages("zh", {
+      "app.about.title": "关于 OpenIDEA",
+      "app.about.platform": "平台",
+      "app.about.configDir": "配置目录",
+      "app.about.copyInfo": "复制信息",
+      "common.close": "关闭",
+      "app.about.tagline": "受 IntelliJ IDEA 启发的开源 IDE",
+      "app.about.copyright": "版权所有",
+      "app.about.license": "许可证",
+      "app.about.thirdParty": "第三方",
+      "app.about.disclaimer": "免责声明",
+      "app.action.keymapReference": "快捷键参考",
+      "app.action.showLog": "显示日志",
+      "app.about.reportIssue": "报告问题",
+      "os.linux": "Linux",
+    });
+    useAbout.setState({ open: false });
+    await act(async () => {
+      await setLocale("zh");
+    });
+    render(<AboutOverlay />);
+    act(() => showAbout());
+    await screen.findByRole("dialog", { name: "关于 OpenIDEA" });
+    await user.click(screen.getByRole("button", { name: "复制信息" }));
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalled());
+    expect(vi.mocked(writeClipboardText).mock.lastCall?.[0]).toContain("Platform: ");
+    expect(vi.mocked(writeClipboardText).mock.lastCall?.[0]).not.toContain("平台");
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    remove();
+    await act(async () => {
+      await setLocale("en");
+    });
   });
 });
 

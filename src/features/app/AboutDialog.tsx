@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { revealInFileManager } from "@/platform/fileManager";
-import { t as translate, useT } from "@/platform/i18n";
+import { lookup, t as translate, useT, type Translate } from "@/platform/i18n";
 import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
@@ -16,24 +16,33 @@ export const useAbout = create<{ open: boolean }>(() => ({ open: false }));
 
 export const showAbout = () => useAbout.setState({ open: true });
 
-function osName(os: string): string {
+function osName(os: string, tr: Translate = translate): string {
   const key = `os.${os}`;
-  const v = translate(key);
+  const v = tr(key);
   return v === key ? os : v;
 }
 
-export function aboutRows(b: BuildInfo | null, configDir: string | null): Array<[string, string]> {
+export function aboutRows(
+  b: BuildInfo | null,
+  configDir: string | null,
+  tr: Translate = translate,
+): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   if (b) {
-    rows.push([translate("app.about.version"), b.version]);
-    rows.push([translate("app.about.build"), `${b.build} (${b.profile})`]);
-    rows.push([translate("app.about.platform"), `${osName(b.os)} ${b.arch}`]);
-    rows.push([translate("app.about.runtime"), `Tauri ${b.tauri}`]);
+    rows.push([tr("app.about.version"), b.version]);
+    rows.push([tr("app.about.build"), `${b.build} (${b.profile})`]);
+    rows.push([tr("app.about.platform"), `${osName(b.os, tr)} ${b.arch}`]);
+    rows.push([tr("app.about.runtime"), `Tauri ${b.tauri}`]);
   } else {
-    rows.push([translate("app.about.platform"), osName(guessOs())]);
+    rows.push([tr("app.about.platform"), osName(guessOs(), tr)]);
   }
-  if (configDir) rows.push([translate("app.about.configDir"), configDir]);
+  if (configDir) rows.push([tr("app.about.configDir"), configDir]);
   return rows;
+}
+
+/** English strings for bug reports: bug report templates are filled in English (issue #13867). */
+function englishT(): Translate {
+  return (key) => lookup(key, { messages: {} }) ?? key;
 }
 
 export function AboutOverlay() {
@@ -62,7 +71,11 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
   }, []);
   const rows = aboutRows(build, app?.configDir ?? null);
   const copy = () => {
-    const text = [t("app.about.title"), ...rows.map(([k, v]) => `${k}: ${v}`)].join("\n");
+    const en = englishT();
+    const text = [
+      en("app.about.title"),
+      ...aboutRows(build, app?.configDir ?? null, en).map(([k, v]) => `${k}: ${v}`),
+    ].join("\n");
     void writeClipboardText(text).then(() => setCopied(true));
   };
   const run = (id: string) => {
