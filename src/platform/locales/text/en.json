@@ -9468,5 +9468,11 @@
   "Line height unit": "Line height unit",
   "Line spacing": "Line spacing",
   "px": "px",
-  "× font": "× font"
+  "× font": "× font",
+  "for loop variable": "for loop variable",
+  "with variable": "with variable",
+  "assigned variable": "assigned variable",
+  "loop object": "loop object",
+  "loop property": "loop property",
+  "loop counter": "loop counter"
 }

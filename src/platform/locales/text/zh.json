@@ -16213,5 +16213,11 @@
   "Line height unit": "行高单位",
   "Line spacing": "行间距",
   "px": "px",
-  "× font": "× 字高"
+  "× font": "× 字高",
+  "for loop variable": "for 循环变量",
+  "with variable": "with 变量",
+  "assigned variable": "赋值变量",
+  "loop object": "循环对象",
+  "loop property": "循环属性",
+  "loop counter": "循环计数器"
 }
