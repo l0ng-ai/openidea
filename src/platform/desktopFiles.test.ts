@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readDesktopText, writeDesktopText } from "./desktopFiles";
+import { readDesktopFile, readDesktopText, writeDesktopText } from "./desktopFiles";
 import { useRemote } from "./remote";
 import { setInvokeRoute } from "./tauriCore";
 
@@ -37,4 +37,25 @@ it("checks and replaces an existing desktop file on the desktop", async () => {
     ["fs_create_file_bytes", { path, data: "w6k=" }],
   ]);
   expect(remoteInvoke).not.toHaveBeenCalled();
+});
+
+it("reads a desktop file in ranges from a remote window", async () => {
+  const path = "C:\\Users\\me\\spec.pdf";
+  invoke
+    .mockResolvedValueOnce({ offset: 0, data: btoa("abc"), total: 5 })
+    .mockResolvedValueOnce({ offset: 3, data: btoa("de"), total: 5 });
+  const file = await readDesktopFile(path, 5);
+  expect(file?.name).toBe("spec.pdf");
+  expect(file?.size).toBe(5);
+  expect(invoke.mock.calls.map((args) => [args[0], args[1].offset])).toEqual([
+    ["fs_read_range", 0],
+    ["fs_read_range", 3],
+  ]);
+  expect(remoteInvoke).not.toHaveBeenCalled();
+});
+
+it("stops at the first range of a desktop file over the limit", async () => {
+  invoke.mockResolvedValueOnce({ offset: 0, data: btoa("abc"), total: 6 });
+  await expect(readDesktopFile("/tmp/big.bin", 5)).resolves.toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(1);
 });

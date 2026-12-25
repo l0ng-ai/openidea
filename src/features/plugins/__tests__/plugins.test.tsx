@@ -51,6 +51,7 @@ import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/c
 import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
+import { installDownloadedPluginUpdates } from "../autoUpdate";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
@@ -2324,6 +2325,68 @@ describe("marketplace", () => {
       expect(note.actions?.map((a) => a.label)).toEqual(["Update All", "Show Plugins"]);
       note.actions![0]!.run();
       await waitFor(() => expect(notes.at(-1)?.title).toBe("Updated 2 plugins"));
+    });
+
+    describe("System Settings › Updates › Plugins", () => {
+      const settings = useProject.getState().settings;
+      const withUpdateSettings = (general: Record<string, boolean>) =>
+        useProject.setState({ settings: { ...settings, general: { ...settings?.general, ...general } } as never });
+      afterEach(() => useProject.setState({ settings }));
+      const both = [
+        { id: "a", name: "A", version: "1.1.0" },
+        { id: "b", name: "B", version: "2.0.0" },
+      ];
+
+      it("says nothing while checking for plugin updates is off", () => {
+        withUpdateSettings({ autoCheckPluginUpdates: false });
+        handlePluginEvent({ type: "updatesAvailable", updates: both });
+        expect(notes).toEqual([]);
+      });
+
+      it("downloads updates first when downloading is on, then offers to install them", async () => {
+        withUpdateSettings({ autoDownloadPluginUpdates: true });
+        const consents = updatesBackend({ a: preview("a", "1.1.0") });
+        const current = (await import("../backend")).pluginsBackend();
+        const downloads = vi.fn(async (id: string) => {
+          if (id === "b") throw new Error("offline");
+          return { id, name: id.toUpperCase(), version: "1.1.0", dir: id };
+        });
+        setPluginsBackend({ ...current, downloadUpdate: downloads });
+        handlePluginEvent({ type: "updatesAvailable", updates: both });
+        await waitFor(() => expect(notes).toHaveLength(2));
+        expect(downloads.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+        expect(notes[0]).toMatchObject({
+          title: "Plugin updates are ready to install",
+          body: "A 1.1.0. They are installed the next time OpenIDEA starts.",
+        });
+        expect(notes[1]).toMatchObject({ title: "Plugin update available", body: "B 2.0.0" });
+        expect(consents).toEqual([]);
+        notes[0]!.actions![0]!.run();
+        await waitFor(() => expect(consents.map(([dir]) => dir)).toEqual(["a"]));
+      });
+
+      it("installs the updates downloaded ahead at startup, except those that ask something", async () => {
+        const asked: ConsentRequest[] = [];
+        setConsentPrompt(async (request) => {
+          asked.push(request);
+          return null;
+        });
+        const consents = updatesBackend({ a: preview("a", "1.1.0"), b: preview("b", "2.0.0", { needsConsent: true }) });
+        const current = (await import("../backend")).pluginsBackend();
+        const take = vi.fn(async () => both.map((u) => ({ ...u, dir: u.id })));
+        setPluginsBackend({ ...current, takeDownloadedUpdates: take });
+        const installed = await installDownloadedPluginUpdates();
+        expect(installed.map((u) => u.id)).toEqual(["a"]);
+        expect(consents.map(([dir]) => dir)).toEqual(["a"]);
+        expect(asked).toEqual([]);
+        expect(notes.map((n) => [n.title, n.body])).toEqual([
+          ["Plugins updated", "A 1.1.0"],
+          ["Plugin updates need your confirmation", "B 2.0.0"],
+        ]);
+        notes[1]!.actions![0]!.run();
+        await waitFor(() => expect(asked.map((r) => r.pluginId)).toEqual(["b"]));
+        setConsentPrompt(null);
+      });
     });
   });
 

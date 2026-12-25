@@ -126,6 +126,9 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
     }
     super::set_editor_providers(Some(&host));
     host.set_project_policy(project_policy.unwrap_or_else(|| Arc::new(|_| false)));
+    let project_host = host_wiring.as_ref().map(Arc::downgrade);
+    let requests_blocked =
+        move || project_host.as_ref().and_then(|h| h.upgrade()).is_some_and(|h| h.background_requests_blocked());
     let loader = Arc::downgrade(&host);
     let PluginHostTiming { startup_delay, event_flush, supervision_every, market_refresh } = timing;
     std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
@@ -151,7 +154,7 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
                 tick_due = Instant::now() + supervision_period;
                 host.tick();
             }
-            if Instant::now() >= market_due {
+            if Instant::now() >= market_due && !requests_blocked() {
                 market_due = Instant::now() + market_refresh;
                 if host.market_url().is_some()
                     && let Err(e) = host.refresh_market()

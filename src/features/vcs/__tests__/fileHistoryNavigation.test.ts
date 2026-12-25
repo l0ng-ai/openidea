@@ -122,7 +122,7 @@ describe("File History actions", () => {
     setContext("vcsLogRevisionFocus", true);
     try {
       expect(getAction("vcs.log.changes.showDiff")!.keyWhen).toBe("vcsLogChangesFocus || vcsLogRevisionFocus");
-      expect(getAction("vcs.showDiff")!.keyWhen).toBe(
+      expect(getAction("vcs.showDiff")!.sharedKeyWhen).toBe(
         "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       );
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyD", key: "d", ctrlKey: true, bubbles: true }));

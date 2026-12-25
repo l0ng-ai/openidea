@@ -16,6 +16,8 @@ import { imeSyllableSpaces } from "./core/cm/imeCommit";
 import type { Action } from "@/platform/actions";
 import { FIELD_EDIT_EVENT, fieldEditChange } from "@/platform/fieldEdit";
 import { extension } from "@/platform/fileTypes";
+import { useFormFactor } from "@/platform/formFactor";
+import { proseEditorAttributes } from "@/platform/ime";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
@@ -138,11 +140,13 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
 ) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const touch = useFormFactor((s) => s.touch);
   const historyCompartment = useRef(new Compartment());
   const wrapCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const placeholderCompartment = useRef(new Compartment());
   const languageCompartment = useRef(new Compartment());
+  const contentAttrsCompartment = useRef(new Compartment());
   /** The file whose language colours the text now. */
   const colouredPath = useRef<string | null>(null);
   // The handlers change every render; the view is built once and reads them through refs.
@@ -220,12 +224,16 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
           // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
           keymap.of([...(textKeys ? standardKeymap : defaultKeymap), ...editorHistoryKeymap]),
           EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
-          EditorView.contentAttributes.of({
-            "aria-label": ariaLabel ?? "",
-            "aria-multiline": "true",
-            role: "textbox",
-            spellcheck: spellCheck ? "true" : "false",
-          }),
+          contentAttrsCompartment.current.of(
+            EditorView.contentAttributes.of({
+              "aria-label": ariaLabel ?? "",
+              "aria-multiline": "true",
+              role: "textbox",
+              ...(spellCheck
+                ? proseEditorAttributes(touch, { desktopSpellCheck: true })
+                : proseEditorAttributes(false)),
+            }),
+          ),
         ],
       }),
     });
@@ -258,6 +266,19 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       effects: placeholderCompartment.current.reconfigure(placeholder ? cmPlaceholder(placeholder) : []),
     });
   }, [placeholder]);
+
+  useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: contentAttrsCompartment.current.reconfigure(
+        EditorView.contentAttributes.of({
+          "aria-label": ariaLabel ?? "",
+          "aria-multiline": "true",
+          role: "textbox",
+          ...(spellCheck ? proseEditorAttributes(touch, { desktopSpellCheck: true }) : proseEditorAttributes(false)),
+        }),
+      ),
+    });
+  }, [touch, spellCheck, ariaLabel]);
 
   useLayoutEffect(() => {
     const show = (path: string | null, language: Extension) => {
