@@ -1599,6 +1599,14 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn fish_outline_and_keyword_block_folds() {
+    let src = "function a\n  if true\n    echo 1\n  else\n    echo 2\n  end\nend\n\nfunction b; end\n";
+    let names: Vec<_> = syntax().outline(&lang("fish"), src).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(folds("fish", src), [(0, 6, FoldKind::Region), (1, 5, FoldKind::Region)]);
+}
+
+#[test]
 fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
     let src = concat!(
         "import gleam/io\n",
@@ -2155,6 +2163,35 @@ fn spelling_keeps_prose_around_code_in_literals() {
 }
 
 #[test]
+fn spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals() {
+    for (src, forbidden, expected_start, expected_parts) in [
+        ("t = f'mesage {xyzzy.foo():>10} wrng'", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = r'pkgname wrng'", "r'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = b'pkgname wrng'", "b'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = fr'pkgname wrng'", "fr'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("t = f'''mesage {xyzzy} wrng'''", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = 'mesage wrng'", "'", Some("mesage"), &["mesage", "wrng"][..]),
+        (r#"t = f"mesage {xyzzy.foo()} wrng""#, "f\"", Some("mesage"), &["mesage", "wrng"][..]),
+    ] {
+        let parts = syntax().spelling_regions(&lang("python"), src).unwrap();
+        let regions: Vec<&str> =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        let strings: String = regions.iter().copied().collect();
+        for part in expected_parts {
+            assert!(strings.contains(part), "{src}: missing {part:?} in {regions:?}");
+        }
+        assert!(!strings.contains(forbidden), "{src}: unexpectedly kept {forbidden:?} in {regions:?}");
+        assert!(!strings.contains("xyzzy"), "{src}: unexpectedly kept interpolation in {regions:?}");
+        if let Some(start) = expected_start {
+            assert!(
+                regions.first().is_some_and(|r| r.starts_with(start)),
+                "{src}: expected first string region to start with {start:?}, got {regions:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn spelling_skips_exact_code_references_only_in_comments() {
     let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
     let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
@@ -2181,6 +2218,8 @@ fn spelling_keeps_descriptions_outside_documentation_markup() {
 
 #[test]
 fn spelling_regions_mark_raw_strings() {
+    // Regions cover the string contents only: prefixes and quotes are carved out
+    // (see spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals).
     let py = r#"a = r"\user" + R'\mesage' + fr"\wrd" + rb"\foo" + "\user""#;
     let found: Vec<(&str, bool)> = syntax()
         .spelling_regions(&lang("python"), py)
@@ -2189,16 +2228,7 @@ fn spelling_regions_mark_raw_strings() {
         .filter(|r| r.kind == SpellingKind::String)
         .map(|r| (&py[r.start..r.end], r.raw))
         .collect();
-    assert_eq!(
-        found,
-        vec![
-            (r#"r"\user""#, true),
-            (r"R'\mesage'", true),
-            (r#"fr"\wrd""#, true),
-            (r#"rb"\foo""#, true),
-            (r#""\user""#, false),
-        ]
-    );
+    assert_eq!(found, vec![(r"\user", true), (r"\mesage", true), (r"\wrd", true), (r"\foo", true), (r"\user", false),]);
     // C# verbatim / Rust raw literals are named by the grammar itself.
     let cs = r#"var s = @"C:\mesage";"#;
     let raw = syntax().spelling_regions(&lang("csharp"), cs).unwrap().iter().any(|r| r.raw);
