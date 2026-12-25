@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd5be9d35f 100644
+index a16387f..c241c88 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3134,6 +3134,20 @@ class DocView {
@@ -160,7 +160,20 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6699,6 +6780,14 @@ class ViewState {
+@@ -6664,6 +6745,12 @@ class ViewState {
+     // the artifacts this might produce from the user.
+     ensureLineGaps(current, mayMeasure) {
+         let wrapping = this.heightOracle.lineWrapping;
++        // Soft-wrap line gaps break the height map: NodeBuilder models a mid-line replace widget
++        // as a collapsed range with a single max widgetHeight, so the line's modelled height drifts
++        // from its DOM height and elementAtHeight (posAtCoords, lineBlockAt) hits the wrong rows.
++        // Unwrapped line gaps are inline-block width spacers and leave the line's height unchanged.
++        if (wrapping)
++            return [];
+         let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
+         // The non-wrapping logic won't work at all in predominantly right-to-left text.
+         if (this.defaultTextDirection != exports.Direction.LTR && !wrapping)
+@@ -6699,6 +6786,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -175,7 +188,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6824,10 @@ class ViewState {
+@@ -6735,11 +6830,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -191,7 +204,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8826,7 +8914,12 @@ class EditorView {
+@@ -8826,7 +8920,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -204,7 +217,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
              this.docView.updateSelection();
          });
      }
-@@ -9840,7 +9933,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9939,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -215,7 +228,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11670,7 +11765,8 @@ const gutterView = ViewPlugin.fromClass(class {
+@@ -11670,7 +11771,8 @@ const gutterView = ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
@@ -226,7 +239,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3e884c30b 100644
+index 66dd7d5..5c73788 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3130,6 +3130,20 @@ class DocView {
@@ -387,7 +400,20 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6694,6 +6775,14 @@ class ViewState {
+@@ -6659,6 +6740,12 @@ class ViewState {
+     // the artifacts this might produce from the user.
+     ensureLineGaps(current, mayMeasure) {
+         let wrapping = this.heightOracle.lineWrapping;
++        // Soft-wrap line gaps break the height map: NodeBuilder models a mid-line replace widget
++        // as a collapsed range with a single max widgetHeight, so the line's modelled height drifts
++        // from its DOM height and elementAtHeight (posAtCoords, lineBlockAt) hits the wrong rows.
++        // Unwrapped line gaps are inline-block width spacers and leave the line's height unchanged.
++        if (wrapping)
++            return [];
+         let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
+         // The non-wrapping logic won't work at all in predominantly right-to-left text.
+         if (this.defaultTextDirection != Direction.LTR && !wrapping)
+@@ -6694,6 +6781,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -402,7 +428,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6819,10 @@ class ViewState {
+@@ -6730,11 +6825,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -418,7 +444,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8821,7 +8909,12 @@ class EditorView {
+@@ -8821,7 +8915,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -431,7 +457,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
              this.docView.updateSelection();
          });
      }
-@@ -9835,7 +9928,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9934,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -442,7 +468,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11665,7 +11760,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -11665,7 +11766,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
