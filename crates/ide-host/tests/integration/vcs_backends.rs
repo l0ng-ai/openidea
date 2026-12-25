@@ -210,7 +210,13 @@ impl Backend for Fake {
         _: usize,
         _: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     ) -> IdeResult<Vec<PendingChange>> {
-        Ok(Vec::new())
+        Ok(vec![PendingChange {
+            path: self.root.join("a.txt"),
+            old_path: None,
+            status: "modified",
+            diff: Some("pending\n".into()),
+            truncated: false,
+        }])
     }
     fn open_for_edit(&self, paths: &[PathBuf]) -> IdeResult<bool> {
         self.opened.lock().extend_from_slice(paths);
@@ -332,6 +338,10 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     assert_eq!(vcs::vcs_log_details(&host, "main", None, "7".into()).await.unwrap().message, "change 7");
     assert!(vcs::vcs_log_refs(&host, "main", Some(root.clone())).await.unwrap().is_empty());
     assert!(vcs::vcs_stashes(&host, "main", None).await.unwrap().is_empty());
+
+    // The commit message's changes come from the working copy too, not from Git.
+    let patch = vcs::vcs_pending_patch(&host, "main", Some(root.clone()), CommitOptions::default()).await.unwrap();
+    assert_eq!(patch, "pending\n");
 
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));

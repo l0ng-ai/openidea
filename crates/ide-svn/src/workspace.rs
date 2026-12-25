@@ -8,6 +8,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -463,20 +464,33 @@ impl WorkingCopy {
         }
         let mut own = self.entries_at(&inside, &["--depth", "empty"])?;
         // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        let listed: HashMap<&Path, &str> = own.iter().map(|e| (Path::new(&e.path), e.item.as_str())).collect();
+        // One `svn info` per folder, not per file: thousands of new files share a few folders.
+        let mut folders: HashMap<&Path, bool> = HashMap::new();
+        let mut unlisted = Vec::new();
         for path in &inside {
-            let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
-            if !listed && path.symlink_metadata().is_ok() && self.under_unversioned(path)? {
-                own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
+            if listed.contains_key(path.as_path()) || path.symlink_metadata().is_err() {
+                continue;
+            }
+            let Some(dir) = path.parent() else { continue };
+            let new = match folders.get(dir) {
+                Some(new) => *new,
+                None => *folders.entry(dir).or_insert(self.under_unversioned(path)?),
+            };
+            if new {
+                unlisted.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
             }
         }
+        let added: HashSet<&Path> = unlisted.iter().map(|e| Path::new(&e.path)).collect();
         let whole: Vec<PathBuf> = inside
             .iter()
-            .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
-                Some(e) => matches!(e.item.as_str(), "unversioned" | "added" | "deleted" | "missing" | "replaced"),
-                None => path.is_dir(),
+            .filter(|path| match listed.get(path.as_path()) {
+                Some(item) => matches!(*item, "unversioned" | "added" | "deleted" | "missing" | "replaced"),
+                None => added.contains(path.as_path()) || path.is_dir(),
             })
             .cloned()
             .collect();
+        own.extend(unlisted);
         let mut entries = own;
         if !whole.is_empty() {
             entries.extend(self.entries(&whole)?);

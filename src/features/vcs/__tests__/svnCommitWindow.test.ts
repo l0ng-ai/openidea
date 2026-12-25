@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const commit = vi.hoisted(() => vi.fn());
 const dialog = vi.hoisted(() => vi.fn());
 const reloadLog = vi.hoisted(() => vi.fn());
+const pendingPatch = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -18,6 +19,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       vcsCommit: commit.mockImplementation(() => ok("2")),
+      vcsPendingPatch: pendingPatch.mockImplementation(() => ok("diff --git a/a.txt b/a.txt\n")),
       // A Subversion root is no Git repository: reading Git's config there fails.
       vcsConfigGet: () => Promise.resolve({ status: "error", error: { message: "not a git repository" } }),
     },
@@ -34,6 +36,7 @@ vi.mock("../dialogs", async (importOriginal) => ({
 
 import type { FileStatus } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { maybeCommitService } from "@/workbench/contributions";
 import { commitChanges } from "../changeOps";
 import { currentPlan, installDraftRevision, provideCommit } from "../commitSelection";
 import { installCommitMessages, useCommit } from "../commitStore";
@@ -106,6 +109,13 @@ describe("Commit from the Commit window to a Subversion root", () => {
     expect(currentPlan().repositories).toEqual([]);
     await commitChanges();
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("reads the changes to describe in one call, however many files are checked", async () => {
+    const changes = await maybeCommitService()!.changes();
+    expect(changes?.patch).toBe("diff --git a/a.txt b/a.txt\n");
+    expect(pendingPatch).toHaveBeenCalledTimes(1);
+    expect(pendingPatch.mock.calls[0]).toEqual(["/p/wc", expect.objectContaining({ stage: ["/p/wc/a.txt"] })]);
   });
 
   it("turns Amend off when a Subversion root is selected", () => {

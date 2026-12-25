@@ -98,6 +98,16 @@ describe("fitPatch", () => {
     expect(fitted).toContain("Diff omitted for: last.ts");
     expect(fitted.length).toBeLessThan(3_200);
   });
+
+  it("counts the files left out when there are too many to name", () => {
+    const patch = Array.from(
+      { length: 3_000 },
+      (_, i) => `diff --git a/src/File${i}.java b/src/File${i}.java\n${"+line\n".repeat(20)}`,
+    ).join("");
+    const fitted = fitPatch(patch);
+    expect(fitted).toMatch(/Diff omitted for: src\/File\d+\.java, .* and \d+ more files\n$/);
+    expect(fitted.length).toBeLessThan(53_000);
+  });
 });
 
 describe("commitMessagePrompt", () => {
