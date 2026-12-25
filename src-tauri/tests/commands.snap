@@ -462,6 +462,7 @@ fs_create_file_bytes                         always             project_host bin
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
+fs_diff_texts                                always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
@@ -484,6 +485,7 @@ fs_resolve_reference                         always             project_host bin
 fs_same_file                                 always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings async
 fs_set_writable                              always             project_host bindings async
+fs_stamps                                    always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async

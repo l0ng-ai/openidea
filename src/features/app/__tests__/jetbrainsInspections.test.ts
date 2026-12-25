@@ -243,3 +243,28 @@ it("carries the Django close tag and broken line comment inspections over", () =
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the Django block name inspections over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DuplicatedBlockNamesInspection" enabled="true" level="WARNING" enabled_by_default="true" />' +
+    '<inspection_tool class="EndBlockNamesInspection" enabled="false" level="WARNING" enabled_by_default="false" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-duplicated-block-names": { enabled: true, severity: "warning" },
+    "builtin:django-end-block-names": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the unresolved static reference inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoUnresolvedStaticReferenceInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-unresolved-static-reference": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
