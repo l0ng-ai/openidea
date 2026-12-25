@@ -1819,6 +1819,11 @@ export const commands = {
 	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
+	/**
+	 *  A plugin can opt into rename policy for the document and anchor, including
+	 *  an indexed symbol whose edits are provided by the host rather than the plugin.
+	 */
+	lspRenamePolicy: (doc: DocId, pos: Pos, newName: string | null) => typedError<RenamePolicyCheck, IdeError>(__TAURI_INVOKE("lsp_rename_policy", { doc, pos, newName })),
 	/**  Re-emits the language servers' current diagnostics (the UI loaded after they arrived). */
 	lspResendDiagnostics: () => typedError<null, IdeError>(__TAURI_INVOKE("lsp_resend_diagnostics")),
 	lspResolveClassFile: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("lsp_resolve_class_file", { path })),
@@ -20917,6 +20922,12 @@ export type RemoteUpgradeResult = {
 	version: string,
 	build: string,
 	method: RemoteUpgradeMethod,
+};
+
+/**  Whether an applicable policy permits the rename. A nonempty reason refuses it. */
+export type RenamePolicyCheck = {
+	applies: boolean,
+	reason: string | null,
 };
 
 export type Renamed = {
