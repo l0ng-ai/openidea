@@ -342,6 +342,10 @@ export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
 export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
 export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
 
+/** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -868,6 +872,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION,
+    suppressId: "DjangoUnresolvedStaticReference",
+    producer: DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER,
+    name: "Unresolved static reference",
+    group: "Django",
+    description: "Reports unresolved references to static resources.",
     defaultLevel: "warning",
   },
 ];

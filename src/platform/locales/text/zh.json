@@ -16270,5 +16270,8 @@
   "Closing tag without an opening tag": "只有结束标签，没有起始标签",
   "No opening tag for '{name}'": "'{name}' 没有起始标签",
   "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
-  "End comment #} without starting {#": "结束注释 #} 没有起始 {#"
+  "End comment #} without starting {#": "结束注释 #} 没有起始 {#",
+  "Unresolved static reference": "未解析的 static 引用",
+  "Reports unresolved references to static resources.": "报告未解析的静态资源引用。",
+  "Unresolved static reference '{name}'": "未解析的 static 引用 '{name}'"
 }
