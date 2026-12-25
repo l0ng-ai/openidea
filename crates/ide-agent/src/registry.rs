@@ -839,12 +839,15 @@ pub fn remove(paths: &RegistryPaths, id: &str) -> IdeResult<()> {
 }
 
 /// Once per process, on its own thread: removes installed versions no agent file uses
-/// (left by updates and removals) and refreshes a saved index older than a day.
-pub fn maintain(paths: RegistryPaths) {
+/// (left by updates and removals) and, with `refresh`, fetches an index older than a day again.
+pub fn maintain(paths: RegistryPaths, refresh: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let spawned = std::thread::Builder::new().name("agent-registry".into()).spawn(move || {
             prune(&paths);
+            if !refresh {
+                return;
+            }
             let stale = fs::metadata(&paths.cache_file)
                 .and_then(|m| m.modified())
                 .ok()

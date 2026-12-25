@@ -12,6 +12,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId, type DependencyVersions } from "@/platform/ipc";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
 import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { isGradleVersionCatalog } from "@/platform/buildFiles";
@@ -79,7 +80,8 @@ function makeCheck(source: string): ManifestCheck<DependencyVersions[]> {
   return {
     inspection: DEPENDENCY_INSPECTION,
     producer: DEPENDENCY_PRODUCER,
-    fetch: (doc, id) => call(commands.dependencyVersions(doc.doc, null, id)),
+    fetch: async (doc, id) => (backgroundRequestsBlocked() ? [] : call(commands.dependencyVersions(doc.doc, null, id))),
+    watch: onBackgroundRequestsChange,
     apply(view, items, text) {
       view.dispatch({ effects: [setVersions.of(items), intentionsChanged.of(null)] });
       return items.flatMap(({ dependency, update }) => {
@@ -124,7 +126,7 @@ function gradleCatalogExtension(doc: EditorDocContext): Extension {
 
 function versionCompletion(doc: EditorDocContext): Extension {
   const completion = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    if (!isTauri()) return null;
+    if (!isTauri() || (!ctx.explicit && backgroundRequestsBlocked())) return null;
     const id = nextRequestId();
     const text = ctx.state.doc;
     const root = useProject.getState().project?.root;
