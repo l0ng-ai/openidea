@@ -10101,6 +10101,56 @@ fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
     assert!(!f.events.lock().iter().any(|(_, event)| matches!(event, PluginEvent::LineMarkersChanged { .. })));
 }
 
+#[test]
+fn inlay_hint_refresh_names_a_file_or_the_project_and_needs_a_provider_and_trust() {
+    let f = fixture(Limits::default());
+    for id in ["no-provider", "old-api"] {
+        let pkg = f._tmp.path().join(id);
+        copy_dir(&sample("inlay-hints"), &pkg);
+        let manifest = pkg.join("plugin.toml");
+        let mut plugin: toml::Table = std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        plugin["id"] = id.into();
+        if id == "old-api" {
+            plugin["engines"]["openidea"] = "^1.26".into();
+        } else {
+            plugin["contributes"]["providers"][0]["kinds"][0] = "definition".into();
+        }
+        std::fs::write(&manifest, toml::to_string(&plugin).unwrap()).unwrap();
+        f.install(&pkg);
+    }
+    f.install(&sample("inlay-hints"));
+    let id = "test.inlay-hints";
+    let refreshes = || {
+        let events = f.events.lock();
+        let of = |(client, event): &(Option<String>, PluginEvent)| match event {
+            PluginEvent::InlayHintsChanged { plugin_id, root, path, languages } => {
+                assert!(client.is_none() && plugin_id == id && root == &f.project && languages == &["php"]);
+                assert!(remote_host::forwarded(event));
+                Some(path.as_deref().map(Path::to_path_buf))
+            }
+            _ => None,
+        };
+        events.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    f.run(id, "refresh", Some("src/a.php")).unwrap();
+    f.run(id, "refresh", None).unwrap();
+    assert_eq!(refreshes(), [Some(f.project.join("src/a.php")), None]);
+
+    let rejected = |plugin, path| f.host.run_command(plugin, "refresh", path, f.inv()).unwrap_err();
+    assert!(rejected("old-api", None).message.contains("new in plugin API 1.27"));
+    let err = rejected("no-provider", None);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("inlay-hints"));
+    for path in ["", "../other", "/absolute"] {
+        assert_eq!(rejected(id, Some(path)).kind, ErrorKind::InvalidInput);
+    }
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    assert_eq!(rejected(id, None).kind, ErrorKind::PermissionDenied);
+    assert_eq!(refreshes().len(), 2);
+}
+
 /// A disabled plugin's languages don't make a save ask for line markers again.
 #[test]
 fn line_marker_languages_leave_out_disabled_plugins() {
