@@ -9397,5 +9397,12 @@
   "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.": "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.",
   "Partial '{name}' not found": "Partial '{name}' not found",
   "Create partial '{name}'": "Create partial '{name}'",
-  "Convert list comprehension to for loop": "Convert list comprehension to for loop"
+  "Convert list comprehension to for loop": "Convert list comprehension to for loop",
+  "Unresolved Django template tag": "Unresolved Django template tag",
+  "Unresolved Django template filter": "Unresolved Django template filter",
+  "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+  "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+  "Unresolved tag '{name}'": "Unresolved tag '{name}'",
+  "Unresolved filter '{name}'": "Unresolved filter '{name}'",
+  "Load from {library}": "Load from {library}"
 }
