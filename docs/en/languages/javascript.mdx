@@ -118,6 +118,10 @@ With the caret on an `&&` or `||` in the condition of an `if` statement, `⌥⏎
 
 When an `if` holds nothing but another `if`, and neither has an `else`, **Join two 'if' statements** on the keyword or condition of either one turns them into one `&&` condition. Neither action is offered when a comment would get lost.
 
+### Split declarations
+
+With the caret on a declaration of several variables, `⌥⏎` / `Alt+Enter` offers **Split into multiple declarations**: `var a, b = 3;` becomes `var a;` and `var b = 3;` on the next line, one statement per declarator. `var`, `let` and `const` all work. Each line keeps the keyword, TypeScript type annotations, initializers and multi-line initializers as written, comments inside an initializer, and the semicolon style (`let a = 1, b = 2` without a semicolon stays without one). It is offered in scripts, blocks and `switch` cases. A single-variable declaration is left alone, and so are declarations in a `for` header, `export` or `declare`, destructuring, comments between declarators, and incomplete code.
+
 ### Conditional expressions and if-else
 
 With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.
