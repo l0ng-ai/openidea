@@ -397,6 +397,8 @@ export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
+export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -958,6 +960,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_BUILTINS_INSPECTION,
+    suppressId: "PyShadowingBuiltins",
+    producer: PYTHON_SHADOWING_BUILTINS_PRODUCER,
+    name: "Shadowing built-in names",
+    group: "Python",
+    description:
+      "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
     defaultLevel: "weakWarning",
   },
 ];

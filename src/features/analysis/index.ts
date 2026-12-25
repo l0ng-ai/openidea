@@ -29,6 +29,7 @@ import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
 import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonShadowingExtension } from "./pythonShadowing";
+import { pythonShadowingBuiltinsExtension } from "./pythonShadowingBuiltins";
 import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
 import { pythonListCreationExtension } from "./pythonListCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
@@ -203,6 +204,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-list-creation",
       extensions: pythonListCreationExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-shadowing-builtins",
+      extensions: pythonShadowingBuiltinsExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
