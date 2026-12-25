@@ -184,6 +184,9 @@ export function filterLanguages(langs: readonly LanguageEntry[], query: string, 
     .map(([l]) => l);
 }
 
+/** Typing in the filter moves the selection: only a language that stays selected is checked early. */
+const EARLY_CHECK_MS = 150;
+
 /** Sidebar-only tool entry before `tools_list` has probed status, install paths and versions. */
 function catalogTool(t: ToolCatalogEntry): ToolInfo {
   return {
@@ -704,6 +707,8 @@ export function LanguageServersPage() {
   const [selectedTool, setSelectedTool] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
+  /** Tools of the languages looked at before the whole list has been checked. */
+  const [early, setEarly] = useState<ReadonlyMap<string, ToolInfo>>(new Map());
   const list = useRef<HTMLUListElement>(null);
   const known = useLanguageChoices();
   const staged = form.useValue("languageServers") as Record<string, ServerEntry> | undefined;
@@ -738,7 +743,10 @@ export function LanguageServersPage() {
   }, []);
 
   // The sidebar renders the static catalog until the full status list arrives.
-  const sidebarTools = useMemo(() => (loaded ? tools : (catalog ?? []).map(catalogTool)), [loaded, tools, catalog]);
+  const sidebarTools = useMemo(
+    () => (loaded ? tools : (catalog ?? []).map((t) => early.get(t.name) ?? catalogTool(t))),
+    [loaded, tools, catalog, early],
+  );
 
   // The backend's list, minus servers removed here and plus servers added here (until Apply).
   const { all, pending } = useMemo(() => {
@@ -768,6 +776,29 @@ export function LanguageServersPage() {
       : current) ??
     shown[0] ??
     null;
+  // Until then, the selected language's own tools are checked on their own.
+  const unchecked = loaded
+    ? ""
+    : (selected?.tools ?? [])
+        .map((t) => t.name)
+        .filter((name) => !early.has(name) && !pending.has(name))
+        .join("\n");
+  useEffect(() => {
+    if (!unchecked) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void toolsBackend()
+        .list(unchecked.split("\n"))
+        .then((found) => {
+          if (live) setEarly((known) => new Map([...known, ...found.map((t) => [t.name, t] as const)]));
+        })
+        .catch(() => {});
+    }, EARLY_CHECK_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [unchecked]);
   const tool = selected?.tools.find((t) => t.name === selectedTool) ?? null;
   const removable = !!tool && (servers[tool.name]?.languages?.length ?? 0) > 0;
 
@@ -932,7 +963,7 @@ export function LanguageServersPage() {
     </div>
   );
   const detail = selected ? (
-    loaded ? (
+    loaded || !unchecked ? (
       <LanguageDetails
         key={selected.name}
         language={selected}

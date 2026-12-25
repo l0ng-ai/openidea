@@ -12,7 +12,16 @@ import { editorService, notifications, toolWindowService } from "@/workbench/con
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
 import { nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
-import { canDrop, canModifyTable, canRename, quoteIdent, reference, scriptSql, type ScriptKind } from "./objects";
+import {
+  canDrop,
+  canModifyTable,
+  canRename,
+  quoteIdent,
+  reference,
+  runsSql,
+  scriptSql,
+  type ScriptKind,
+} from "./objects";
 import {
   DB_TOOL_WINDOW,
   OUTPUT_TAB,
@@ -508,11 +517,30 @@ function refreshNode(n: DbNode | null) {
   } else void refresh(id);
 }
 
+/** Actions that need SQL: off while the node they act on belongs to a MongoDB data source. */
+const SQL_ACTIONS = new Set([
+  "db.goToDdl",
+  "db.quickDoc",
+  "db.truncate",
+  "db.newTable",
+  "db.compareSchemas",
+  "db.importData",
+  "db.ddlToClipboard",
+  "db.ddlToConsole",
+  "db.runSqlScript",
+  "db.sqlScript",
+  "db.showDiagram",
+  "db.showDiagramPopup",
+]);
+
+const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
+
 export function registerDatabaseTreeActions(): () => void {
   const tree = (a: Omit<Action, "category">): Action => ({
     category: "Database",
     when: OPEN,
     keyWhen: DB_VIEW_FOCUS,
+    ...(SQL_ACTIONS.has(a.id) ? { enabled: ({ arg }) => onSqlSource(nodeFrom(arg)) } : {}),
     ...a,
   });
   return registerActions([
@@ -590,9 +618,10 @@ export function registerDatabaseTreeActions(): () => void {
       keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
       enabled: ({ ctx, arg }) => {
         // An input or popup owns its keys even when the editor context behind it is stale.
-        if (isNode(arg)) return true;
+        if (isNode(arg)) return onSqlSource(arg);
         if (ctx.suspendEditorKeys || ctx.popupOpen) return false;
-        return !!ddlTableAt(ctx) || !!ctx.databaseViewFocus || !ctx.editorTextFocus;
+        if (ddlTableAt(ctx)) return true;
+        return (!!ctx.databaseViewFocus || !ctx.editorTextFocus) && onSqlSource(nodeFrom(null));
       },
       run: ({ ctx, arg }) => {
         if (!isNode(arg)) {

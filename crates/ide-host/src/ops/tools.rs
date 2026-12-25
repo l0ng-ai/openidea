@@ -126,12 +126,17 @@ fn reconfigure_servers(host: &Host) {
     }
 }
 
-/// Status of every known language server / debug adapter and the languages using it.
+/// Status of every known language server / debug adapter and the languages using it; of `names`
+/// only when given, which doesn't wait for the other tools' version checks.
 #[command(trust = outside_project)]
-pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
+pub async fn tools_list(host: &Host, window: &str, names: Option<Vec<String>>) -> IdeResult<Vec<ToolInfo>> {
     let tools = tools(host, window)?;
     let langs = languages(host, window);
-    blocking_value(move || tools.list(&langs)).await
+    blocking_value(move || match names {
+        Some(names) => tools.list_named(&names, &langs),
+        None => tools.list(&langs),
+    })
+    .await
 }
 
 /// Static language and tool list for the Language Servers page, without executable probing.
