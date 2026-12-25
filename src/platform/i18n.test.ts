@@ -342,6 +342,8 @@ describe("catalogs", () => {
     "API {level}",
     // A device connected over wireless debugging, the same word in Chinese, Japanese and Korean.
     "Wi-Fi",
+    // Unit symbol of the editor line-height unit selector, kept as written.
+    "px",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
     // The Android settings page, named after the platform as in Android Studio.
