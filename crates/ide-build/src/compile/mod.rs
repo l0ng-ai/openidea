@@ -466,18 +466,45 @@ fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option
 }
 
 fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Option<&Path>) -> Vec<BuildStep> {
+    let module = module.map(|m| root.join(m));
     let prefix = module
-        .and_then(|m| {
-            let rel = rel_str(root, m);
-            g.projects.iter().filter(|p| p.dir == rel).map(|p| p.path.clone()).next()
-        })
+        .as_deref()
+        .and_then(|m| g.projects.iter().filter(|p| p.dir == rel_str(root, m)).map(|p| p.path.clone()).next())
         .filter(|p| p != ":")
         .map(|p| format!("{p}:"))
         .unwrap_or_default();
+    // Android modules have no `classes`/`testClasses` (Java-plugin tasks): build the selected
+    // variant instead. `compile<Task>Classes` always exists in AGP; a synced module names its
+    // actual `Test` task. Modules the scripts have moved since the sync build the Java way.
+    let android_task = module
+        .as_deref()
+        .and_then(|m| g.projects.iter().filter(|p| p.dir == rel_str(root, m)).find(|p| p.android))
+        .map(|p| (prefix.clone(), p));
     let tasks: Vec<String> = match kind {
-        BuildKind::Build => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
+        BuildKind::Build => match android_task {
+            Some((prefix, p)) => {
+                let test = p.test_tasks.as_ref().and_then(|t| t.first()).map(|t| format!("{prefix}{}", t.name));
+                match test {
+                    Some(test) => vec![format!("{prefix}classes"), test],
+                    None => vec![format!("{prefix}classes")],
+                }
+            }
+            None => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
+        },
         BuildKind::Rebuild => {
-            vec![format!("{prefix}clean"), format!("{prefix}classes"), format!("{prefix}testClasses")]
+            let build = match &android_task {
+                Some((prefix, p)) => {
+                    let test = p.test_tasks.as_ref().and_then(|t| t.first()).map(|t| format!("{prefix}{}", t.name));
+                    match test {
+                        Some(test) => vec![format!("{prefix}classes"), test],
+                        None => vec![format!("{prefix}classes")],
+                    }
+                }
+                None => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
+            };
+            let mut tasks = vec![format!("{prefix}clean")];
+            tasks.extend(build);
+            tasks
         }
         BuildKind::Artifacts => vec![format!("{prefix}assemble")],
     };
@@ -3162,6 +3189,82 @@ mod tests {
         assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
         assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
         assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
+    }
+
+    #[test]
+    fn android_modules_build_their_variant_instead_of_java_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        write(&root, "settings.gradle", "include 'app', 'java'");
+        write(&root, "build.gradle", "");
+        write(&root, "app/build.gradle", "apply plugin: 'com.android.library'");
+        write(&root, "java/build.gradle", "apply plugin: 'java'");
+        let mut model = crate::load(&root, &tmp.path().join("cache"), None);
+        let g = model.gradle.first_mut().unwrap();
+        for p in &mut g.projects {
+            if p.path == ":app" {
+                p.android = true;
+                p.test_tasks = Some(vec![crate::gradle::GradleTestTask {
+                    name: "testDebugUnitTest".into(),
+                    source_folders: vec!["app/src/test".into()],
+                }]);
+            }
+        }
+        let args = |model: &crate::BuildModel, kind| {
+            plan(
+                &root,
+                model,
+                kind,
+                Some(&root.join("app/src/main/AndroidManifest.xml")),
+                None,
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap()
+            .steps
+            .first()
+            .unwrap()
+            .args
+            .clone()
+        };
+        assert_eq!(args(&model, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testDebugUnitTest"]);
+        assert_eq!(
+            args(&model, BuildKind::Rebuild),
+            ["--console=plain", ":app:clean", ":app:classes", ":app:testDebugUnitTest"]
+        );
+        // Before a sync names the module's `Test` task, the selected variant's classes task
+        // alone compiles it.
+        let g = model.gradle.first_mut().unwrap();
+        let app = g.projects.iter_mut().find(|p| p.path == ":app").unwrap();
+        app.test_tasks = None;
+        assert_eq!(args(&model, BuildKind::Build), ["--console=plain", ":app:classes"]);
+        // Java modules of the same build, and the whole-project plan, keep the Java-plugin tasks.
+        assert_eq!(
+            plan(
+                &root,
+                &model,
+                BuildKind::Build,
+                Some(&root.join("java/src/A.java")),
+                None,
+                None,
+                &CancellationToken::new()
+            )
+            .unwrap()
+            .steps
+            .first()
+            .unwrap()
+            .args,
+            ["--console=plain", ":java:classes", ":java:testClasses"]
+        );
+        assert_eq!(
+            plan(&root, &model, BuildKind::Build, None, None, None, &CancellationToken::new())
+                .unwrap()
+                .steps
+                .first()
+                .unwrap()
+                .args,
+            ["--console=plain", "classes", "testClasses"]
+        );
     }
 
     #[test]
