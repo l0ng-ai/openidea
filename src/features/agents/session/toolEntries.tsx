@@ -1,10 +1,11 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, Popup, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
@@ -977,14 +978,51 @@ function contextToneClass(percent: number): string | undefined {
   return tone === "danger" ? styles.meterDanger : tone === "warning" ? styles.meterWarning : undefined;
 }
 
-function SubagentChip({ entry, now, onOpen }: { entry: SubagentEntry; now: number; onOpen: (id: string) => void }) {
+function SubagentChip({
+  taskId,
+  entry,
+  now,
+  onOpen,
+}: {
+  taskId: string;
+  entry: SubagentEntry;
+  now: number;
+  onOpen: (id: string) => void;
+}) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
+  const chip = useRef<HTMLDivElement>(null);
+  const info = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = chip.current;
+    const area = el?.closest<HTMLElement>(`.${styles.composerArea}`);
+    if (!el || !area) return;
+    const doc = el.ownerDocument;
+    return () => {
+      const active = doc.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- The popup portal can open after the effect runs.
+      if (!el.contains(active) && !info.current?.closest("[data-popup]")?.contains(active)) return;
+      // Wait for React to finish removing the chip, before the editor's focus timer runs.
+      queueMicrotask(() => {
+        if (!area.isConnected || (doc.activeElement && doc.activeElement !== doc.body)) return;
+        // The same update may have archived the task.
+        const task = useAgents.getState().tasks.get(taskId);
+        const input = area.querySelector<HTMLElement>("[data-agent-composer] .cm-content");
+        if (!input || !task || task.status === "archived") return;
+        // On touch, focus the surrounding area to avoid opening the keyboard.
+        const touch = useFormFactor.getState().touch;
+        if (touch) area.tabIndex = -1;
+        (touch ? area : input).focus({ preventScroll: true });
+      });
+    };
+  }, [taskId]);
+
   const name = entry.description || subagentTitle(entry);
   const summary = subagentChipSummary(entry, now).join(" · ");
   return (
-    <div className={styles.subagentChip}>
+    <div ref={chip} className={styles.subagentChip}>
       <button
         type="button"
         className={styles.subagentChipMain}
@@ -1022,13 +1060,13 @@ function SubagentChip({ entry, now, onOpen }: { entry: SubagentEntry; now: numbe
         aria-label={tx("Subagent Info")}
         className={styles.contextPopover}
       >
-        <SubagentInfo entry={entry} now={now} />
+        <SubagentInfo ref={info} entry={entry} now={now} />
       </Popup>
     </div>
   );
 }
 
-function SubagentInfo({ entry, now }: { entry: SubagentEntry; now: number }) {
+function SubagentInfo({ ref, entry, now }: { ref: Ref<HTMLDivElement>; entry: SubagentEntry; now: number }) {
   const tx = useTx();
   const model = entry.model ? modelShortName(entry.model) : null;
   const context = entry.context ?? null;
@@ -1044,7 +1082,7 @@ function SubagentInfo({ entry, now }: { entry: SubagentEntry; now: number }) {
       : null;
   const elapsed = subagentElapsed(entry, now);
   return (
-    <div className={styles.contextDetails}>
+    <div ref={ref} className={styles.contextDetails}>
       <div className={styles.sessionInfoHeader}>
         <strong>
           <T>Subagent Info</T>
@@ -1106,19 +1144,35 @@ function SubagentInfo({ entry, now }: { entry: SubagentEntry; now: number }) {
 }
 
 /** The subagents of the conversation still at work, to look in on. */
-export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | null; onOpen: (id: string) => void }) {
+export function WorkingSubagents({
+  taskId,
+  entries,
+  onOpen,
+}: {
+  taskId: string;
+  entries: AgentEntry[] | null;
+  onOpen: (id: string) => void;
+}) {
   const working = (entries ?? []).filter((e): e is SubagentEntry => e.type === "subagent" && subagentWorking(e.status));
   if (!working.length) return null;
-  return <WorkingSubagentStrip working={working} onOpen={onOpen} />;
+  return <WorkingSubagentStrip taskId={taskId} working={working} onOpen={onOpen} />;
 }
 
-function WorkingSubagentStrip({ working, onOpen }: { working: SubagentEntry[]; onOpen: (id: string) => void }) {
+function WorkingSubagentStrip({
+  taskId,
+  working,
+  onOpen,
+}: {
+  taskId: string;
+  working: SubagentEntry[];
+  onOpen: (id: string) => void;
+}) {
   const tx = useTx();
   const now = useNow(1000);
   return (
     <div className={styles.subagentStrip} aria-label={tx("Subagents at work")}>
       {working.map((entry) => (
-        <SubagentChip key={entry.id} entry={entry} now={now} onOpen={onOpen} />
+        <SubagentChip key={entry.id} taskId={taskId} entry={entry} now={now} onOpen={onOpen} />
       ))}
     </div>
   );
