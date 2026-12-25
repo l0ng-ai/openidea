@@ -326,6 +326,8 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
+export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -638,6 +640,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: PYTHON_LOOP_TARGET_INSPECTION,
+    suppressId: "PyAssignmentToLoopOrWithParameter",
+    producer: PYTHON_LOOP_TARGET_PRODUCER,
+    name: "Assignments to 'for' loop or 'with' statement parameter",
+    group: "Python",
+    description:
+      "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+    defaultLevel: "weakWarning",
   },
 ];
 

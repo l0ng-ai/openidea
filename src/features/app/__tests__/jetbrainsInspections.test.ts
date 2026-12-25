@@ -95,3 +95,14 @@ it("carries the unresolved TOML reference inspection over to version catalogs", 
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the assignment to a loop or with parameter inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyAssignmentToLoopOrWithParameterInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-assignment-to-loop-or-with-parameter": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});

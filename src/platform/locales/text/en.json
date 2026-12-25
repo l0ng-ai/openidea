@@ -9372,5 +9372,8 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Assignments to 'for' loop or 'with' statement parameter": "Assignments to 'for' loop or 'with' statement parameter",
+  "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.": "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+  "Variable `{name}` is already declared in `for` loop or `with` statement above": "Variable `{name}` is already declared in `for` loop or `with` statement above"
 }

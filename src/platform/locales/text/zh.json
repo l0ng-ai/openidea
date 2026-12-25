@@ -16119,5 +16119,8 @@
   "Download plugin updates automatically": "自动下载插件更新",
   "Unresolved Django URL reference": "未解析的 Django URL 引用",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "报告 {% url %} 标签中引号内的字面 URL 名称中，项目任何 urls.py 文件都未定义的那些名称。对于命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称，不作提示。",
-  "URL name '{name}' not found": "未找到 URL 名称 '{name}'"
+  "URL name '{name}' not found": "未找到 URL 名称 '{name}'",
+  "Assignments to 'for' loop or 'with' statement parameter": "对 'for' 循环或 'with' 语句参数的赋值",
+  "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.": "报告 `for` 循环或 `with` 语句的目标重复绑定了同一函数中外层 `for` 或 `with` 目标已绑定的名称。名称 `_` 会被忽略，属性和下标目标不检查。父 `for` 循环 `else` 分支中的内层语句不报告，嵌套的函数、类和 lambda 属于独立作用域。此检查仅基于语法，不提供快速修复。",
+  "Variable `{name}` is already declared in `for` loop or `with` statement above": "变量 `{name}` 已在上方的 `for` 循环或 `with` 语句中声明"
 }

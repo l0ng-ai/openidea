@@ -180,6 +180,10 @@ With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Ent
 
 With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
 
+### Assignments to loop and with targets
+
+A `for` loop or `with` statement target that repeats a name already bound by an enclosing `for` or `with` target in the same function is highlighted as a weak warning. The name `_` is ignored, and attribute and subscript targets (`for obj.x in …`, `for d[0] in …`) are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. No quick fix is offered.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -286,6 +290,6 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 ## Limitations
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
-- Code intelligence and diagnostics come from the language server; the IDE has no Python analysis of its own.
+- Code intelligence and diagnostics come from the language server; the IDE computes a few syntax-only inspections itself, such as the loop/with target check and the Python inheritance checks.
 - Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.
