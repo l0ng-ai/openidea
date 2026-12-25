@@ -9454,5 +9454,12 @@
   "Shadows name '{name}' from outer scope": "Shadows name '{name}' from outer scope",
   "Shadowing names from outer scopes": "Shadowing names from outer scopes",
   "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.": "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
-  "Rename element": "Rename element"
+  "Rename element": "Rename element",
+  "collections": "collections",
+  "fields": "fields",
+  "{size} inferred": "{size} inferred",
+  "MongoDB data sources have no query console yet": "MongoDB data sources have no query console yet",
+  "Added to the connection string as options, e.g. authSource. TLS is set in the SSH/SSL tab. connect_timeout is in seconds.": "Added to the connection string as options, e.g. authSource. TLS is set in the SSH/SSL tab. connect_timeout is in seconds.",
+  "Signs in here unless authSource is set; admin when empty": "Signs in here unless authSource is set; admin when empty",
+  "PEM file with the certificate and its key": "PEM file with the certificate and its key"
 }

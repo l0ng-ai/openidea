@@ -16200,5 +16200,12 @@
   "Shadows name '{name}' from outer scope": "名称 '{name}' 遮蔽了外层作用域中的名称",
   "Shadowing names from outer scopes": "遮蔽外层作用域的名称",
   "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.": "报告遮蔽了外层作用域绑定的名称、参数或嵌套定义。不报告 'self'、'_'、以下划线开头的参数、类级别的定义、声明为 'global' 或 'nonlocal' 的名称以及推导式变量。按 Alt+Enter 可重命名该元素。",
-  "Rename element": "重命名元素"
+  "Rename element": "重命名元素",
+  "collections": "集合",
+  "fields": "字段",
+  "{size} inferred": "{size}（推断）",
+  "MongoDB data sources have no query console yet": "MongoDB 数据源暂不支持查询控制台",
+  "Added to the connection string as options, e.g. authSource. TLS is set in the SSH/SSL tab. connect_timeout is in seconds.": "作为选项添加到连接字符串中，例如 authSource。TLS 在“SSH/SSL”选项卡中设置。connect_timeout 以秒为单位。",
+  "Signs in here unless authSource is set; admin when empty": "未设置 authSource 时在此数据库登录；留空则为 admin",
+  "PEM file with the certificate and its key": "包含证书及其私钥的 PEM 文件"
 }
