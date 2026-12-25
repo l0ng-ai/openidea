@@ -95,3 +95,14 @@ it("carries the unresolved TOML reference inspection over to version catalogs", 
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the single quoted docstring inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PySingleQuotedDocstringInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-single-quoted-docstring": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
