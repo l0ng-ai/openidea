@@ -691,7 +691,7 @@ impl ProjectIndex {
     /// Releases spare memory and compacts the on-disk cache ("Clear caches").
     /// Blocking; call off the UI thread.
     pub fn compact(&self) {
-        self.shared.data.write().shrink();
+        self.shared.shrink_data();
         if let Some(store) = &self.shared.store {
             if let Err(e) = store.compact() {
                 tracing::debug!("index compact: {e}");
