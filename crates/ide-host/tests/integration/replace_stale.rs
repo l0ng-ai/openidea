@@ -271,8 +271,9 @@ async fn a_match_after_a_lone_carriage_return_is_compared_on_its_line() {
 
 /// The search and the editor don't read every file alike. While a file has not changed, each match
 /// of it is replaced as it is by its position alone, wherever the search read it from.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_of_an_unchanged_file_is_skipped() {
+/// One test per group of queries: together they open several hundred projects, which takes a
+/// Windows runner minutes.
+async fn nothing_of_an_unchanged_file_is_skipped(chosen: std::ops::Range<usize>) {
     let text = "价格 tok\r\n中文注释说明 tok Tok\r\n// tok\r\n";
     let utf16: Vec<u8> = format!("\u{feff}{text}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     let dashes = "-".repeat(550);
@@ -307,7 +308,7 @@ async fn nothing_of_an_unchanged_file_is_skipped() {
         regex(r"tok.*\n+.*tok"),
         regex(r"^|tok$"),
     ];
-    for (n, q) in queries.iter().enumerate() {
+    for (n, q) in queries.iter().enumerate().filter(|(n, _)| chosen.contains(n)) {
         for (name, bytes) in &files {
             // Closed, opened by the preview after the search, or closed since the search.
             let states = [(false, false), (false, true), (true, false), (true, true)];
@@ -353,4 +354,24 @@ async fn nothing_of_an_unchanged_file_is_skipped() {
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_in_any_state() {
+    nothing_of_an_unchanged_file_is_skipped(0..1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_whatever_the_case_or_context() {
+    nothing_of_an_unchanged_file_is_skipped(1..4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_past_a_limit_or_by_word() {
+    nothing_of_an_unchanged_file_is_skipped(4..6).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_across_lines() {
+    nothing_of_an_unchanged_file_is_skipped(6..8).await;
 }
