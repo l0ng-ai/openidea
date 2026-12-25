@@ -5,7 +5,9 @@
  * `icon_dark.*` first in a dark theme; SVG before PNG.
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { call, commands } from "@/platform/ipc";
+import { toBase64 } from "@/platform/base64";
+import { readDesktopFile, writeDesktopBase64 } from "@/platform/desktopFiles";
+import { callDesktop } from "@/platform/ipc";
 import { parseRemoteLocation } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
 
@@ -48,7 +50,7 @@ function subscribe(listener: () => void): () => void {
 async function load(root: string, darkTheme: boolean, key: string) {
   for (const path of projectIconCandidates(root, darkTheme)) {
     // oxlint-disable-next-line no-await-in-loop -- candidates are ordered by preference; the first readable icon wins
-    const url = await call(commands.fsReadImage(path)).catch(() => null);
+    const url = await callDesktop<string>("fs_read_image", { path }).catch(() => null);
     if (url) {
       icons.set(key, { url, path });
       emit();
@@ -89,12 +91,18 @@ export async function setProjectIcon(root: string, file: string | null): Promise
   const ext = file?.toLowerCase().split(".").pop();
   if (file && !PROJECT_ICON_EXTENSIONS.includes(ext as (typeof PROJECT_ICON_EXTENSIONS)[number]))
     throw new Error("A project icon is an SVG or PNG image");
+  // Written before the old icons go: that can fail, and `file` can be one of them.
+  const target = file && childPath(root, ".openidea", `icon.${ext}`);
+  if (target) {
+    const picked = await readDesktopFile(file, Infinity);
+    await writeDesktopBase64(target, toBase64(new Uint8Array(await picked!.arrayBuffer())));
+  }
   await Promise.all(
-    PROJECT_ICON_EXTENSIONS.flatMap((e) => [`icon.${e}`, `icon_dark.${e}`]).map((name) =>
-      call(commands.fsDelete(childPath(root, ".openidea", name), true)).catch(() => undefined),
-    ),
+    PROJECT_ICON_EXTENSIONS.flatMap((e) => [`icon.${e}`, `icon_dark.${e}`])
+      .map((name) => childPath(root, ".openidea", name))
+      .filter((path) => path !== target)
+      .map((path) => callDesktop("fs_delete", { path, permanently: true }).catch(() => undefined)),
   );
-  if (file) await call(commands.fsCopy(file, childPath(root, ".openidea", `icon.${ext}`)));
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
   emit();
 }

@@ -3294,7 +3294,7 @@ pub async fn vcs_pending_patch(
     const MAX_PATCH: usize = 1 << 20;
     let project = host.project(window)?;
     blocking(move || {
-        project.with_repo_at(repo.as_deref(), |r| {
+        project.with_backend_at(repo.as_deref(), |r| {
             let changes = r.pending_changes(&options, MAX_PATCH, &|path| project.vcs_encoding(path, None))?;
             Ok(changes.into_iter().filter_map(|c| c.diff).collect())
         })

@@ -18,6 +18,7 @@ import { SearchField } from "./Input";
 import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
 import { fuzzyMatch } from "./match";
+import { useWidestItems, type TextWidth } from "./useWidestItems";
 import styles from "./Select.module.css";
 
 export interface SelectOption<V extends string = string> {
@@ -140,28 +141,17 @@ export function SelectListbox<V extends string = string>({
   const popupInner = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const fontProbe = useRef<HTMLSpanElement>(null);
-  const [measuredOptions, setMeasuredOptions] = useState<readonly SelectOption<V>[]>([]);
   const large = options.length > 60;
-  const sizerOptions = large ? measuredOptions : options;
   // Rank large sets by glyph width and mount only the widest candidates for DOM measurement.
-  useLayoutEffect(() => {
-    const probe = fontProbe.current;
-    if (!large || !probe) return;
-    const canvas = probe.ownerDocument.createElement("canvas").getContext("2d");
-    if (!canvas) {
-      setMeasuredOptions(options);
-      return;
-    }
-    const measure = () => {
-      const { fontStyle, fontWeight, fontSize, fontFamily } = getComputedStyle(probe);
-      const normal = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
-      const emphasized = `${fontStyle} 600 ${fontSize} ${fontFamily}`;
+  const pickWidest = useCallback(
+    (options: readonly SelectOption<V>[], textWidth: TextWidth) => {
       const ranked = options.map((option) => {
-        canvas.font = option.emphasized ? emphasized : normal;
-        const label = canvas.measureText(option.verbatim ? option.label : given(option.label)).width;
-        canvas.font = normal;
+        const label = textWidth(
+          option.verbatim ? option.label : given(option.label),
+          option.emphasized ? 600 : undefined,
+        );
         const detail = option.verbatimDetail ? option.detail : given(option.detail);
-        const detailWidth = detail ? Math.min(240, canvas.measureText(detail).width) + 6 : 0;
+        const detailWidth = detail ? Math.min(240, textWidth(detail)) + 6 : 0;
         const indent = option.tree ? option.tree.depth * 16 + 18 : 0;
         return { option, label, total: label + detailWidth + indent + (option.icon ? 20 : 0) };
       });
@@ -177,21 +167,12 @@ export function SelectListbox<V extends string = string>({
           .sort((a, b) => b.label - a.label);
         for (const { option } of labels.slice(0, 12)) picked.add(option);
       }
-      const next = [...picked];
-      setMeasuredOptions((previous) =>
-        previous.length === next.length && previous.every((option, i) => option === next[i]) ? previous : next,
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(probe);
-    const fonts = probe.ownerDocument.fonts;
-    fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      observer.disconnect();
-      fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [options, large, alignDetails, given]);
+      return [...picked];
+    },
+    [alignDetails, given],
+  );
+  const widestOptions = useWidestItems(fontProbe, large ? options : null, pickWidest);
+  const sizerOptions = large ? widestOptions : options;
   // The list virtualizes its rows, so measure the widest labels in the hidden sizer.
   // Keep the column stable when searching and when the UI font changes.
   useLayoutEffect(() => {
