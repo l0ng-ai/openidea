@@ -163,7 +163,8 @@ import {
   type OptimizationTarget,
 } from "./optimizePrompt";
 import styles from "./Composer.module.css";
-import { isImeKey } from "@/platform/ime";
+import { useFormFactor } from "@/platform/formFactor";
+import { isImeKey, proseEditorAttributes } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
 
 const MAX_ITEMS = 12;
@@ -440,6 +441,8 @@ export function Composer(props: ComposerProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
+  const contentAttrsSlot = useRef(new Compartment());
+  const touch = useFormFactor((s) => s.touch);
   const pasteRawUntilRef = useRef(0);
   /** The third backtick landed while an input method kept a composition open: transform at compositionend. */
   const pendingFence = useRef(false);
@@ -513,12 +516,7 @@ export function Composer(props: ComposerProps) {
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
-          EditorView.contentAttributes.of({
-            "aria-multiline": "true",
-            spellcheck: "false",
-            autocorrect: "off",
-            autocapitalize: "off",
-          }),
+          contentAttrsSlot.current.of([]),
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: (e, v) => onKeyDownRef.current(e, v),
@@ -590,6 +588,19 @@ export function Composer(props: ComposerProps) {
       effects: readOnlySlot.current.reconfigure(EditorState.readOnly.of(!!props.readOnly)),
     });
   }, [props.readOnly, id]);
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: contentAttrsSlot.current.reconfigure(
+        EditorView.contentAttributes.of({
+          "aria-multiline": "true",
+          ...proseEditorAttributes(touch, {
+            enterKeyHint: sendWith === "enter" ? "send" : "enter",
+          }),
+        }),
+      ),
+    });
+  }, [touch, sendWith, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.contentDOM.setAttribute("aria-label", tx("Message"));

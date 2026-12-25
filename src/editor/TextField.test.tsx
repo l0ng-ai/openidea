@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { activate as activateVim } from "@/features/vim";
 import { useVimSettings } from "@/features/vim/settings";
+import { useFormFactor } from "@/platform/formFactor";
 import { TextField, type TextFieldHandle } from "./TextField";
 
 const contentOf = (label: string) => {
@@ -73,6 +74,7 @@ function renderHandleField(label: string, initial: string) {
 }
 
 afterEach(() => {
+  useFormFactor.setState({ formFactor: "desktop", touch: false });
   useVimSettings.setState({ enabled: false, handlers: {} }, true);
 });
 
@@ -242,5 +244,41 @@ describe("TextField", () => {
       view.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyRedo", cancelable: true }));
     });
     expect(view.state.doc.toString()).toBe("start edited");
+  });
+
+  it("enables mobile autocorrect and predictive text only for prose (spellCheck) fields on touch devices", () => {
+    function Pair() {
+      const [a, setA] = useState("");
+      const [b, setB] = useState("");
+      return (
+        <>
+          <TextField path="test://prose" ariaLabel="Commit message" spellCheck value={a} onChange={setA} />
+          <TextField path="test://code" ariaLabel="Expression" value={b} onChange={setB} />
+        </>
+      );
+    }
+    render(<Pair />);
+    const prose = contentOf("Commit message");
+    const code = contentOf("Expression");
+
+    // Desktop keeps autocorrect, autocapitalize, and writing suggestions off.
+    expect(prose.getAttribute("spellcheck")).toBe("true");
+    expect(prose.getAttribute("autocorrect")).toBe("off");
+    expect(prose.getAttribute("autocapitalize")).toBe("off");
+    expect(prose.getAttribute("writingsuggestions")).toBe("false");
+    expect(code.getAttribute("spellcheck")).toBe("false");
+    expect(code.getAttribute("autocorrect")).toBe("off");
+
+    // Touch enables them on prose fields while keeping technical fields strictly off.
+    act(() => useFormFactor.setState({ formFactor: "phone", touch: true }));
+    expect(prose.getAttribute("spellcheck")).toBe("true");
+    expect(prose.getAttribute("autocorrect")).toBe("on");
+    expect(prose.getAttribute("autocapitalize")).toBe("sentences");
+    expect(prose.getAttribute("writingsuggestions")).toBe("true");
+
+    expect(code.getAttribute("spellcheck")).toBe("false");
+    expect(code.getAttribute("autocorrect")).toBe("off");
+    expect(code.getAttribute("autocapitalize")).toBe("off");
+    expect(code.getAttribute("writingsuggestions")).toBe("false");
   });
 });
