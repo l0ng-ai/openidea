@@ -95,6 +95,7 @@ fn shell_script_leaves_other_commands_alone() {
 /// Says "Hi", edits a file, asks to run a command and reports what it was allowed.
 #[derive(Default)]
 struct FakeAgent {
+    report_plan_before_config_reply: bool,
     /// Every connection's agent side, kept open.
     servers: Mutex<Vec<Peer>>,
     calls: Mutex<Vec<String>>,
@@ -641,6 +642,9 @@ impl Handler for FakeAgent {
                 }
             }
             "session/set_config_option" | "session/set_mode" => {
+                if self.report_plan_before_config_reply && params["configId"] == "mode" {
+                    self.update(&session, json!({"sessionUpdate":"current_mode_update","currentModeId":"plan"}));
+                }
                 if method == "session/set_config_option" && !self.delay_config.is_zero() {
                     *self.config_entered.lock() = Some(std::time::Instant::now());
                     std::thread::sleep(self.delay_config);
@@ -17250,4 +17254,208 @@ async fn sequential_unreported_edit_on_same_file_is_still_attributed_to_later_ta
 
     assert_eq!(changed(&mgr, &b).await, ["shared.txt"]);
     assert_eq!(turn_changed(&mgr, &b).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["shared.txt"]);
+}
+
+mod review {
+    use super::*;
+    use crate::review::Origin;
+
+    async fn start(mgr: &AgentManager) -> String {
+        mgr.set_review_setting_hook(|| true);
+        let task = mgr
+            .create(NewAgentTask { prompt: text("edit"), provider: "claude".into(), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(mgr, &task.id, AgentStatus::NeedsInput).await;
+        mode(mgr, &task.id, "acceptEdits");
+        task.id
+    }
+
+    fn mode(mgr: &AgentManager, id: &str, value: &str) {
+        let task = mgr.task(id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"config_option_update", "configOptions":[{
+                "id":"mode","category":"mode","type":"select","currentValue":value,
+                "options":[{"value":"plan"},{"value":"acceptEdits"},{"value":"bypassPermissions"}]
+            }]}),
+        );
+    }
+
+    fn setup() -> (Checkout, AgentManager) {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a", "old\ngap\nlast\n");
+        repo.write("b", "old\n");
+        repo.commit("initial");
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        (repo, mgr)
+    }
+
+    fn write(repo: &Checkout, mgr: &AgentManager, name: &str, after: &str) {
+        let before = repo.read(name);
+        repo.write(name, after);
+        mgr.review_edit(&repo.dir.join(name), Origin::AgentTool, &before, after);
+    }
+
+    async fn finish(mgr: &AgentManager, id: &str) {
+        mgr.cancel(id, None).unwrap();
+        wait_for(mgr, id, AgentStatus::Ready).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agent_review_foreign_writes_missing_call_time() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        let task = mgr.task(&id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"completed"}),
+        );
+        {
+            let mut state = task.state.lock();
+            let entries = &mut state.history.conversation.main.entries;
+            let call = entries
+                .iter_mut()
+                .find_map(|entry| match entry {
+                    AgentEntry::Tool { id, started_ms, .. } if id == "command" => Some(started_ms),
+                    _ => None,
+                })
+                .unwrap();
+            *call = None;
+            assert!(unreported_writes(entries, Some(now_ms())).is_none());
+        }
+        repo.write("b", "changed\n");
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_hunks(&repo.dir.join("b")).unwrap().hunks[0].old_text, "old\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_subagents_edit_card_vouches_for_the_new_file() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        let task = mgr.task(&id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore", "state": {"state": "running"}}),
+        );
+        task.on_update(
+            Some("c1"),
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "sub-edit", "kind": "edit", "title": "Write",
+            "status": "completed", "locations": [{"path": repo.dir.join("made")}]}),
+        );
+        repo.write("made", "agent\n");
+        finish(&mgr, &id).await;
+        let files = mgr.review_files();
+        assert_eq!(files.len(), 1);
+        assert!(!files[0].unconfirmed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mode_switch_empty_reply_reapplies_the_selected_mode() {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a", "base\n");
+        repo.commit("initial");
+        let agent = Arc::new(FakeAgent { report_plan_before_config_reply: true, ..Default::default() });
+        let mgr = manager(&repo.dir, agent.clone());
+        let id = start(&mgr).await;
+        mode(&mgr, &id, "plan");
+        mgr.set_config(&id, "mode", "acceptEdits".into()).await.unwrap();
+        assert!(agent.calls.lock().contains(&"session/set_config_option \"acceptEdits\"".to_owned()));
+        write(&repo, &mgr, "a", "changed\n");
+        assert_eq!(mgr.review_files().len(), 1);
+        finish(&mgr, &id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mode_switch_plan_accept_bypass_and_toggle() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        mode(&mgr, &id, "plan");
+        write(&repo, &mgr, "a", "plan\ngap\nlast\n");
+        mode(&mgr, &id, "acceptEdits");
+        write(&repo, &mgr, "a", "edit\ngap\nlast\n");
+        mode(&mgr, &id, "bypassPermissions");
+        write(&repo, &mgr, "a", "edit\ngap\nother\n");
+        mode(&mgr, &id, "acceptEdits");
+        mgr.set_review_setting_hook(|| false);
+        mgr.review_setting_changed();
+        write(&repo, &mgr, "b", "other\n");
+        let hunks = mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks;
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_text, "plan\n");
+        assert_eq!(mgr.review_files().len(), 1);
+        finish(&mgr, &id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shared_two_tasks_and_deletion_keep_the_first_base() {
+        let (repo, mgr) = setup();
+        let first = start(&mgr).await;
+        write(&repo, &mgr, "a", "first\ngap\nlast\n");
+        finish(&mgr, &first).await;
+        let second = start(&mgr).await;
+        write(&repo, &mgr, "a", "second\ngap\nlast\n");
+        finish(&mgr, &second).await;
+        mgr.delete(&first, false, false).await.unwrap();
+        mgr.delete(&second, false, false).await.unwrap();
+        assert_eq!(mgr.review_files().len(), 1);
+        assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].old_text, "old\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_of_a_kept_edit_leaves_the_file_out_of_the_queue() {
+        // The chat's rollback of the turn, then the Changes tab's of the file.
+        for chat in [true, false] {
+            let (repo, mgr) = setup();
+            let id = start(&mgr).await;
+            write(&repo, &mgr, "b", "changed\n");
+            let file = mgr.review_files().remove(0);
+            let keep = crate::review::AgentReviewKeep { path: file.path, revision: file.revision, hunk: None };
+            assert!(mgr.review_keep(&[keep]).is_empty());
+            finish(&mgr, &id).await;
+            if chat {
+                mgr.rollback(&id, 0, true).await.unwrap();
+            } else {
+                mgr.rollback_changes(&id, Some(vec!["b".into()]), AgentChangesView::LastTurn).await.unwrap();
+            }
+            assert_eq!(repo.read("b"), "old\n", "chat: {chat}");
+            assert!(mgr.review_files().is_empty(), "chat: {chat}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_card_selected_file_changes_and_all() {
+        for view in [AgentChangesView::LastTurn, AgentChangesView::Group, AgentChangesView::SinceStart] {
+            let (repo, mgr) = setup();
+            let id = start(&mgr).await;
+            write(&repo, &mgr, "a", "first\ngap\nlast\n");
+            write(&repo, &mgr, "b", "second\n");
+            finish(&mgr, &id).await;
+            assert_eq!(mgr.review_files().len(), 2);
+            mgr.rollback_changes(&id, Some(vec!["a".into()]), view).await.unwrap();
+            let files = mgr.review_files();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path.0, repo.dir.join("b"));
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+            assert!(mgr.review_files().is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_turn_keeps_previous_hunks() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        write(&repo, &mgr, "a", "first\ngap\nlast\n");
+        finish(&mgr, &id).await;
+        mgr.prompt(&id, text("ask"), false).await.unwrap();
+        wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+        mode(&mgr, &id, "acceptEdits");
+        write(&repo, &mgr, "a", "first\ngap\nsecond\n");
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_files()[0].hunks, 2);
+        mgr.rollback(&id, 1, true).await.unwrap();
+        assert_eq!(mgr.review_files()[0].hunks, 1);
+        assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].start, 0);
+    }
 }

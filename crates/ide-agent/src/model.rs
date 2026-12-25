@@ -1509,6 +1509,9 @@ pub struct AgentTaskGroup {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
+    Review {
+        files: Vec<crate::review::AgentReviewFile>,
+    },
     TaskOrganization {
         revision: u32,
         organization: Box<AgentTaskOrganization>,

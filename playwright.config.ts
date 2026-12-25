@@ -37,6 +37,7 @@ export default defineConfig({
         "markdownPreviewSelection.spec.ts",
         "selectionDomDuringDrag.spec.ts",
         "agentChipAlignment.spec.ts",
+        "agentInlineReview.spec.ts",
         "agentSelectionDrag.spec.ts",
         "debugValueLayout.spec.ts",
         "findInFilesArrows.spec.ts",

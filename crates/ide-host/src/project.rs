@@ -1409,6 +1409,21 @@ impl Host {
         tracing::info!("opened {} in window {window} in {} ms {laps:?}", root.display(), started.elapsed().as_millis());
 
         let (db, http_history, agents) = self.project_services(&root, &project_key, &settings, &sink);
+        documents.add_observer(Arc::new(ReviewObserver(Arc::downgrade(&agents))));
+        let review_docs = Arc::downgrade(&documents);
+        agents.set_review_documents(move |full| {
+            let Some(docs) = review_docs.upgrade() else { return Default::default() };
+            let paths: Vec<_> = docs
+                .open_documents()
+                .into_iter()
+                .filter_map(|id| docs.identity(id).ok().map(|(path, _)| path))
+                .collect();
+            // The final write can precede its watcher event by a whole turn.
+            if full {
+                docs.on_disk_changed(&paths);
+            }
+            paths.into_iter().map(|path| ide_core::canonicalize(&path).unwrap_or(path)).collect()
+        });
         let _ = agents_weak.set(Arc::downgrade(&agents));
         agents.set_fs_watcher_attached(watcher.polling().is_none() && watcher.unwatched_reason().is_none());
         let db_sources_watch = db_sources_watch(&db, &sink, &self.runtime);
@@ -1706,6 +1721,10 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_review_setting_hook(move || settings.effective().agents.review_edits);
         }
         {
             let trust = self.trust.clone();
@@ -4483,6 +4502,40 @@ impl ide_agent::EnvSecrets for AgentEnvSecrets {
 
     fn keys(&self, prefix: &str) -> Vec<String> {
         self.secrets.keys(prefix)
+    }
+}
+
+struct ReviewObserver(std::sync::Weak<ide_agent::AgentManager>);
+
+impl DocumentObserver for ReviewObserver {
+    fn moved(&self, from: &Path, to: &Path) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_move(from, to);
+        }
+    }
+
+    fn observes_text(&self) -> bool {
+        self.0.upgrade().is_some_and(|a| a.observing_review())
+    }
+
+    fn text_changed(&self, path: &Path, origin: ide_workspace::documents::EditOrigin, before: &str, after: &str) {
+        use ide_agent::review::Origin;
+        use ide_workspace::documents::EditOrigin;
+        if let Some(agents) = self.0.upgrade() {
+            let origin = match origin {
+                EditOrigin::User => Origin::User,
+                EditOrigin::Disk => Origin::Disk,
+                EditOrigin::AgentTool => Origin::AgentTool,
+                EditOrigin::Ide => Origin::Ide,
+            };
+            agents.review_edit(path, origin, before, after);
+        }
+    }
+
+    fn saved(&self, _: ide_core::DocId, path: &Path, text: &str, _: &[u8]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_edit(path, ide_agent::review::Origin::Save, "", text);
+        }
     }
 }
 

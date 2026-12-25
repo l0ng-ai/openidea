@@ -1614,7 +1614,9 @@ pub async fn vcs_commit(
         project.with_backend_recorded(repo.as_deref(), None, |r| {
             let encoding = |path: &Path| project.vcs_encoding(path, None);
             match r.as_git() {
-                Some(git) => git.commit_with_cancel(&message, &options, &encoding, &cancel),
+                Some(git) => {
+                    project.agents.review_commit(git, || git.commit_with_cancel(&message, &options, &encoding, &cancel))
+                }
                 None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
                 None => r.commit(&message, &options, &encoding),
             }
@@ -1630,7 +1632,11 @@ pub async fn vcs_commit(
 pub async fn vcs_keep_amend_commit(host: &Host, window: &str, repo: PathBuf, commit: String) -> IdeResult<String> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || project.with_repo_recorded(Some(&repo), None, |r| r.keep_amend_commit(&commit))).await
+    blocking(move || {
+        project
+            .with_repo_recorded(Some(&repo), None, |r| project.agents.review_commit(r, || r.keep_amend_commit(&commit)))
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -2772,16 +2778,22 @@ pub async fn vcs_operation(
                 let result = match op {
                     GitOperation::Continue | GitOperation::StageAndContinue => {
                         let stage = matches!(op, GitOperation::StageAndContinue);
-                        return r.continue_operation_with(stage, empty_action, &cancel, &out).map(empty_result);
-                    }
-                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
-                        return r
-                            .continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                        return project
+                            .agents
+                            .review_commit(r, || r.continue_operation_with(stage, empty_action, &cancel, &out))
                             .map(empty_result);
                     }
-                    GitOperation::FinishMerge { branch, head, target } => {
-                        r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)
+                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
+                        return project
+                            .agents
+                            .review_commit(r, || {
+                                r.continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                            })
+                            .map(empty_result);
                     }
+                    GitOperation::FinishMerge { branch, head, target } => project
+                        .agents
+                        .review_commit(r, || r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)),
                     GitOperation::Abort { expected, expected_rebase } => {
                         check_rebase_state(r, expected_rebase.as_ref())?;
                         r.abort_expected_operation(expected.as_deref(), &cancel, &out)

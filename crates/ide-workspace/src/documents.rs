@@ -122,6 +122,14 @@ pub struct SaveIoBlock {
     pub release: std::sync::mpsc::Receiver<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditOrigin {
+    User,
+    Disk,
+    AgentTool,
+    Ide,
+}
+
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
 /// without `ide-workspace` depending on them.
 ///
@@ -132,6 +140,12 @@ pub struct SaveIoBlock {
 /// different documents may run concurrently. Binary and too-large documents are
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
+    fn moved(&self, _from: &Path, _to: &Path) {}
+    /// Only observers needing both versions should pay for materializing the two ropes.
+    fn observes_text(&self) -> bool {
+        false
+    }
+    fn text_changed(&self, _path: &Path, _origin: EditOrigin, _before: &str, _after: &str) {}
     fn opened(&self, _info: &DocumentInfo) {}
     fn virtual_opened(&self, info: &DocumentInfo, _provider: ServerId) {
         self.opened(info);
@@ -1063,6 +1077,22 @@ impl Documents {
         }
     }
 
+    fn text_change(&self, st: &DocState, before: Document, origin: EditOrigin) {
+        if !st.observed {
+            return;
+        }
+        let old = OnceCell::<String>::new();
+        let new = OnceCell::<String>::new();
+        for observer in self.observers.read().iter().filter(|o| o.observes_text()) {
+            observer.text_changed(
+                &st.path,
+                origin,
+                old.get_or_init(|| before.text()),
+                new.get_or_init(|| st.doc.text()),
+            );
+        }
+    }
+
     fn notify_changed(
         &self,
         doc: DocId,
@@ -1097,6 +1127,7 @@ impl Documents {
                 tracing::warn!("edit rejected: {} is read-only", st.path.display());
                 return Err(read_only_error(&st.path));
             }
+            let before = st.doc.clone();
             let (applied, edits) = st.doc.apply_detailed(base_version, &changes).inspect_err(|e| {
                 // A stale version is routine (the UI rebases); anything else makes the editor drop the edit.
                 if e.kind != ErrorKind::OutOfSync {
@@ -1105,6 +1136,7 @@ impl Documents {
             })?;
             let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
             self.set_dirty(doc, st, dirty);
+            self.text_change(st, before, EditOrigin::User);
             self.notify_changed(doc, st, &applied, &edits, None);
             Ok(st.doc.version())
         })
@@ -1112,6 +1144,10 @@ impl Documents {
 
     /// Applies a backend-originated edit and emits `IdeEvent::DocPatched`.
     pub fn apply_edits(&self, doc: DocId, edits: &[TextEdit]) -> IdeResult<u32> {
+        self.apply_edits_from(doc, edits, EditOrigin::User)
+    }
+
+    fn apply_edits_from(&self, doc: DocId, edits: &[TextEdit], origin: EditOrigin) -> IdeResult<u32> {
         self.with_doc(doc, |st| {
             if st.read_only {
                 return Err(read_only_error(&st.path));
@@ -1120,7 +1156,9 @@ impl Documents {
                 return Ok(st.doc.version());
             }
             let base_version = st.doc.version();
+            let before = st.doc.clone();
             let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
+            self.text_change(st, before, origin);
             self.patched(
                 doc,
                 st,
@@ -1163,7 +1201,9 @@ impl Documents {
             if edits.is_empty() {
                 return Ok(Some(version));
             }
+            let before = st.doc.clone();
             let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
+            self.text_change(st, before, EditOrigin::User);
             self.patched(
                 doc,
                 st,
@@ -1195,7 +1235,7 @@ impl Documents {
 
     /// Minimal-diff replacement; no event when the text is unchanged.
     fn replace_locked(&self, doc: DocId, st: &mut DocState, text: &str) -> IdeResult<bool> {
-        self.replace_locked_from(doc, st, text, None)
+        self.replace_locked_from(doc, st, text, None, EditOrigin::Disk)
     }
 
     fn replace_locked_from(
@@ -1204,6 +1244,7 @@ impl Documents {
         st: &mut DocState,
         text: &str,
         provider: Option<ServerId>,
+        origin: EditOrigin,
     ) -> IdeResult<bool> {
         let set = st.doc.diff(text);
         if set.changes.is_empty() {
@@ -1213,7 +1254,9 @@ impl Documents {
             return Ok(false);
         }
         let base_version = st.doc.version();
+        let before = st.doc.clone();
         let (applied, edits) = st.doc.apply_detailed(base_version, &set)?;
+        self.text_change(st, before, origin);
         self.patched(
             doc,
             st,
@@ -1229,7 +1272,7 @@ impl Documents {
             if st.read_only {
                 return Err(read_only_error(&st.path));
             }
-            if self.replace_locked(doc, st, text)? {
+            if self.replace_locked_from(doc, st, text, None, EditOrigin::User)? {
                 self.set_dirty(doc, st, true);
             }
             Ok(st.doc.version())
@@ -1570,6 +1613,26 @@ impl Documents {
             }),
             None => Ok(!writable),
         }
+    }
+
+    /// The text an edit of the file at `path` starts from: its unsaved buffer's, else the
+    /// file's. Fails for anything but a regular file, and for an unsaved buffer whose file
+    /// changed underneath, which has no single current text.
+    pub fn current_text(&self, path: &Path) -> IdeResult<String> {
+        let stale = || IdeError::new(ErrorKind::OutOfSync, format!("{} changed on disk", path.display()));
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return Err(stale());
+        }
+        let info = self.open(path)?;
+        let text = self.with_doc(info.id, |state| {
+            self.check_disk_conflict(info.id, state);
+            if state.dirty && state.disk_conflict {
+                return Err(stale());
+            }
+            Ok(state.doc.text())
+        });
+        self.close(info.id);
+        text
     }
 
     /// Whether the document has unsaved changes.
@@ -1953,7 +2016,7 @@ impl Documents {
     ) -> IdeResult<DocumentEncoding> {
         ide_vfs::encode("", encoding, false)?;
         st.doc.set_line_ending(LineEnding::detect(text));
-        self.replace_locked_from(doc, st, text, provider)?;
+        self.replace_locked_from(doc, st, text, provider, EditOrigin::Disk)?;
         st.encoding = encoding.to_owned();
         st.has_bom = has_bom;
         // Reloading is not an edit: the buffer matches its source again.

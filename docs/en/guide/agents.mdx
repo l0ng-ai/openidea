@@ -121,6 +121,19 @@ Click **Show changes** in the task header to list the files the task changed. A 
 
 Drag the pane's left edge to resize it. The width applies to every task and is remembered across restarts.
 
+#### Review edits in the editor
+
+Turn on **Review edits in the editor** in **Settings › Agents › General** to read what an agent wrote in the ordinary editor and decide on it piece by piece. It is off by default, it is your own setting (a project cannot change it), and it covers every local task of a Git project. Edits are reviewed only in modes that write files without asking but still ask before commands: **Accept edits** in Claude Code and **Auto Edit** in Gemini CLI. In a mode that asks before writing, you have already approved the edit, and in a mode that approves everything there is no review. This matters after an agent's first task: new tasks then start in the mode that approves everything, so set **Settings › Agents › Permissions › New tasks start** to **Asking for approval** or pick the mode for the task. Worktree tasks are reviewed with **Show changes** as above.
+
+The editor highlights each pending change against the text before the agent, not against Git, shows the removed lines above it and marks the changed words. Two buttons stand under every change:
+
+- **Keep** (`⌥⇧K` / `Alt+Shift+K`) accepts what you see, your own edits inside it included. It writes nothing to the file, and it cannot be taken back. It differs from **Accept** of a worktree task, which copies the task's changes into your checkout. **Keep File** (`⌥⇧S` / `Alt+Shift+S`) keeps every change of the file; **Keep All Agent Changes** in **Find Action** keeps the whole queue. If a change moved on since it was shown, Keep leaves it waiting and shows the new text.
+- **Undo** (`⌥⇧⌫` / `Alt+Shift+Backspace`) puts the text from before the agent back, together with whatever you changed inside that change; `⌘Z` / `Ctrl+Z` takes it back. **Undo Agent Changes in File** and **Undo All Agent Changes** are in **Find Action**. Undoing a file the agent created deletes it, after asking. A new file that no edit of the agent names (a command may have made it, or you, while one ran) is listed apart in that question.
+
+Undo waits while any agent works in the checkout; Keep does not. Undo also refuses, and writes nothing, when the file changed since it was shown, or when the text before the agent is not known for certain.
+
+Pending changes stay across turns, tasks and restarts, and turning the setting off keeps the ones already there while adding no new ones. A commit of yours accepts what it put into `HEAD`: any commit made in the IDE, and one made elsewhere while no agent is working. A commit the agent made, or one made outside the IDE while a turn or its background command was running, leaves its changes pending. A process an agent leaves running after its turn counts as yours. `git stash` removes the changes it stashes; popping it brings them back until the IDE restarts. Binary files, files over 8 MiB, ignored files that are not open in an editor, and projects without Git are not reviewed.
+
 ### Context from the editor
 
 - **Send to Agent** near the top of the editor and Project view context menus adds the selection or the selected files as `@` references to the message you typed last. When you select code, the same action appears as a button after the end of the selection; turn it off with **Show the Send to Agent button next to selected code** in **Settings › Editor › General › Appearance**. The action has no default shortcut; assign one in **Settings › Keymap**.

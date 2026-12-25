@@ -49,6 +49,7 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
     let project = host.project(window)?;
     host.blocking(move || {
         let info = project.documents.save_as(doc, &path)?;
+        project.agents.review_ide_created(&path);
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);
         }
@@ -69,6 +70,7 @@ pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
         let copied = project.documents.copy_as(doc, &path)?;
         if copied {
             super::refactor::update_copies(edit, &sink);
+            project.agents.review_ide_created(&path);
         }
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);

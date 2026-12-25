@@ -439,7 +439,13 @@ impl Documents {
     /// [`Self::apply_workspace_edit`] for an agent's edit (the MCP server's tools): undoable the
     /// same way, announced as an agent's (`by_agent`) rather than as a refactoring.
     pub fn apply_agent_workspace_edit(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
-        self.apply_workspace_edit_as(edit, true, true, &mut |_| Ok(()))
+        self.apply_workspace_edit_as(edit, true, true, false, &mut |_| Ok(())).map(drop)
+    }
+
+    /// [`Self::apply_workspace_edit`] for a command that says itself what it did: announced
+    /// like an agent's edit, so no "Refactoring applied" offer. The id is what undoes it.
+    pub fn apply_workspace_edit_quietly(&self, edit: &WorkspaceEdit) -> IdeResult<Option<u32>> {
+        self.apply_workspace_edit_as(edit, true, false, true, &mut |_| Ok(()))
     }
 
     /// [`Self::apply_workspace_edit`] for an edit a language server sends (`workspace/applyEdit`).
@@ -462,7 +468,7 @@ impl Documents {
         remember: bool,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
     ) -> IdeResult<()> {
-        self.apply_workspace_edit_as(edit, remember, false, before_operation)
+        self.apply_workspace_edit_as(edit, remember, false, false, before_operation).map(drop)
     }
 
     fn apply_workspace_edit_as(
@@ -470,11 +476,12 @@ impl Documents {
         edit: &WorkspaceEdit,
         remember: bool,
         by_agent: bool,
+        quiet: bool,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
-    ) -> IdeResult<()> {
+    ) -> IdeResult<Option<u32>> {
         let _operation = self.operations.lock();
         if edit.files.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Validate project rules before path resolution can erase linked components.
         crate::file_ops::validate_workspace_edit_paths(edit)?;
@@ -523,7 +530,7 @@ impl Documents {
         // commit turns this into an expendable undo snapshot.
         fs::write(record.directory.path().join("recovery"), b"commit in progress")?;
         let _active = ActiveEdit::new(&self.workspace_edit_active);
-        if let Err(error) = self.apply_sequence(&edit, before_operation, &mut record.written) {
+        if let Err(error) = self.apply_sequence(&edit, before_operation, &mut record.written, by_agent) {
             return Err(self.recover(record, error, Vec::new()));
         }
         record.after = match self.fingerprints(&roots) {
@@ -537,6 +544,7 @@ impl Documents {
         if let Err(error) = fs::remove_file(record.directory.path().join("recovery")) {
             return Err(self.recover(record, error.into(), Vec::new()));
         }
+        let mut remembered = None;
         if remember {
             let mut history = self.workspace_edits.lock();
             history.next += 1;
@@ -563,9 +571,16 @@ impl Documents {
                 });
             }
             history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
+            for movement in &moves {
+                for observer in self.observers() {
+                    observer.moved(&movement.from, &movement.to);
+                }
+            }
+            remembered = Some(id);
+            let by_agent = by_agent || quiet;
             self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected, moves, by_agent });
         }
-        Ok(())
+        Ok(remembered)
     }
 
     fn backup(&self, roots: &[PathBuf]) -> IdeResult<Record> {
@@ -709,7 +724,12 @@ impl Documents {
             })
             .collect();
         staged
-            .apply_sequence(&WorkspaceEdit { files, preconditions: Vec::new() }, &mut |_| Ok(()), &mut Written::new())
+            .apply_sequence(
+                &WorkspaceEdit { files, preconditions: Vec::new() },
+                &mut |_| Ok(()),
+                &mut Written::new(),
+                false,
+            )
             .map_err(|mut error| {
                 for root in &record.paths {
                     error.message = error
@@ -725,6 +745,7 @@ impl Documents {
         edit: &WorkspaceEdit,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
         written: &mut Written,
+        by_agent: bool,
     ) -> IdeResult<()> {
         for (index, file) in edit.files.iter().enumerate() {
             before_operation(index)?;
@@ -748,7 +769,8 @@ impl Documents {
                         // server request. A dirty flag alone can therefore describe
                         // a buffer whose encoded bytes already match the saved file.
                         let unsaved = self.with_doc(info.id, |state| Ok(state.dirty && differs_from_disk(state)?))?;
-                        self.apply_edits(info.id, edits)?;
+                        let origin = if by_agent { super::EditOrigin::AgentTool } else { super::EditOrigin::Ide };
+                        self.apply_edits_from(info.id, edits, origin)?;
                         // Do not save unrelated unsaved work as a side effect of a refactoring.
                         if !unsaved {
                             let bytes = self.with_doc(info.id, |state| self.write(info.id, state))?;
@@ -912,7 +934,7 @@ impl Documents {
                 continue;
             }
             let result = self.with_doc(*id, |state| {
-                self.replace_locked(*id, state, &before.doc.text())?;
+                self.replace_locked_from(*id, state, &before.doc.text(), None, super::EditOrigin::Ide)?;
                 state.encoding = before.encoding.clone();
                 state.encoding_chosen = before.encoding_chosen;
                 state.has_bom = before.has_bom;
@@ -989,7 +1011,7 @@ impl Documents {
                     Self::load_with_defaults(path, &defaults, state.editorconfig.as_ref())?.0
                 };
                 state.native_to_ascii = native_to_ascii;
-                self.replace_locked(id, state, &loaded.text)?;
+                self.replace_locked_from(id, state, &loaded.text, None, super::EditOrigin::Ide)?;
                 state.encoding = loaded.encoding;
                 state.has_bom = loaded.has_bom;
                 state.synced(loaded.mtime_ms, loaded.source_bytes);
@@ -1865,7 +1887,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn replace_old(paths: &[&Path]) -> WorkspaceEdit {
         WorkspaceEdit {
             files: paths
@@ -1877,6 +1898,104 @@ mod tests {
                 })
                 .collect(),
             ..Default::default()
+        }
+    }
+
+    mod edit_origin {
+        use super::*;
+        use crate::documents::{DocumentObserver, EditOrigin};
+
+        #[derive(Default)]
+        struct Changes(Mutex<Vec<(PathBuf, EditOrigin, String, String)>>);
+
+        impl DocumentObserver for Changes {
+            fn observes_text(&self) -> bool {
+                true
+            }
+
+            fn text_changed(&self, path: &Path, origin: EditOrigin, before: &str, after: &str) {
+                self.0.lock().push((path.to_owned(), origin, before.into(), after.into()));
+            }
+        }
+
+        impl Changes {
+            fn expect(&self, path: &Path, expected: &[(EditOrigin, &str, &str)]) {
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|&(origin, before, after)| (path.to_owned(), origin, before.to_owned(), after.to_owned()))
+                    .collect();
+                assert_eq!(std::mem::take(&mut *self.0.lock()), expected);
+            }
+        }
+
+        fn observe(dir: &Path) -> (Documents, PathBuf, DocId, Arc<Changes>) {
+            let path = dir.canonicalize().unwrap().join("a.txt");
+            fs::write(&path, "old\n").unwrap();
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            let info = docs.open(&path).unwrap();
+            let changes = Arc::new(Changes::default());
+            docs.add_observer(changes.clone());
+            (docs, path, info.id, changes)
+        }
+
+        fn type_text(docs: &Documents, id: DocId) {
+            docs.edit(id, 0, ChangeSet { changes: vec![TextChange { from: 0, to: 3, insert: "own".into() }] }).unwrap();
+        }
+
+        #[test]
+        fn typing() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (docs, path, id, changes) = observe(tmp.path());
+            type_text(&docs, id);
+            changes.expect(&path, &[(EditOrigin::User, "old\n", "own\n")]);
+        }
+
+        #[test]
+        fn disk_reload() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (docs, path, _, changes) = observe(tmp.path());
+            fs::write(&path, "disk\r\n").unwrap();
+            docs.on_disk_changed(std::slice::from_ref(&path));
+            changes.expect(&path, &[(EditOrigin::Disk, "old\n", "disk\n")]);
+        }
+
+        #[test]
+        fn disk_conflict_only_changes_text_on_reload() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (docs, path, id, changes) = observe(tmp.path());
+            type_text(&docs, id);
+            fs::write(&path, "disk\n").unwrap();
+            docs.on_disk_changed(std::slice::from_ref(&path));
+            assert!(docs.with_doc(id, |st| Ok(st.disk_conflict)).unwrap());
+            assert_eq!(docs.snapshot(id).unwrap().text, "own\n");
+            changes.expect(&path, &[(EditOrigin::User, "old\n", "own\n")]);
+            docs.discard_and_reload(id).unwrap();
+            changes.expect(&path, &[(EditOrigin::Disk, "own\n", "disk\n")]);
+        }
+
+        #[test]
+        fn agent_workspace_edit_and_ide_undo() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (docs, path, _, changes) = observe(tmp.path());
+            docs.apply_agent_workspace_edit(&replace_old(&[&path])).unwrap();
+            let id = docs.workspace_edits.lock().next;
+            docs.undo_workspace_edit(id).unwrap();
+            changes.expect(&path, &[(EditOrigin::AgentTool, "old\n", "new\n"), (EditOrigin::Ide, "new\n", "old\n")]);
+        }
+
+        #[test]
+        fn failed_workspace_edit_rolls_back_as_an_ide_operation() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (docs, path, _, changes) = observe(tmp.path());
+            let other = path.with_file_name("b.txt");
+            fs::write(&other, "old\n").unwrap();
+            let error = docs
+                .apply_workspace_edit_inner(&replace_old(&[&path, &other]), true, &mut |index| {
+                    if index == 1 { Err(IdeError::new(ErrorKind::Io, "injected failure")) } else { Ok(()) }
+                })
+                .unwrap_err();
+            assert!(error.message.contains("injected failure"));
+            changes.expect(&path, &[(EditOrigin::Ide, "old\n", "new\n"), (EditOrigin::Ide, "new\n", "old\n")]);
         }
     }
 
