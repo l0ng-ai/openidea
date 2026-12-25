@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ProjectInfo } from "@/bindings";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { setMachineRoute } from "@/platform/tauriCore";
 
@@ -101,6 +102,7 @@ beforeEach(() => {
 afterEach(() => {
   setCommandsRunElsewhere(false);
   setMachineRoute(null);
+  useFormFactor.setState({ formFactor: "desktop", touch: false });
   cleanup();
 });
 
@@ -321,5 +323,36 @@ describe("Composer Attach File…", () => {
     fireEvent.change(input, { target: { files: [huge] } });
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning", title: "File too large" }));
     expect(mocks.agentStageAttachment).not.toHaveBeenCalled();
+  });
+
+  it("enables autocorrect, sentence capitalization, and predictive text on touch devices while leaving desktop off", () => {
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Ask"
+        root="/workspace"
+        projectRoot="/workspace"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const content = container.querySelector<HTMLElement>(".cm-content")!;
+    expect(content.getAttribute("spellcheck")).toBe("false");
+    expect(content.getAttribute("autocorrect")).toBe("off");
+    expect(content.getAttribute("autocapitalize")).toBe("off");
+    expect(content.getAttribute("writingsuggestions")).toBe("false");
+    expect(content.getAttribute("enterkeyhint")).toBeNull();
+
+    act(() => useFormFactor.setState({ formFactor: "phone", touch: true }));
+    expect(content.getAttribute("spellcheck")).toBe("true");
+    expect(content.getAttribute("autocorrect")).toBe("on");
+    expect(content.getAttribute("autocapitalize")).toBe("sentences");
+    expect(content.getAttribute("writingsuggestions")).toBe("true");
+    expect(content.getAttribute("enterkeyhint")).toBe("send");
+
+    act(() => useProject.setState((s) => ({ ...s, settings: { agents: { sendWith: "modEnter" } } as never })));
+    expect(content.getAttribute("enterkeyhint")).toBe("enter");
   });
 });

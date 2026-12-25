@@ -74,6 +74,34 @@ test("content taller than the changes panel never narrows the commit tree (#7433
   expect(result.narrowed).toBe(0);
 });
 
+test("a clipped change stays under the pointer when the tool window has glass surfaces", async ({
+  workbench: page,
+}) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  const row = tree.getByRole("treeitem", { name: /AccountSettlement/ });
+  await expect(row).toBeVisible();
+  await page.evaluate(() => document.documentElement.setAttribute("data-glass", ""));
+
+  const before = (await row.boundingBox())!;
+  const pane = (await tree.boundingBox())!;
+  expect(before.x + before.width).toBeGreaterThan(pane.x + pane.width);
+  await page.mouse.move(before.x + 60, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  const after = (await row.boundingBox())!;
+  expect(after.y).toBeCloseTo(before.y, 0);
+  expect(after.x).toBeCloseTo(before.x, 0);
+  await page.mouse.move(pane.x + pane.width + 8, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  await page.mouse.move(before.x + 60, before.y + before.height * 1.5);
+  await expect(row).not.toHaveAttribute("data-tree-popout");
+  await page.mouse.move(before.x + 60, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  await page.mouse.click(before.x + 60, before.y + before.height / 2, { button: "right" });
+  await expect(row).not.toHaveAttribute("data-tree-popout");
+});
+
 test("a vertical scrollbar never makes the rows fit and disappear again", async ({ workbench: page }) => {
   await stubChanges(page);
   await page.keyboard.press("Meta+k");
