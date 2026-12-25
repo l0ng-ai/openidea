@@ -9,7 +9,7 @@ import type { SyntaxNode, Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
-import { continuesLine } from "./conditional";
+import { continuesLine, operandText } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
 
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
@@ -41,8 +41,9 @@ function comprehensionAt(tree: Tree, pos: number): SyntaxNode | null {
   return found;
 }
 
-/** The source text of consecutive operand nodes. */
+/** The source text of consecutive operand nodes; one split over lines gets the parentheses it now needs. */
 function spanText(state: EditorState, nodes: SyntaxNode[]): string {
+  if (nodes.length === 1) return operandText(state, nodes[0]!);
   return state.sliceDoc(nodes[0]!.from, nodes[nodes.length - 1]!.to);
 }
 
@@ -97,6 +98,16 @@ function parseComprehension(
   return { element: spanText(state, [elements[0]!]), clauses };
 }
 
+/** Whether `node` uses the assignment's own target, which the loop would find emptied. */
+function usesTarget(state: EditorState, node: SyntaxNode, target: SyntaxNode): boolean {
+  const text = state.sliceDoc(target.from, target.to);
+  let found = false;
+  node.cursor().iterate(({ name, from, to }) => {
+    if (name === target.name && state.sliceDoc(from, to) === text) found = true;
+  });
+  return found;
+}
+
 function planAt(view: EditorView): Plan | null {
   const { state } = view;
   const doc = docOf(view);
@@ -114,6 +125,8 @@ function planAt(view: EditorView): Plan | null {
   if (assign?.name !== "AssignOp" || !value || value.name !== "ArrayComprehensionExpression") return null;
   if (value.from !== comprehension.from || value.to !== comprehension.to) return null;
   if (!target || (target.name !== "VariableName" && target.name !== "MemberExpression")) return null;
+  // `items = [x for x in items]` reads the old list, which `items = []` would drop first.
+  if (usesTarget(state, comprehension, target)) return null;
 
   // Comments inside the statement would have no place to go.
   let hasComment = false;

@@ -160,6 +160,19 @@ describe("Convert list comprehension to for loop", () => {
     expect(offered("result = {y for y in [x ¦for x in items]}\n")).toBe(false);
   });
 
+  it("is not offered when the comprehension reads the variable it is assigned to", () => {
+    expect(offered("items = [x * 2 for x in ¦items]\n")).toBe(false);
+    expect(offered("self.items = [x for x in ¦self.items if x]\n")).toBe(false);
+    expect(offered("x = [x for x in ¦items]\n")).toBe(false);
+    expect(offered("items = [x for x in ¦other.items]\n")).toBe(true);
+  });
+
+  it("puts parentheses around an operand split over lines", () => {
+    expect(convert("result = [\n    x\n    for x in ¦items\n    if x > 0\n    and x < 9\n]\n")).toBe(
+      "result = []\nfor x in items:\n    if (x > 0\n    and x < 9):\n        result.append(x)\n",
+    );
+  });
+
   it("is not offered for set, dict and generator comprehensions", () => {
     for (const code of [
       "result = {x ¦for x in items}\n",
