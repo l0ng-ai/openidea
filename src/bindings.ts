@@ -1358,6 +1358,11 @@ export const commands = {
 	 */
 	fsRefresh: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("fs_refresh", { paths })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
+	/**
+	 *  Writes a file whose replacement the user already confirmed (a save dialog). An existing one is
+	 *  replaced in one step, so it is still there when the write fails.
+	 */
+	fsReplaceFileBytes: (path: string, data: IpcBytes) => typedError<null, IdeError>(__TAURI_INVOKE("fs_replace_file_bytes", { path, data })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
 	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
@@ -2848,6 +2853,11 @@ export const commands = {
 	remoteInvoke: (cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_invoke", { cmd, args, onChannel })),
 	remoteList: (connection: FsConnection, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_list", { connection, path })),
 	remoteMkdir: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_mkdir", { connection, path })),
+	/**
+	 *  Like [`remote_invoke`], for the New Project window with a location in WSL distribution
+	 *  `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+	 */
+	remoteNewProjectInvoke: (distro: string, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { distro, cmd, args, onChannel })),
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),

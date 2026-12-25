@@ -1,15 +1,15 @@
 /**
  * Jinja2 template inspection: `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}`
  * names that resolve to no template in the file's own or closest `templates` folder, with a quick
- * fix that creates the missing template in the project's `templates` folder. Like Jinja
- * navigation, names resolve only against the project's `templates` folders: installed packages
- * are not searched.
+ * fix that creates the missing template in the project's `templates` folder. A name that an
+ * installed package or another folder of the project may answer is not reported.
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   intentionProviders,
   offsetsToRange,
+  onLibraryRootsChanged,
   quickFixProviders,
   type ContributedIntention,
   type EditorDocContext,
@@ -22,6 +22,7 @@ import {
   resolveTemplate,
   templateFiles,
   templateNameAt,
+  templatesElsewhere,
 } from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { onIndexListChanged } from "@/platform/indexState";
@@ -237,6 +238,7 @@ export function jinjaTemplateInspectionExtension(ctx: EditorDocContext): Extensi
     let offIndex = () => {};
     let offRoots = () => {};
     let offProfile = () => {};
+    let offLibraries = () => {};
 
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -270,6 +272,10 @@ export function jinjaTemplateInspectionExtension(ctx: EditorDocContext): Extensi
           if (destroyed || current !== generation || view.state.doc !== doc) return;
           // The index may still be building: report nothing rather than every template as missing.
           if (files.length) found = missingJinjaTemplates(path, text, files);
+          if (found.length) {
+            const elsewhere = await templatesElsewhere(new Set(found.map((problem) => problem.name)));
+            found = found.filter((problem) => !elsewhere.has(problem.name));
+          }
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -293,6 +299,7 @@ export function jinjaTemplateInspectionExtension(ctx: EditorDocContext): Extensi
         offIndex();
         offRoots();
         offProfile();
+        offLibraries();
         release();
       },
     };
@@ -312,6 +319,7 @@ export function jinjaTemplateInspectionExtension(ctx: EditorDocContext): Extensi
       schedule(0);
     });
     offProfile = subscribeInspectionProfile(() => schedule(0));
+    offLibraries = onLibraryRootsChanged(() => schedule(0));
     void check();
     return value;
   });

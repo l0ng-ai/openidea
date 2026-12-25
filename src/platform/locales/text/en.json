@@ -1347,6 +1347,7 @@
   "Choose a SQL alias unique to this source.": "Choose a SQL alias unique to this source.",
   "Choose a detected Tomcat installation": "Choose a detected Tomcat installation",
   "Choose a folder": "Choose a folder",
+  "Choose a folder inside a WSL distribution.": "Choose a folder inside a WSL distribution.",
   "Choose a path inside a repository.": "Choose a path inside a repository.",
   "Choose a provider and model in Coding Agents › Launch. Changes apply to new sessions.": "Choose a provider and model in Coding Agents › Launch. Changes apply to new sessions.",
   "Choose a service": "Choose a service",
