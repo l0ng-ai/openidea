@@ -40,8 +40,10 @@ import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
+import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { pythonDocstringCompletionExtension } from "./semantic/python/docstringCompletion";
 import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
@@ -109,8 +111,10 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
     blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
@@ -136,6 +140,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     completionExtension(),
     navigationExtension(),
     intentionsExtension(),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
   ];
 }
 
@@ -166,6 +171,7 @@ function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
     signatureExtension(),
     completionExtension(),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),

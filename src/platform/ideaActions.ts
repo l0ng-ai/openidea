@@ -51,6 +51,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   FindUsagesInFile: "find.usagesInFile",
   ShowUsages: "find.showUsages",
   ShowRecentFindUsagesGroup: "find.recentUsages",
+  ShowSettingsAndFindUsages: "find.usagesSettings",
   HighlightUsagesInFile: "find.highlightUsages",
   ReformatCode: "code.reformat",
   OptimizeImports: "code.optimizeImports",

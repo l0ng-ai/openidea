@@ -27,6 +27,7 @@ use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inl
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
 use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
+use crate::wit_host::rename_policy_bindings::exports::openidea::plugin::rename_policy_provider as wit_rename_policy;
 use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
 use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
 use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
@@ -76,7 +77,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.26";
+pub const API_VERSION: &str = "1.27";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -1461,6 +1462,7 @@ struct Exports {
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
+    rename_policy: Option<wit_rename_policy::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
@@ -1685,6 +1687,7 @@ impl Runtime {
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
+        let rename_policy_indices = wit_rename_policy::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
         let exec_indices = wit_exec::GuestIndices::new(&pre).ok();
@@ -1776,6 +1779,8 @@ impl Runtime {
         let completion_resolve =
             completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rename_policy =
+            rename_policy_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1814,6 +1819,7 @@ impl Runtime {
                 inline_suggestions,
                 completion_resolve,
                 rename,
+                rename_policy,
                 run_configurations,
                 launch_configurations,
                 execution_configurations,
@@ -2551,6 +2557,36 @@ impl Runtime {
                 modifiers: t.modifiers.into_iter().take(MAX_TOKEN_MODIFIERS).map(|m| clip(m, 32)).collect(),
             })
             .collect())
+    }
+
+    /// The separately exported policy may refuse a rename or validate its proposed name.
+    pub fn check_rename_policy(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<crate::RenamePolicyDecision, CallError> {
+        if self.exports.rename_policy.is_none() {
+            return Err(CallError::missing_export("rename-policy-provider"));
+        }
+        let d = wit_rename_policy::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let decision = self.call("rename.policy", invocation, timeout, |e, store| {
+            e.rename_policy.as_ref().expect("checked").call_check(store, &d, pos_to_wit(at), new_name)
+        })?;
+        Ok(match decision {
+            wit_rename_policy::Decision::NotApplicable => crate::RenamePolicyDecision::NotApplicable,
+            wit_rename_policy::Decision::Allowed => crate::RenamePolicyDecision::Allowed,
+            wit_rename_policy::Decision::Rejected(reason) => {
+                crate::RenamePolicyDecision::Rejected(clip(reason, MAX_TITLE))
+            }
+        })
     }
 
     /// Checks whether `at` can be renamed by this plugin (`rename-provider`, API 1.21).

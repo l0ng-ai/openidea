@@ -211,6 +211,18 @@ pub struct FileMatches {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
     pub matches: Vec<LineMatch>,
+    /// The open document they were found in; `None` for the file on disk.
+    #[serde(default)]
+    #[specta(optional)]
+    pub doc: Option<SearchedDoc>,
+}
+
+/// An open document at the version a search read it. An edit can happen before the results reach the client, which
+/// tells from this whether they have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SearchedDoc {
+    pub id: ide_core::DocId,
+    pub version: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]

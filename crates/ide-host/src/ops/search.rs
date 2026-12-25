@@ -3,9 +3,11 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, RequestId};
 use ide_index::FilesMatch;
-use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary};
+use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary, SearchedDoc};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 /// Built-in language IDs for data, serialized assets, documentation, config, and logs.
@@ -202,6 +204,14 @@ pub(crate) fn search_project(
     let literals = |path: &Path, text: &str| literals_of(project, syntax, path, text);
     // Search's UTF-8 fast path does not need to resolve the configured encoding.
     let fallback = |path: &Path| project.documents.configured_encoding_for(path);
+    let read = Mutex::new(HashMap::<PathBuf, SearchedDoc>::new());
+    let overlay = |path: &Path| {
+        let (text, doc) = project.documents.search_text_at(path)?;
+        if let Some((id, version)) = doc {
+            read.lock().insert(path.to_path_buf(), SearchedDoc { id, version });
+        }
+        Some(text)
+    };
     let prioritize = !matches!(query.scope, ide_search::SearchScope::Files { .. });
     let code_files = prioritize.then(|| CodeFileClassifier::new(&project.languages));
     let open_files: Vec<PathBuf> = if prioritize {
@@ -292,13 +302,14 @@ pub(crate) fn search_project(
             &remaining,
             Some(&filter),
             Some(&literals),
-            ide_search::TextSource { overlay: &|p| project.documents.search_text_of(p), fallback: &fallback },
+            ide_search::TextSource { overlay: &overlay, fallback: &fallback },
             priority,
             cancel,
             &|mut file| {
                 if let Some(prefix) = &prefix {
                     file.rel_path = format!("{prefix}/{}", file.rel_path);
                 }
+                file.doc = read.lock().remove(&*file.path);
                 emit(file);
             },
         )?;

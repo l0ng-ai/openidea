@@ -11,6 +11,7 @@
  */
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { Sdk } from "@/bindings";
 import { allActions, executeAction, getAction, registerActions, useActions, type Action } from "@/platform/actions";
 import { t } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
@@ -36,8 +37,17 @@ const OPEN_INPUT = "openidea://settings/open-input";
 const NOTIFY = "openidea://settings/notify";
 const TASKS = "openidea://settings/tasks";
 const CANCEL_TASK = "openidea://settings/cancel-task";
+const PYTHON_VENV_CREATED = "openidea://settings/python-venv-created";
 /** Download progress arrives many times a second; the parent's status bar needs a few. */
 const TASKS_EVERY_MS = 100;
+
+export interface CreatedPythonVenvPayload {
+  sdk: Sdk;
+  root: string;
+  savedGlobalList: boolean;
+  savedInterpreterScope: "global" | "project" | null;
+  updatedProjectInterpreter: boolean;
+}
 
 export type ActionInfo = Pick<
   Action,
@@ -85,6 +95,32 @@ function currentLabel(): string | null {
 /** The parent's label when this webview is a settings window. */
 export function settingsWindowParent(label = currentLabel()): string | null {
   return label?.startsWith(SETTINGS_PREFIX) ? label.slice(SETTINGS_PREFIX.length) : null;
+}
+
+/**
+ * Settings window side: forwards an action directly to the parent project window
+ * without waiting for the initial action-proxy sync.
+ */
+export function forwardActionToParent(id: string, arg?: unknown): boolean {
+  const parent = settingsWindowParent();
+  if (!parent) return false;
+  void emitTo(parent, EXEC, { id, arg }).catch(() => {});
+  return true;
+}
+
+/**
+ * Project window side: informs an open standalone Settings window that a background
+ * Python environment creation succeeded so its interpreter list updates immediately.
+ */
+export function notifySettingsPythonVenvCreated(payload: CreatedPythonVenvPayload): void {
+  const label = currentLabel();
+  if (!label || settingsWindowParent(label)) return;
+  void emitTo(SETTINGS_PREFIX + label, PYTHON_VENV_CREATED, payload).catch(() => {});
+}
+
+/** Settings window side: listens for Python environments created by the parent project window. */
+export function installPythonVenvListener(onCreated: (payload: CreatedPythonVenvPayload) => void): () => void {
+  return listen<CreatedPythonVenvPayload>(PYTHON_VENV_CREATED, onCreated);
 }
 
 export function describeActions(actions: Iterable<Action> = allActions()): ActionInfo[] {

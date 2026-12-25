@@ -1312,3 +1312,71 @@ fn url_handler_hosts_require_install_consent_and_reprompt_when_update_adds_hosts
     assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:slack.com" && !c.granted));
     assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:*.slack.com" && c.granted));
 }
+
+/// Download updates automatically: the newer version is downloaded, checked and kept until the
+/// next start, which lists it once; installed, it is no longer listed.
+#[test]
+fn a_plugin_update_downloaded_ahead_waits_for_the_next_start() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap(), None, "not installed: no update");
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    f.host.install_from_dir(&dir, &Consent::all()).unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap(), None, "up to date");
+
+    let (package, fresh) = signed_hello(&market, "1.1.0", &key, &f.host);
+    write_index(&market, &key, vec![fresh], vec![], false);
+    f.host.refresh_market().unwrap();
+    let update = f.host.download_plugin_update("acme.hello").unwrap().expect("downloaded");
+    assert_eq!((update.id.as_str(), update.version.as_str()), ("acme.hello", "1.1.0"));
+    assert!(update.dir.starts_with(f.plugins_dir.join(".updates")), "{}", update.dir.display());
+    assert_eq!(f.host.info_of("acme.hello").unwrap().version, "1.0.0", "not installed while the IDE runs");
+
+    // Kept: not downloaded again, and listed after a restart even when the marketplace is gone.
+    std::fs::remove_file(&package).unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap().as_ref(), Some(&update));
+    let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    again.load_all();
+    assert_eq!(again.downloaded_plugin_updates(), std::slice::from_ref(&update));
+
+    let preview = again.preview_install(&update.dir).unwrap();
+    assert!(!preview.needs_consent, "same publisher and capabilities: nothing to confirm");
+    assert_eq!(again.install_from_dir(&update.dir, &Consent::all()).unwrap().version, "1.1.0");
+    assert!(again.downloaded_plugin_updates().is_empty(), "installed: removed");
+    assert!(!f.plugins_dir.join(".updates/acme.hello").exists());
+}
+
+/// A downloaded update that changed on disk, or that the marketplace revoked, is not installed.
+#[test]
+fn a_tampered_or_revoked_downloaded_plugin_update_is_dropped() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    f.host.install_from_dir(&dir, &Consent::all()).unwrap();
+    let (_, fresh) = signed_hello(&market, "1.1.0", &key, &f.host);
+    write_index(&market, &key, vec![fresh.clone()], vec![], false);
+    f.host.refresh_market().unwrap();
+
+    let update = f.host.download_plugin_update("acme.hello").unwrap().unwrap();
+    let manifest = update.dir.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("Sample plugin", "Totally safe plugin")).unwrap();
+    assert!(f.host.downloaded_plugin_updates().is_empty(), "changed after the download");
+    assert!(!update.dir.exists());
+
+    f.host.download_plugin_update("acme.hello").unwrap().unwrap();
+    let revoked = vec![Revocation { id: "acme.hello".into(), versions: vec!["1.1.0".into()], reason: "bad".into() }];
+    write_index(&market, &key, vec![fresh], revoked, false);
+    let _ = f.host.refresh_market();
+    assert!(f.host.downloaded_plugin_updates().is_empty(), "revoked");
+}

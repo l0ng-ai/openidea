@@ -8,6 +8,7 @@
 //! later replaces plugins and dependencies with the effective build.
 
 use crate::xml::{self, Element};
+pub(crate) use ide_core::maven_config::interpolate;
 use ide_core::{Pos, Range};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -374,6 +375,12 @@ struct RawDep {
 }
 
 impl RawDep {
+    /// Inheritance uses raw keys. Dependency management matches after property expansion.
+    fn resolved_key(&self, props: &HashMap<String, String>) -> String {
+        let key = self.key();
+        if key.contains("${") { interpolate(&key, props) } else { key }
+    }
+
     fn key(&self) -> String {
         format!(
             "{}:{}:{}:{}",
@@ -640,63 +647,6 @@ fn parse_pom(text: &str) -> Option<RawPom> {
     (root.name == "project").then(|| read_raw(&root))
 }
 
-// ---------------------------------------------------------------- properties
-
-/// Replaces `${key}` with `props[key]` (also `pom.x` → `project.x`, `env.X`), repeatedly
-/// for nested references; unknown keys are kept as written. Stops early if expansion would
-/// exceed `MAX_LEN` so cyclic or exponential property graphs cannot exhaust memory.
-pub(crate) fn interpolate(s: &str, props: &HashMap<String, String>) -> String {
-    const MAX_LEN: usize = 64 * 1024;
-    let mut out = s.to_owned();
-    for _ in 0..10 {
-        if !out.contains("${") {
-            break;
-        }
-        let mut next = String::with_capacity(out.len());
-        let mut rest = out.as_str();
-        while let Some(i) = rest.find("${") {
-            if next.len().saturating_add(i) > MAX_LEN {
-                return out;
-            }
-            next.push_str(&rest[..i]);
-            let tail = &rest[i + 2..];
-            let Some(end) = tail.find('}') else {
-                if next.len().saturating_add(rest.len() - i) > MAX_LEN {
-                    return out;
-                }
-                next.push_str(&rest[i..]);
-                rest = "";
-                break;
-            };
-            let key = &tail[..end];
-            let alias = key.strip_prefix("pom.").map(|k| format!("project.{k}"));
-            let value = props
-                .get(key)
-                .or_else(|| alias.as_ref().and_then(|a| props.get(a)))
-                .cloned()
-                .or_else(|| key.strip_prefix("env.").and_then(|v| std::env::var(v).ok()));
-            let piece = match value.as_deref() {
-                Some(v) => v,
-                None => &rest[i..i + 3 + end],
-            };
-            if next.len().saturating_add(piece.len()) > MAX_LEN {
-                return out;
-            }
-            next.push_str(piece);
-            rest = &tail[end + 1..];
-        }
-        if next.len().saturating_add(rest.len()) > MAX_LEN {
-            return out;
-        }
-        next.push_str(rest);
-        if next == out {
-            break;
-        }
-        out = next;
-    }
-    out
-}
-
 // ---------------------------------------------------------------- inheritance
 
 /// Everything a POM inherits, with raw (uninterpolated) values: Maven interpolates
@@ -852,12 +802,9 @@ pub(crate) fn settings_check_files(settings: &Path) -> bool {
 pub fn local_repository_of(settings: &Path) -> Option<PathBuf> {
     let text = xml::read_text(settings)?;
     let root = xml::parse(&text)?;
-    let repo = root.text_of("localRepository")?.trim().to_owned();
-    if repo.is_empty() {
-        return None;
-    }
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(PathBuf::from(repo.replace("${user.home}", &home)))
+    let repo = root.text_of("localRepository")?;
+    let repo = ide_core::maven_config::expand_local_repository(&repo, &dirs::home_dir().unwrap_or_default());
+    (!repo.is_empty()).then(|| PathBuf::from(repo))
 }
 
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
@@ -1255,7 +1202,7 @@ impl Resolver {
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
         merge_by(&mut ctx.managed, &own, RawDep::key);
-        let mut known: HashSet<String> = ctx.managed.iter().map(RawDep::key).collect();
+        let mut known: HashSet<String> = ctx.managed.iter().map(|d| d.resolved_key(&props)).collect();
         for d in imported {
             if known.insert(d.key()) {
                 ctx.managed.push(d);
@@ -1277,6 +1224,8 @@ impl Resolver {
             .map(|d| RawDep {
                 group_id: interpolate(&d.group_id, &props),
                 artifact_id: interpolate(&d.artifact_id, &props),
+                kind: d.kind.as_deref().map(|v| interpolate(v, &props)),
+                classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
                 ..d.clone()
             })
@@ -1938,8 +1887,10 @@ pub fn pom_name_ok(path: &str) -> bool {
 /// user linked in the opened folder.
 pub fn internal_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
     let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let linked: Vec<String> =
+        linked.iter().filter(|pom| crate::may_be_inside(&base, &base.join(pom.trim()))).cloned().collect();
     let mut out = Vec::new();
-    for pom in linked_poms(root, linked) {
+    for pom in linked_poms(root, &linked) {
         let Some(dir) = pom.parent() else { continue };
         if dir.starts_with(&base) && !out.iter().any(|have| have == dir) {
             out.push(dir.to_path_buf());
@@ -2256,12 +2207,12 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         }
 
         let packaging = i(pom.packaging());
-        let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.key(), m)).collect();
-        let managed_version = |d: &RawDep| managed.get(&d.key()).and_then(|m| m.version.clone());
+        let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.resolved_key(&props), m)).collect();
+        let management = |d: &RawDep| managed.get(&d.resolved_key(&props));
         let scope = |d: &RawDep| {
             d.scope
                 .as_deref()
-                .or_else(|| managed.get(&d.key()).and_then(|m| m.scope.as_deref()))
+                .or_else(|| management(d).and_then(|m| m.scope.as_deref()))
                 .map(i)
                 .unwrap_or_else(|| "compile".into())
         };
@@ -2271,9 +2222,9 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             .map(|d| MavenDependency {
                 group_id: i(&d.group_id),
                 artifact_id: i(&d.artifact_id),
-                version: d.version.clone().or_else(|| managed_version(d)).map(|v| i(&v)),
-                kind: d.kind.clone().unwrap_or_else(|| "jar".into()),
-                classifier: d.classifier.clone(),
+                version: d.version.as_deref().or_else(|| management(d).and_then(|m| m.version.as_deref())).map(i),
+                kind: d.kind.as_deref().map(i).unwrap_or_else(|| "jar".into()),
+                classifier: d.classifier.as_deref().map(i),
                 scope: scope(d),
                 optional: d.optional,
                 ..MavenDependency::default()
@@ -2284,10 +2235,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             .iter()
             .filter(|d| scope(d) == "system")
             .filter_map(|d| {
-                let path = d
-                    .system_path
-                    .as_deref()
-                    .or_else(|| managed.get(&d.key()).and_then(|m| m.system_path.as_deref()))?;
+                let path = d.system_path.as_deref().or_else(|| management(d).and_then(|m| m.system_path.as_deref()))?;
                 let path = i(path);
                 // Rebuilt from its components: `${pom.basedir}/lib/x.jar` on Windows mixes `\\` and `/`.
                 (!path.contains("${") && Path::new(&path).is_absolute())
@@ -4440,6 +4388,18 @@ mod tests {
     }
 
     #[test]
+    fn settings_local_repository_expands_environment_variables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = tmp.path().join("settings.xml");
+        std::fs::write(
+            &settings,
+            "<settings><localRepository>${env.CARGO_MANIFEST_DIR}/cache</localRepository></settings>",
+        )
+        .unwrap();
+        assert_eq!(local_repository_of(&settings), Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("cache")));
+    }
+
+    #[test]
     fn ide_goals_resolve_from_the_repository_the_run_uses() {
         let tmp = tempfile::tempdir().unwrap();
         let settings = tmp.path().join("settings.xml");
@@ -5225,6 +5185,67 @@ mod tests {
         let alias = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         assert_eq!(build_files(&alias, &load_with_repo(&alias, None)).len(), 2);
+    }
+
+    #[test]
+    fn interpolates_dependency_keys_before_looking_up_managed_versions_and_scopes() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+              <properties><platform>linux</platform><lib.type>jar</lib.type></properties>
+              <dependencyManagement><dependencies><dependency>
+                <groupId>${project.groupId}</groupId><artifactId>native</artifactId><classifier>linux</classifier>
+                <version>2</version><scope>runtime</scope>
+              </dependency></dependencies></dependencyManagement>
+              <dependencies>
+                <dependency><groupId>demo</groupId><artifactId>native</artifactId>
+                  <type>${lib.type}</type><classifier>${platform}</classifier></dependency>
+                <dependency><groupId>demo</groupId><artifactId>native</artifactId><classifier>mac</classifier></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        let model = load_with_repo(tmp.path(), None);
+        let deps = &model.projects[0].dependencies;
+        assert_eq!((deps[0].version.as_deref(), deps[0].scope.as_str()), (Some("2"), "runtime"));
+        assert_eq!((deps[0].kind.as_str(), deps[0].classifier.as_deref()), ("jar", Some("linux")));
+        assert_eq!((deps[1].version.as_deref(), deps[1].scope.as_str()), (None, "compile"));
+    }
+
+    #[test]
+    fn interpolates_dependency_keys_in_the_declaring_bom_and_keeps_local_overrides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><platform>linux</platform></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><classifier>${platform}</classifier><version>2</version></dependency>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><classifier>mac</classifier><version>3</version></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            tmp.path(),
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <properties><platform>mac</platform></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><classifier>${platform}</classifier><version>4</version></dependency>
+              </dependencies></dependencyManagement>
+              <dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><classifier>linux</classifier></dependency>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><classifier>mac</classifier></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        let model = load_with_repo(tmp.path(), Some(repo));
+        let deps = &model.projects[0].dependencies;
+        assert_eq!((deps[0].version.as_deref(), deps[1].version.as_deref()), (Some("2"), Some("4")));
     }
 
     #[test]
