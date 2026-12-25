@@ -16189,5 +16189,6 @@
   "Variable is used in an unsupported context": "变量在不受支持的上下文中使用",
   "Variable is used in other files": "变量在其他文件中使用",
   "Other files could not be searched for '{name}'": "无法搜索其他文件中的 '{name}'",
-  "Inline Variable is not supported for {name}": "{name} 不支持内联变量"
+  "Inline Variable is not supported for {name}": "{name} 不支持内联变量",
+  "Name for the new field": "新字段的名称"
 }

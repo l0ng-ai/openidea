@@ -9442,5 +9442,6 @@
   "Variable is used in an unsupported context": "Variable is used in an unsupported context",
   "Variable is used in other files": "Variable is used in other files",
   "Other files could not be searched for '{name}'": "Other files could not be searched for '{name}'",
-  "Inline Variable is not supported for {name}": "Inline Variable is not supported for {name}"
+  "Inline Variable is not supported for {name}": "Inline Variable is not supported for {name}",
+  "Name for the new field": "Name for the new field"
 }

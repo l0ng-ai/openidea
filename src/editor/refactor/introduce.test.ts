@@ -109,7 +109,9 @@ vi.mock("@/platform/ipc", async (orig) => {
     },
   };
 });
-vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project: { root: "/p" } }) } }));
+vi.mock("@/platform/project", () => ({
+  useProject: { getState: () => ({ project: { root: "/p" } }), subscribe: () => () => {} },
+}));
 const showHint = vi.fn();
 vi.mock("@/editor/lsp/hint", () => ({ showHint }));
 
