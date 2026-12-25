@@ -134,6 +134,7 @@ const ALLOWED_ACTION_IDS = new Set([
   "terminal.new",
   "terminal.newInEditor",
   "terminal.find",
+  "tool.pasteFromHistory",
   "terminal.clear",
   "terminal.closeSession",
   "terminal.splitRight",
