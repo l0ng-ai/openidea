@@ -4,51 +4,75 @@ use crate::data::HotFiles;
 use hashbrown::HashTable;
 use std::hash::{BuildHasher, RandomState};
 
+/// The slots of one name, with the name's hash: growing or shrinking a table reads no names.
+struct Hashed<S> {
+    hash: u32,
+    slots: S,
+}
+
+impl<S> Hashed<S> {
+    fn spread(&self) -> u64 {
+        spread(self.hash)
+    }
+}
+
+/// The hash a table works with. It takes the bucket from the low bits and a tag from the top
+/// ones, so both halves hold `hash`.
+fn spread(hash: u32) -> u64 {
+    (u64::from(hash) << 32) | u64::from(hash)
+}
+
 /// The file slots by file name. A slot's name is read from its row, so a slot leaves the
 /// table while its row is still live.
 #[derive(Default)]
 pub(crate) struct NameTable {
-    /// The slot of each name that one file has, hashed by that name.
-    single: HashTable<u32>,
+    /// The slot of each name that one file has.
+    single: HashTable<Hashed<u32>>,
     /// The slots of each name that a second file joined, until its last file goes. Never
     /// empty; the name is read from the row of the first slot.
-    shared: HashTable<Vec<u32>>,
+    shared: HashTable<Hashed<Vec<u32>>>,
     hasher: RandomState,
 }
 
 impl NameTable {
+    fn hash(&self, name: &str) -> u32 {
+        self.hasher.hash_one(name) as u32
+    }
+
     pub(crate) fn slots(&self, name: &str, files: &HotFiles) -> &[u32] {
-        let hash = self.hasher.hash_one(name);
-        if let Some(slots) = self.shared.find(hash, |slots| files.name(slots[0]) == name) {
-            return slots;
+        let hash = spread(self.hash(name));
+        if let Some(entry) = self.shared.find(hash, |entry| files.name(entry.slots[0]) == name) {
+            return &entry.slots;
         }
-        self.single.find(hash, |&slot| files.name(slot) == name).map_or(&[], std::slice::from_ref)
+        self.single
+            .find(hash, |entry| files.name(entry.slots) == name)
+            .map_or(&[], |entry| std::slice::from_ref(&entry.slots))
     }
 
     pub(crate) fn add(&mut self, slot: u32, files: &HotFiles) {
         let name = files.name(slot);
-        let hash = self.hasher.hash_one(name);
-        if let Some(slots) = self.shared.find_mut(hash, |slots| files.name(slots[0]) == name) {
-            slots.push(slot);
+        let hash = self.hash(name);
+        if let Some(entry) = self.shared.find_mut(spread(hash), |entry| files.name(entry.slots[0]) == name) {
+            entry.slots.push(slot);
             return;
         }
-        let hasher = &self.hasher;
-        match self.single.find_entry(hash, |&other| files.name(other) == name) {
+        match self.single.find_entry(spread(hash), |entry| files.name(entry.slots) == name) {
             Ok(entry) => {
                 let (first, _) = entry.remove();
-                self.shared.insert_unique(hash, vec![first, slot], |slots| hasher.hash_one(files.name(slots[0])));
+                let both = Hashed { hash, slots: vec![first.slots, slot] };
+                self.shared.insert_unique(spread(hash), both, Hashed::spread);
             }
             Err(_) => {
-                self.single.insert_unique(hash, slot, |&other| hasher.hash_one(files.name(other)));
+                self.single.insert_unique(spread(hash), Hashed { hash, slots: slot }, Hashed::spread);
             }
         }
     }
 
     pub(crate) fn remove(&mut self, slot: u32, files: &HotFiles) {
         let name = files.name(slot);
-        let hash = self.hasher.hash_one(name);
-        if let Ok(mut entry) = self.shared.find_entry(hash, |slots| files.name(slots[0]) == name) {
-            let slots = entry.get_mut();
+        let hash = spread(self.hash(name));
+        if let Ok(mut entry) = self.shared.find_entry(hash, |entry| files.name(entry.slots[0]) == name) {
+            let slots = &mut entry.get_mut().slots;
             if let Some(pos) = slots.iter().position(|&s| s == slot) {
                 slots.swap_remove(pos);
             }
@@ -56,18 +80,17 @@ impl NameTable {
             if slots.is_empty() {
                 entry.remove();
             }
-        } else if let Ok(entry) = self.single.find_entry(hash, |&s| s == slot) {
+        } else if let Ok(entry) = self.single.find_entry(hash, |entry| entry.slots == slot) {
             entry.remove();
         }
     }
 
-    pub(crate) fn shrink(&mut self, files: &HotFiles) {
-        let hasher = &self.hasher;
-        self.single.shrink_to_fit(|&slot| hasher.hash_one(files.name(slot)));
-        for slots in self.shared.iter_mut() {
-            slots.shrink_to_fit();
+    pub(crate) fn shrink(&mut self) {
+        self.single.shrink_to_fit(Hashed::spread);
+        for entry in self.shared.iter_mut() {
+            entry.slots.shrink_to_fit();
         }
-        self.shared.shrink_to_fit(|slots| hasher.hash_one(files.name(slots[0])));
+        self.shared.shrink_to_fit(Hashed::spread);
     }
 
     #[cfg(test)]
@@ -78,5 +101,13 @@ impl NameTable {
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.single.capacity() + self.shared.capacity()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_kept_hash_fills_the_bits_that_pick_the_bucket_and_the_tag() {
+        assert_eq!(super::spread(0x8000_0001), 0x8000_0001_8000_0001);
     }
 }

@@ -1293,7 +1293,7 @@ impl IndexData {
     }
 
     pub(crate) fn shrink_by_name(&mut self) {
-        self.by_name.shrink(&self.hot);
+        self.by_name.shrink();
     }
 
     /// Releases spare capacity (after large deletions).

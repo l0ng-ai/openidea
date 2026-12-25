@@ -7,8 +7,8 @@ use common::live;
 use ide_index::bench_support::{SyntheticIndex, hydrate_snapshot};
 
 const FILES: usize = 100_000;
-/// 2% above what a file holds when the name table holds slots instead of names.
-const BYTES_PER_FILE: f64 = 288.5;
+/// 2% above what a file holds when the name table holds slots and hashes instead of names.
+const BYTES_PER_FILE: f64 = 293.8;
 const BLOCKS_PER_FILE: f64 = 1.35;
 
 #[test]
