@@ -651,8 +651,8 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "JavaScript and TypeScript",
     description:
       "Reports object literal and destructuring properties whose key and value are the same name, such as {foo: foo}, and offers to replace them with the shorthand form {foo}. A destructuring default such as {foo: foo = 1} becomes {foo = 1}. The reverse action expands a shorthand property: {foo} becomes {foo: foo} and {foo = 1} becomes {foo: foo = 1}. Computed and string keys, methods, getters and setters, rest properties and properties with comments inside are left alone, as is a property named __proto__ in an object literal, where the longhand form sets the prototype.",
-    // WebStorm reports this at INFORMATION, which OpenIDEA has no level of its own for; weak warnings show as info.
-    defaultLevel: "weakWarning",
+    // As in WebStorm, not highlighted by default; the action is offered at the caret either way.
+    defaultLevel: "none",
   },
 ];
 

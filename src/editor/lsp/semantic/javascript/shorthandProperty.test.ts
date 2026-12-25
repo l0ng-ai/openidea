@@ -351,14 +351,14 @@ describe("the inspection", () => {
     expect(diagnosticsFor(PATH)).toEqual([
       {
         range: needleRange(view, "foo: foo"),
-        severity: "info",
+        severity: "hint",
         message: "Property can be replaced with shorthand",
         source: "JavaScript and TypeScript",
         code: JS_SHORTHAND_PROPERTY_INSPECTION,
       },
       {
         range: needleRange(view, "baz: baz = 1"),
-        severity: "info",
+        severity: "hint",
         message: "Property can be replaced with shorthand",
         source: "JavaScript and TypeScript",
         code: JS_SHORTHAND_PROPERTY_INSPECTION,
@@ -370,7 +370,7 @@ describe("the inspection", () => {
     const view = open("const el = <A foo={foo} bar={{baz: baz}} />;\ntype T = { qux: qux };\n");
     await settle();
     expect(diagnosticsFor(PATH)).toEqual([
-      expect.objectContaining({ range: needleRange(view, "baz: baz"), severity: "info" }),
+      expect.objectContaining({ range: needleRange(view, "baz: baz"), severity: "hint" }),
     ]);
   });
 
