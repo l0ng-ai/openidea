@@ -1561,7 +1561,7 @@ const EXT_ICONS = table({
   "file-gradle-kts": "gradle.kts",
   "file-scala": "scala sc sbt mill",
   "file-php": "php phtml php3 php4 php5 phps phpt",
-  "file-perl": "pl pm pod psgi cgi",
+  "file-perl": "pl pm pod psgi cgi t",
   "file-c": "c",
   "file-h": "h hpp hh hxx h++ cuh",
   "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm cu ino",
