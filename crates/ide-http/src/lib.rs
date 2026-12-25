@@ -2,7 +2,7 @@
 //!
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request (cancellable,
-//! timed), [`cookies`] keeps cookies between requests and [`history`] keeps the
+//! timed), [`grpc`] sends the `GRPC` ones, [`cookies`] keeps cookies between requests and [`history`] keeps the
 //! responses. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
@@ -15,6 +15,7 @@ mod crypto;
 pub mod curl;
 pub mod env;
 pub mod exec;
+pub mod grpc;
 pub mod history;
 mod import_run;
 #[cfg(target_os = "macos")]
@@ -105,6 +106,8 @@ pub struct PreparedRun {
     /// Off when the environment sets `SSLConfiguration.verifyHostCertificate` to `false`.
     pub verify_certificate: bool,
     pub tags: RequestTags,
+    /// The project, whose `.proto` files describe a gRPC server without reflection.
+    pub root: Option<std::path::PathBuf>,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -211,24 +214,47 @@ async fn execute_prepared_inner(
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
     // entry and applies nothing its pre-request script set.
-    exec::check_sendable(&prepared.request)?;
+    let is_grpc = prepared.request.method == grpc::METHOD;
+    if is_grpc {
+        grpc::check_sendable(&prepared.request)?;
+    } else {
+        exec::check_sendable(&prepared.request)?;
+    }
     let blocking = |e: tokio::task::JoinError| IdeError::internal(e.to_string());
     let mut cookies = match jar.clone() {
         Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
         None => RequestCookies::default(),
     };
-    let mut exchange = send_inner(
-        prepared.request,
-        file,
-        &mut cookies,
-        prepared.verify_certificate,
-        &prepared.tags,
-        prepared.response_redirect.as_ref(),
-        history_dir,
-        cancel,
-        on_event,
-    )
-    .await?;
+    let mut exchange = if is_grpc {
+        let mut result =
+            grpc::execute(&prepared.request, prepared.root.as_deref(), prepared.verify_certificate, cancel)
+                .await
+                .map(|response| exec::StreamedResponse { response, error: None });
+        if let Some(redirect) = &prepared.response_redirect
+            && let Ok(exec::StreamedResponse { response, error }) = &mut result
+            && response.grpc.as_ref().is_some_and(grpc::GrpcStatus::is_ok)
+            && let Some(body) = &response.body
+        {
+            match exec::save_body(redirect, body).await {
+                Ok(path) => response.saved_to = Some(path),
+                Err(e) => *error = Some(e.message),
+            }
+        }
+        exchange_of(prepared.request, file, new_id(), now_ms(), result)?
+    } else {
+        send_inner(
+            prepared.request,
+            file,
+            &mut cookies,
+            prepared.verify_certificate,
+            &prepared.tags,
+            prepared.response_redirect.as_ref(),
+            history_dir,
+            cancel,
+            on_event,
+        )
+        .await?
+    };
     if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
         let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
         if let Err(e) = saved {
@@ -275,11 +301,8 @@ async fn send_inner(
     cancel: &CancellationToken,
     on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
 ) -> IdeResult<HttpExchange> {
-    let time_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or_default();
-    let id = uuid::Uuid::new_v4().simple().to_string();
+    let time_ms = now_ms();
+    let id = new_id();
     let sent_headers = exec::sent_headers(&request, cookies);
     let sink = exec::ResponseSink { redirect, history_raw: history_dir.map(|dir| (dir, id.as_str())) };
     let stream = on_event.map(|emit| {
@@ -290,6 +313,29 @@ async fn send_inner(
     let stream = stream.as_ref().map(|(sent, emit)| (sent, *emit));
     let result = exec::execute_with_sink(&request, cookies, verify_certificate, tags, cancel, sink, stream).await;
     request.headers = sent_headers;
+    exchange_of(request, file, id, time_ms, result)
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or_default()
+}
+
+/// The exchange `id` of `request`, started at `time_ms`, with what sending it gave. A transport
+/// error is part of the exchange; a cancellation is not one.
+fn exchange_of(
+    request: PreparedRequest,
+    file: Option<&Path>,
+    id: String,
+    time_ms: f64,
+    result: IdeResult<exec::StreamedResponse>,
+) -> IdeResult<HttpExchange> {
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
     {
@@ -308,6 +354,7 @@ async fn send_inner(
             url: request.url.clone(),
             status: response.as_ref().map(|r| r.status),
             total_ms: response.as_ref().map(|r| r.total_ms),
+            grpc_status: response.as_ref().and_then(|r| r.grpc.as_ref()).map(|s| s.name.clone()),
             file: file.map(IpcPath::from),
             error,
         },
@@ -565,6 +612,7 @@ fn prepare_unchecked(
         no_cookie_jar: raw.no_cookie_jar,
         verify_certificate: envs.verifies_certificate(input.env),
         tags: RequestTags::default(),
+        root: input.root.map(Path::to_path_buf),
     };
     Ok((run, RequestTags::of(raw), redirect))
 }

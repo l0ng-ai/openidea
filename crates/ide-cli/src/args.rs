@@ -29,7 +29,7 @@ pub enum Command {
     Open(Vec<Target>),
     OpenInNewWindow(Vec<Target>),
     Diff(Vec<Target>),
-    /// A link to a remote project, as given ([`link::parse`]).
+    /// A link to a remote project or a local file, as given ([`link::parse`]).
     Link(String),
 }
 
@@ -247,7 +247,7 @@ mod tests {
             assert!(parse_in(&["diff", link, "a.rs"], &["/work/a.rs"]).is_err());
         }
         assert!(parse_in(&["ssh://devbox"], &[]).is_err());
-        assert!(parse_in(&["openidea://open?file=/etc/hosts"], &[]).is_err());
+        assert!(parse_in(&["openidea://open?file=hosts"], &[]).is_err());
         assert_eq!(
             parse_in(&["--", "ssh:notes"], &["/work/ssh:notes"]),
             Ok(Command::Open(vec![at("/work/ssh:notes", None, None)]))
