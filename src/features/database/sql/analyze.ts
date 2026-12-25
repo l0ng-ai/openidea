@@ -301,6 +301,8 @@ export function analyze(
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
+    // The keyword must sit in the caret's block: `extract(year from x)` owns its `FROM`.
+    parens.parent[pi] === block &&
     !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };
