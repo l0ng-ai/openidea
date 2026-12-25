@@ -108,7 +108,7 @@ describe("the buttons under a hunk", () => {
     expect(rows()).toEqual(["a", "[removed]", "[buttons]", "c", ""]);
   });
 
-  it("undo their own hunk only and leave the caret where it is", async () => {
+  it("undo their own hunk only and move the caret to the one left", async () => {
     await open();
     view.dispatch({ selection: { anchor: view.state.doc.length } });
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
@@ -117,17 +117,18 @@ describe("the buttons under a hunk", () => {
     named("Undo")[1]!.click();
     await vi.advanceTimersByTimeAsync(10);
     expect(view.state.doc.toString()).toBe("one\nagent two\nthree\nfour\nfive\n");
-    expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    // The first pending hunk, at its changed word.
+    expect(view.state.selection.main.head).toBe("one\n".length);
   });
 
-  it("keep their own hunk as it was shown, writing nothing and leaving the caret", async () => {
+  it("keep their own hunk as it was shown, writing nothing and moving on", async () => {
     await open();
     view.dispatch({ selection: { anchor: view.state.doc.length } });
     named("Keep")[1]!.click();
     await vi.advanceTimersByTimeAsync(10);
     expect(backend.agentReviewKeep).toHaveBeenCalledWith([{ path: PATH, revision: 1, hunk: { start: 3, lines: 1 } }]);
     expect(view.state.doc.toString()).toBe(AGENT);
-    expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    expect(view.state.selection.main.head).toBe("one\n".length);
     expect(backend.docAutosave).not.toHaveBeenCalled();
   });
 

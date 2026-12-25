@@ -16067,5 +16067,16 @@
   "Some changes are new since they were shown; they still wait": "部分更改在显示后又发生了变化，仍在等待处理",
   "Undo Changes": "撤销更改",
   "Delete File": "删除文件",
-  "Delete Files": "删除多个文件"
+  "Delete Files": "删除多个文件",
+  "Next Agent Change": "代理的下一处更改",
+  "Previous Agent Change": "代理的上一处更改",
+  "Next File with Agent Changes": "下一个含代理更改的文件",
+  "Previous File with Agent Changes": "上一个含代理更改的文件",
+  "Agent changes": "代理更改",
+  "{0} of {1} Files": "{0} / {1} 个文件",
+  "Undo All": "全部撤销",
+  "Keep All": "全部保留",
+  "Undo File": "撤销此文件",
+  "Keep File": "保留此文件",
+  "More Agent Review Actions": "更多代理审查操作"
 }

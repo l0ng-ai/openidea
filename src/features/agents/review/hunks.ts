@@ -187,9 +187,12 @@ export function holdingCaretLine(view: EditorView, dispatch: () => void) {
   dispatch();
   if (before === undefined || before < pane.top || before >= pane.bottom) return;
   view.requestMeasure({
-    read: screenTop,
-    write: (after) => {
-      if (after !== undefined) view.scrollDOM.scrollTop += after - before;
+    read: () => ({ after: screenTop(), top: view.scrollDOM.getBoundingClientRect().top }),
+    // The panel takes from the pane's top: a line it would cover moves down with the pane instead.
+    write: ({ after, top }) => {
+      if (after === undefined) return;
+      const covered = before < top ? top - pane.top : 0;
+      view.scrollDOM.scrollTop += after - before - covered;
     },
   });
 }

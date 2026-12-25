@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { normalizeBinding, PRESETS } from "../keymap";
 
 const SHORTCUTS = {
+  "agents.review.nextChange": "Alt+Shift+PageDown",
+  "agents.review.previousChange": "Alt+Shift+PageUp",
   "agents.review.undoChange": "Alt+Shift+Backspace",
   "agents.review.keepChange": "Alt+Shift+K",
   "agents.review.keepFile": "Alt+Shift+S",

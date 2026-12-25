@@ -4,6 +4,7 @@ import { registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { hunkAtCaret, reviewHunks } from "./hunks";
 import { keepFiles, keepInEditor } from "./keep";
+import { goToChange, goToFile } from "./navigation";
 import { useReview } from "./store";
 import { undoFiles, undoInEditor } from "./undo";
 
@@ -13,7 +14,18 @@ export function registerReviewActions(): () => void {
   const sync = () => setContext("agentReviewQueue", useReview.getState().files.size > 0);
   sync();
   const unsubscribe = useReview.subscribe(sync);
+  const step = (id: string, title: string, run: () => Promise<void>) => ({
+    id: `agents.review.${id}`,
+    title,
+    category: "Agents",
+    when: "agentReviewQueue",
+    run,
+  });
   const unregister = registerActions([
+    step("nextChange", "Next Agent Change", () => goToChange(1)),
+    step("previousChange", "Previous Agent Change", () => goToChange(-1)),
+    step("nextFile", "Next File with Agent Changes", () => goToFile(1)),
+    step("previousFile", "Previous File with Agent Changes", () => goToFile(-1)),
     {
       id: "agents.review.undoChange",
       title: "Undo Agent Change",
@@ -72,7 +84,7 @@ export function registerReviewActions(): () => void {
       title: "Undo All Agent Changes",
       category: "Agents",
       when: "agentReviewQueue",
-      run: () => undoFiles(queued(), true),
+      run: async () => void (await undoFiles(queued(), true)),
     },
   ]);
   return () => {

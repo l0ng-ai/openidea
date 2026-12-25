@@ -434,6 +434,8 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": ["Alt+Shift+K"],
   "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],

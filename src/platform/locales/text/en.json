@@ -9309,5 +9309,16 @@
   "Some changes are new since they were shown; they still wait": "Some changes are new since they were shown; they still wait",
   "Undo Changes": "Undo Changes",
   "Delete File": "Delete File",
-  "Delete Files": "Delete Files"
+  "Delete Files": "Delete Files",
+  "Next Agent Change": "Next Agent Change",
+  "Previous Agent Change": "Previous Agent Change",
+  "Next File with Agent Changes": "Next File with Agent Changes",
+  "Previous File with Agent Changes": "Previous File with Agent Changes",
+  "Agent changes": "Agent changes",
+  "{0} of {1} Files": "{0} of {1} Files",
+  "Undo All": "Undo All",
+  "Keep All": "Keep All",
+  "Undo File": "Undo File",
+  "Keep File": "Keep File",
+  "More Agent Review Actions": "More Agent Review Actions"
 }

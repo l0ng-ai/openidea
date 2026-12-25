@@ -19,6 +19,8 @@ import { useAgents } from "../storeState";
 import { reviewActions, reviewContext } from "./context";
 import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } from "./hunks";
 import { keepInEditor } from "./keep";
+import { arrive, isArriving } from "./navigation";
+import { reviewPanel } from "./panel";
 import { queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import { agentWorking } from "./working";
@@ -107,7 +109,11 @@ class ReviewFetcher implements PluginValue {
       const answer = await call(commands.agentReviewHunks(queuePath(this.path)));
       // Its line numbers are for the document it was asked about.
       if (ticket !== this.seq || this.view.state.doc !== doc) return;
-      holdingCaretLine(this.view, () => this.view.dispatch({ effects: setReview.of(answer) }));
+      const show = () => this.view.dispatch({ effects: setReview.of(answer) });
+      // A file opened for one of its hunks goes there instead of keeping its place.
+      if (!isArriving(this.path)) return holdingCaretLine(this.view, show);
+      show();
+      arrive(this.view, this.path);
     } catch {
       if (ticket === this.seq) this.clear();
     }
@@ -338,6 +344,7 @@ export function reviewExtension(ctx: EditorDocContext): Extension {
       keep: (view, hunk) => void keepInEditor(view, ctx, view.state.field(reviewField).hunks[hunk]),
     }),
     reviewField,
+    reviewPanel(ctx),
     marks,
     geometry,
     theme,

@@ -440,6 +440,8 @@ export const intellijMacos: Record<string, string[]> = {
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": ["Alt+Shift+K"],
   "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],

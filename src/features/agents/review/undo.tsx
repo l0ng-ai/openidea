@@ -10,6 +10,7 @@ import { relativePath, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { holdingCaretLine, place, setReview, type ReviewHunk } from "./hunks";
+import { planAfter } from "./navigation";
 import { queuedFile, queuePath } from "./store";
 import { agentWorking } from "./working";
 
@@ -31,7 +32,11 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
   const file = queuedFile(ctx.path);
   if (!file || view.state.readOnly || refused()) return;
   // Without the agent there was no file: only the backend can delete it.
-  if (file.newFile) return undoFiles([file]);
+  if (file.newFile) {
+    const after = planAfter(view, ctx.path);
+    if (await undoFiles([file])) await after.go();
+    return;
+  }
   try {
     await whenSynced(view);
     const { doc } = view.state;
@@ -47,17 +52,24 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
       return;
     }
     const unsaved = useDocMeta.getState()[ctx.path]?.dirty;
-    holdingCaretLine(view, () =>
+    const after = planAfter(view, ctx.path, hunk);
+    const revert = () =>
       view.dispatch({
         changes: chosen.map((h) => ({ from: h.from, to: h.to, insert: h.oldText })),
         annotations: isolateHistory.of("full"),
         userEvent: "input.rollback",
-      }),
-    );
-    if (unsaved) return;
-    await whenSynced(view);
-    // Written as it is: no save participant may reformat the lines beside the hunk.
-    await call(commands.docAutosave(ctx.doc));
+      });
+    // Holding the caret's line would take back the move to the next hunk.
+    if (after.here) {
+      revert();
+      await after.go(chosen.reduce((shift, h) => shift + h.oldText.length - (h.to - h.from), 0));
+    } else holdingCaretLine(view, revert);
+    if (!unsaved) {
+      await whenSynced(view);
+      // Written as it is: no save participant may reformat the lines beside the hunk.
+      await call(commands.docAutosave(ctx.doc));
+    }
+    if (!after.here) await after.go();
   } catch (e) {
     failed(e);
   }
@@ -101,8 +113,8 @@ function Confirmation({ files }: { files: readonly AgentReviewFile[] }) {
  * Undoes whole files through the backend, as one operation that can be taken back. Deleting a
  * file, and undoing `all` of the queue, are confirmed first.
  */
-export async function undoFiles(files: readonly AgentReviewFile[], all = false): Promise<void> {
-  if (!files.length || refused()) return;
+export async function undoFiles(files: readonly AgentReviewFile[], all = false): Promise<boolean> {
+  if (!files.length || refused()) return false;
   if (all || files.some((f) => f.newFile)) {
     // Named by what it does: "Undo" beside "Cancel" reads as the same word in some languages.
     const deletesOnly = files.every((f) => f.newFile);
@@ -113,19 +125,21 @@ export async function undoFiles(files: readonly AgentReviewFile[], all = false):
       ok: tx(ok),
       focusCancel: true,
     });
-    if (!confirmed) return;
+    if (!confirmed) return false;
   }
   try {
     await whenAllSynced();
     // The revisions the user was asked about: a file that moved on since stops the whole edit.
     const id = await call(commands.agentReviewUndoFiles(files.map(({ path, revision }) => ({ path, revision }))));
-    if (id == null) return;
+    if (id == null) return false;
     notifications().notify({
       level: "info",
       title: "Agent changes undone",
       actions: [{ label: "Undo", run: () => workspaceEditHistory(id).catch(failed) }],
     });
+    return true;
   } catch (e) {
     failed(e);
+    return false;
   }
 }

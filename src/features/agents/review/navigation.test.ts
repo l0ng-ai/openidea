@@ -1,0 +1,211 @@
+import { history } from "@codemirror/commands";
+import { codeFolding, foldEffect, foldedRanges } from "@codemirror/language";
+import { EditorView } from "@codemirror/view";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentReviewFile, AgentReviewHunks, LineHunk } from "@/bindings";
+import { reviewExtension } from "./editor";
+import { reviewHunks } from "./hunks";
+import { keepInEditor } from "./keep";
+import { goToChange, goToFile } from "./navigation";
+import { receiveReview, resetReview } from "./store";
+import { undoInEditor } from "./undo";
+
+const backend = vi.hoisted(() => ({
+  agentReviewHunks: vi.fn<(path: string) => Promise<AgentReviewHunks>>(),
+  agentReviewKeep: vi.fn<(targets: unknown) => Promise<unknown[]>>(),
+  docAutosave: vi.fn<(doc: number) => Promise<boolean>>(),
+  fsCanonicalize: vi.fn<(path: string) => Promise<string>>(),
+}));
+const workbench = vi.hoisted(() => ({
+  openFile: vi.fn<(path: string) => Promise<void>>(),
+  active: null as unknown,
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+  call: (result: Promise<unknown>) => result,
+  commands: backend,
+}));
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({ openFile: workbench.openFile }),
+}));
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  activeEditor: () => workbench.active,
+}));
+vi.mock("./working", () => ({ agentWorking: () => false }));
+
+const BASE = ["one", "two", "three", "four", "five", "six", "seven", "eight", ""];
+/** Lines 1, 3, 5 and 7 carry the agent's word. */
+const AGENT = BASE.map((line, i) => (i % 2 === 1 ? `the agent ${line}` : line));
+const hunk = (start: number): LineHunk => ({
+  kind: "modified",
+  start,
+  lines: 1,
+  oldStart: start,
+  oldLines: 1,
+  oldText: `the ${BASE[start]}\n`,
+});
+const HUNKS = [1, 3, 5, 7].map(hunk);
+
+const file = (path: string, hunks = 4): AgentReviewFile => ({
+  path,
+  revision: 7,
+  hunks,
+  newFile: false,
+  pending: false,
+  unconfirmed: false,
+});
+
+const views = new Map<string, EditorView>();
+const context = (path: string) => ({ doc: 3, path, language: "typescript", uiMode: null, readOnly: false });
+
+function mount(path: string) {
+  const view = new EditorView({
+    doc: AGENT.join("\n"),
+    extensions: [history(), codeFolding(), reviewExtension(context(path))],
+    parent: document.body,
+  });
+  views.set(path, view);
+  workbench.active = { view, ctx: context(path) };
+  return view;
+}
+
+async function open(...queue: AgentReviewFile[]) {
+  const view = mount("/p/a.ts");
+  receiveReview(queue.length ? queue : [file("/p/a.ts")]);
+  await vi.advanceTimersByTimeAsync(400);
+  return view;
+}
+
+/** The caret as `line:column`, 0-based. */
+function caret(view: EditorView) {
+  const { head } = view.state.selection.main;
+  const line = view.state.doc.lineAt(head);
+  return `${line.number - 1}:${head - line.from}`;
+}
+const at = (view: EditorView, line: number) =>
+  view.dispatch({ selection: { anchor: view.state.doc.line(line + 1).from } });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  for (const mock of Object.values(backend)) mock.mockReset();
+  backend.agentReviewHunks.mockResolvedValue({ revision: 7, pending: false, hunks: HUNKS });
+  backend.agentReviewKeep.mockResolvedValue([]);
+  backend.docAutosave.mockResolvedValue(true);
+  backend.fsCanonicalize.mockImplementation(async (path) => path);
+  workbench.openFile.mockReset().mockImplementation(async (path) => {
+    const view = views.get(path);
+    if (view) workbench.active = { view, ctx: context(path) };
+    else mount(path);
+  });
+});
+
+afterEach(() => {
+  for (const view of views.values()) view.destroy();
+  views.clear();
+  workbench.active = null;
+  resetReview();
+  vi.useRealTimers();
+});
+
+describe("moving between the changes", () => {
+  it("puts the caret on the first changed word, hunk after hunk and back", async () => {
+    const view = await open();
+    at(view, 0);
+    // "the agent two": the agent's word starts at column 4.
+    await goToChange(1);
+    expect(caret(view)).toBe("1:4");
+    await goToChange(1);
+    expect(caret(view)).toBe("3:4");
+    await goToChange(-1);
+    expect(caret(view)).toBe("1:4");
+  });
+
+  it("goes on into the next file after the last hunk, and round the queue", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    at(view, 7);
+    await goToChange(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(workbench.openFile).toHaveBeenLastCalledWith("/p/b.ts", expect.anything());
+    expect(caret(views.get("/p/b.ts")!)).toBe("1:4");
+    // Back over the start of the file: the last hunk of the one before.
+    await goToChange(-1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(view)).toBe("7:4");
+  });
+
+  it("switches files without touching the hunks of the one left", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    await goToFile(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(views.get("/p/b.ts")!)).toBe("1:4");
+    expect(reviewHunks(view.state)).toHaveLength(4);
+    expect(backend.agentReviewKeep).not.toHaveBeenCalled();
+  });
+
+  it("opens a folded block that hides the change", async () => {
+    const view = await open();
+    at(view, 0);
+    const from = view.state.doc.line(3).to;
+    view.dispatch({ effects: foldEffect.of({ from, to: view.state.doc.line(5).to }) });
+    await goToChange(1);
+    await goToChange(1);
+    expect(caret(view)).toBe("3:4");
+    expect(foldedRanges(view.state).size).toBe(0);
+  });
+});
+
+describe("after Keep and Undo", () => {
+  it("goes to the hunk after the one kept, wherever the caret was", async () => {
+    const view = await open();
+    at(view, 8);
+    await keepInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
+    expect(caret(view)).toBe("3:4");
+  });
+
+  it("goes to the hunk after the one undone, counted in the new text", async () => {
+    const view = await open();
+    at(view, 8);
+    // Two lines come back for one.
+    const two = [{ ...HUNKS[0]!, oldLines: 2, oldText: "old\nolder\n" }, ...HUNKS.slice(1)];
+    backend.agentReviewHunks.mockResolvedValue({ revision: 7, pending: false, hunks: two });
+    receiveReview([{ ...file("/p/a.ts"), revision: 8 }]);
+    await vi.advanceTimersByTimeAsync(400);
+    await undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
+    expect(caret(view)).toBe("4:4");
+  });
+
+  it("opens the next file after the last hunk of this one", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    await undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[3]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(views.get("/p/b.ts")!)).toBe("1:4");
+  });
+
+  it("opens the next file after the whole of this one is kept", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    await keepInEditor(view, context("/p/a.ts"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(workbench.openFile).toHaveBeenLastCalledWith("/p/b.ts", expect.anything());
+  });
+
+  it("goes back to the first hunk after the last one of the only file", async () => {
+    const view = await open();
+    await keepInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[3]);
+    expect(caret(view)).toBe("1:4");
+  });
+
+  it("stays where it is when nothing is left or the Keep is refused", async () => {
+    const view = await open();
+    backend.agentReviewKeep.mockResolvedValue([{}]);
+    at(view, 8);
+    await keepInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
+    expect(caret(view)).toBe("8:0");
+    backend.agentReviewKeep.mockResolvedValue([]);
+    await keepInEditor(view, context("/p/a.ts"));
+    expect(caret(view)).toBe("8:0");
+    expect(workbench.openFile).not.toHaveBeenCalled();
+  });
+});

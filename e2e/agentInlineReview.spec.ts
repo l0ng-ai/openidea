@@ -384,57 +384,53 @@ test("the Undo button stays at the right edge of a long line and fits a narrow e
   await capture(page, "buttons-320");
 });
 
-test("Keep and Undo leave the line the user works on where it is", async ({ workbench: page }) => {
-  await stubDesktop(page);
-  const lines = Array.from({ length: 200 }, (_, i) => `const value_${i} = ${i};`);
-  const hunk = (start: number) => ({
-    kind: "modified" as const,
-    start,
-    lines: 1,
-    oldStart: start,
-    oldLines: 3,
-    oldText: `old ${start} a\nold ${start} b\nold ${start} c\n`,
-  });
-  const hunks = [hunk(90), hunk(95), hunk(100)];
-  await review(page, "/dev/acme-api/scroll.txt", lines.join("\n") + "\n", hunks);
-  const editor = page.locator(".cm-editor");
-  // The caret on a line below the hunks, in the middle of the screen.
-  await editor.evaluate((el) => {
-    const { view } = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile;
-    view.dispatch({ selection: { anchor: view.state.doc.line(106).from } });
-    view.focus();
-  });
-  await editor.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 90 * 22));
-  const line = editor.locator(".cm-content > .cm-line", { hasText: "value_105 " });
-  await expect(line).toBeInViewport();
-  await page.waitForTimeout(300);
-  const top = async () => Math.round((await line.boundingBox())!.y);
-  const before = await top();
+// With nowhere left to go, answering the last change must not move what the user looks at.
+for (const answer of ["Keep", "Undo"] as const) {
+  test(`${answer} of the last change leaves the line the user works on where it is`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    const lines = Array.from({ length: 200 }, (_, i) => `const value_${i} = ${i};`);
+    const hunk = {
+      kind: "modified" as const,
+      start: 90,
+      lines: 1,
+      oldStart: 90,
+      oldLines: 3,
+      oldText: "old a\nold b\nold c\n",
+    };
+    await review(page, "/dev/acme-api/scroll.txt", lines.join("\n") + "\n", [hunk]);
+    // The first: an editor prepared in advance, never shown, may follow it.
+    const editor = page.locator(".cm-editor").first();
+    // The caret on a line below the hunk, in the middle of the screen.
+    await editor.evaluate((el) => {
+      const { view } = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile;
+      view.dispatch({ selection: { anchor: view.state.doc.line(101).from } });
+      view.focus();
+    });
+    await editor.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 85 * 22));
+    const line = editor.locator(".cm-content > .cm-line", { hasText: "value_100 " });
+    await expect(line).toBeInViewport();
+    await page.waitForTimeout(300);
+    const top = async () => Math.round((await line.boundingBox())!.y);
+    const before = await top();
 
-  await page.evaluate((hunks) => {
-    const h = window.__ipc.handlers;
-    h.agent_review_keep = () => [];
-    h.doc_autosave = () => true;
-    h.agent_review_hunks = () => ({ revision: 2, pending: false, hunks });
-  }, hunks.slice(1));
-  await editor.getByRole("button", { name: /^Keep/ }).first().click();
-  await page.evaluate(async () => {
-    const queue = "/src/features/agents/review/store.ts";
-    const { receiveReview } = await import(/* @vite-ignore */ queue);
-    const path = "/dev/acme-api/scroll.txt";
-    receiveReview([{ path, revision: 2, hunks: 2, newFile: false, pending: false, unconfirmed: false }]);
+    await page.evaluate(() => {
+      const h = window.__ipc.handlers;
+      h.agent_review_keep = () => [];
+      h.doc_autosave = () => true;
+    });
+    await editor.locator(".cm-openidea-reviewActions button", { hasText: answer }).click();
+    // Three removed lines take the place of one, above the caret's line.
+    if (answer === "Undo") await expect(editor.locator(".cm-content > .cm-line", { hasText: "old a" })).toHaveCount(1);
+    await page.evaluate(async () => {
+      window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks: [] });
+      const queue = "/src/features/agents/review/store.ts";
+      const { receiveReview } = await import(/* @vite-ignore */ queue);
+      receiveReview([]);
+    });
+    await expect(bar(page)).toHaveCount(0);
+    await expect.poll(top).toBe(before);
   });
-  await expect(editor.getByRole("button", { name: /^Keep/ })).toHaveCount(2);
-  await expect.poll(top).toBe(before);
-
-  await page.evaluate((hunks) => {
-    window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks });
-  }, hunks.slice(1));
-  await editor.getByRole("button", { name: /^Undo/ }).first().click();
-  await expect(editor.locator(".cm-content > .cm-line", { hasText: "old 95 a" })).toHaveCount(1);
-  // Three removed lines take the place of one, above the caret's line.
-  await expect.poll(top).toBe(before);
-});
+}
 
 // Required by the maintainer: the user edits the file while it is highlighted.
 test("Undo takes back the agent's line and keeps what the user typed beside it", async ({ workbench: page }) => {
@@ -453,7 +449,7 @@ test("Undo takes back the agent's line and keeps what the user typed beside it",
   await page.keyboard.press("Enter");
   await page.keyboard.type("typed by hand");
   await expect(editor.locator(".cm-line.cm-openidea-reviewLine")).toHaveText("agent");
-  await editor.getByRole("button", { name: /^Undo/ }).click();
+  await editor.locator(".cm-openidea-reviewActions").getByRole("button", { name: /^Undo/ }).click();
   await expect(editor.locator(".cm-content > .cm-line")).toHaveText(["one", "typed by hand", "old", "three", ""]);
   // One step of the editor's own history.
   await page.keyboard.press("Meta+z");
@@ -497,8 +493,337 @@ test("Vim moves and searches past the removed lines and buttons, and u takes bac
   await page.keyboard.type("/three");
   await page.keyboard.press("Enter");
   expect(await line()).toBe(3);
-  await editor.getByRole("button", { name: /^Undo/ }).click();
+  await editor.locator(".cm-openidea-reviewActions").getByRole("button", { name: /^Undo/ }).click();
   await expect(editor.locator(".cm-content > .cm-line")).toHaveText(["one", "old", "older", "three", "four", ""]);
   await page.keyboard.press("u");
   await expect(editor.locator(".cm-content > .cm-line")).toHaveText(["one", "agent", "three", "four", ""]);
+});
+
+/** A queue of several files; `__keep(path, index)` answers as the backend does after a Keep. */
+async function queueFiles(page: Page, files: Record<string, { text: string; hunks: Hunk[] }>) {
+  await page.evaluate(async (files) => {
+    const backend = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backend);
+    for (const [path, file] of Object.entries(files)) docBackend().files.set(path, file.text);
+    const queue = "/src/features/agents/review/store.ts";
+    const { receiveReview } = await import(/* @vite-ignore */ queue);
+    let revision = 1;
+    const announce = () =>
+      receiveReview(
+        Object.entries(files)
+          .filter(([, file]) => file.hunks.length)
+          .map(([path, file]) => ({ path, revision, hunks: file.hunks.length, newFile: false })),
+      );
+    const h = window.__ipc.handlers;
+    h.agent_review_hunks = (args) => ({ revision, hunks: files[(args as { path: string }).path]?.hunks ?? [] });
+    h.agent_review_keep = (args) => {
+      for (const target of (args as { targets: { path: string; hunk: { start: number } | null }[] }).targets) {
+        const file = files[target.path]!;
+        file.hunks = file.hunks.filter((hunk) => !!target.hunk && hunk.start !== target.hunk.start);
+      }
+      revision++;
+      setTimeout(announce);
+      return [];
+    };
+    const service = "/src/workbench/contributions.ts";
+    await (await import(/* @vite-ignore */ service)).editorService().openFile(Object.keys(files)[0]);
+    announce();
+  }, files);
+}
+
+async function softWrap(page: Page, on: boolean) {
+  await page.evaluate(async (on) => {
+    const actions = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actions);
+    const wrapped = document.querySelector(".cm-content")!.classList.contains("cm-lineWrapping");
+    if (wrapped !== on) await executeAction("editor.toggleSoftWrap");
+  }, on);
+}
+
+const bar = (page: Page) => page.locator("[data-agent-review-bar]");
+
+/** Puts the caret on 1-based `line` of the shown editor, `where` on screen. */
+async function caretAt(page: Page, line: number, where: "center" | "nearest" = "nearest") {
+  await page
+    .locator(".cm-editor")
+    .first()
+    .evaluate(
+      (el, { line, where }) => {
+        type Tile = HTMLElement & { cmTile: { view: EditorView } };
+        const { view } = (el.querySelector(".cm-content") as Tile).cmTile;
+        const at = view.state.doc.line(line).from;
+        view.dispatch({ selection: { anchor: at }, scrollIntoView: where === "nearest" });
+        if (where === "center") view.scrollDOM.scrollTop += view.coordsAtPos(at)!.top - view.dom.clientHeight / 2;
+        view.focus();
+      },
+      { line, where },
+    );
+}
+
+/** The changed word `text` is wholly inside what the editor shows of the text. */
+async function expectOnScreen(page: Page, text: string) {
+  const word = page.locator(".cm-content > .cm-line .cm-openidea-reviewWord", { hasText: text });
+  await expect
+    .poll(async () => {
+      if ((await word.count()) !== 1) return "not drawn";
+      const at = (await word.boundingBox())!;
+      const pane = (await page.locator(".cm-scroller").boundingBox())!;
+      const inside =
+        at.y >= pane.y &&
+        at.y + at.height <= pane.y + pane.height &&
+        at.x >= pane.x &&
+        at.x + at.width <= pane.x + pane.width;
+      return inside ? "shown" : "off screen";
+    })
+    .toBe("shown");
+}
+
+const filler = Array.from({ length: 120 }, (_, i) => `Строка ${i}.`).join("\n");
+const changed = (start: number, oldLine: string): Hunk => ({
+  kind: "modified",
+  start,
+  lines: 1,
+  oldStart: start,
+  oldLines: 1,
+  oldText: `${oldLine}\n`,
+});
+/** A long paragraph, then filler, then a short change far below: `word` is changed in the paragraph. */
+const longDocument = (word: string) => ({
+  text: `# Формат\n\n${paragraph(word)}\n\n${filler}\nСклад закрыт.\n`,
+  hunks: [changed(2, paragraph("все еще")), changed(124, "Склад открыт.")],
+});
+
+test("moving to a change shows its changed word in a paragraph taller than the window", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 500 });
+  await stubDesktop(page);
+  await queueFiles(page, {
+    "/dev/acme-api/a.txt": longDocument("всё ещё"),
+    "/dev/acme-api/b.txt": longDocument("вновь и вновь"),
+  });
+  await expect(bar(page)).toBeVisible();
+  await softWrap(page, true);
+  await caretAt(page, 126);
+  await page.keyboard.press("Alt+Shift+PageUp");
+  await expectOnScreen(page, "закрыт");
+  await page.keyboard.press("Alt+Shift+PageUp");
+  await expectOnScreen(page, "всё ещё");
+  // Keep of the change far below goes round to the paragraph, above the window.
+  await page.keyboard.press("Alt+Shift+PageDown");
+  await expectOnScreen(page, "закрыт");
+  // The last change of the file: the next file opens at its paragraph.
+  await page.keyboard.press("Alt+Shift+K");
+  await expectOnScreen(page, "вновь и вновь");
+  await expect(bar(page)).toContainText("1 of 2");
+  // Back through the queue: the file opened before is shown at its remaining change.
+  await page.keyboard.press("Alt+Shift+PageUp");
+  await expectOnScreen(page, "всё ещё");
+});
+
+test("Keep of the neighbouring change brings the paragraph's word on screen", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 500 });
+  await stubDesktop(page);
+  const file = longDocument("всё ещё");
+  file.hunks.reverse().sort((a, b) => a.start - b.start);
+  await queueFiles(page, { "/dev/acme-api/neighbour.txt": file });
+  await expect(bar(page)).toBeVisible();
+  await softWrap(page, true);
+  await caretAt(page, 126);
+  await page.locator(".cm-openidea-reviewActions button", { hasText: "Keep" }).last().click();
+  await expectOnScreen(page, "всё ещё");
+});
+
+test("without soft wrap the move scrolls sideways to the word", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 500 });
+  await stubDesktop(page);
+  await queueFiles(page, { "/dev/acme-api/wide.txt": longDocument("всё ещё") });
+  await expect(bar(page)).toBeVisible();
+  await softWrap(page, false);
+  await caretAt(page, 1);
+  await page.keyboard.press("Alt+Shift+PageDown");
+  await expectOnScreen(page, "всё ещё");
+});
+
+const lines = Array.from({ length: 200 }, (_, i) => `const value_${i} = ${i};`);
+const valueHunk = (start: number) => changed(start, `const old_${start} = ${start};`);
+
+test("Keep by mouse goes to the change after the one kept, and the bar counts", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await queueFiles(page, {
+    "/dev/acme-api/counts.txt": { text: `${lines.join("\n")}\n`, hunks: [10, 60, 110, 160].map(valueHunk) },
+    "/dev/acme-api/d.txt": { text: `${lines.join("\n")}\n`, hunks: [valueHunk(100)] },
+    "/dev/acme-api/e.txt": { text: `${lines.join("\n")}\n`, hunks: [valueHunk(5)] },
+  });
+  await expect(bar(page)).toContainText("1 of 4");
+  await expect(bar(page)).toContainText("1 of 3 Files");
+  await caretAt(page, 12);
+  await page.locator(".cm-openidea-reviewActions button", { hasText: "Keep" }).first().click();
+  await expect(bar(page)).toContainText("1 of 3");
+  const current = page.locator(".cm-content > .cm-line.cm-openidea-reviewCurrent");
+  await expect(current).toHaveText("const value_60 = 60;");
+  await expect(current).toBeInViewport();
+  await bar(page).getByRole("button", { name: "Next Agent Change" }).click();
+  await expect(current).toHaveText("const value_110 = 110;");
+  await bar(page).getByRole("button", { name: "Next File with Agent Changes" }).click();
+  await expect(current).toHaveText("const value_100 = 100;");
+  await expect(bar(page)).toContainText("2 of 3 Files");
+  await bar(page)
+    .getByRole("button", { name: /^Keep File/ })
+    .click();
+  await expect(current).toHaveText("const value_5 = 5;");
+  await expect(bar(page)).toContainText("2 of 2 Files");
+  await bar(page)
+    .getByRole("button", { name: /^Keep File/ })
+    .click();
+  // The queue goes round to the first file.
+  await expect(current).toHaveText("const value_60 = 60;");
+  await expect(bar(page).getByRole("button", { name: "Next File with Agent Changes" })).toBeDisabled();
+});
+
+/** Where the text of the line holding `text` stands. */
+const lineTop = async (page: Page, text: string) =>
+  Math.round((await page.locator(".cm-content > .cm-line", { hasText: text }).boundingBox())!.y);
+
+for (const [name, path] of [
+  ["a text file", "/dev/acme-api/still.txt"],
+  ["a file under breadcrumbs and sticky lines", "/dev/acme-api/still.ts"],
+  ["an HTTP request file with its own bar", "/dev/acme-api/still.http"],
+] as const) {
+  test(`the bar comes and goes without moving the line at the caret of ${name}`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    const body = path.endsWith(".http")
+      ? Array.from({ length: 100 }, (_, i) => `GET http://localhost/value_${i} \n###`).join("\n")
+      : `function all() {\n${lines.join("\n")}\n}`;
+    await page.evaluate(
+      async ({ path, body }) => {
+        const backend = "/src/editor/core/backend.ts";
+        (await import(/* @vite-ignore */ backend)).docBackend().files.set(path, `${body}\n`);
+        const service = "/src/workbench/contributions.ts";
+        await (await import(/* @vite-ignore */ service)).editorService().openFile(path);
+      },
+      { path, body },
+    );
+    await expect(page.locator(".cm-content").first()).toBeVisible();
+    await caretAt(page, 100, "center");
+    const marked = path.endsWith(".http") ? "value_49 " : "value_98 ";
+    await page.waitForTimeout(300);
+    const before = await lineTop(page, marked);
+    await expect(bar(page)).toHaveCount(0);
+    const receive = (queued: boolean) =>
+      page.evaluate(
+        async ({ path, queued }) => {
+          window.__ipc.handlers.agent_review_hunks = () => ({
+            revision: queued ? 1 : 2,
+            hunks: queued ? [{ kind: "added", start: 190, lines: 1, oldStart: 190, oldLines: 0, oldText: "" }] : [],
+          });
+          const queue = "/src/features/agents/review/store.ts";
+          const { receiveReview } = await import(/* @vite-ignore */ queue);
+          receiveReview(queued ? [{ path, revision: 1, hunks: 1, newFile: false }] : []);
+        },
+        { path, queued },
+      );
+    await receive(true);
+    await expect(bar(page)).toBeVisible();
+    await expect.poll(() => lineTop(page, marked)).toBe(before);
+    // Above the panels of the file, clear of them and of what stands over the editor.
+    const boxes = await page.locator(".cm-editor").evaluate((el) => {
+      const top = (e: Element) => e.getBoundingClientRect();
+      const panels = [...el.querySelectorAll(".cm-panels-top > *")].map(top);
+      return {
+        overlaps: panels.some((p, i) => i > 0 && p.top < panels[i - 1]!.bottom - 0.5),
+        first: !!el.querySelector(".cm-panels-top > :first-child [data-agent-review-bar]"),
+        scroller: top(el.querySelector(".cm-scroller")!).top,
+        panelsBottom: Math.max(...panels.map((p) => p.bottom)),
+      };
+    });
+    expect(boxes.overlaps).toBe(false);
+    expect(boxes.first).toBe(true);
+    expect(boxes.scroller).toBeGreaterThanOrEqual(boxes.panelsBottom - 1);
+    if (path.endsWith(".http")) expect(await page.locator(".cm-panels-top > *").count()).toBeGreaterThan(1);
+    await page.keyboard.press("Meta+f");
+    const find = (await page
+      .getByRole("textbox", { name: /find|search/i })
+      .first()
+      .boundingBox())!;
+    expect(find.y + find.height).toBeLessThanOrEqual((await bar(page).boundingBox())!.y);
+    await page.keyboard.press("Escape");
+    const open = await lineTop(page, marked);
+    // The file leaves the queue: deleted, or its last change answered.
+    await receive(false);
+    await expect(bar(page)).toHaveCount(0);
+    await expect.poll(() => lineTop(page, marked)).toBe(open);
+  });
+}
+
+async function editorWidth(page: Page, width: number) {
+  const editor = page.locator(".cm-editor");
+  const viewport = page.viewportSize()!;
+  const now = (await editor.boundingBox())!.width;
+  await page.setViewportSize({ width: Math.round(viewport.width + width - now), height: viewport.height });
+  await expect.poll(async () => Math.abs((await editor.boundingBox())!.width - width)).toBeLessThan(8);
+}
+
+test("the bar keeps Keep File and both moves in sight at any width", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1400, height: 640 });
+  await stubDesktop(page);
+  const file = { text: `${lines.join("\n")}\n`, hunks: [1, 3, 5, 7, 9].map(valueHunk) };
+  await queueFiles(page, {
+    "/dev/acme-api/w1.txt": file,
+    "/dev/acme-api/w2.txt": { ...file },
+    "/dev/acme-api/w3.txt": { ...file },
+  });
+  await expect(bar(page)).toBeVisible();
+  const buttons = () =>
+    bar(page).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const shown = [...el.querySelectorAll("button")].filter((b) => b.getClientRects().length);
+      return {
+        names: shown.map((b) => b.getAttribute("aria-label") ?? b.firstChild!.textContent),
+        inside: shown.every((b) => {
+          const at = b.getBoundingClientRect();
+          return at.left >= box.left && at.right <= box.right + 0.5;
+        }),
+        text: (el as HTMLElement).innerText.replace(/\s+/g, " "),
+      };
+    });
+  const moves = [
+    "Previous Agent Change",
+    "Next Agent Change",
+    "Previous File with Agent Changes",
+    "Next File with Agent Changes",
+  ];
+  for (const [width, rest, counts] of [
+    [900, ["Undo All", "Keep All", "Undo File", "Keep File"], "1 of 3 Files"],
+    [600, ["Undo File", "Keep File", "More Agent Review Actions"], "1 of 3 Files"],
+    [320, ["Keep File", "More Agent Review Actions"], "1/3"],
+  ] as const) {
+    await editorWidth(page, width);
+    const now = await buttons();
+    expect(now.names, `${width}`).toEqual([...moves, ...rest]);
+    expect(now.inside, `${width}`).toBe(true);
+    expect(now.text).toContain(counts);
+    expect(now.text).toContain(width > 480 ? "1 of 5" : "1/5");
+    if (width < 900) {
+      await bar(page).getByRole("button", { name: "More Agent Review Actions" }).click();
+      const menu = page.getByRole("menu");
+      await expect(menu.getByRole("menuitem")).toHaveText(
+        width < 480 ? ["Undo File", "Undo All", "Keep All"] : ["Undo All", "Keep All"],
+      );
+      await page.keyboard.press("Escape");
+    }
+    if (process.env.AGENT_INLINE_REVIEW_BAR) {
+      for (const mode of ["light", "dark"] as const) {
+        await theme(page, mode);
+        await page.screenshot({ path: `${process.env.AGENT_INLINE_REVIEW_BAR}/bar-${width}-${mode}.png` });
+      }
+    }
+  }
+});
+
+test("the bar does not cover the first line of a file shown from its top", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await queueFiles(page, { "/dev/acme-api/top.txt": { text: `${lines.join("\n")}\n`, hunks: [valueHunk(3)] } });
+  await expect(bar(page)).toBeVisible();
+  await expect(page.locator(".cm-openidea-reviewRemovedRow")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await page.locator(".cm-scroller").evaluate((el) => el.scrollTop)).toBe(0);
 });
