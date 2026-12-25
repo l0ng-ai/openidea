@@ -185,6 +185,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     caretBlinking: true,
     caretBlinkPeriod: 500,
     smoothCaretBlinking: false,
+    caretBlinkStyle: "smooth",
     blockCaret: false,
     smoothCaretMovement: false,
     caretMovementStyle: "snappy",

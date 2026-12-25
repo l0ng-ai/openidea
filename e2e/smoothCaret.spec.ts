@@ -172,3 +172,51 @@ test("smooth caret animates mouse clicks after typing without cancellation from 
     .poll(() => page.evaluate(() => (window as unknown as { __caretTransitions: string[] }).__caretTransitions))
     .toEqual(["start", "end"]);
 });
+
+test("smooth caret blinking runs VS Code smooth, phase, and expand animations", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "README.md");
+  await editor.locator(".cm-content").click();
+
+  const setBlinkStyle = async (caretBlinkStyle: "smooth" | "phase" | "expand") => {
+    await page.evaluate(async (style) => {
+      const projectModule = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ projectModule);
+      useProject.setState({
+        settings: {
+          editor: {
+            appearance: { caretBlinking: true, smoothCaretBlinking: true, caretBlinkStyle: style },
+          },
+        },
+      });
+    }, caretBlinkStyle);
+  };
+
+  for (const style of ["smooth", "phase"] as const) {
+    await setBlinkStyle(style);
+    await expect(editor).toHaveClass(new RegExp(`cm-openidea-caretBlink-${style}`));
+    await expect
+      .poll(async () => {
+        const anims = await layerAnimations(page);
+        return anims.some((a) => new RegExp(`^cm-blink-${style}2?$`).test(a.name) && a.state === "running");
+      })
+      .toBe(true);
+  }
+
+  await setBlinkStyle("expand");
+  await expect(editor).toHaveClass(/cm-openidea-caretBlink-expand/);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const controllerModule = "/src/editor/core/controller.ts";
+        const { editorController, useEditorStatus } = await import(/* @vite-ignore */ controllerModule);
+        const path = useEditorStatus.getState().status!.path;
+        const view = editorController().manager.get(path)!.primarySlot()!.view!;
+        const caret = view.scrollDOM.querySelector(".cm-cursorLayer > .cm-cursor");
+        if (!caret) return false;
+        return (caret.getAnimations() as Animation[]).some(
+          (a) => /^cm-blink-expand2?$/.test((a as CSSAnimation).animationName) && a.playState === "running",
+        );
+      }),
+    )
+    .toBe(true);
+});

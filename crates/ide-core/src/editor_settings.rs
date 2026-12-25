@@ -77,6 +77,8 @@ pub struct EditorAppearanceSettings {
     pub caret_blink_period: u32,
     /// Fade the caret in and out instead of toggling it; rounds its corners.
     pub smooth_caret_blinking: bool,
+    /// Smooth caret blinking style: `smooth` | `phase` | `expand`.
+    pub caret_blink_style: String,
     pub block_caret: bool,
     /// Animate the caret between positions when it is moved.
     pub smooth_caret_movement: bool,
@@ -116,6 +118,7 @@ impl Default for EditorAppearanceSettings {
             caret_blinking: true,
             caret_blink_period: 500,
             smooth_caret_blinking: false,
+            caret_blink_style: "smooth".into(),
             block_caret: false,
             smooth_caret_movement: false,
             caret_movement_style: "snappy".into(),

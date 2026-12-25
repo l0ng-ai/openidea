@@ -1120,21 +1120,54 @@ const caretBlinkPause = ViewPlugin.fromClass(
   },
 );
 
+/**
+ * Restarts VS Code–style smooth caret blink animations (`smooth` / `phase` / `expand`) on every
+ * selection change by alternating a class on the cursor layer, matching CodeMirror's `cm-blink` /
+ * `cm-blink2` reset so the caret stays solid while typing or moving.
+ */
+const caretBlinkRestart = ViewPlugin.fromClass(
+  class {
+    private alt = false;
+    constructor(readonly view: EditorView) {}
+    update(u: ViewUpdate) {
+      if (!u.transactions.some((tr) => tr.selection)) return;
+      this.alt = !this.alt;
+      this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer")?.classList.toggle("cm-openidea-blinkAlt", this.alt);
+    }
+    destroy() {
+      this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer")?.classList.remove("cm-openidea-blinkAlt");
+    }
+  },
+);
+
+type CaretBlinkStyle = "smooth" | "phase" | "expand";
+
+function caretBlinkStyleOf(style: string | undefined): CaretBlinkStyle {
+  return style === "phase" || style === "expand" ? style : "smooth";
+}
+
 export function caretExtension(prefs: EditorExtras): Extension {
   const a = prefs.appearance;
+  const period = Math.max(100, Math.min(5000, a.caretBlinkPeriod));
+  const smoothBlink = a.caretBlinking && a.smoothCaretBlinking;
   const classes = [
     a.blockCaret && "cm-openidea-blockCaret",
     a.smoothCaretBlinking && "cm-openidea-smoothCaretBlink",
+    smoothBlink && `cm-openidea-caretBlink-${caretBlinkStyleOf(a.caretBlinkStyle)}`,
     a.smoothCaretMovement && `cm-openidea-caretMotion-${a.caretMovementStyle === "gliding" ? "gliding" : "snappy"}`,
   ].filter(Boolean);
+  const attrs: Record<string, string> = {};
+  if (classes.length) attrs.class = classes.join(" ");
+  if (smoothBlink) attrs.style = `--openidea-caret-blink-period: ${period}ms`;
   return [
     // Before drawSelection: its measure request must run before the cursor layer redraws.
     a.smoothCaretMovement ? caretGlide : [],
     a.caretBlinking ? caretBlinkPause : [],
-    drawSelection({ cursorBlinkRate: a.caretBlinking ? Math.max(100, Math.min(5000, a.caretBlinkPeriod)) * 2 : 0 }),
+    smoothBlink ? caretBlinkRestart : [],
+    drawSelection({ cursorBlinkRate: a.caretBlinking ? period * 2 : 0 }),
     selectionMarks,
     seamlessSelection(),
-    classes.length ? EditorView.editorAttributes.of({ class: classes.join(" ") }) : [],
+    attrs.class || attrs.style ? EditorView.editorAttributes.of(attrs) : [],
   ];
 }
 
