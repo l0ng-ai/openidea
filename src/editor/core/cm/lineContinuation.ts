@@ -9,7 +9,6 @@ import { documentLanguage } from "./renderedDocs";
  */
 const CONTINUATION: Record<string, "splice" | "token" | "value"> = {
   shellscript: "splice",
-  fish: "splice",
   dockerfile: "splice",
   c: "splice",
   cpp: "splice",

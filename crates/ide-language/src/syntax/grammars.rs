@@ -1,15 +1,6 @@
 //! The table of bundled tree-sitter grammars and their per-language tuning.
 
-use tree_sitter_fish as _;
 use tree_sitter_language::LanguageFn;
-
-unsafe extern "C" {
-    fn tree_sitter_fish() -> *const ();
-}
-
-/// tree-sitter-fish exports no `LANGUAGE`, only a `language()` that isn't const.
-// SAFETY: the function the crate links is its generated parser's `const TSLanguage *` getter.
-const FISH: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_fish) };
 
 /// Static description of one bundled grammar.
 pub(crate) struct Spec {
@@ -419,23 +410,6 @@ pub(crate) static SPECS: &[Spec] = &[
         fold_nodes: &["module_defn", "type_definition", "value_definition"],
         fold_bodies: NONE,
         imports: &["import_decl"],
-        constructors: NONE,
-    },
-    Spec {
-        name: "fish",
-        language: FISH,
-        outline: outline!("fish"),
-        highlights: Some(Highlights { query: highlights!("fish"), first_wins: false }),
-        fold_nodes: &[
-            "function_definition",
-            "if_statement",
-            "for_statement",
-            "while_statement",
-            "switch_statement",
-            "begin_statement",
-        ],
-        fold_bodies: NONE,
-        imports: NONE,
         constructors: NONE,
     },
     Spec {

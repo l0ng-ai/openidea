@@ -1584,24 +1584,6 @@ async function logSuspendingHit(id: DebugSessionId, frame: StackFrame) {
   if (s.selectedFrame != null) void loadLocals(id, s.selectedFrame);
 }
 
-/**
- * Frames and variables of a stop, then its thread list: an adapter may answer one request at a time and ask
- * the program for each thread's name, which takes seconds over a slow connection (#13795).
- */
-async function loadStop(
-  id: DebugSessionId,
-  threadId: number,
-  { reveal = true, newStop = true, exact = false }: { reveal?: boolean; newStop?: boolean; exact?: boolean },
-) {
-  const stops = useDebug.getState().sessions[id]?.stops;
-  await loadFrames(id, threadId, reveal, newStop, exact);
-  const frame = useDebug.getState().sessions[id]?.selectedFrame;
-  if (frame != null) await frameLocals(id, frame).catch(() => {});
-  const s = useDebug.getState().sessions[id];
-  // The next stop loads them.
-  if (s?.status === "paused" && s.stops === stops) await loadThreads(id);
-}
-
 async function loadThreads(id: DebugSessionId) {
   try {
     const threads = await call(commands.debugThreads(id));
@@ -1915,11 +1897,15 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       useDebug.setState((st) => ({ active: id, stopSeq: st.stopSeq + 1 }));
       publishContext();
       updateExecutionPoint();
+      void loadThreads(id);
       // The stop a stream trace ends in would bring the source tab over the trace tab that shows its result.
-      void loadStop(id, event.threadId, {
-        reveal: !markTraceStop(id, event.threadId, s.stops + 1),
-        exact: instructionSteps.delete(id),
-      });
+      void loadFrames(
+        id,
+        event.threadId,
+        !markTraceStop(id, event.threadId, s.stops + 1),
+        true,
+        instructionSteps.delete(id),
+      );
       const dbg = workflowSettings().debugger;
       try {
         // A session debugged in place from Services shows its debugger there (#4773).
@@ -1958,7 +1944,8 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
         useDebug.setState((st) => ({ stopSeq: st.stopSeq + 1 }));
         publishContext();
         updateExecutionPoint();
-        void loadStop(id, next.id, { newStop: false });
+        void loadThreads(id);
+        void loadFrames(id, next.id, true, false);
         break;
       }
       patch(id, {

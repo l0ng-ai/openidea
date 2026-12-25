@@ -355,31 +355,6 @@ export function resolveMonoFont(
   return { family: monoFontFamily(family, fallback, base), size };
 }
 
-/** WebKit reports whole-pixel metrics; measured this large, they keep the font's fractions. */
-const PROBE_SIZE = 1000;
-
-/**
- * The font's own line height in px, as IDEA's editor takes it from Java's FontMetrics:
- * ascent and descent rounded up separately, anything past .05 of a pixel counting.
- */
-export async function measuredFontHeight(family: string, size: number): Promise<number | undefined> {
-  // The editor's own stack: WKWebView draws an installed font only through its loaded alias.
-  const stack = monoFontFamily(family);
-  await fontsLoaded(stack, size);
-  const canvas = createFontProbeCanvas();
-  try {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return undefined;
-    ctx.font = `${PROBE_SIZE}px ${stack}`;
-    const m = ctx.measureText("M");
-    const px = (v: number) => Math.floor((v / PROBE_SIZE) * size + 0.95);
-    const h = px(m.fontBoundingBoxAscent) + px(m.fontBoundingBoxDescent);
-    return Number.isFinite(h) && h > 0 ? h : undefined;
-  } finally {
-    canvas.remove();
-  }
-}
-
 /**
  * Resolves once the faces `family` uses at `size` are loaded, so code that measures
  * glyphs (xterm's cell size) measures the real font rather than the swap fallback.

@@ -369,14 +369,6 @@ pub enum PluginEvent {
         path: Option<ide_core::IpcPath>,
         languages: Vec<String>,
     },
-    /// The plugin's inlay hints may have changed in one file or throughout the project (API 1.27).
-    #[serde(rename_all = "camelCase")]
-    InlayHintsChanged {
-        plugin_id: String,
-        root: ide_core::IpcPath,
-        path: Option<ide_core::IpcPath>,
-        languages: Vec<String>,
-    },
     /// A tab title provider registered or unregistered.
     TabTitleProvidersChanged,
     /// Invalidate cached tab titles for one file or the project.
@@ -547,7 +539,6 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
-            | Self::InlayHintsChanged { plugin_id, .. }
             | Self::TabTitlesChanged { plugin_id, .. }
             | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }

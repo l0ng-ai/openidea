@@ -22,9 +22,6 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   },
 }));
 
-import { useEffect } from "react";
-import { useRemote } from "@/platform/remote";
-import { registerCloneSource } from "@/workbench/contributions";
 import { CloneDialog } from "../clone";
 
 beforeEach(() => {
@@ -72,56 +69,6 @@ describe("CloneDialog URL field", () => {
     },
   );
 });
-
-it.each([
-  { retry: false, remote: false },
-  { retry: true, remote: false },
-  { retry: false, remote: true },
-])(
-  "uses the GitHub pane's account only for local HTTPS clones (retry=$retry, remote=$remote)",
-  async ({ retry, remote }) => {
-    const url = "https://github.com/org/private.git";
-    if (remote) useRemote.setState({ session: { commands: ["gh_account_repos"] } as never });
-    const unregister = registerCloneSource({
-      id: "github",
-      label: "GitHub",
-      icon: "github",
-      component: function Account({ onAccountChange, onUrl }) {
-        useEffect(() => onAccountChange?.("collaborator"), [onAccountChange]);
-        return (
-          <button type="button" onClick={() => onUrl(retry ? "git@github.com:org/private.git" : url)}>
-            Pick
-          </button>
-        );
-      },
-    });
-    try {
-      if (retry) desktop.mockRejectedValueOnce(new Error("git@github.com: Permission denied (publickey)."));
-      desktop.mockRejectedValueOnce(new Error("cancelled")).mockResolvedValueOnce(undefined);
-      render(<CloneDialog onClose={() => {}} onCloned={async () => {}} initialUrl={url} />);
-      const click = async (name: string) => {
-        await act(async () => fireEvent.click(screen.getByRole("button", { name })));
-      };
-      await click("GitHub");
-      await click("Pick");
-      await click("Clone");
-      if (retry) {
-        expect(desktop).toHaveBeenLastCalledWith("vcs_clone", expect.objectContaining({ githubLogin: null }));
-        await click("Clone with HTTPS");
-      }
-      expect(desktop).toHaveBeenLastCalledWith(
-        "vcs_clone",
-        expect.objectContaining({ url, githubLogin: remote ? null : "collaborator" }),
-      );
-      await click("Repository URL");
-      await click("Clone");
-      expect(desktop).toHaveBeenLastCalledWith("vcs_clone", expect.objectContaining({ url, githubLogin: null }));
-    } finally {
-      unregister();
-      useRemote.setState({ session: null });
-    }
-  },
-);
 
 describe("CloneDialog HTTPS fallback", () => {
   it("offers Clone with HTTPS on SSH access errors, retries over HTTPS, and hides when URL changes", async () => {

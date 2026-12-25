@@ -31,7 +31,6 @@ import {
   remoteParent,
   stageLabel,
   useConnectDialog,
-  wslSharePath,
 } from "./model";
 import styles from "./RemoteDev.module.css";
 
@@ -213,24 +212,6 @@ export function ConnectDialog({
     try {
       const picked = await open({ directory: true, defaultPath: absolutePath(folder) ? folder : undefined });
       if (picked) changeFolder(ipcPath(picked));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  // The Windows folder dialog browses the distribution's share; the typed path stays when it can't open.
-  const browseWsl = async () => {
-    setError(null);
-    try {
-      const picked = await open({ directory: true, defaultPath: wslSharePath(distro) });
-      if (!picked) return;
-      const resolved = await commands.wslResolve(typeof picked === "string" ? picked : picked[0]!);
-      if (!resolved || resolved.target.kind !== "wsl") {
-        setError(tx("Choose a folder inside a WSL distribution."));
-        return;
-      }
-      setDistro(resolved.target.distro);
-      setPath(resolved.path);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -507,13 +488,15 @@ export function ConnectDialog({
             disabled={container && busy}
             onChange={(e) => (container ? changeFolder(e.target.value) : setPath(e.target.value))}
           />
-          {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
-          <Button
-            disabled={busy || (!container && !name)}
-            onClick={() => void (container ? browseLocal() : wsl ? browseWsl() : list(path.trim() || "~"))}
-          >
-            {tx("Browse")}
-          </Button>
+          {/* Browsing lists over SFTP or P2P RPC; a WSL distribution has no such session before connecting. */}
+          {!wsl && (
+            <Button
+              disabled={busy || (!container && !name)}
+              onClick={() => void (container ? browseLocal() : list(path.trim() || "~"))}
+            >
+              {tx("Browse")}
+            </Button>
+          )}
         </div>
         {container && containerConfigs.length > 1 && (
           <>

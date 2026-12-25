@@ -132,10 +132,6 @@
   content-visibility: visible;
   transform: translate3d(-100vw, 0, 0);
 }
-/* The hint alone has Chromium draw the text without ClearType; the transform still keeps the layer. */
-:global(:root[data-os="windows"]) .keptText {
-  will-change: auto;
-}
 /* The background image has a fixed attachment, which a transformed ancestor ties to that
    ancestor instead of the window: the shown tab would draw its own copy (#10680). */
 :global(:root[data-background-image-scope]) .keptText:not(.keptHidden) {

@@ -5,7 +5,7 @@
  * offers to disable hints of that kind.
  */
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
-import { openCodeLocation, shownAgain, type EditorDocContext } from "@/editor/api";
+import { openCodeLocation, shownAgain } from "@/editor/api";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { call, commands, isTauri, type InlayHint } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
@@ -193,14 +193,6 @@ const enabled = (language: string) =>
 /** Inlay Hints settings: per kind (types / parameters / other / closing labels). */
 const shownKind = (kind: InlayHint["kind"]): boolean => editorPrefs().inlay[KIND_SETTING[kind]];
 
-/** Every editor's hints, for `refreshInlayHints`. */
-const live = new Set<{ refreshFor(matches: (doc: EditorDocContext) => boolean): void }>();
-
-/** Asks again for the hints of the open documents `matches` names; a hidden one asks once shown. */
-export function refreshInlayHints(matches: (doc: EditorDocContext) => boolean) {
-  for (const each of live) each.refreshFor(matches);
-}
-
 const inlayPlugin = ViewPlugin.fromClass(
   class {
     private generation = 0;
@@ -211,7 +203,6 @@ const inlayPlugin = ViewPlugin.fromClass(
     private offModifier: () => void;
     private skipped = false;
     constructor(private view: EditorView) {
-      live.add(this);
       this.refresh();
       view.contentDOM.classList.toggle("cm-lsp-navigation-modifier", navigationModifierHeld());
       this.offModifier = onNavigationModifier((held) =>
@@ -230,13 +221,6 @@ const inlayPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       if (u.docChanged || u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
-    }
-    refreshFor(matches: (doc: EditorDocContext) => boolean) {
-      const doc = docOf(this.view);
-      if (!doc || !matches(doc)) return;
-      // Nothing answered for it before; a plugin does now.
-      inlayBackoff.clear(doc.doc);
-      this.refresh();
     }
     private refresh() {
       this.generation++;
@@ -286,7 +270,6 @@ const inlayPlugin = ViewPlugin.fromClass(
       }
     }
     destroy() {
-      live.delete(this);
       this.generation++;
       this.schedule.cancel();
       this.unsubscribe();

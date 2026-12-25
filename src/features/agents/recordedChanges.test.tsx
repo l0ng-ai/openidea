@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { AgentChange, AgentEntry, AgentRecordedChange, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentRecordedChange, AgentTask } from "@/bindings";
 import { commands } from "@/platform/ipc";
 import { readDiffSide } from "@/features/vcs/diffInput";
 import { deriveRecordedChangesFromEntries } from "./recordedChanges";
@@ -280,47 +280,6 @@ describe("recorded edits UI for committed and expired local tasks", () => {
     // Clicking a file without a pre-task snapshot opens the file directly in the editor.
     fireEvent.click(screen.getByRole("button", { name: /new\.py/ }));
     expect(openFileMock).toHaveBeenCalledWith("/repo/new.py", { focus: true });
-  });
-
-  it("hides the edits of a local task until its next message", () => {
-    const strip = (task: AgentTask, entries: AgentEntry[] | null, live: AgentChange[] = []) => (
-      <SessionComposer
-        task={task}
-        focusRequest={0}
-        focusRoot={{ current: null }}
-        entries={entries}
-        changes={live}
-        recordedChanges={recorded}
-        commits={[]}
-        onOpenChanges={() => {}}
-        onOpenSubagent={() => {}}
-      />
-    );
-    const message = (text: string): AgentEntry => ({ type: "user", text, attachments: [] });
-    const hide = () => screen.queryByRole("button", { name: "Hide Until the Next Message" });
-    const task = makeTask({ id: "hide-edits" });
-    const view = render(strip(makeTask({ id: "hide-edits", status: "running" }), [message("one")]));
-    expect(hide()).toBeNull();
-
-    view.rerender(strip(task, [message("one")]));
-    fireEvent.click(hide()!);
-    expect(screen.queryByRole("button", { name: /edited files/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
-
-    // Committing or editing the files, and opening the task again, keeps them hidden.
-    view.rerender(strip(task, [message("one")], [{ ...recorded[0]!, status: "modified" } as unknown as AgentChange]));
-    expect(screen.queryByRole("button", { name: /changed file/ })).toBeNull();
-    view.unmount();
-    const reopened = render(strip(task, null));
-    expect(screen.queryByRole("button", { name: /edited files/ })).toBeNull();
-
-    reopened.rerender(strip(task, [message("one"), message("two")]));
-    expect(screen.getByRole("button", { name: /2 edited files/ })).toBeInTheDocument();
-
-    // A worktree task's changes are accepted instead.
-    reopened.rerender(strip(makeTask({ id: "hide-edits", isolation: "worktree" }), [message("one")]));
-    expect(screen.getByRole("button", { name: /2 edited files/ })).toBeInTheDocument();
-    expect(hide()).toBeNull();
   });
 
   it("renders recorded edits in ChangesTab with Before Task diffs and disabled rollback when live changes are empty", async () => {

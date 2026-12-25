@@ -1,7 +1,7 @@
 /**
  * Django template local variables: completion and Go to Declaration for the variables bound by
  * enclosing `{% for %}` and `{% with %}` tags and by `... as var` tags (`url`, `trans`,
- * `blocktrans`, `cycle`, `firstof`, `regroup`, ...), plus the synthetic `forloop` object and its
+ * `blocktrans`, `cycle`, `regroup`, an app's own tags, ...), plus the synthetic `forloop` object and its
  * properties. Comments, `comment` / `verbatim` content, strings, filter names and end tags are
  * skipped; loop bindings and `forloop` are hidden in a loop's `{% empty %}` branch.
  */
@@ -417,6 +417,10 @@ export function parseTemplateVariables(text: string): ParsedTemplateVariables {
     } else if (AS_BINDING_TAGS.has(tagName)) {
       const nameToken = asBindingName(args, false);
       if (nameToken) currentScope().bindings.push(makeVariable(nameToken, "as", scopeFrom));
+    } else if (tagName !== "include" && args.length > 1 && isIdent(args[args.length - 2], "as")) {
+      // `static`, `now`, `get_current_language` and an app's own simple tags end with `as var`.
+      const nameToken = args[args.length - 1];
+      if (isIdent(nameToken)) currentScope().bindings.push(makeVariable(nameToken, "as", scopeFrom));
     }
     if (tagName === "endblocktrans" || tagName === "endblocktranslate") {
       for (let k = pendingBlocktrans.length - 1; k >= 0; k--) {

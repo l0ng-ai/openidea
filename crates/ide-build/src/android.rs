@@ -484,12 +484,11 @@ fn manifest_package(text: &str) -> Option<String> {
     (!package.is_empty()).then(|| package.to_owned())
 }
 
-/// Marks the Android modules in `model` with their selected variant and adds their unit test
-/// tasks, with the test source folders they run: the variant `chosen` maps its Gradle path to
-/// first, then the others, those with its flavors first, then those of its build type. A folder
-/// several variants share is then the chosen one's. When the chosen variant has no unit tests
-/// (release, by default since AGP 9), the closest variant with some runs them, and another
-/// flavor's folder finds a task too.
+/// Marks the Android modules in `model` and adds their unit test tasks, with the test source
+/// folders they run: the variant `chosen` maps its Gradle path to first, then the others, those
+/// with its flavors first, then those of its build type. A folder several variants share is then
+/// the chosen one's. When the chosen variant has no unit tests (release, by default since AGP 9),
+/// the closest variant with some runs them, and another flavor's folder finds a task too.
 pub fn add_unit_test_tasks(
     root: &Path,
     model: &mut GradleModel,
@@ -505,11 +504,9 @@ pub fn add_unit_test_tasks(
             continue;
         };
         project.android = true;
-        let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)) else { continue };
-        project.android_variant = Some(selected.name.clone());
-        if a.kind == "test" {
+        let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)).filter(|_| a.kind != "test") else {
             continue;
-        }
+        };
         let mut variants = a.variants();
         variants.sort_by_key(|v| {
             (v.name != selected.name, v.flavors != selected.flavors, v.build_type != selected.build_type)
@@ -978,15 +975,6 @@ mod tests {
             model.projects.into_iter().map(|p| (p.path, p.test_tasks.unwrap())).collect::<BTreeMap<_, _>>()
         };
         let names = |tasks: &[GradleTestTask]| tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-
-        let mut marked = GradleModel::default();
-        crate::gradle::merge_reported_projects(Path::new("/p"), &mut marked, &reported);
-        let release = [(":app".to_owned(), "paidRelease".to_owned())].into();
-        add_unit_test_tasks(Path::new("/p"), &mut marked, &reported, &release);
-        let variants: BTreeMap<_, _> =
-            marked.projects.iter().map(|p| (p.path.as_str(), p.android_variant.as_deref())).collect();
-        assert_eq!((variants[":app"], variants[":jvm"]), (Some("paidRelease"), None));
-        assert!(variants[":bench"].is_some(), "a test module is built like the others");
 
         let default = tasks(&reported, &[]);
         assert_eq!(names(&default[":app"]), ["testFreeDebugUnitTest", "testPaidDebugUnitTest"], "not read yet");

@@ -3835,26 +3835,6 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
-    fn refresh_inlay_hints(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
-        let languages = self.shared.providers.languages_for(super::ProviderKind::InlayHints, Some(self.id()));
-        if languages.is_empty() {
-            return Err(HostError::Invalid("the plugin declares no inlay-hints provider".into()));
-        }
-        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
-            return Err(HostError::Denied("project is not trusted".into()));
-        }
-        self.shared.sink.emit(
-            None,
-            PluginEvent::InlayHintsChanged {
-                plugin_id: self.id().into(),
-                root: root.into(),
-                path: path.map(Into::into),
-                languages,
-            },
-        );
-        Ok(())
-    }
-
     fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
         if !self.shared.providers.declares_tab_titles(self.id()) {
             return Err(HostError::Invalid("the plugin declares no editorTabTitles provider".into()));

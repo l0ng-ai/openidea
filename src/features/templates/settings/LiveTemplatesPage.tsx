@@ -33,9 +33,6 @@ export function groupTemplates(templates: readonly LiveTemplate[], filter: strin
   return [...groups];
 }
 
-/** A user's own template keeps the description they wrote. */
-const descriptionOf = (t: LiveTemplate) => (BUILTIN_IDS.has(t.id) ? tx(t.description) : t.description);
-
 export function LiveTemplatesPage() {
   const templates = useLiveTemplates((s) => s.templates);
   useLiveTemplates((s) => s.custom);
@@ -173,14 +170,13 @@ export function LiveTemplatesPage() {
             <div ref={listRef} className={styles.items} role="group" aria-label={tx("Live templates")}>
               {groups.map(([group, list]) => {
                 const expanded = isExpanded(group);
-                const groupLabel = list.some((t) => BUILTIN_IDS.has(t.id)) ? tx(group) : group;
                 return (
-                  <div key={group} role="group" aria-label={groupLabel}>
+                  <div key={group} role="group" aria-label={group}>
                     <button
                       type="button"
                       className={styles.groupHeader}
                       aria-expanded={expanded}
-                      aria-label={expanded ? tx`Collapse ${groupLabel}` : tx`Expand ${groupLabel}`}
+                      aria-label={expanded ? tx`Collapse ${group}` : tx`Expand ${group}`}
                       disabled={isFiltering}
                       onClick={() => toggleGroup(group)}
                     >
@@ -190,7 +186,7 @@ export function LiveTemplatesPage() {
                         className={styles.groupChevron}
                       />
                       <Icon name={expanded ? "folder-open" : "folder"} size={14} className={styles.groupIcon} />
-                      <span className={styles.groupName}>{groupLabel}</span>
+                      <span className={styles.groupName}>{group}</span>
                       <span className={styles.groupCount}>{list.length}</span>
                     </button>
                     {expanded &&
@@ -224,8 +220,8 @@ export function LiveTemplatesPage() {
                             >
                               {t.abbrev}
                             </span>
-                            <span className={styles.itemDetail} title={descriptionOf(t)}>
-                              {descriptionOf(t)}
+                            <span className={styles.itemDetail} title={t.description}>
+                              {t.description}
                             </span>
                           </button>
                         </div>

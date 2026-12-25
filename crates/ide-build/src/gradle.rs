@@ -141,9 +141,6 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub android: bool,
-    /// The selected build variant of an Android module that has some.
-    #[serde(skip)]
-    pub android_variant: Option<String>,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -488,7 +485,6 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         build: None,
         test_tasks: None,
         android: false,
-        android_variant: None,
     }
 }
 

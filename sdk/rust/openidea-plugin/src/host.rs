@@ -403,10 +403,6 @@ mod imp {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
     }
 
-    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
-        wit::editor::refresh_inlay_hints(p, path).map_err(error)
-    }
-
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -2364,13 +2360,6 @@ impl Project {
     /// matching open files in this project (API 1.26).
     pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_tab_titles(&self.inner, path)
-    }
-
-    /// Ask for inlay hints again in one project-relative file or every open editor
-    /// of a declared language in this trusted project (API 1.27). Works from timers
-    /// and process or network events too, once their data is there.
-    pub fn refresh_inlay_hints(&self, path: Option<&str>) -> Result<(), Error> {
-        imp::project_refresh_inlay_hints(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns

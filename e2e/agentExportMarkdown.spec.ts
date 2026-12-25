@@ -72,7 +72,8 @@ test("Export as Markdown… in the task menu writes prompts, replies, and tool l
       h["plugin:dialog|save"] = () => "/tmp/fix-login-redirect.md";
       h.agent_entries = () => sampleEntries;
       h.agent_changes = () => [];
-      h.fs_replace_file_bytes = () => null;
+      h.fs_delete = () => null;
+      h.fs_create_file_bytes = () => null;
 
       const storePath = "/src/features/agents/store.ts";
       const contribPath = "/src/workbench/contributions.ts";
@@ -104,14 +105,14 @@ test("Export as Markdown… in the task menu writes prompts, replies, and tool l
   await expect(exportItem).toBeVisible();
   await exportItem.click();
 
-  await expect.poll(() => ipcCalls(page, "fs_replace_file_bytes")).toHaveLength(1);
+  await expect.poll(() => ipcCalls(page, "fs_create_file_bytes")).toHaveLength(1);
   const saveCalls = await ipcCalls(page, "plugin:dialog|save");
   expect(saveCalls).toHaveLength(1);
   expect((saveCalls[0] as { options?: { defaultPath?: string } }).options?.defaultPath).toBe(
     "Fix login redirect loop.md",
   );
 
-  const writeCall = (await ipcCalls(page, "fs_replace_file_bytes"))[0] as { path: string; data: string };
+  const writeCall = (await ipcCalls(page, "fs_create_file_bytes"))[0] as { path: string; data: string };
   expect(writeCall.path).toBe("/tmp/fix-login-redirect.md");
   const written = Buffer.from(writeCall.data, "base64").toString("utf8");
   expect(written).toContain("# Fix login redirect loop");

@@ -111,7 +111,6 @@ it.each(["Cancel", "Import"])("confirms folder settings before applying them: %s
       "editor.fontFamily": "Monaco",
       "editor.fontSize": 17,
       "editor.lineHeight": 25,
-      "editor.lineSpacing": 1.2,
     });
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Settings imported" }));
     expect(execute).toHaveBeenCalledExactlyOnceWith("vim.toggle", undefined);

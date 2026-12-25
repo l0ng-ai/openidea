@@ -14,11 +14,6 @@ export function closeConnectDialog() {
   useConnectDialog.setState({ open: false });
 }
 
-/** The Windows share of `distro` that the folder picker browses for a WSL project. */
-export function wslSharePath(distro: string): string {
-  return `\\\\wsl.localhost\\${distro}`;
-}
-
 /** The parent of absolute POSIX path `path` (`/` stays `/`). */
 export function remoteParent(path: string): string {
   const trimmed = path.replace(/\/+$/, "");

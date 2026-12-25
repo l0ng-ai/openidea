@@ -70,7 +70,6 @@ import {
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { hideEdits, useEditsHidden } from "../hiddenEdits";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
@@ -359,11 +358,8 @@ function ActivityBar({
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
   const recordedAdded = extraRecorded.reduce((n, c) => n + c.added, 0);
   const recordedRemoved = extraRecorded.reduce((n, c) => n + c.removed, 0);
-  const editsHidden = useEditsHidden(task.id, entries) && task.isolation !== "worktree";
   const hasEdits =
-    (changeCount > 0 || commitCount > 0 || recordedCount > 0) &&
-    !editsHidden &&
-    !(phone && entries?.some(isOpenRequest));
+    (changeCount > 0 || commitCount > 0 || recordedCount > 0) && !(phone && entries?.some(isOpenRequest));
 
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
@@ -383,8 +379,8 @@ function ActivityBar({
 
   const openDrawer =
     (drawer === "plan" && planShown) ||
-    (drawer === "edits" && hasEdits && changeCount > 0) ||
-    (drawer === "recorded" && hasEdits && recordedCount > 0)
+    (drawer === "edits" && changeCount > 0) ||
+    (drawer === "recorded" && recordedCount > 0)
       ? drawer
       : null;
   const filesLabel =
@@ -468,7 +464,7 @@ function ActivityBar({
                 {recordedRemoved > 0 && <span className={styles.removed}>−{recordedRemoved}</span>}
               </button>
             )}
-            {hasEdits && commitCount > 0 && (
+            {commitCount > 0 && (
               <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
                 <Icon name="commit" size={12} />
                 <span className={styles.activityChipText}>{commitsLabel}</span>
@@ -523,18 +519,6 @@ function ActivityBar({
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
-              {task.isolation !== "worktree" && entries && !isBusy(task.status) && (
-                <IconButton
-                  size="small"
-                  icon="close"
-                  title="Hide Until the Next Message"
-                  onClick={(e) => {
-                    const composer = e.currentTarget.closest(`.${styles.composerArea}`);
-                    hideEdits(task.id, entries);
-                    composer?.querySelector<HTMLElement>(".cm-content")?.focus({ preventScroll: true });
-                  }}
-                />
-              )}
             </div>
           )}
         </div>
