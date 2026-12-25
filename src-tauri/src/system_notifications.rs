@@ -116,7 +116,9 @@ fn deliver(app: &AppHandle, window: &str, title: &str, body: &str) {
 
     let mut builder = app.notification().builder().id(id).title(title).body(body);
     if settings.notifications.sound {
-        builder = builder.sound("default");
+        // Windows: tauri-winrt-notification matches sound names case-sensitively
+        // ("Default" only); anything else is sent as `<audio silent="true"/>`.
+        builder = builder.sound(if cfg!(target_os = "windows") { "Default" } else { "default" });
     }
     if let Err(e) = builder.show() {
         tracing::debug!("system notification not shown: {e}");
