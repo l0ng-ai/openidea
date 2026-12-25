@@ -1,5 +1,4 @@
-//! `.mvn/maven.config`: the options Maven reads before every run of a build, read by the
-//! project model (profiles, properties) and by the language servers' settings (`-s`).
+//! Maven configuration and property expansion shared by the project model and language servers.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -86,6 +85,67 @@ fn option_value<'a>(
         "" => args.next(),
         value => Some(value),
     }
+}
+
+/// Expand `${user.home}` and `${env.NAME}` in the `<localRepository>` of a Maven settings file.
+pub fn expand_local_repository(value: &str, home: &Path) -> String {
+    let props = HashMap::from([("user.home".to_owned(), home.to_string_lossy().into_owned())]);
+    interpolate(value.trim(), &props)
+}
+
+/// Replaces `${key}` with `props[key]` (also `pom.x` → `project.x`, `env.X`), repeatedly
+/// for nested references; unknown keys are kept as written. Stops early if expansion would
+/// exceed `MAX_LEN` so cyclic or exponential property graphs cannot exhaust memory.
+pub fn interpolate(s: &str, props: &HashMap<String, String>) -> String {
+    const MAX_LEN: usize = 64 * 1024;
+    let mut out = s.to_owned();
+    for _ in 0..10 {
+        if !out.contains("${") {
+            break;
+        }
+        let mut next = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find("${") {
+            if next.len().saturating_add(i) > MAX_LEN {
+                return out;
+            }
+            next.push_str(&rest[..i]);
+            let tail = &rest[i + 2..];
+            let Some(end) = tail.find('}') else {
+                if next.len().saturating_add(rest.len() - i) > MAX_LEN {
+                    return out;
+                }
+                next.push_str(&rest[i..]);
+                rest = "";
+                break;
+            };
+            let key = &tail[..end];
+            let alias = key.strip_prefix("pom.").map(|k| format!("project.{k}"));
+            let value = props
+                .get(key)
+                .or_else(|| alias.as_ref().and_then(|a| props.get(a)))
+                .cloned()
+                .or_else(|| key.strip_prefix("env.").and_then(|v| std::env::var(v).ok()));
+            let piece = match value.as_deref() {
+                Some(v) => v,
+                None => &rest[i..i + 3 + end],
+            };
+            if next.len().saturating_add(piece.len()) > MAX_LEN {
+                return out;
+            }
+            next.push_str(piece);
+            rest = &tail[end + 1..];
+        }
+        if next.len().saturating_add(rest.len()) > MAX_LEN {
+            return out;
+        }
+        next.push_str(rest);
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 #[cfg(test)]
