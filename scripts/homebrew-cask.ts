@@ -44,7 +44,7 @@ export function renderCask(version: string, sha256: Checksums): string {
 
   url "https://github.com/${GITHUB_REPO}/releases/download/v#{version}/OpenIDEA_#{version}_#{arch}.dmg"
   name "OpenIDEA"
-  desc "IDE inspired by IntelliJ IDEA, rebuilt in Rust"
+  desc "IDE with parallel coding agents, built in Rust"
   homepage "https://openidea.sh/"
 
   livecheck do

@@ -12,7 +12,7 @@
   "app.about.reportIssue": "Report an Issue",
   "app.about.runtime": "Runtime",
   "app.about.showConfig": "Open Configuration Folder",
-  "app.about.tagline": "An open-source IDE inspired by IntelliJ IDEA",
+  "app.about.tagline": "An open-source IDE with parallel coding agents",
   "app.about.thirdParty": "Includes icons from the IntelliJ Platform (Apache-2.0).",
   "app.about.title": "About OpenIDEA",
   "app.about.version": "Version",

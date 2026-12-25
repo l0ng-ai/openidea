@@ -1,7 +1,7 @@
 {
   "name": "openidea",
   "private": true,
-  "description": "An open-source IDE inspired by IntelliJ IDEA",
+  "description": "An open-source IDE with parallel coding agents",
   "version": "0.1.63",
   "license": "Apache-2.0",
   "type": "module",
