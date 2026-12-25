@@ -16134,5 +16134,10 @@
   "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call": "无法将 '{name}' 转换为属性：{location} 处的用法不是无参数的成员调用",
   "Cannot convert '{name}' to a property: usage at {location} could not be read": "无法将 '{name}' 转换为属性：无法读取 {location} 处的用法",
   "Cannot convert '{name}' to a property: usage at {location} is not in a Python file": "无法将 '{name}' 转换为属性：{location} 处的用法不在 Python 文件中",
-  "Cannot convert '{name}' to a property: the edit could not be applied": "无法将 '{name}' 转换为属性：无法应用编辑"
+  "Cannot convert '{name}' to a property: the edit could not be applied": "无法将 '{name}' 转换为属性：无法应用编辑",
+  "Redundant boolean variable check": "冗余的布尔变量检查",
+  "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.": "报告 'if'、'elif' 和 'while' 条件中与 True、False、[]（以及未开启 '忽略与零的比较' 时的 0）进行的比较，这类比较可以替换为值本身或其否定。仅基于语法：不报告与 'is' 和 'is not' 的比较。按 Alt+Enter 可将比较替换为简化后的表达式。",
+  "Ignore comparison to zero": "忽略与零的比较",
+  "Expression can be simplified": "表达式可以简化",
+  "Replace boolean expression with '{replacement}'": "将布尔表达式替换为 '{replacement}'"
 }
