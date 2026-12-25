@@ -41,10 +41,10 @@ const NON_CODE_LANGUAGES: &[&str] = &[
 
 /// Classifies source-code filenames using [`ide_language::NameClassifier`] (respecting user
 /// File Types and plugin languages without cloning definitions).
-struct CodeFileClassifier(ide_language::NameClassifier);
+pub(crate) struct CodeFileClassifier(ide_language::NameClassifier);
 
 impl CodeFileClassifier {
-    fn new(registry: &ide_language::LanguageRegistry) -> Self {
+    pub(crate) fn new(registry: &ide_language::LanguageRegistry) -> Self {
         Self(registry.name_classifier())
     }
 
@@ -52,7 +52,7 @@ impl CodeFileClassifier {
         self.0.detect_name(name).is_some_and(|id| !NON_CODE_LANGUAGES.contains(&id.as_str()))
     }
 
-    fn matches_path(&self, path: &Path) -> bool {
+    pub(crate) fn matches_path(&self, path: &Path) -> bool {
         path.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.matches_name(n))
     }
 }

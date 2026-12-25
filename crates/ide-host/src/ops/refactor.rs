@@ -10,6 +10,7 @@ use ide_core::{
 };
 use ide_language::Syntax;
 use ide_lsp::types::FileRenameEdits;
+use ide_search::{SearchContext, SearchQuery, SearchScope};
 use ide_text::{LineEnding, normalize_line_endings};
 use ide_workspace::Documents;
 use ide_workspace::file_moves::{moved_path, read_text};
@@ -740,6 +741,198 @@ fn python_mention_edits(
     files
 }
 
+/// A whole-word text occurrence added to a rename, with its line for the preview.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TextOccurrence {
+    pub path: IpcPath,
+    pub range: Range,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct TextOccurrenceEdits {
+    /// The rename's edit with the text occurrences merged in.
+    pub edit: WorkspaceEdit,
+    /// What was merged in, so the preview can show and drop each one.
+    pub occurrences: Vec<TextOccurrence>,
+}
+
+/// Occurrences reported at most, so a project full of the name stays responsive.
+const MAX_TEXT_OCCURRENCES: usize = 5000;
+
+/// Rename's "Search for text occurrences": adds whole-word, case-sensitive occurrences of
+/// `old_name` in the project's non-code files to the rename `edit`, so they preview, apply
+/// and undo with it.
+#[command(trust = always)]
+pub async fn refactor_text_occurrence_edits(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    old_name: String,
+    new_name: String,
+    edit: WorkspaceEdit,
+) -> IdeResult<TextOccurrenceEdits> {
+    let project = host.project(window)?;
+    let token = host.begin_request(request);
+    let cancel = token.clone();
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        text_occurrence_edits(&project, &old_name, &new_name, edit, &|| cancel.is_cancelled())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+fn text_occurrence_edits(
+    project: &crate::Project,
+    old_name: &str,
+    new_name: &str,
+    mut edit: WorkspaceEdit,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> IdeResult<TextOccurrenceEdits> {
+    let unchanged = |edit: WorkspaceEdit| TextOccurrenceEdits { edit, occurrences: Vec::new() };
+    if old_name.is_empty()
+        || old_name == new_name
+        || project.light
+        || !edit.files.iter().any(|f| matches!(f, FileEdit::Edit { .. }))
+    {
+        return Ok(unchanged(edit));
+    }
+    // Files the rename already edits (server, notebooks, Python mentions) are not searched again.
+    let covered: HashSet<PathBuf> = edit
+        .files
+        .iter()
+        .flat_map(|f| match f {
+            FileEdit::Edit { path, .. } | FileEdit::Create { path, .. } | FileEdit::Delete { path, .. } => {
+                vec![path.to_path_buf()]
+            }
+            FileEdit::Rename { from, to } => vec![from.to_path_buf(), to.to_path_buf()],
+        })
+        .flat_map(|path| {
+            let resolved = ide_core::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            [path, resolved]
+        })
+        .collect();
+    let Ok(real_root) = ide_core::canonicalize(&project.root) else { return Ok(unchanged(edit)) };
+    let classifier = super::search::CodeFileClassifier::new(&project.languages);
+    let documents = &project.documents;
+    let candidates: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    ide_vfs::walk_files(&project.root, &project.exclude_globs(), |path| {
+        // Code files (their comments and strings too), notebooks and binaries are not text files.
+        if cancelled()
+            || classifier.matches_path(path)
+            || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
+            || ide_search::is_known_binary_file(path)
+        {
+            return;
+        }
+        // A symlink may lead out of the project.
+        let Ok(resolved) = ide_core::canonicalize(path) else { return };
+        if !resolved.starts_with(&real_root) || covered.contains(path) || covered.contains(&resolved) {
+            return;
+        }
+        candidates.lock().push(path.to_path_buf());
+    });
+    let mut candidates = candidates.into_inner();
+    if cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    candidates.sort();
+    let query = SearchQuery {
+        pattern: old_name.to_owned(),
+        is_regex: false,
+        case_sensitive: true,
+        whole_word: true,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        scope: SearchScope::Project,
+        max_matches: u32::MAX,
+        context: SearchContext::Any,
+        include_excluded: false,
+        skip_large_files: false,
+    };
+    let mut occurrences = Vec::new();
+    for path in candidates {
+        if cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if occurrences.len() >= MAX_TEXT_OCCURRENCES {
+            break;
+        }
+        // Cheap look first: most files never mention the name.
+        let mentioned = match documents.text_of(&path) {
+            Some(text) => text.len() as u64 <= ide_search::MAX_CODE_INSIGHT_FILE_BYTES && text.contains(old_name),
+            None => {
+                if std::fs::metadata(&path).map_or(true, |m| m.len() > ide_search::MAX_CODE_INSIGHT_FILE_BYTES) {
+                    false
+                } else {
+                    std::fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(old_name))
+                }
+            }
+        };
+        if !mentioned {
+            continue;
+        }
+        // Apply refuses when a searched file changed after it was read.
+        let mut guard = WorkspaceEdit {
+            files: vec![FileEdit::Edit { path: path.clone().into(), edits: Vec::new(), version: None }],
+            ..Default::default()
+        };
+        if documents.prepare_workspace_edit(&mut guard).is_err() {
+            continue;
+        }
+        let Ok(text) = read_text(documents, &path) else { continue };
+        let normalized = normalize_line_endings(&text);
+        if normalized.len() as u64 > ide_search::MAX_CODE_INSIGHT_FILE_BYTES {
+            continue;
+        }
+        let Ok(ranges) = ide_search::match_ranges(normalized.as_ref(), &query) else { continue };
+        if ranges.is_empty() {
+            continue;
+        }
+        let document = ide_text::Document::new(normalized.as_ref());
+        let lines: Vec<&str> = normalized.split('\n').collect();
+        let ipc = IpcPath::from(path.clone());
+        let mut added = Vec::new();
+        let mut last_end = 0;
+        for (start, end) in ranges {
+            if start < last_end {
+                continue;
+            }
+            if occurrences.len() >= MAX_TEXT_OCCURRENCES {
+                break;
+            }
+            last_end = end;
+            let range = Range::new(document.byte_to_pos(start), document.byte_to_pos(end));
+            let line = lines.get(range.start.line as usize).copied().unwrap_or_default().to_owned();
+            occurrences.push(TextOccurrence { path: ipc.clone(), range, line });
+            added.push(TextEdit { range, new_text: new_name.to_owned() });
+        }
+        if added.is_empty() {
+            continue;
+        }
+        let existing = edit.files.iter().position(|f| match f {
+            FileEdit::Edit { path: p, .. } => *p == ipc,
+            _ => false,
+        });
+        match existing {
+            Some(index) => {
+                if let FileEdit::Edit { edits, .. } = &mut edit.files[index] {
+                    edits.extend(added);
+                }
+            }
+            None => edit.files.push(FileEdit::Edit { path: ipc, edits: added, version: None }),
+        }
+        edit.preconditions.extend(guard.preconditions);
+    }
+    occurrences.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
+    Ok(TextOccurrenceEdits { edit, occurrences })
+}
+
 ide_command::domain!(
     refactor:
     refactor_copy_files,
@@ -748,6 +941,7 @@ ide_command::domain!(
     refactor_move_files,
     refactor_python_mention_edits,
     refactor_python_notebook_rename,
+    refactor_text_occurrence_edits,
     refactor_undo_file_move,
 );
 

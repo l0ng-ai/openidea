@@ -103,6 +103,7 @@ mod python_signature_ops;
 mod remote_daemon;
 #[cfg(unix)]
 mod remote_plugins;
+mod rename_text_occurrences;
 mod replace_all;
 mod replace_stale;
 mod roslyn_doc_comment;

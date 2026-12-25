@@ -15,6 +15,15 @@ const cmd = {
   refactorPythonMentionEdits: vi.fn(() =>
     ok({ edit: withMentions, mentions: [{ path: "/p/a.py", range: at(1).range, line: "# a" }] }),
   ),
+  refactorTextOccurrenceEdits: vi.fn((_request: unknown, _old: string, _new: string, edit: WorkspaceEdit) =>
+    ok({
+      edit: {
+        ...edit,
+        files: [...edit.files, { kind: "edit" as const, path: "/p/notes.md", edits: [at(0)] }],
+      },
+      occurrences: [{ path: "/p/notes.md", range: at(0).range, line: "a" }],
+    }),
+  ),
   // A notebook rename adds nothing here: these tests are about a `.py` file's text matches.
   refactorPythonNotebookRename: vi.fn((_request, _old, _new, edit) => ok(edit)),
   applyWorkspaceEdit: vi.fn(() => ok(null)),
@@ -89,6 +98,60 @@ describe("Search in comments and strings", () => {
     options.setSearchInComments(true);
     await rename("/p/a.ts");
     expect(cmd.refactorPythonMentionEdits).not.toHaveBeenCalled();
+  });
+});
+
+describe("Search for text occurrences", () => {
+  it("is off by default and remembered", () => {
+    expect(options.searchForTextOccurrences()).toBe(false);
+    options.setSearchForTextOccurrences(true);
+    expect(options.searchForTextOccurrences()).toBe(true);
+    expect(localStorage.getItem("openidea.rename.searchForTextOccurrences")).toBe("true");
+    options.setSearchForTextOccurrences(false);
+    expect(options.searchForTextOccurrences()).toBe(false);
+  });
+
+  it("does not search when off", async () => {
+    await rename("/p/a.ts");
+    expect(cmd.refactorTextOccurrenceEdits).not.toHaveBeenCalled();
+    expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(server);
+  });
+
+  it("adds, previews and applies the occurrences it finds for any language", async () => {
+    options.setSearchForTextOccurrences(true);
+    await rename("/p/a.ts");
+    expect(cmd.refactorTextOccurrenceEdits).toHaveBeenCalledWith(expect.anything(), "a", "b", server);
+    expect(cmd.applyWorkspaceEdit).not.toHaveBeenCalled();
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "preview") throw new Error("no preview");
+    expect(popup.summary.occurrences).toBe(2);
+    expect(popup.textMatches).toEqual([{ path: "/p/notes.md", line: 0, text: "a", from: 0, to: 1 }]);
+  });
+
+  it("leaves out the occurrences the user unchecks", async () => {
+    options.setSearchForTextOccurrences(true);
+    await rename("/p/a.ts");
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "preview") throw new Error("no preview");
+    expect(popup.textMatches).toEqual([{ path: "/p/notes.md", line: 0, text: "a", from: 0, to: 1 }]);
+    popup.onConfirm(new Set([0]));
+    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(server));
+  });
+
+  it("merges comments and text occurrences on Python", async () => {
+    options.setSearchInComments(true);
+    options.setSearchForTextOccurrences(true);
+    await rename("/p/a.py");
+    expect(cmd.refactorPythonMentionEdits).toHaveBeenCalledWith(expect.anything(), "a", "b", server);
+    expect(cmd.refactorTextOccurrenceEdits).toHaveBeenCalledWith(expect.anything(), "a", "b", withMentions);
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "preview") throw new Error("no preview");
+    expect(popup.textMatches).toEqual([
+      { path: "/p/a.py", line: 1, text: "# a", from: 0, to: 1 },
+      { path: "/p/notes.md", line: 0, text: "a", from: 0, to: 1 },
+    ]);
+    popup.onConfirm(new Set([1]));
+    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(withMentions));
   });
 });
 

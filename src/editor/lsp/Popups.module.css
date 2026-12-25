@@ -372,11 +372,17 @@
   font-size: var(--fs-ui);
 }
 .renameContext,
-.symbolRenameOption,
+.symbolRenameOptions,
 .symbolRenameNote {
   grid-column: 1 / -1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.symbolRenameOptions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
 }
 .renameContext {
   color: var(--fg-emphasis);

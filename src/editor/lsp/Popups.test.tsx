@@ -1220,6 +1220,60 @@ describe("quick definition popup", () => {
   });
 });
 
+describe("symbol rename dialog", () => {
+  const open = (options: Partial<Extract<LspPopup, { kind: "symbolRename" }>> = {}) => {
+    const onSubmit = vi.fn();
+    openPopup({
+      kind: "symbolRename",
+      title: "Rename 'a'",
+      initial: "a",
+      themeClasses: "",
+      onSubmit,
+      ...options,
+    });
+    render(<LspPopups />);
+    return onSubmit;
+  };
+
+  it("offers the comments option only when asked", () => {
+    open({ commentsOption: true });
+    expect(screen.getByRole("checkbox", { name: "Search in comments and strings" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Search for text occurrences" })).toBeNull();
+  });
+
+  it("offers the text occurrences option only when asked", () => {
+    open({ textOccurrencesOption: true });
+    expect(screen.getByRole("checkbox", { name: "Search for text occurrences" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Search in comments and strings" })).toBeNull();
+  });
+
+  it("shows both options when both are offered", () => {
+    open({ commentsOption: true, textOccurrencesOption: true });
+    expect(screen.getByRole("checkbox", { name: "Search in comments and strings" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Search for text occurrences" })).toBeInTheDocument();
+  });
+
+  it("remembers both options on Rename", () => {
+    const onSubmit = open({ commentsOption: true, textOccurrencesOption: true });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search in comments and strings" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search for text occurrences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    expect(onSubmit).toHaveBeenCalledWith("a");
+    expect(localStorage.getItem("openidea.rename.searchInComments")).toBe("true");
+    expect(localStorage.getItem("openidea.rename.searchForTextOccurrences")).toBe("true");
+  });
+
+  it("does not remember changes on Cancel", () => {
+    const onSubmit = open({ commentsOption: true, textOccurrencesOption: true });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search in comments and strings" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search for text occurrences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openidea.rename.searchInComments")).toBeNull();
+    expect(localStorage.getItem("openidea.rename.searchForTextOccurrences")).toBeNull();
+  });
+});
+
 describe("reformat dialog", () => {
   it("offers only whole-file formatting when the editor has no selection", () => {
     const onRun = vi.fn();

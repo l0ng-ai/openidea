@@ -48,7 +48,12 @@ import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow }
 import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
-import { searchInComments, setSearchInComments } from "./renameOptions";
+import {
+  searchForTextOccurrences,
+  searchInComments,
+  setSearchForTextOccurrences,
+  setSearchInComments,
+} from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
 import styles from "./Popups.module.css";
@@ -665,6 +670,7 @@ function RenamePopup({ popup }: { popup: Extract<LspPopup, { kind: "rename" }> }
 function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbolRename" }> }) {
   const [value, setValue] = useState(popup.initial);
   const [comments, setComments] = useState(searchInComments);
+  const [textOccurrences, setTextOccurrences] = useState(searchForTextOccurrences);
   const field = useId();
   const name = value.trim();
   const [validation, setValidation] = useState<{ name: string; reason: string | null } | null>(null);
@@ -706,6 +712,7 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
             if (!name || pending || reason) return;
             closePopup();
             if (popup.commentsOption) setSearchInComments(comments);
+            if (popup.textOccurrencesOption) setSearchForTextOccurrences(textOccurrences);
             popup.onSubmit(name);
           },
         },
@@ -741,9 +748,14 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
               {pending ? tx("Checking…") : reason}
             </div>
           )}
-          {popup.commentsOption && (
-            <div className={styles.symbolRenameOption}>
-              <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
+          {(popup.commentsOption || popup.textOccurrencesOption) && (
+            <div className={styles.symbolRenameOptions}>
+              {popup.commentsOption && (
+                <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
+              )}
+              {popup.textOccurrencesOption && (
+                <Checkbox checked={textOccurrences} onChange={setTextOccurrences} label="Search for text occurrences" />
+              )}
             </div>
           )}
           {popup.note && <div className={styles.symbolRenameNote}>{popup.note}</div>}

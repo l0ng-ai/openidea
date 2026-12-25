@@ -177,6 +177,8 @@ export type LspPopup =
       note?: string;
       /** Offers "Search in comments and strings" (Python). */
       commentsOption?: boolean;
+      /** Offers "Search for text occurrences" in the project's non-code files. */
+      textOccurrencesOption?: boolean;
       /** Optional asynchronous validation, returning an inline refusal or null. */
       validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
@@ -189,7 +191,7 @@ export type LspPopup =
       confirmLabel: string;
       /** `excluded`: indexes into `textMatches` the user unchecked; `excludedFiles`: paths they unchecked. */
       onConfirm: (excluded?: ReadonlySet<number>, excludedFiles?: ReadonlySet<string>) => void;
-      /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
+      /** Comment, string and text matches of a rename, each with its line and a checkbox to leave it out. */
       textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];

@@ -2749,6 +2749,12 @@ export const commands = {
 	 *  A notebook is replaced whole, because a cell's ranges are not the file's JSON coordinates.
 	 */
 	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
+	/**
+	 *  Rename's "Search for text occurrences": adds whole-word, case-sensitive occurrences of
+	 *  `old_name` in the project's non-code files to the rename `edit`, so they preview, apply
+	 *  and undo with it.
+	 */
+	refactorTextOccurrenceEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<TextOccurrenceEdits, IdeError>(__TAURI_INVOKE("refactor_text_occurrence_edits", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
@@ -24132,6 +24138,20 @@ export type TextChange = {
 export type TextEdit = {
 	range: Range,
 	new_text: string,
+};
+
+/**  A whole-word text occurrence added to a rename, with its line for the preview. */
+export type TextOccurrence = {
+	path: IpcPath,
+	range: Range,
+	line: string,
+};
+
+export type TextOccurrenceEdits = {
+	/**  The rename's edit with the text occurrences merged in. */
+	edit: WorkspaceEdit,
+	/**  What was merged in, so the preview can show and drop each one. */
+	occurrences: TextOccurrence[],
 };
 
 /**  A theme's background image; a value left out keeps the IDE's default. */

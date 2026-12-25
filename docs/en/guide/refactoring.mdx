@@ -48,6 +48,12 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
   </Step>
 </Steps>
 
+In the dialog, **Search in comments and strings** (Python files) also renames the name in comments and string literals,
+and **Search for text occurrences** also renames whole-word, case-sensitive occurrences in the project's non-code
+files (Markdown, JSON, YAML, text, configuration and the like). Both options are off by default and remembered for the
+next rename. Their matches are listed under **Non-code usages** in the preview, where each one can be unchecked before
+applying.
+
 When the change touches more than one file, or renames or moves files, a preview lists the affected files before anything is written; confirm with **Do Refactor**. If the server may have missed usages (for example while it is still loading the project), the preview says so and the button reads **Rename Anyway**.
 
 Without a running language server, only local variables are renamed, from the syntax tree. Members, types and other cross-file symbols wait for the server.

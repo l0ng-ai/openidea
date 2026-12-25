@@ -12,7 +12,7 @@
  * symbols — is left to the server. Ambiguous cases ask first.
  */
 import type { EditorView } from "@codemirror/view";
-import type { PythonMention } from "@/bindings";
+import type { PythonMention, TextOccurrence } from "@/bindings";
 import {
   commands,
   IpcError,
@@ -45,7 +45,10 @@ import {
 import { tx } from "@/platform/i18n";
 import { synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
-import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
+import { searchForTextOccurrences, searchInComments, searchInCommentsAvailable } from "./renameOptions";
+
+/** A rename's text match besides the server's edits: a comment/string mention or a non-code occurrence. */
+type RenameTextMatch = Pick<PythonMention, "path" | "range" | "line">;
 
 async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
   try {
@@ -175,6 +178,7 @@ export async function startRename(view: EditorView) {
       initial,
       themeClasses: view.themeClasses,
       commentsOption: searchInCommentsAvailable(doc.path),
+      textOccurrencesOption: true,
       validate: policy.applies
         ? async (newName) => {
             if (!current()) return tx("The file changed; rename cancelled");
@@ -338,6 +342,7 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   let edit: WorkspaceEdit;
   let preview;
   let mentions: PythonMention[] = [];
+  let occurrences: TextOccurrence[] = [];
   const before = view.state.doc;
   try {
     await synchronizeDocumentIndexes(doc.path, "refactor");
@@ -368,6 +373,19 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
       // Text matches are guesses: never applied unseen.
       preview ||= mentions.length > 0;
     }
+    if (searchForTextOccurrences() && edit.files.length) {
+      const server = edit;
+      ({ edit, occurrences } = await lspRequest(() =>
+        commands.refactorTextOccurrenceEdits(request, oldName, newName, server),
+      ));
+      if (renameRequest !== request) return;
+      if (view.state.doc !== before) {
+        showHint(view, "The file changed; rename cancelled", { tone: "warning" });
+        return;
+      }
+      // Text matches are guesses: never applied unseen.
+      preview ||= occurrences.length > 0;
+    }
   } catch (e) {
     if (renameRequest !== request) return;
     reportLspError(view, e, true);
@@ -391,7 +409,7 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
       await commitSyntaxRename(view, doc, plan, newName);
       return true;
     },
-    mentions,
+    [...mentions, ...occurrences],
   );
 }
 
@@ -427,7 +445,7 @@ async function presentRename(
   note: string | null,
   preview: boolean,
   fallback: () => Promise<boolean>,
-  mentions: PythonMention[] = [],
+  textMatches: readonly RenameTextMatch[] = [],
 ) {
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) {
@@ -448,9 +466,9 @@ async function presentRename(
     renameThemeClasses: view.themeClasses,
     ...(note ? { warnings: [note] } : {}),
     confirmLabel: note ? "Rename Anyway" : "Do Refactor",
-    ...(mentions.length
+    ...(textMatches.length
       ? {
-          textMatches: mentions.map((m) => ({
+          textMatches: textMatches.map((m) => ({
             path: m.path,
             line: m.range.start.line,
             text: m.line,
@@ -470,7 +488,7 @@ async function presentRename(
       if (excluded?.size)
         chosen = withoutMatches(
           chosen,
-          mentions.filter((_, i) => excluded.has(i)),
+          textMatches.filter((_, i) => excluded.has(i)),
         );
       void applyEdit(view, chosen);
     },
@@ -478,7 +496,7 @@ async function presentRename(
 }
 
 /** `edit` without the replacements at `dropped`; its preconditions stay. */
-function withoutMatches(edit: WorkspaceEdit, dropped: PythonMention[]): WorkspaceEdit {
+function withoutMatches(edit: WorkspaceEdit, dropped: readonly RenameTextMatch[]): WorkspaceEdit {
   const key = (path: string, at: Pos) => `${path}:${at.line}:${at.col}`;
   const keys = new Set(dropped.map((m) => key(m.path, m.range.start)));
   const files = edit.files.flatMap<WorkspaceEdit["files"][number]>((f) => {
