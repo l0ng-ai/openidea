@@ -444,7 +444,10 @@ describe("generateCommitMessage", () => {
     it("reports a failed request instead of falling back to an agent", async () => {
       choose("service:gone", "anthropic:alpha");
       backend.complete.mockImplementation(() =>
-        Promise.resolve({ status: "error", error: { kind: "notFound", message: "This model is no longer available." } }),
+        Promise.resolve({
+          status: "error",
+          error: { kind: "notFound", message: "This model is no longer available." },
+        }),
       );
       await generateCommitMessage();
       expect(backend.create).not.toHaveBeenCalled();

@@ -766,32 +766,51 @@ function useInstalledAgents(): AgentProvider[] {
 
 type ModelCatalog = Pick<AgentModelCatalog, "config" | "thoughtLevels">;
 
-/** The models `agent` offers, from its catalog; asks the agent for it once when it hasn't reported one. */
+/** Reports the model catalog of agent `id`, asking the agent for it once when it hasn't reported one; returns the stop. */
+function watchCatalog(id: string, report: (catalog: AgentModelCatalog) => void): () => void {
+  let live = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let polls = 0;
+  const load = () =>
+    call(commands.agentRefreshModels(id, false, null))
+      .then((c) => {
+        if (!live) return;
+        report(c);
+        if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
+      })
+      .catch(() => {});
+  void load();
+  return () => {
+    live = false;
+    clearTimeout(timer);
+  };
+}
+
+/** `catalog` once it lists models, else what `agent` itself reports. */
+const catalogOf = (agent: AgentProvider, catalog: ModelCatalog | undefined): ModelCatalog =>
+  catalog?.config.some((o) => o.category === "model")
+    ? catalog
+    : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+
+const modelsOf = (catalog: ModelCatalog | undefined) => catalog?.config.find((o) => o.category === "model");
+
+/** The models `agent` offers, from its catalog. */
 export function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
-  const [catalog, setCatalog] = useState<{ provider: string } & ModelCatalog>();
+  const [catalog, setCatalog] = useState<AgentModelCatalog>();
   const id = agent?.id;
+  useEffect(() => (id ? watchCatalog(id, setCatalog) : undefined), [id]);
+  return agent && catalogOf(agent, catalog?.provider === agent.id ? catalog : undefined);
+}
+
+/** The models of every one of `agents`; their catalogs are only asked for once `wanted`. */
+function useModelCatalogs(agents: readonly AgentProvider[], wanted: boolean) {
+  const [catalogs, setCatalogs] = useState<ReadonlyMap<string, ModelCatalog>>(new Map());
   useEffect(() => {
-    if (!id) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
-    const load = () =>
-      call(commands.agentRefreshModels(id, false, null))
-        .then((c) => {
-          if (!live) return;
-          setCatalog(c);
-          if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
-        })
-        .catch(() => {});
-    void load();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [id]);
-  if (!agent) return undefined;
-  const fresh = catalog?.provider === agent.id && catalog.config.some((o) => o.category === "model");
-  return fresh ? catalog : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+    if (!wanted) return;
+    const stops = agents.map((p) => watchCatalog(p.id, (c) => setCatalogs((all) => new Map(all).set(p.id, c))));
+    return () => stops.forEach((stop) => stop());
+  }, [agents, wanted]);
+  return agents.map((agent) => ({ agent, models: modelsOf(catalogOf(agent, catalogs.get(agent.id)))?.values ?? [] }));
 }
 
 const CATALOG_POLL_MS = 1_500;
@@ -820,9 +839,10 @@ function CommitAgentRows() {
   const services = useModelProviders();
   const providerId = commitProviderOf(agent);
   const provider = services?.find((s) => s.id === providerId);
-  const providerModels = provider?.models.filter((m) => m.enabled) ?? [];
+  const [browsing, setBrowsing] = useState(false);
   const catalog = useModelCatalog(agents.find((p) => p.id === agent));
-  const models = catalog?.config.find((o) => o.category === "model");
+  const models = modelsOf(catalog);
+  const offered = useModelCatalogs(agents, browsing && !agent).filter((o) => o.models.length > 0);
   const shown = model || models?.current;
   const levels = (shown ? catalog?.thoughtLevels[shown] : undefined)?.find((o) => o.category === "thought_level");
   const agentOptions = choiceOptions(
@@ -839,15 +859,42 @@ function CommitAgentRows() {
       agentOptions.push({ value: agent, label: services ? "Unavailable provider" : "Loading…" });
     }
   }
-  const modelOptions =
-    providerId === null
-      ? choiceOptions(tx("The agent's current model"), models?.values ?? [], model)
-      : providerModelOptions(providerModels, model);
   const pick = (next: string) => {
     if (next === agent) return;
     setAgent(next);
     const first = services?.find((s) => s.id === commitProviderOf(next))?.models.find((m) => m.enabled);
     setModel(first ? commitModelValue(first) : AUTOMATIC);
+    setEffort(AUTOMATIC);
+  };
+  // Without a chosen agent the list has every agent's and provider's models, and choosing one chooses its agent too.
+  const modelOptions =
+    providerId === null
+      ? choiceOptions(tx("The agent's current model"), models?.values ?? [], model)
+      : providerModelOptions(provider?.models ?? [], model);
+  const owners = new Map<string, { agent: string; model: string }>();
+  if (!agent) {
+    for (const { agent: owner, models: values } of offered) {
+      modelOptions.push({ value: owner.id, verbatim: true, label: owner.name, section: true });
+      for (const v of values) {
+        const value = JSON.stringify([owner.id, v.value]);
+        owners.set(value, { agent: owner.id, model: v.value });
+        modelOptions.push({ value, verbatim: true, label: v.name, keywords: owner.name });
+      }
+    }
+    for (const service of services ?? []) {
+      const owner = commitProviderValue(service.id);
+      modelOptions.push({ value: owner, verbatim: true, label: service.name, section: true });
+      for (const option of providerModelOptions(service.models, AUTOMATIC)) {
+        const value = JSON.stringify([owner, option.value]);
+        owners.set(value, { agent: owner, model: option.value });
+        modelOptions.push({ ...option, value, keywords: service.name });
+      }
+    }
+  }
+  const pickModel = (next: string) => {
+    const owner = owners.get(next);
+    if (owner) setAgent(owner.agent);
+    setModel(owner?.model ?? next);
     setEffort(AUTOMATIC);
   };
   return (
@@ -862,15 +909,14 @@ function CommitAgentRows() {
       >
         <Select value={agent} options={agentOptions} onChange={pick} aria-label={tx("Agent")} />
       </Row>
-      <Row label="Model" disabled={!agent}>
+      <Row label="Model" hint={agent ? undefined : "Choosing a model also chooses its agent."}>
         <Select
           value={model}
           options={modelOptions}
-          onChange={(next) => {
-            setModel(next);
-            setEffort(AUTOMATIC);
-          }}
-          disabled={!agent}
+          onChange={pickModel}
+          onOpen={() => setBrowsing(true)}
+          searchable
+          searchPlaceholder="Search models"
           aria-label={tx("Model")}
         />
       </Row>
@@ -887,13 +933,14 @@ function CommitAgentRows() {
   );
 }
 
-/** A provider's models, naming the protocol of those it offers over several, and keeping a saved one it dropped. */
+/** A provider's enabled models, naming the protocol of those it offers over several, and keeping a saved one it dropped. */
 function providerModelOptions(models: readonly AiModel[], saved: string): SelectOption<string>[] {
-  const options: SelectOption<string>[] = models.map((m) => ({
+  const enabled = models.filter((m) => m.enabled);
+  const options: SelectOption<string>[] = enabled.map((m) => ({
     value: commitModelValue(m),
     label: m.id,
     verbatim: true,
-    detail: models.some((o) => o !== m && o.id === m.id) ? protocolLabels[m.protocol] : undefined,
+    detail: enabled.some((o) => o !== m && o.id === m.id) ? protocolLabels[m.protocol] : undefined,
   }));
   return saved && !options.some((o) => o.value === saved)
     ? [...options, { value: saved, verbatim: true, label: commitModelOf(saved).id }]
