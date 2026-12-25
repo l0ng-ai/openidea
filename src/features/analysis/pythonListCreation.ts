@@ -123,6 +123,15 @@ function literalItems(doc: Text, literal: SyntaxNode): string[] | null {
   return items;
 }
 
+function mentions(node: SyntaxNode, name: string, doc: Text): boolean {
+  let found = false;
+  node.cursor().iterate((n) => {
+    if (n.name === "VariableName" && doc.sliceString(n.from, n.to) === name) found = true;
+    return !found;
+  });
+  return found;
+}
+
 /** The single argument of `name.append(arg)` in `statement`, or null when it is something else. */
 function appendCall(doc: Text, statement: SyntaxNode, target: string): AppendCall | null {
   if (hasError(statement) || hasComment(statement)) return null;
@@ -146,6 +155,8 @@ function appendCall(doc: Text, statement: SyntaxNode, target: string): AppendCal
   if (!(inner.length === 1 || trailingComma)) return null;
   const arg = inner[0]!;
   if (arg.name === "," || arg.name === "Comment" || arg.type.isError) return null;
+  // An argument that reads the list (`a.append(len(a))`) needs what was appended before it.
+  if (mentions(arg, target, doc)) return null;
   return { to: statement.to, arg: doc.sliceString(arg.from, arg.to) };
 }
 
@@ -164,8 +175,6 @@ function findingForAssignment(node: SyntaxNode, doc: Text): ListCreationFinding 
     if (sibling.name !== "ExpressionStatement") break;
     const call = appendCall(doc, sibling, target);
     if (!call) break;
-    // `a.append(a)` stops the sequence rather than appending the list to itself.
-    if (call.arg === target) break;
     appends.push(call);
   }
   if (!appends.length) return null;

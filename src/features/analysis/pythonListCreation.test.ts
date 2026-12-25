@@ -35,6 +35,13 @@ function check(source: string): string[] {
 }
 
 describe("list creation", () => {
+  it("stops at an argument that reads the list", () => {
+    expect(check("a = []\na.append(1)\na.append(len(a))\na.append(2)\n")).toEqual(["a = [] -> a = [1]"]);
+    expect(check("a = [1]\na.append(a[0])\n")).toEqual([]);
+    expect(check("a = []\na.append(lambda: a)\n")).toEqual([]);
+    expect(check("a = []\na.append(b.a)\n")).toEqual(["a = [] -> a = [b.a]"]);
+  });
+
   it.each([
     ["an empty literal and one append", "a = []\na.append(1)\n", "a = [] -> a = [1]"],
     [
