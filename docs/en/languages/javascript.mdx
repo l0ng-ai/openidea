@@ -124,6 +124,12 @@ With the caret on the `if` keyword or the condition of an `if` statement whose t
 
 With the caret on the `?` or `:` of a conditional expression, it offers **Replace '?:' with 'if else'**. The expression must be returned, assigned, the value of a single declared variable (`const x = a ? b : c` becomes `let x;` and an `if`), or a statement of its own. Neither is offered when a comment would get lost, for `??=`, `||=` and `&&=`, or when the condition may change what is assigned to, as in `if (next()) list[i] = 1; else list[i] = 2;`.
 
+### Nullish coalescing
+
+With the caret inside a conditional expression that checks a reference for `null` or `undefined` and returns that same reference in the matching branch, `⌥⏎` / `Alt+Enter` offers **Use nullish coalescing**: `x != null ? x : y` and `x != undefined ? x : y` become `x ?? y`; `x == null ? y : x` and `x == undefined ? y : x` become `x ?? y`; `x !== null && x !== undefined ? x : y` and `x === null || x === undefined ? y : x` become `x ?? y` too, with the two checks in either order. The returned reference must be the exact same text, and it must not call a function or have other side effects. A single strict check, as in `x !== null ? x : y`, is not offered because `??` also covers `undefined`. Neither action is offered when the expression contains a comment or is incomplete.
+
+With the caret inside a `??` expression, it offers **Expand nullish coalescing**: `a ?? b` becomes `a != null ? a : b`. It is not offered when evaluating the left side could call a function, assign, `await`, `yield` or have another effect, since it would be evaluated twice. Property reads are not treated as effects: `a.b ?? c` becomes `a.b != null ? a.b : c`, so a getter may run twice. Parentheses are added where precedence requires them.
+
 ### Switch and if
 
 With the caret on the `switch` keyword or the value in parentheses after it, `⌥⏎` / `Alt+Enter` offers **Replace 'switch' with 'if'**: each `case` becomes a `===` test and `default` the `else`. In a `switch (true)`, a `case a > b` becomes `if (a > b)`. It is not offered when a case falls through to the next or has a `break` in the middle, when one case uses a variable that another declares, or when several cases compare a value that a call computes, as in `switch (next())`.
