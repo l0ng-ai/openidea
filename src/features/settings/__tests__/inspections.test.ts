@@ -115,6 +115,7 @@ describe("inspections tree", () => {
       "C/C++",
       "C#",
       "Cargo",
+      "Django",
       "EditorConfig",
       "General",
       "Gherkin",
