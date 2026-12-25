@@ -118,11 +118,21 @@ With the caret on an `&&` or `||` in the condition of an `if` statement, `⌥⏎
 
 When an `if` holds nothing but another `if`, and neither has an `else`, **Join two 'if' statements** on the keyword or condition of either one turns them into one `&&` condition. Neither action is offered when a comment would get lost.
 
+### Split declarations
+
+With the caret on a declaration of several variables, `⌥⏎` / `Alt+Enter` offers **Split into multiple declarations**: `var a, b = 3;` becomes `var a;` and `var b = 3;` on the next line, one statement per declarator. `var`, `let` and `const` all work. Each line keeps the keyword, TypeScript type annotations, initializers and multi-line initializers as written, comments inside an initializer, and the semicolon style (`let a = 1, b = 2` without a semicolon stays without one). It is offered in scripts, blocks and `switch` cases. A single-variable declaration is left alone, and so are declarations in a `for` header, `export` or `declare`, destructuring, comments between declarators, and incomplete code.
+
 ### Conditional expressions and if-else
 
 With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.
 
 With the caret on the `?` or `:` of a conditional expression, it offers **Replace '?:' with 'if else'**. The expression must be returned, assigned, the value of a single declared variable (`const x = a ? b : c` becomes `let x;` and an `if`), or a statement of its own. Neither is offered when a comment would get lost, for `??=`, `||=` and `&&=`, or when the condition may change what is assigned to, as in `if (next()) list[i] = 1; else list[i] = 2;`.
+
+### Nullish coalescing
+
+With the caret inside a conditional expression that checks a reference for `null` or `undefined` and returns that same reference in the matching branch, `⌥⏎` / `Alt+Enter` offers **Use nullish coalescing**: `x != null ? x : y` and `x != undefined ? x : y` become `x ?? y`; `x == null ? y : x` and `x == undefined ? y : x` become `x ?? y`; `x !== null && x !== undefined ? x : y` and `x === null || x === undefined ? y : x` become `x ?? y` too, with the two checks in either order. The returned reference must be the exact same text, and it must not call a function or have other side effects. A single strict check, as in `x !== null ? x : y`, is not offered because `??` also covers `undefined`. Neither action is offered when the expression contains a comment or is incomplete.
+
+With the caret inside a `??` expression, it offers **Expand nullish coalescing**: `a ?? b` becomes `a != null ? a : b`. It is not offered when evaluating the left side could call a function, assign, `await`, `yield` or have another effect, since it would be evaluated twice. Property reads are not treated as effects: `a.b ?? c` becomes `a.b != null ? a.b : c`, so a getter may run twice. Parentheses are added where precedence requires them.
 
 ### Switch and if
 
