@@ -206,13 +206,17 @@ impl LogIndex {
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
     ) -> IdeResult<Vec<Vec<String>>> {
-        self.branches_reaching_batch(repo, commits, shallow, cancel, false, false)
+        self.branches_reaching_batch(repo, commits, shallow, cancel, false)
     }
 
-    /// The branches whose own first-parent line reaches each commit: the spine a branch stands
-    /// for, without the side branches merged into it. This is what colours the graph, so a small
+    /// The branch that colours each commit in the graph: among those whose own first-parent line
+    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
+    /// line is the spine a branch stands for, without the side branches merged into it, so a small
     /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
-    pub fn mainline_branches_batch(
+    ///
+    /// Only that one is returned: old commits are on every branch, and a repository can have
+    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
+    pub fn colour_branches_batch(
         &mut self,
         repo: &gix::Repository,
         commits: &[ObjectId],
@@ -221,7 +225,7 @@ impl LogIndex {
     ) -> IdeResult<Vec<Vec<String>>> {
         // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
         // that stretch by, so it is kept here; the details panel lists branches only.
-        self.branches_reaching_batch(repo, commits, shallow, cancel, true, true)
+        self.branches_reaching_batch(repo, commits, shallow, cancel, true)
     }
 
     fn branches_reaching_batch(
@@ -230,18 +234,17 @@ impl LogIndex {
         commits: &[ObjectId],
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
-        first_parent: bool,
-        symbolic: bool,
+        colour: bool,
     ) -> IdeResult<Vec<Vec<String>>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut branch_tips: Vec<(String, ObjectId)> = Vec::new();
+        let mut branch_tips: Vec<(u8, String, ObjectId)> = Vec::new();
         let mut unique_tips: Vec<ObjectId> = Vec::new();
         let platform = repo.references().map_err(gx)?;
         for reference in platform.all().map_err(gx)? {
             let Ok(mut reference) = reference else { continue };
-            if !symbolic && reference.target().try_name().is_some() {
+            if !colour && reference.target().try_name().is_some() {
                 continue;
             }
             let full = reference.name().as_bstr().to_owned();
@@ -256,7 +259,10 @@ impl LogIndex {
             if !unique_tips.contains(&id) {
                 unique_tips.push(id);
             }
-            branch_tips.push((label, id));
+            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
+        }
+        if colour {
+            branch_tips.sort_unstable();
         }
         self.ensure_nodes(repo, &unique_tips, shallow, cancel)?;
         let mut out = Vec::with_capacity(commits.len());
@@ -278,7 +284,7 @@ impl LogIndex {
                     if !expanded {
                         stack.push((node, true));
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if first_parent { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
                             for &p in walked.iter().rev() {
                                 if !reaches.contains_key(&p) {
                                     stack.push((p, false));
@@ -293,7 +299,7 @@ impl LogIndex {
                             }
                         }
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if first_parent { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
                             for &p in walked {
                                 mask |= reaches.get(&p).copied().unwrap_or(0);
                             }
@@ -308,11 +314,15 @@ impl LogIndex {
                     continue;
                 }
                 let flag = 1u64 << bit;
-                let mut names: Vec<String> = branch_tips
+                let mut reaching = branch_tips
                     .iter()
-                    .filter(|(_, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
-                    .map(|(name, _)| name.clone())
-                    .collect();
+                    .filter(|(_, _, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
+                    .map(|(_, name, _)| name.clone());
+                if colour {
+                    out.push(reaching.next().into_iter().collect());
+                    continue;
+                }
+                let mut names: Vec<String> = reaching.collect();
                 names.sort();
                 names.dedup();
                 out.push(names);
@@ -555,6 +565,17 @@ pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
 }
 
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
+/// The branch order of the graph's colours, as `refKindRank` in the frontend's `graph.ts`: the main
+/// branch of `origin`, other remote branches, the local main branch, other local branches.
+fn colour_rank(name: &str, remote: bool) -> u8 {
+    match (remote, name) {
+        (true, "origin/main" | "origin/master") => 0,
+        (true, _) => 1,
+        (false, "main" | "master") => 2,
+        (false, _) => 3,
+    }
+}
+
 fn drop_stale_tables(db: &Database) {
     let Ok(txn) = db.begin_write() else { return };
     let mut dropped = false;

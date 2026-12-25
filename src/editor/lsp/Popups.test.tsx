@@ -1304,3 +1304,56 @@ describe("reformat dialog", () => {
     });
   });
 });
+
+describe("plugin rename policy dialog", () => {
+  it("blocks invalid or unvalidated names and ignores an older answer", async () => {
+    vi.useFakeTimers();
+    const waiters = new Map<string, (reason: string | null) => void>();
+    const validate = vi.fn((name: string) => new Promise<string | null>((resolve) => waiters.set(name, resolve)));
+    const onSubmit = vi.fn();
+    try {
+      openPopup({ kind: "symbolRename", title: "Rename 'old'", initial: "old", themeClasses: "", validate, onSubmit });
+      render(<LspPopups />);
+      const field = screen.getByLabelText("New name");
+      const rename = screen.getByRole("button", { name: "Rename" });
+      expect(rename).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("old")?.(null);
+      });
+      expect(rename).toBeEnabled();
+
+      fireEvent.change(field, { target: { value: "bad name" } });
+      expect(rename).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("bad name")?.("No spaces in alias");
+      });
+      expect(screen.getByText("No spaces in alias")).toBeVisible();
+      expect(rename).toBeDisabled();
+
+      fireEvent.change(field, { target: { value: "stale" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      fireEvent.change(field, { target: { value: "new.alias" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("new.alias")?.(null);
+      });
+      expect(rename).toBeEnabled();
+      await act(async () => {
+        waiters.get("stale")?.("stale error");
+      });
+      expect(screen.queryByText("stale error")).not.toBeInTheDocument();
+      expect(rename).toBeEnabled();
+      // A change that trims to the same name must not clear the validated result forever.
+      fireEvent.change(field, { target: { value: "new.alias " } });
+      expect(rename).toBeEnabled();
+      fireEvent.click(rename);
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith("new.alias");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

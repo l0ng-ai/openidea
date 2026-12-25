@@ -72,7 +72,16 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenamePolicy,
     RenderedDoc,
+}
+
+/// Whether an applicable policy permits the rename. A nonempty reason refuses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamePolicyCheck {
+    pub applies: bool,
+    pub reason: Option<String>,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -368,6 +377,9 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
+        }
+        if d.kinds.contains(&ProviderKind::RenamePolicy) {
+            pkg.manifest.needs_api("contributes.providers: rename-policy", 27)?;
         }
         if d.kinds.contains(&ProviderKind::RenderedDoc) {
             pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
@@ -835,6 +847,49 @@ impl PluginHost {
             .into_iter()
             .flat_map(|(_, locations)| locations)
             .collect()
+    }
+
+    pub fn has_rename_policy_for(&self, doc: &ProviderDocument) -> bool {
+        !self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true).is_empty()
+    }
+
+    /// A declared policy is an authoritative check, not a best-effort edit provider.
+    /// A failed/late check must not quietly permit an edit it could have refused.
+    pub fn check_rename_policy(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<RenamePolicyCheck> {
+        use ide_plugin::RenamePolicyDecision;
+        let plugins = self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true);
+        let expected = plugins.len();
+        let d = Arc::new(doc.clone());
+        let name = new_name.map(str::to_owned);
+        let answers = self.edit_calls_plugins(plugins, move |rt, timeout| {
+            rt.check_rename_policy(&d, at, name.as_deref(), invocation.clone(), timeout)
+        });
+        let mut check = RenamePolicyCheck::default();
+        for (_, answer) in &answers {
+            match answer {
+                RenamePolicyDecision::NotApplicable => {}
+                RenamePolicyDecision::Allowed => check.applies = true,
+                RenamePolicyDecision::Rejected(reason) => {
+                    check.applies = true;
+                    check.reason = Some(if reason.trim().is_empty() {
+                        "The plugin refused the rename".into()
+                    } else {
+                        reason.clone()
+                    });
+                    return Ok(check);
+                }
+            }
+        }
+        if answers.len() != expected {
+            return Err(ide_core::IdeError::invalid("A rename policy could not complete. Try again before renaming."));
+        }
+        Ok(check)
     }
 
     pub fn provide_prepare_rename(
@@ -1305,6 +1360,18 @@ optional = ["project.read"]
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_policy_requires_api27() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.26", false), ("^1.27", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename-policy']\nlanguages=['toml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 
     #[test]
