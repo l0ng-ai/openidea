@@ -19,13 +19,15 @@ import { djangoTemplatePartialExtension, partialNavigation } from "./templatePar
 import {
   djangoTemplateNameCompletionExtension,
   djangoTemplateNavigation,
+  djangoTemplateUrlArgumentCompletionExtension,
   djangoTemplateUrlCompletionExtension,
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
-import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
+import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
 import { forgetTemplateLibraries } from "./templatetags";
+import { urlArgumentInspectionExtension } from "./urlArgumentInspections";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 import {
@@ -109,9 +111,17 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.metaOptions", extensions: metaCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorContribution({ id: "django.templateUrls", extensions: djangoTemplateUrlCompletionExtension }),
+    registerEditorContribution({
+      id: "django.templateUrlArguments",
+      extensions: djangoTemplateUrlArgumentCompletionExtension,
+    }),
     registerEditorContribution({ id: "django.templateNames", extensions: djangoTemplateNameCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
+    registerEditorContribution({
+      id: "django.urlArgumentInspections",
+      extensions: urlArgumentInspectionExtension,
+    }),
     registerEditorContribution({ id: "django.templateBlocks", extensions: djangoTemplateBlockCompletionExtension }),
     registerEditorContribution({
       id: "django.templateLoadInspections",

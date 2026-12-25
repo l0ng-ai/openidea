@@ -3,7 +3,7 @@ title: "Databases"
 description: "Connect to SQL databases, browse schemas, run queries in a console, and view, edit, import and export data."
 ---
 
-The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse and Snowflake, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
+The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse, Snowflake and MongoDB, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
 
 Open it from **Tools › Database** or **View › Tool Windows › Database**. The **Tools** menu also has **New Data Source…** and **Open Query Console**.
 
@@ -19,6 +19,7 @@ Open it from **Tools › Database** or **View › Tool Windows › Database**. T
 | Oracle     | Oracle 19 or later (built-in thin driver, no client library)                                 |
 | ClickHouse | ClickHouse (over HTTP)                                                                       |
 | Snowflake  | Snowflake (over HTTPS, see below)                                                            |
+| MongoDB    | MongoDB (browsing only, see below)                                                           |
 | SQLite     | SQLite                                                                                       |
 | DuckDB     | DuckDB (official JDBC driver)                                                                |
 
@@ -62,7 +63,7 @@ Click **+** in the Database tool window (or press `⌘N` / `Alt+Insert` there) a
 
 - **Data Source ›** a preset from the list above.
 - **Data Source from File…** to open a DuckDB (`.duckdb`) or SQLite file.
-- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `sqlite:path` and `jdbc:` URLs are accepted.
+- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `mongodb://`, `mongodb+srv://`, `sqlite:path` and `jdbc:` URLs are accepted.
 - **Import from Clipboard** to read a connection URL from the clipboard.
 
 The data source dialog has a name, an optional **Color:** (tints the tree and console tabs), **Global** (make it available in all projects) and a comment, then these tabs:
@@ -85,7 +86,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="SSH/SSL">
     **Use SSH tunnel** with a saved SSH configuration or custom fields (host or `~/.ssh/config` alias, port, user, and authentication by **OpenSSH config and authentication agent**, **Password** or **Key pair**).
 
-    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite.
+    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only.
 
   </Accordion>
   <Accordion title="Schemas">
@@ -297,9 +298,23 @@ The tree shows databases, then schemas with their tables, views, routines, seque
 
 Limits: `TIMESTAMP_LTZ` values are shown in UTC; SSH tunnels are not offered; results are read in JSON.
 
+## MongoDB
+
+Choose **Data Source › MongoDB**. MongoDB data sources can be browsed; there is no query console or document view yet. Tested with MongoDB 4.4 to 8.
+
+- **One server:** fill in **Host:**, **Port:**, **User:** and **Password:**. The user signs in to the database in **Database:**, or to `admin` when it is empty. To sign in to another one, add `authSource` in the **Advanced** tab.
+- **MongoDB Atlas, an SRV record or a replica set:** paste the `mongodb+srv://` or `mongodb://` URL into **URL:**. The dialog switches to **URL only**. A password in the URL is moved out of it and handled like one typed in **Password:**, so it is not written to the data source file.
+
+**SSL Mode:** is **Disable** by default for `mongodb://` and **Verify Full** for `mongodb+srv://`. A connection never falls back to an unencrypted one. **Client certificate file:** is one PEM file with the certificate and its private key.
+
+An SSH tunnel reaches a single host, so it can't be used with an SRV record or several hosts. With a tunnel, choose **Require** instead of **Verify Full**.
+
+The tree shows databases with their collections and views, and the indexes and fields of each. MongoDB collections have no fixed fields: when you expand a collection, OpenIDEA reads a random sample of up to 100 documents, for at most 5 seconds, and lists the fields it finds as **inferred**. A field with several types shows all of them. A user with the `read` role is enough.
+
 ## Not supported
 
-- Native drivers for MongoDB, Redis and BigQuery.
+- Native drivers for Redis and BigQuery.
+- Queries, document viewing and editing for MongoDB.
 - SQL Server `GO` batch separators.
 - A "run the whole console" action (use a selection, or **Run SQL Script…**).
 - Exporting more than the loaded page.

@@ -75,6 +75,8 @@ type TemplateToken = TagToken | UnclosedCommentToken | StrayCommentEndToken;
 
 interface OpenTag {
   name: string;
+  /** A project's own block tag: known only by its end tag, so never reported itself. */
+  custom?: boolean;
   from: number;
   to: number;
 }
@@ -186,13 +188,16 @@ function scanTemplate(text: string): TemplateToken[] {
 
 function closeMiddleTag(name: string, from: number, to: number, stack: OpenTag[], problems: CloseTagProblem[]): void {
   let index = stack.length - 1;
-  while (index >= 0 && !BLOCK_TAGS.get(stack[index]!.name)?.includes(name)) index--;
+  // A project's own block tag may take any middle tag (`{% flag %}…{% else %}…{% endflag %}`).
+  if (stack[index]?.custom) return;
+  while (index >= 0 && !stack[index]!.custom && !BLOCK_TAGS.get(stack[index]!.name)?.includes(name)) index--;
   if (index < 0) {
+    if (stack.some((open) => open.custom)) return;
     problems.push({ kind: "middle", name, from, to });
     return;
   }
   for (const open of stack.splice(index + 1)) {
-    problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
+    if (!open.custom) problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
   }
 }
 
@@ -212,6 +217,7 @@ function closeEndTag(
     const open = stack[stack.length - 1]!;
     stack.pop();
     if (open.name === openName) return;
+    if (open.custom) continue;
     // A mismatched closing tag leaves this opening tag unclosed and may close an outer one.
     problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
   }
@@ -220,6 +226,7 @@ function closeEndTag(
 function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem[] {
   const stack: OpenTag[] = [];
   const problems: CloseTagProblem[] = [];
+  const names = new Set(tokens.map((token) => (token.kind === "tag" ? token.name : "")));
   for (const token of tokens) {
     if (token.kind !== "tag" || !token.name) continue;
     const { name, from, to } = token;
@@ -233,8 +240,14 @@ function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem
       continue;
     }
     if (BLOCK_TAGS.has(name)) stack.push({ name, from, to });
+    else if (names.has(`end${name}`)) stack.push({ name, from, to, custom: true });
+    else if (name.startsWith("end")) {
+      const index = stack.findLastIndex((open) => open.custom && open.name === name.slice(3));
+      if (index >= 0) stack.splice(index, 1);
+    }
   }
-  for (const open of stack) problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
+  for (const open of stack.filter((tag) => !tag.custom))
+    problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
   return problems.sort((a, b) => a.from - b.from);
 }
 

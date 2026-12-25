@@ -153,21 +153,27 @@ describe("inspections tree", () => {
       "builtin:python-shadowing-names",
       "builtin:python-unnecessary-backslash",
       "builtin:python-method-first-arg-assignment",
+      "builtin:python-chained-comparisons",
+      "builtin:python-redundant-parentheses",
     ]);
-    expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
-    const django = find(tree, "group:Django")!;
-    expect(django.children.map((n) => n.id)).toEqual([
+    expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
       "builtin:django-unresolved-url",
       "builtin:django-unresolved-partial",
       "builtin:django-unloaded-tag",
       "builtin:django-unloaded-filter",
       "builtin:jinja-missing-template",
+      "builtin:django-url-arguments",
       "builtin:django-close-tag",
       "builtin:django-broken-line-comment",
     ]);
+    expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
     expect(find(tree, "group:Other")!.children.map((n) => n.id)).toEqual(["lsp:custom-ls"]);
+    expect(find(tree, "group:JavaScript and TypeScript")!.children.map((n) => n.id)).toEqual([
+      "builtin:js-shorthand-object-property",
+      "builtin:js-operator-assignment",
+    ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");

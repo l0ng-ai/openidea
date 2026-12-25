@@ -96,6 +96,14 @@ describe("closeTagProblems", () => {
     expect(closeTagProblems(text)).toEqual([]);
   });
 
+  it("leaves middle tags to the project's own block tags", () => {
+    const flag = "{% flag 'x' %}a{% else %}b{% endflag %}";
+    expect(closeTagProblems(flag)).toEqual([]);
+    expect(closeTagProblems(`{% if a %}{% for x in y %}${flag}{% endfor %}{% endif %}`)).toEqual([]);
+    expect(closeTagProblems(`${flag}{% else %}`)).toMatchObject([{ kind: "middle", name: "else" }]);
+    expect(closeTagProblems("{% flag 'x' %}{% if a %}{% endflag %}")).toMatchObject([{ kind: "unclosed", name: "if" }]);
+  });
+
   it("skips comment and verbatim raw bodies and one-line comments", () => {
     const text = [
       "{% comment 'why' %}{% if %}{% endfor %}{# unclosed",
