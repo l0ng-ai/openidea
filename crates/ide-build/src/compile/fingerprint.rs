@@ -658,7 +658,11 @@ mod tests {
         let mut model = crate::load(&root, &root.join("cache"), Some(repo.clone()));
         let settings = dir.path().join("custom-settings.xml");
         fs::write(&settings, "<settings/>").unwrap();
-        model.maven.as_mut().unwrap().projects[0].options = vec!["-s".into(), settings.to_string_lossy().into_owned()];
+        model.maven.as_mut().unwrap().projects[0].options = vec![
+            "-s".into(),
+            settings.to_string_lossy().into_owned(),
+            format!("-Dmaven.repo.local={}", repo.display()),
+        ];
         let get =
             || launch_fingerprint(&root, &model, &root, false, Some(repo.clone()), &CancellationToken::new()).unwrap();
         let before = get();
