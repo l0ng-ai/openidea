@@ -248,6 +248,19 @@ describe("highlights of the element at the caret", () => {
     expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
   });
 
+  it("drops a pending answer when the editor goes away while the pointer is down", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
+    const v = editor(0);
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    const dispatch = vi.spyOn(v, "dispatch");
+    v.destroy();
+    document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("flushes a pending answer when the window loses focus", async () => {
     cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
     const v = editor(0);

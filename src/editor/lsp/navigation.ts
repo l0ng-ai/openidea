@@ -2488,25 +2488,34 @@ class HighlightPainter {
   }
 
   private flush() {
+    const paint = this.pending;
+    this.drop();
+    paint?.();
+  }
+
+  private drop() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const paint = this.pending;
     this.pending = null;
-    paint?.();
   }
 
   destroy() {
     this.off();
-    this.flush();
+    // The view is being changed or destroyed: it takes no more transactions.
+    this.drop();
   }
 }
 
 const highlightPainters = new WeakMap<EditorView, HighlightPainter>();
 
-function paintHighlights(view: EditorView, paint: () => void) {
+/** Paints marks for the caret of `state`, unless the text or the caret changed until it may. */
+function paintHighlights(view: EditorView, state: EditorState, paint: () => void) {
+  const current = () => {
+    if (view.state.doc === state.doc && view.state.selection.main.head === state.selection.main.head) paint();
+  };
   const painter = highlightPainters.get(view);
-  if (painter) painter.schedule(paint);
-  else paint();
+  if (painter) painter.schedule(current);
+  else current();
 }
 
 async function fetchHighlights(view: EditorView, sticky: boolean) {
@@ -2522,12 +2531,7 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
       rememberHighlights(view, state.doc, items);
     };
     if (sticky) paint();
-    else
-      paintHighlights(view, () => {
-        // The caret or text may have moved while the click finished: the answer is stale now.
-        if (view.state.doc !== state.doc || view.state.selection.main.head !== head) return;
-        paint();
-      });
+    else paintHighlights(view, state, paint);
     if (!sticky) return;
     if (!items.length) {
       if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
@@ -2631,7 +2635,7 @@ const highlightPlugin = ViewPlugin.fromClass(
         queueMicrotask(() => {
           const now = this.view.state;
           if (now.doc === doc && now.selection.main.head === head)
-            paintHighlights(this.view, () =>
+            paintHighlights(this.view, now, () =>
               this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
             );
         });
