@@ -16172,5 +16172,22 @@
   "Single quoted docstring": "单引号文档字符串",
   "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.": "报告分隔符不是三双引号的模块、类和函数文档字符串，包括单引号、双引号和三单引号形式。按 Alt+Enter 可将文档字符串转换为三双引号形式，保留其前缀并在需要时转义引号。空文档字符串不报告。",
   "Triple double-quoted strings should be used for docstrings.": "文档字符串应使用三双引号字符串。",
-  "Convert docstring to the triple double-quoted string form": "将文档字符串转换为三双引号形式"
+  "Convert docstring to the triple double-quoted string form": "将文档字符串转换为三双引号形式",
+  "Variable is never used": "变量从未被使用",
+  "Variable is reassigned": "变量被重新赋值",
+  "Variable is defined in a branch": "变量在分支中定义",
+  "Variable has more than one definition": "变量有多个定义",
+  "Only a simple single-line assignment can be inlined": "只有简单的单行赋值才能内联",
+  "The definition spans several lines": "定义跨越多行",
+  "The initializer contains a comment": "初始化表达式包含注释",
+  "The definition shares its line with another statement": "定义与其他语句共享同一行",
+  "Variable is used in a nested function, lambda, or comprehension": "变量在嵌套函数、lambda 或推导式中使用",
+  "Variable is used in a class body": "变量在类体中使用",
+  "Variable is used before its definition": "变量在定义之前使用",
+  "Variable is used in its own initializer": "变量在其自身的初始化表达式中使用",
+  "The variable is used in an f-string that cannot be inlined safely": "变量用于无法安全内联的 f-string 中",
+  "Variable is used in an unsupported context": "变量在不受支持的上下文中使用",
+  "Variable is used in other files": "变量在其他文件中使用",
+  "Other files could not be searched for '{name}'": "无法搜索其他文件中的 '{name}'",
+  "Inline Variable is not supported for {name}": "{name} 不支持内联变量"
 }
