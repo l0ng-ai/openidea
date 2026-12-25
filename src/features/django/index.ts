@@ -1,4 +1,4 @@
-/** Django: Run manage.py Task, URL names, settings constants, field lookups, templates and type stubs. */
+/** Django: Run manage.py Task, URL names, settings constants, field lookups, Meta options, templates and type stubs. */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { forgetTemplates } from "@/editor/templateResolution";
@@ -8,6 +8,7 @@ import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner, registerRunAnythingProvider } from "@/workbench/contributions";
 import { loadCommands, locateManage, manageRunAnything, resetManage } from "./manage";
+import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
@@ -81,6 +82,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
+    registerEditorContribution({ id: "django.metaOptions", extensions: metaCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),

@@ -120,6 +120,8 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 **优化导入**（`⌃⌥O` / `Ctrl+Alt+O`）对导入排序。在 Ruff 配置所在目录及其子目录中由 Ruff 服务器完成，未使用的导入保持不变（由 Ruff 的一键修复删除）。其他位置由 IDE 对文件运行 `ruff check --extend-select I --fixable I,F401 --fix`，除非 Ruff 规则不包含 F401，否则同时删除未使用的导入；需要安装 Ruff。保存时、提交前和代码清理中的优化导入也是如此。
 
+**导入弹窗。** 打开 **设置 › 编辑器 › 常规 › 自动导入** 中的 **显示导入弹窗**（默认关闭）后，光标位于未解析的名称上时，名称上方会提示可添加的导入，例如 `collections.deque?`。按 `⌥↵` / `Alt+Enter` 或点击提示即可添加；多个模块都有该名称时可从列表中选择。注释、字符串和导入语句中不会弹出，补全列表打开时不会抢先弹出；编辑、移动光标、离开编辑器或打开补全、重命名时会关闭。**首选导入样式** 在服务器同时提供两种写法时，把 `from <module> import <name>`（默认）或 `import <module>.<name>` 排在前面；basedpyright 和 pyright 目前只提供 `from <module> import <name>`，此时该选项不起作用。
+
 **重新排列代码**（在查找操作或代码菜单中）对文件中每个类的方法排序：`__new__`、`__init__` 和 `__post_init__`，其他双下划线方法，公开方法，`_受保护` 方法，最后是 `__私有` 方法；同组内保持原有顺序。第一个方法之前的文档字符串和类属性不动；方法连同装饰器和紧贴其上方的注释行一起移动，同名定义（property 及其 setter、`@overload` 声明）一起移动。移动可能改变类的行为时，类保持不变：方法之间夹有其他语句、独立注释或 `# region` / `# fmt: off` 标记，或者装饰器、默认值、类型注解引用了本类的其他方法。有语法错误的文件不会重新排列。
 
 ### 字典
@@ -243,7 +245,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 

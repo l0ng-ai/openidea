@@ -5126,7 +5126,6 @@
   "Zoom Out IDE": "IDE'yi Uzaklaştır",
   "a dollar sign. Leading tabs are indent units.": "bir dolar işareti. Baştaki sekmeler girinti birimidir.",
   "any number of nodes (arguments, statements). A placeholder used twice must match equal code.": "İstenen sayıda düğüm (bağımsız değişkenler, ifadeler). İki kez kullanılan yer tutucu eşdeğer kodla eşleşmelidir.",
-  "any, rust, typescript…": "any, rust, typescript…",
   "cargo run configurations and rust-analyzer use this toolchain (PATH, RUSTUP_TOOLCHAIN).": "cargo çalıştırma yapılandırmaları ve rust-analyzer bu araç zincirini kullanır (PATH, RUSTUP_TOOLCHAIN).",
   "chord prefix": "Kısayol dizisi öneki",
   "command line tool. Install it, then run": "komut satırı aracı. Yükleyin, ardından çalıştırın:",
