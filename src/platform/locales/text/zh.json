@@ -16277,5 +16277,8 @@
   "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.": "报告结束块名称不正确的情况，例如 {% endblock other %} 结束 {% block name %}。",
   "Block name '{name}' is duplicated": "块名称 '{name}' 重复",
   "End block name doesn't match": "结束块名称不匹配",
-  "End partialdef name doesn't match": "结束 partialdef 名称不匹配"
+  "End partialdef name doesn't match": "结束 partialdef 名称不匹配",
+  "Unresolved static reference": "未解析的 static 引用",
+  "Reports unresolved references to static resources.": "报告未解析的静态资源引用。",
+  "Unresolved static reference '{name}'": "未解析的 static 引用 '{name}'"
 }

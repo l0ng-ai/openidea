@@ -349,6 +349,9 @@ export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicat
 /** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
 export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
 export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -895,6 +898,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION,
+    suppressId: "DjangoUnresolvedStaticReference",
+    producer: DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER,
+    name: "Unresolved static reference",
+    group: "Django",
+    description: "Reports unresolved references to static resources.",
     defaultLevel: "warning",
   },
 ];

@@ -9532,5 +9532,8 @@
   "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.": "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.",
   "Block name '{name}' is duplicated": "Block name '{name}' is duplicated",
   "End block name doesn't match": "End block name doesn't match",
-  "End partialdef name doesn't match": "End partialdef name doesn't match"
+  "End partialdef name doesn't match": "End partialdef name doesn't match",
+  "Unresolved static reference": "Unresolved static reference",
+  "Reports unresolved references to static resources.": "Reports unresolved references to static resources.",
+  "Unresolved static reference '{name}'": "Unresolved static reference '{name}'"
 }

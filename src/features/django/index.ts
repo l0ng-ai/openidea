@@ -27,6 +27,7 @@ import { templateLoadInspectionExtension } from "./templateLoadInspections";
 import { djangoTemplateTagFilterCompletionExtension } from "./templateTagFilterCompletion";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
+import { staticReferenceInspectionExtension } from "./staticReferenceInspections";
 import { forgetTemplateLibraries } from "./templatetags";
 import { urlArgumentInspectionExtension } from "./urlArgumentInspections";
 import { urlInspectionExtension } from "./urlInspections";
@@ -188,6 +189,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "django.templateTagFilterCompletion",
       extensions: djangoTemplateTagFilterCompletionExtension,
+    }),
+    registerEditorContribution({
+      id: "django.staticReferenceInspections",
+      extensions: staticReferenceInspectionExtension,
     }),
   ];
   if (useProject.getState().project) void checkProject();
