@@ -387,6 +387,32 @@ export function markdownLivePlugin(path: string) {
         });
       }
 
+      private caretFrame = 0;
+      private pendingCaretNav = false;
+
+      /** Publishes at most one caret update per frame, keeping the latest position (#13733). */
+      private queueCaret(isNav: boolean) {
+        this.pendingCaretNav = this.pendingCaretNav || isNav;
+        if (this.caretFrame) return;
+        this.caretFrame = requestAnimationFrame(() => {
+          this.caretFrame = 0;
+          const nav = this.pendingCaretNav;
+          this.pendingCaretNav = false;
+          this.publishCaret(nav);
+          if (nav) this.view.requestMeasure(this.measureSource);
+        });
+      }
+
+      private flushCaret() {
+        if (!this.caretFrame) return;
+        cancelAnimationFrame(this.caretFrame);
+        this.caretFrame = 0;
+        const nav = this.pendingCaretNav;
+        this.pendingCaretNav = false;
+        this.publishCaret(nav);
+        if (nav) this.view.requestMeasure(this.measureSource);
+      }
+
       update(u: ViewUpdate) {
         const zoom = u.state.field(fontZoom, false) ?? 0;
         if (zoom !== (u.startState.field(fontZoom, false) ?? 0)) publish(path, { fontZoom: zoom });
@@ -431,10 +457,12 @@ export function markdownLivePlugin(path: string) {
           this.clearScrollSuppression();
         }
         if (!u.docChanged) {
+          // A drag selection emits a transaction per pointermove. Publishing each one re-renders
+          // the whole editor and preview per frame and makes long documents feel laggy (#13733);
+          // coalesce to one caret update per frame — the last one wins.
           if (u.selectionSet && !fromPreview) {
             const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
-            this.publishCaret(isNav);
-            if (isNav) u.view.requestMeasure(this.measureSource);
+            this.queueCaret(isNav);
           }
           return;
         }
@@ -457,6 +485,8 @@ export function markdownLivePlugin(path: string) {
 
       destroy() {
         this.destroyed = true;
+        // Flush a pending caret update so the final position isn't dropped.
+        this.flushCaret();
         clearTimeout(this.timer);
         this.clearScrollSuppression();
         this.unsubscribe();

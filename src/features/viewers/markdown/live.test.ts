@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
@@ -48,6 +48,41 @@ describe("Markdown source scroll", () => {
     expect(kept?.fontZoom).toBe(before.fontZoom);
     // A never-opened path gains nothing.
     expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
+  });
+
+  it("coalesces drag-selection caret updates to one per frame", () => {
+    const pending = new Map<number, FrameRequestCallback>();
+    let seq = 0;
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((callback: FrameRequestCallback) => {
+        pending.set(++seq, callback);
+        return seq;
+      }),
+    );
+    vi.stubGlobal(
+      "cancelAnimationFrame",
+      vi.fn((id: number) => {
+        pending.delete(id);
+      }),
+    );
+    try {
+      const position = () => useLiveMarkdown.getState()[ctx.path]!;
+      expect(position()?.caretSeq ?? 0).toBe(0);
+      const drag = (pos: number) =>
+        view.dispatch({ selection: EditorSelection.cursor(pos), userEvent: "select.pointer" });
+      drag(3);
+      drag(5);
+      // Both drag frames land before the animation frame: only the last position is published.
+      expect(position()?.caretSeq ?? 0).toBe(0);
+      const callback = pending.get(1)!;
+      pending.delete(1);
+      callback(1);
+      expect(position()?.caretSeq).toBe(1);
+      expect(position()?.caretLine).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {
