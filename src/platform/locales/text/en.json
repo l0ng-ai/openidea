@@ -9488,5 +9488,11 @@
   "assigned variable": "assigned variable",
   "loop object": "loop object",
   "loop property": "loop property",
-  "loop counter": "loop counter"
+  "loop counter": "loop counter",
+  "Incorrect arguments in the {% url %} tag": "Incorrect arguments in the {% url %} tag",
+  "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.": "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.",
+  "The following arguments are missing: {names}": "The following arguments are missing: {names}",
+  "Unknown argument '{name}'": "Unknown argument '{name}'",
+  "Unexpected argument '{value}'": "Unexpected argument '{value}'",
+  "Argument '{name}' does not match the URL pattern": "Argument '{name}' does not match the URL pattern"
 }

@@ -154,6 +154,15 @@ describe("inspections tree", () => {
       "builtin:python-unnecessary-backslash",
       "builtin:python-method-first-arg-assignment",
     ]);
+    expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
+      "builtin:django-missing-template",
+      "builtin:django-unresolved-url",
+      "builtin:django-unresolved-partial",
+      "builtin:django-unloaded-tag",
+      "builtin:django-unloaded-filter",
+      "builtin:jinja-missing-template",
+      "builtin:django-url-arguments",
+    ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
     expect(find(tree, "group:Other")!.children.map((n) => n.id)).toEqual(["lsp:custom-ls"]);

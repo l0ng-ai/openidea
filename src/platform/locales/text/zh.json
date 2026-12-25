@@ -16233,5 +16233,11 @@
   "assigned variable": "赋值变量",
   "loop object": "循环对象",
   "loop property": "循环属性",
-  "loop counter": "循环计数器"
+  "loop counter": "循环计数器",
+  "Incorrect arguments in the {% url %} tag": "{% url %} 标签中的参数不正确",
+  "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.": "报告 {% url %} 标签中与 URL 模式不匹配的参数：缺少必填参数、未知或多余的参数，以及不符合路由转换器或正则表达式的字面值。URL 配置为动态、来自外部或无法读取的名称，由多个参数不同的模式定义的名称，以及可选正则分组，均不作提示。",
+  "The following arguments are missing: {names}": "缺少以下参数：{names}",
+  "Unknown argument '{name}'": "未知参数 '{name}'",
+  "Unexpected argument '{value}'": "意外的参数 '{value}'",
+  "Argument '{name}' does not match the URL pattern": "参数 '{name}' 与 URL 模式不匹配"
 }

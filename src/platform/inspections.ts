@@ -328,6 +328,13 @@ export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter
 export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
 export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
 
+/**
+ * Django template arguments in `{% url %}` tags that do not match the URL pattern
+ * (`features/django/urlArgumentInspections.ts`).
+ */
+export const DJANGO_URL_ARGUMENTS_PRODUCER = "django-url-arguments";
+export const DJANGO_URL_ARGUMENTS_INSPECTION = "builtin:django-url-arguments";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -774,6 +781,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_URL_ARGUMENTS_INSPECTION,
+    suppressId: "DjangoUrlArguments",
+    producer: DJANGO_URL_ARGUMENTS_PRODUCER,
+    name: "Incorrect arguments in the {% url %} tag",
+    group: "Django",
+    description:
+      "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.",
     defaultLevel: "warning",
   },
 ];
