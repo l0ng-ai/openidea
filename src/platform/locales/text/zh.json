@@ -16270,5 +16270,9 @@
   "Closing tag without an opening tag": "只有结束标签，没有起始标签",
   "No opening tag for '{name}'": "'{name}' 没有起始标签",
   "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
-  "End comment #} without starting {#": "结束注释 #} 没有起始 {#"
+  "End comment #} without starting {#": "结束注释 #} 没有起始 {#",
+  "Using equality operators to compare with None": "使用相等运算符与 None 比较",
+  "Comparison with None performed with equality operators": "使用相等运算符与 None 进行比较",
+  "Replace equality": "替换相等比较",
+  "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.": "报告使用 == 或 != 与 None 进行的比较（如 x == None 或 x != None）。只检查右侧操作数：None == x 不作提示。按 Alt+Enter 可将 == 替换为 is，将 != 替换为 is not。"
 }

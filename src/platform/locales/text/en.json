@@ -9525,5 +9525,9 @@
   "Closing tag without an opening tag": "Closing tag without an opening tag",
   "No opening tag for '{name}'": "No opening tag for '{name}'",
   "Start comment {# without ending #}": "Start comment {# without ending #}",
-  "End comment #} without starting {#": "End comment #} without starting {#"
+  "End comment #} without starting {#": "End comment #} without starting {#",
+  "Using equality operators to compare with None": "Using equality operators to compare with None",
+  "Comparison with None performed with equality operators": "Comparison with None performed with equality operators",
+  "Replace equality": "Replace equality",
+  "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.": "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not."
 }
