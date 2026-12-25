@@ -297,9 +297,8 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 9] = [
+const RESTRICTED_CONFIG: [&str; 8] = [
     "core.fsmonitor=false",
-    "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
     // config names for `post-index-change`, which `core.hooksPath` does not reach.
     "diff.autoRefreshIndex=false",
@@ -320,8 +319,22 @@ fn no_program() -> &'static std::ffi::OsStr {
     static PATH: OnceLock<std::ffi::OsString> = OnceLock::new();
     PATH.get_or_init(|| match std::env::current_exe() {
         Ok(exe) if exe.is_absolute() => exe.join("no-program").into_os_string(),
-        _ => Default::default(),
+        _ => if cfg!(windows) { r"\\.\NUL\no-program" } else { NO_PROGRAM_UNIX }.into(),
     })
+}
+
+const NO_PROGRAM_UNIX: &str = "/dev/null/no-program";
+
+/// The setting that keeps this machine's git from running hooks. An empty `core.hooksPath` is not
+/// enough: git then looks for them in the root of the file system.
+pub(crate) fn no_hooks() -> String {
+    format!("core.hooksPath={}", no_program().to_string_lossy())
+}
+
+/// [`no_hooks`] for the git of a WSL distro.
+#[cfg(windows)]
+pub(crate) fn no_hooks_wsl() -> String {
+    format!("core.hooksPath={NO_PROGRAM_UNIX}")
 }
 
 /// Keeps `cmd`, a git that reads a repository, from running what that repository's config names
@@ -339,6 +352,7 @@ fn restrict_repository_programs(cmd: &mut Command) {
     for setting in RESTRICTED_CONFIG {
         cmd.arg("-c").arg(setting);
     }
+    cmd.arg("-c").arg(no_hooks());
     for key in VERIFIER_KEYS {
         let mut setting = std::ffi::OsString::from(format!("{key}="));
         setting.push(no_program());
@@ -1504,6 +1518,14 @@ mod command_session_tests {
 #[cfg(test)]
 mod restrict_tests {
     use super::*;
+
+    #[test]
+    fn hooks_are_looked_up_where_nothing_can_be() {
+        let setting = no_hooks();
+        let folder = Path::new(setting.strip_prefix("core.hooksPath=").unwrap());
+        assert!(folder.is_absolute() && !folder.exists());
+        assert!(!folder.parent().unwrap().is_dir(), "{} could be created", folder.display());
+    }
 
     #[test]
     fn restrict_names_a_verifier_git_opens_directly_and_cannot_find() {
