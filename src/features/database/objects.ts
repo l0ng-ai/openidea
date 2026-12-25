@@ -4,6 +4,7 @@
  * Pure functions.
  */
 import type {
+  DbCheckInfo,
   DbColumnInfo,
   DbDriver,
   DbForeignKey,
@@ -73,6 +74,8 @@ export interface DbObjectRef {
   name: string;
   /** Column name (kind `column`). */
   column?: string;
+  /** The constraint holding the column's default, which SQL Server drops with the column. */
+  defaultConstraint?: string;
   /** Table of an index or trigger (MySQL drops an index `ON` its table, PostgreSQL a trigger). */
   table?: string;
   /** Argument types of a PostgreSQL routine (tells overloads apart). */
@@ -105,17 +108,31 @@ export function columnReference(
 const exists = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "snowflake" || (o.kind !== "index" && o.kind !== "trigger");
 
-export const canRename = (driver: DbDriver, o: DbObjectRef) =>
+/** The schema of the Oracle user a data source's `user` names: `scott` is `SCOTT`, `"scott"` stays. */
+const oracleSchema = (user: string) => {
+  const name = user.trim();
+  return /^".+"$/.test(name) ? name.slice(1, -1) : name.toUpperCase();
+};
+
+/** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
+export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&
   (o.kind === "table" ||
     o.kind === "column" ||
-    (o.kind === "view" && driver !== "sqlite") ||
+    (o.kind === "view" && driver !== "sqlite" && (driver !== "oracle" || o.schema === oracleSchema(user))) ||
     (o.kind === "index" && driver === "postgres") ||
     (o.kind === "schema" && (driver === "postgres" || driver === "snowflake")));
+
+/** SQL Server renames with `sp_rename`, which takes the old name as a string and a bare new one. */
+const spRename = (name: string, to: string, kind?: string) =>
+  `exec sp_rename N${literal(name)}, N${literal(to)}${kind ? `, N${literal(kind)}` : ""};`;
 
 /** The statement renaming `o` to `to`. */
 export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string {
   const q = qualifiedName(driver, o.schema, o.name);
+  // T-SQL has no ALTER … RENAME; `canRename` allows tables, views and columns here.
+  if (driver === "sqlServer")
+    return o.kind === "column" ? spRename(`${q}.${ident(driver, o.column ?? "")}`, to, "COLUMN") : spRename(q, to);
   switch (o.kind) {
     case "schema":
       return `alter schema ${ident(driver, o.name)} rename to ${ident(driver, to)};`;
@@ -127,7 +144,8 @@ export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string 
       // Snowflake resolves an unqualified new name in the session's schema: a rename could move the object.
       if (driver === "snowflake") return `alter view ${q} rename to ${qualifiedName(driver, o.schema, to)};`;
       if (driver === "postgres") return `alter view ${q} rename to ${ident(driver, to)};`;
-      if (driver === "oracle") return `rename ${q} to ${ident(driver, to)};`;
+      // Oracle's RENAME takes no schema.
+      if (driver === "oracle") return `rename ${ident(driver, o.name)} to ${ident(driver, to)};`;
       return `rename table ${q} to ${qualifiedName(driver, o.schema, to)};`;
     default:
       if (driver === "mysql" || driver === "clickhouse")
@@ -157,6 +175,8 @@ export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): st
   const cascade = opts.cascade && driver === "postgres" ? " cascade" : "";
   switch (o.kind) {
     case "column":
+      if (driver === "sqlServer" && o.defaultConstraint)
+        return `alter table ${qualifiedName(driver, o.schema, o.name)} drop constraint ${ident(driver, o.defaultConstraint)}, column ${ident(driver, o.column ?? "")};`;
       return `alter table ${qualifiedName(driver, o.schema, o.name)} drop column ${ifExists && driver === "postgres" ? ifExists : ""}${ident(driver, o.column ?? "")}${cascade};`;
     case "index":
       if (driver === "mysql")
@@ -473,6 +493,8 @@ export interface KeySupport {
   index: boolean;
   /** Foreign keys. */
   foreignKey: boolean;
+  /** Check constraints. */
+  check: boolean;
 }
 
 export function keySupport(driver: DbDriver): KeySupport {
@@ -481,15 +503,15 @@ export function keySupport(driver: DbDriver): KeySupport {
     case "mysql":
     case "sqlServer":
     case "oracle":
-      return { primaryKey: true, uniqueKey: true, index: true, foreignKey: true };
+      return { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true };
     // SQLite's ALTER TABLE adds and drops no constraint (that takes rebuilding the table); a unique index does a unique key's work.
     case "sqlite":
-      return { primaryKey: false, uniqueKey: false, index: true, foreignKey: false };
+      return { primaryKey: false, uniqueKey: false, index: true, foreignKey: false, check: false };
     // Snowflake has no indexes, and its unique and foreign keys (not enforced) are not read back.
     case "snowflake":
-      return { primaryKey: true, uniqueKey: false, index: false, foreignKey: false };
+      return { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false };
     default:
-      return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false };
+      return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false };
   }
 }
 
@@ -699,18 +721,36 @@ export function dropForeignKeySql(driver: DbDriver, schema: string, table: strin
   return `alter table ${qualifiedName(driver, schema, table)} drop ${what} ${ident(driver, name)};`;
 }
 
-/** The keys and indexes Modify Table edits: the primary key's constraint name, the unique keys, indexes and foreign keys. */
+/**
+ * A check constraint of the Modify Table dialog; `original` is the one it started as (absent: new).
+ * An existing one is kept or dropped, not edited, as an index is.
+ */
+export interface CheckDraft {
+  key: number;
+  original: DbCheckInfo | null;
+  name: string;
+  /** The condition, with or without parentheses around it. */
+  expression: string;
+  dropped: boolean;
+}
+
+export function checkDraftOf(c: DbCheckInfo, key: number): CheckDraft {
+  return { key, original: c, name: c.name, expression: c.expression, dropped: false };
+}
+
+/** The keys and indexes Modify Table edits: the primary key's constraint name, the unique keys, indexes, foreign keys and checks. */
 export interface KeyEdits {
   /** The primary key's index, named as its constraint (PostgreSQL, SQL Server drop it by that name). */
   primaryKeyName?: string;
   indexes: readonly IndexDraft[];
   foreignKeys?: readonly ForeignKeyDraft[];
+  checks?: readonly CheckDraft[];
 }
 
 /**
  * The statements dropping (`drops`, run before the column changes) and adding (`adds`, run
- * after them, with the columns' new names) the primary key, unique keys, indexes and foreign keys
- * of `table`. A changed primary key is dropped and added again. Foreign keys are dropped first and
+ * after them, with the columns' new names) the primary key, unique keys, indexes, checks and foreign
+ * keys of `table`. A changed primary key is dropped and added again. Foreign keys are dropped first and
  * added last, as one may reference a key of the same table.
  */
 function keySql(
@@ -727,6 +767,9 @@ function keySql(
   const foreignKeys = support.foreignKey ? (keys.foreignKeys ?? []) : [];
   for (const d of foreignKeys)
     if (d.original?.name && d.dropped) drops.push(dropForeignKeySql(driver, schema, table, d.original.name));
+  const checks = support.check ? (keys.checks ?? []) : [];
+  for (const d of checks)
+    if (d.original && d.dropped) drops.push(`alter table ${q} drop constraint ${ident(driver, d.original.name)};`);
   const pk = columns.filter((c) => c.primaryKey && !c.dropped && c.name.trim()).map((c) => c.name.trim());
   if (canChangePrimaryKey(driver, columns, keys.primaryKeyName) && primaryKeyChanged(columns)) {
     if (columns.some((c) => c.original?.primaryKey))
@@ -765,6 +808,10 @@ function keySql(
         : `alter table ${q} add constraint ${ident(driver, d.name.trim())} unique (${columnList(driver, d.columns)});`,
     );
   }
+  for (const d of checks) {
+    if (d.original || d.dropped || !d.name.trim() || !d.expression.trim()) continue;
+    adds.push(`alter table ${q} add constraint ${ident(driver, d.name.trim())} check (${d.expression.trim()});`);
+  }
   for (const d of foreignKeys) {
     const complete =
       d.name.trim() &&
@@ -778,27 +825,31 @@ function keySql(
   return { drops, adds };
 }
 
-/** The unique keys, indexes and foreign keys added with New › Table, after its `create table`. */
+/** The unique keys, indexes, checks and foreign keys added with New › Table, after its `create table`. */
 export function createTableKeySql(
   driver: DbDriver,
   schema: string,
   name: string,
   indexes: readonly IndexDraft[],
   foreignKeys: readonly ForeignKeyDraft[] = [],
+  checks: readonly CheckDraft[] = [],
 ): string[] {
   return keySql(driver, schema, name, [], {
     indexes: indexes.filter((d) => !d.original),
     foreignKeys: foreignKeys.filter((d) => !d.original),
+    checks: checks.filter((d) => !d.original),
   }).adds;
 }
 
 // ---- Table properties ----------------------------------------------------------
 
 /**
- * The table properties Modify Table changes, per engine. Access method and partitioning are
- * shown read-only where the catalog reports them: changing either rewrites the table.
+ * The table properties Modify Table changes, per engine. Partitioning, and an access method that
+ * isn't supported here, are shown read-only where the catalog reports them.
  */
 export interface PropertySupport {
+  /** MySQL's storage engine. */
+  accessMethod: boolean;
   owner: boolean;
   tablespace: boolean;
   storageOptions: boolean;
@@ -807,16 +858,23 @@ export interface PropertySupport {
 }
 
 export function propertySupport(driver: DbDriver): PropertySupport {
-  // Only PostgreSQL's are read (`sql::table_properties`).
-  const on = driver === "postgres";
-  return { owner: on, tablespace: on, storageOptions: on, persistence: on };
+  // SQL Server's only editable property is its data compression, which isn't one of these.
+  const pg = driver === "postgres";
+  const mysql = driver === "mysql";
+  const storage = pg || mysql || driver === "oracle";
+  return { accessMethod: mysql, owner: pg, tablespace: storage, storageOptions: storage, persistence: pg };
 }
 
 /** The table properties Modify Table edits, as its fields show them. */
 export interface TableProperties {
+  accessMethod: string;
   owner: string;
   tablespace: string;
-  /** `name=value, …`. */
+  /** MySQL's row format; empty on the other engines. */
+  rowFormat: string;
+  /** SQL Server's (`mixed…` when the partitions differ) and Oracle's data compression; empty on the other engines. */
+  compression: string;
+  /** `name=value, …`, without the row format and data compression. */
   storageOptions: string;
   persistence: DbPersistence | null;
 }
@@ -831,9 +889,15 @@ export function hasTableProperties(d: DbTableDetails | undefined): boolean {
 
 export function tablePropertiesOf(d: DbTableDetails | undefined): TableProperties {
   return {
+    accessMethod: d?.accessMethod ?? "",
     owner: d?.owner ?? "",
     tablespace: d?.tablespace ?? "",
-    storageOptions: (d?.storageOptions ?? []).map(([k, v]) => `${k}=${v}`).join(", "),
+    rowFormat: d?.storageOptions?.find(([k]) => k === "row_format")?.[1] ?? "",
+    compression: d?.storageOptions?.find(([k]) => k === "data_compression")?.[1] ?? "",
+    storageOptions: (d?.storageOptions ?? [])
+      .filter(([k]) => k !== "row_format" && k !== "data_compression")
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", "),
     persistence: d?.persistence ?? null,
   };
 }
@@ -853,6 +917,81 @@ function parseStorageOptions(text: string): Map<string, string> {
 /** A storage parameter's value: a word or number as is, anything else as a string literal. */
 const optionValue = (v: string) => (/^[\w.+-]+$/.test(v) ? v : `'${v.replace(/'/g, "''")}'`);
 
+const MYSQL_ROW_FORMATS: Record<string, string[]> = {
+  innodb: ["dynamic", "compact", "redundant", "compressed"],
+  myisam: ["dynamic", "fixed", "compressed"],
+  aria: ["page", "dynamic", "fixed"],
+};
+
+/** The row formats MySQL's `engine` takes, with `current` among them. */
+export function mysqlRowFormats(engine: string, current: string): string[] {
+  return [...new Set([current, "default", ...(MYSQL_ROW_FORMATS[engine.toLowerCase()] ?? [])])].filter(Boolean);
+}
+
+/** The data compressions a table stored as `original` takes; SQL Server's columnstore has its own. */
+export function dataCompressions(driver: DbDriver, original: string): string[] {
+  if (driver === "oracle") return [...new Set(["none", "basic", "advanced", original])];
+  const all = original.includes("columnstore") ? ["columnstore", "columnstore_archive"] : ["none", "row", "page"];
+  return original.startsWith("mixed") ? [original, ...all] : all;
+}
+
+/** What clears a MySQL table option: it has no `reset`, and most numeric options refuse `default`. */
+const MYSQL_OPTION_CLEARED: Record<string, string> = {
+  autoextend_size: "0",
+  avg_row_length: "0",
+  checksum: "0",
+  compression: "''",
+  delay_key_write: "0",
+  encryption: "'N'",
+  key_block_size: "0",
+  max_rows: "0",
+  min_rows: "0",
+};
+
+/** MySQL's property changes as one statement: each `alter table` may rebuild the table. */
+function mysqlPropertySql(q: string, { original: o, value: v }: PropertyEdits): string[] {
+  const options = (text: string) => new Map([...parseStorageOptions(text)].map(([k, x]) => [k.toLowerCase(), x]));
+  const before = options(o.storageOptions);
+  const after = options(v.storageOptions);
+  const engine = v.accessMethod.trim();
+  const tablespace = v.tablespace.trim();
+  const changes = [
+    ...(engine && engine !== o.accessMethod ? [`engine = ${ident("mysql", engine)}`] : []),
+    ...(v.rowFormat && v.rowFormat !== o.rowFormat ? [`row_format = ${v.rowFormat}`] : []),
+    ...[...before.keys()].filter((k) => !after.has(k)).map((k) => `${k} = ${MYSQL_OPTION_CLEARED[k] ?? "default"}`),
+    ...[...after]
+      .filter(([k, x]) => before.get(k) !== x)
+      .map(([k, x]) => `${k} = ${k === "compression" || k === "encryption" ? literal(x) : optionValue(x)}`),
+    ...(tablespace && tablespace !== o.tablespace ? [`tablespace ${ident("mysql", tablespace)}`] : []),
+  ];
+  return changes.length ? [`alter table ${q} ${changes.join(", ")};`] : [];
+}
+
+/** Oracle's defaults: its physical attributes can't be cleared. */
+const ORACLE_OPTION_CLEARED: Record<string, string> = { pctfree: "10", initrans: "1" };
+
+/** Oracle's property changes as one statement: a tablespace or compression change moves the table. */
+function oraclePropertySql(q: string, { original: o, value: v }: PropertyEdits): string[] {
+  const options = (text: string) => new Map([...parseStorageOptions(text)].map(([k, x]) => [k.toLowerCase(), x]));
+  const before = options(o.storageOptions);
+  const after = options(v.storageOptions);
+  for (const [k, x] of Object.entries(ORACLE_OPTION_CLEARED)) if (before.has(k) && !after.has(k)) after.set(k, x);
+  const compresses = v.compression !== o.compression;
+  // A move to basic compression sets a `pctfree` it doesn't name to 0.
+  const named = (k: string) => compresses && v.compression === "basic" && k === "pctfree";
+  const attributes = [...after]
+    .filter(([k, x]) => before.get(k) !== x || named(k))
+    .map(([k, x]) => `${k} ${optionValue(x)}`);
+  const tablespace = v.tablespace !== o.tablespace ? [`tablespace ${ident("oracle", v.tablespace)}`] : [];
+  const compression = compresses
+    ? [v.compression === "none" ? "nocompress" : `row store compress ${v.compression}`]
+    : [];
+  if (!tablespace.length && !compression.length)
+    return attributes.length ? [`alter table ${q} ${attributes.join(" ")};`] : [];
+  // Without `update indexes` the move leaves every index of the table unusable.
+  return [`alter table ${q} move ${[...tablespace, ...attributes, ...compression].join(" ")} update indexes;`];
+}
+
 /** The table's properties as the dialog started (`original`) and as edited. */
 export interface PropertyEdits {
   original: TableProperties;
@@ -871,6 +1010,16 @@ function propertySql(
 ): { storage: string[]; owner: (name: string) => string[] } {
   const s = propertySupport(driver);
   const q = qualifiedName(driver, schema, table);
+  if (driver === "mysql") return { storage: mysqlPropertySql(q, { original: o, value: v }), owner: () => [] };
+  if (driver === "oracle") return { storage: oraclePropertySql(q, { original: o, value: v }), owner: () => [] };
+  if (driver === "sqlServer") {
+    const changed = v.compression && v.compression !== o.compression;
+    // Without a partition number the rebuild covers every partition.
+    return {
+      storage: changed ? [`alter table ${q} rebuild with (data_compression = ${v.compression});`] : [],
+      owner: () => [],
+    };
+  }
   const storage: string[] = [];
   if (s.persistence && v.persistence !== o.persistence && o.persistence !== "temporary") {
     if (v.persistence === "unlogged") storage.push(`alter table ${q} set unlogged;`);
@@ -899,11 +1048,32 @@ function propertySql(
 }
 
 /**
+ * SQL Server's statements for a changed column, named `name` by now. `alter column` takes the type and
+ * nullability together. The default is a constraint, and has to go for as long as the type changes.
+ */
+function alterSqlServerColumn(q: string, name: string, c: ColumnDraft, o: DbColumnInfo): string[] {
+  const type = c.dataType.trim() || o.dataType;
+  const value = c.default.trim();
+  const typeChanged = type !== o.dataType;
+  const defaultChanged = value !== (o.default ?? "").trim();
+  const col = ident("sqlServer", name);
+  const named = o.defaultConstraint ? ident("sqlServer", o.defaultConstraint) : "";
+  const out: string[] = [];
+  if (named && (typeChanged || defaultChanged)) out.push(`alter table ${q} drop constraint ${named};`);
+  if (typeChanged || c.notNull !== !o.nullable)
+    out.push(`alter table ${q} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
+  if (value && (defaultChanged || (named && typeChanged)))
+    out.push(`alter table ${q} add ${named ? `constraint ${named} ` : ""}default ${value} for ${col};`);
+  return out;
+}
+
+/**
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
- * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
- * with `keys`, the primary key, unique keys, indexes and foreign keys (see `keySupport`); with `properties`,
- * the owner, tablespace, storage options and persistence (see `propertySupport`).
+ * SQL Server / Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
+ * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
+ * the engine, owner, tablespace, storage options and persistence (see `propertySupport`), and
+ * SQL Server's data compression.
  */
 export function alterTableSql(
   driver: DbDriver,
@@ -928,12 +1098,16 @@ export function alterTableSql(
         out.push(
           driver === "oracle"
             ? `alter table ${q()} add (${columnDefinition(driver, c)});`
-            : `alter table ${q()} add column ${columnDefinition(driver, c)};`,
+            : // T-SQL's ALTER TABLE ADD takes the definition without the COLUMN keyword.
+              driver === "sqlServer"
+              ? `alter table ${q()} add ${columnDefinition(driver, c)};`
+              : `alter table ${q()} add column ${columnDefinition(driver, c)};`,
         );
       }
       continue;
     }
     if (c.dropped) {
+      if (o.defaultConstraint) out.push(`alter table ${q()} drop constraint ${ident(driver, o.defaultConstraint)};`);
       out.push(`alter table ${q()} drop column ${ident(driver, o.name)};`);
       continue;
     }
@@ -967,6 +1141,11 @@ export function alterTableSql(
       if (renamed) out.push(`alter table ${q()} rename column ${col} to ${ident(driver, c.name)};`);
       continue;
     }
+    if (driver === "sqlServer") {
+      if (renamed) out.push(spRename(`${q()}.${ident(driver, o.name)}`, c.name, "COLUMN"));
+      out.push(...alterSqlServerColumn(q(), renamed ? c.name : o.name, c, o));
+      continue;
+    }
     if (renamed) out.push(`alter table ${q()} rename column ${ident(driver, o.name)} to ${ident(driver, c.name)};`);
     if (driver === "snowflake") {
       const col = ident(driver, c.name.trim() || o.name);
@@ -990,10 +1169,12 @@ export function alterTableSql(
         `alter table ${q()} alter column ${col} ${c.default.trim() ? `set default ${c.default.trim()}` : "drop default"};`,
       );
   }
+  const props = properties && propertySql(driver, schema, table, properties);
+  // MySQL's engine goes before the added keys: MyISAM drops a foreign key without an error.
+  if (props && driver === "mysql") out.push(...props.storage);
   out.push(...adds);
   out.push(...commentSql(driver, schema, table, columns, comment));
-  const props = properties && propertySql(driver, schema, table, properties);
-  if (props) out.push(...props.storage);
+  if (props && driver !== "mysql") out.push(...props.storage);
   // Renamed last: the column statements above name the table as it was.
   const renamed = name.trim() && name.trim() !== table;
   if (renamed) out.push(renameSql(driver, { kind: "table", schema, name: table }, name.trim()));

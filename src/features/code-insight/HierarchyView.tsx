@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useScopeContext, type NamedScope } from "@/platform/scopes";
-import { useOccurrenceNavigator } from "@/workbench/contributions";
+import { maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   IconButton,
@@ -21,9 +21,11 @@ import {
   type TreeRowState,
   T,
 } from "@/ui";
-import { openLocation } from "./ipc";
+import { isUnplaced } from "@/editor/navigation/structureNav";
 import {
   closeHierarchyTab,
+  collapseAllHierarchy,
+  expandAllHierarchy,
   pinHierarchyTab,
   ROOT_ID,
   selectHierarchyTab,
@@ -32,10 +34,11 @@ import {
   hierarchyTitle,
   hierarchyTarget,
   loadChildren,
+  placedItem,
   prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
-  openedAt,
+  openedPath,
   setDirection,
   useHierarchy,
   type HierarchyNode,
@@ -156,10 +159,18 @@ function HierarchyToolbar({
   projectRoot,
   scope,
   customScopes,
+  hasNodes,
+  expanding,
+  onExpandAll,
+  onCollapseAll,
 }: {
   projectRoot: string;
   scope: HierarchyScope;
   customScopes: readonly NamedScope[];
+  hasNodes: boolean;
+  expanding: boolean;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
 }) {
   const mode = useHierarchy((s) => s.mode);
   const direction = useHierarchy((s) => s.direction);
@@ -213,6 +224,22 @@ function HierarchyToolbar({
         onClick={() => useHierarchyOptions.setState({ sortAlphabetically: !sortAlphabetically })}
       />
       <IconButton icon="refresh" size="small" iconSize={16} title="Refresh" onClick={refreshHierarchy} />
+      <IconButton
+        icon="expand-all"
+        size="small"
+        iconSize={16}
+        title="Expand All"
+        disabled={!hasNodes || expanding}
+        onClick={onExpandAll}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        iconSize={16}
+        title="Collapse All"
+        disabled={!hasNodes}
+        onClick={onCollapseAll}
+      />
       <div className={styles.toolbarGroup}>
         <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" iconSize={16} />
         <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" iconSize={16} />
@@ -251,7 +278,8 @@ function PrefetchLevel({ node }: { node: HierarchyNode }) {
 }
 
 export function HierarchyView() {
-  const { mode, direction, root, children, failed, notes, presence, loading, expanded, generation } = useHierarchy();
+  const { mode, direction, root, children, failed, notes, presence, loading, expanded, expandingAll, generation } =
+    useHierarchy();
   const projectRoot = useProject((s) => s.project?.root ?? "");
   const scopeCtx = useScopeContext();
   // Subscribe to attached project roots so scope filtering updates if they finish loading later.
@@ -268,15 +296,15 @@ export function HierarchyView() {
   }, [scope, t]);
 
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
-  const openedPath = root && openedAt(root).path;
+  const currentFile = root && openedPath(root);
   const filterLevel = useCallback(
     (list: readonly HierarchyNode[] | undefined): readonly HierarchyNode[] | undefined => {
       if (!list || scope === "all") return list;
-      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, openedPath));
+      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, currentFile));
     },
     // `attachedRoots` updates attached-project root matching inside `matchesHierarchyScope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scope, scopeCtx, openedPath, attachedRoots],
+    [scope, scopeCtx, currentFile, attachedRoots],
   );
   const getChildren = useCallback(
     (n: Node): Node[] | undefined => {
@@ -293,13 +321,28 @@ export function HierarchyView() {
     },
     [children, filterLevel],
   );
+  const isVisible = useCallback((node: HierarchyNode) => (filterLevel([node])?.length ?? 0) > 0, [filterLevel]);
+  const expandedSet = useMemo(() => new Set(expanded), [expanded]);
   const tree = useRef<TreeHandle>(null);
   const targetOf = (n: Node) => {
     if (n.kind === "item") return hierarchyTarget(mode, direction, n.node.item);
     return root ? { path: root.path, line: root.line, col: root.col } : null;
   };
-  const show = (n: Node, focus: boolean) => {
-    const t = targetOf(n);
+  /**
+   * A row the server gave no place takes a request to open: the last one asked for wins, unless
+   * another file than the row before's was opened meanwhile.
+   */
+  const lastShown = useRef<{ turn: number; path?: string }>({ turn: 0 });
+  const show = async (n: Node, focus: boolean) => {
+    const shown = lastShown.current;
+    const turn = ++shown.turn;
+    const activePath = () => maybeEditorService()?.activePath();
+    const from = activePath();
+    const item = n.kind === "root" ? root?.unplaced : n.node.item;
+    const placed = item && isUnplaced(item) ? await placedItem(item) : null;
+    if (turn !== shown.turn || ![from, shown.path].includes(activePath())) return;
+    const t = placed ? hierarchyTarget(mode, direction, placed) : targetOf(n);
+    shown.path = t?.path;
     if (t) void openCodeLocation(t.path, { line: t.line, col: t.col }, { focus });
   };
 
@@ -307,7 +350,7 @@ export function HierarchyView() {
   useOccurrenceNavigator("hierarchy", (dir, focus) => {
     const step = tree.current?.selectOccurrence(dir);
     if (!step) return null;
-    show(step.node as Node, focus);
+    void show(step.node as Node, focus);
     return step;
   });
 
@@ -320,6 +363,7 @@ export function HierarchyView() {
 
   const rawRootChildren = children.get(ROOT_ID);
   const visibleRootChildren = filterLevel(rawRootChildren);
+  const hasNodes = (visibleRootChildren?.length ?? 0) > 0;
   const renderNode = (n: Node, _state: TreeRowState) => {
     if (n.kind === "root") {
       return (
@@ -386,7 +430,15 @@ export function HierarchyView() {
 
   return (
     <div className={styles.view}>
-      <HierarchyToolbar projectRoot={projectRoot} scope={scope} customScopes={customScopes} />
+      <HierarchyToolbar
+        projectRoot={projectRoot}
+        scope={scope}
+        customScopes={customScopes}
+        hasNodes={hasNodes}
+        expanding={expandingAll}
+        onExpandAll={() => void expandAllHierarchy({ visible: isVisible })}
+        onCollapseAll={collapseAllHierarchy}
+      />
       {notes.has(ROOT_ID) && (
         <div className={styles.note} role="note">
           {notes.get(ROOT_ID)}
@@ -404,19 +456,16 @@ export function HierarchyView() {
           isExpandable={isExpandable}
           loadChildren={(n) => (n.kind === "item" ? loadChildren(n.node) : undefined)}
           onExpandedChange={(opened) => useHierarchy.setState({ expanded: [...opened] })}
-          defaultExpanded={expanded}
+          expanded={expandedSet}
           handleRef={tree}
           isOccurrence={() => true}
           onSelectionChange={(_sel, n) => {
-            if (n && useHierarchyOptions.getState().autoscroll) show(n, false);
+            if (n && useHierarchyOptions.getState().autoscroll) void show(n, false);
           }}
           renderNode={renderNode}
           activateExpandable
           multiSelect={false}
-          onActivate={(n) => {
-            const target = n.kind === "root" ? root : hierarchyTarget(mode, direction, n.node.item);
-            void openLocation(target.path, target.line, target.col);
-          }}
+          onActivate={(n) => void show(n, true)}
         />
       </div>
     </div>

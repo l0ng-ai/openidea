@@ -17,7 +17,7 @@ pub use recursive_set::RecursiveWatchSet;
 
 use crate::FsBatch;
 use crate::rules::{ExcludeMatcher, GitignoreStack};
-use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
+use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink, Subtrees};
 use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
 use notify::{ErrorKind, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, WatcherKind};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,11 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Directories watched synchronously in [`Watcher::start`] before handing the
 /// remainder of a large tree to the watcher thread.
 const SYNC_WATCH_BUDGET: usize = 256;
+
+/// Files and folders added to one batch for folders the OS reported without their contents, per side
+/// (arrived, gone). At this size a rename costs the listeners what a `git checkout` of as many files
+/// does, which arrives as one batch too; larger checkouts are split over several.
+const FOLDER_FILE_LIMIT: usize = 10_000;
 
 /// How directories are registered with the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +63,9 @@ impl Default for WatchMode {
 
 type OnChange = Box<dyn Fn(&FsBatch) + Send + Sync>;
 type Emit = Arc<dyn Fn(&FsBatch) + Send + Sync>;
+/// The files known below any of the given folders (sorted); `None` past the limit or when they
+/// cannot be told right now.
+type KnownFiles = Box<dyn Fn(&[PathBuf], usize) -> Option<Vec<PathBuf>> + Send + Sync>;
 
 /// Debounced watcher. Emits `IdeEvent::FsChanged` to `sink` and invokes
 /// `on_change` (used by the index) with the same batch. Stops when dropped;
@@ -123,6 +131,13 @@ impl Watcher {
             }
         };
         Ok(Self { root, inner, excludes: shared, rules, polling })
+    }
+
+    /// Where the files of a folder that is gone from the disk are looked up: the project index, which
+    /// hears of a batch after this. Without it, folders are reported alone. (Reload from Disk's
+    /// `disk_changes` waits for the index and walks folders of any size, which the watcher can't.)
+    pub fn set_known_files(&self, known: KnownFiles) {
+        let _ = self.inner.state.known_files.set(known);
     }
 
     /// Why changes are polled for instead of reported by the OS; `None` when they are.
@@ -272,6 +287,7 @@ impl Watcher {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             exhausted: Mutex::new(None),
+            known_files: OnceLock::new(),
         });
         let watcher = W::new(event_handler(Arc::downgrade(&state), polled), config)
             .map_err(|e| watcher_error("cannot start file watcher", e))?;
@@ -381,6 +397,8 @@ enum PathChange {
 #[derive(Default)]
 struct QueuedChanges {
     paths: BTreeMap<PathBuf, Vec<PathChange>>,
+    /// Both ends of renames, which `paths` keeps as plain creations and removals.
+    renamed: Vec<PathBuf>,
     /// The OS dropped events. The event's own path is still queued (FSEvents can flag a
     /// subdirectory, kept as modified); inotify's overflow has none, so this alone keeps it.
     rescan: bool,
@@ -400,6 +418,12 @@ impl QueuedChanges {
 /// without a peer is left for the batch to resolve by the path's existence.
 fn queue_changes(filter: &EventFilter, event: &Event, out: &mut QueuedChanges) {
     out.rescan |= event.need_rescan();
+    if matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))) {
+        // Git renames its own files at every command.
+        let outside_git =
+            |p: &&PathBuf| p.strip_prefix(&filter.root).is_ok_and(|rel| EventFilter::git_internal(rel).is_none());
+        out.renamed.extend(event.paths.iter().filter(outside_git).cloned());
+    }
     // `classify` drops `.git/info/exclude` as VCS noise (the index handles it), but
     // `batch_detailed` needs the event to reload repo-level ignore rules. Keep it queued;
     // classification at batch time still drops it from the reported paths.
@@ -509,6 +533,7 @@ fn watcher_error(what: &str, error: notify::Error) -> IdeError {
 #[derive(Default)]
 struct PendingEvents {
     changes: BTreeMap<PathBuf, Vec<PathChange>>,
+    renamed: HashSet<PathBuf>,
     rescan: bool,
     first: Option<Instant>,
     last: Option<Instant>,
@@ -525,6 +550,7 @@ impl PendingEvents {
         self.last = Some(now);
         self.received += 1;
         self.rescan |= changes.rescan;
+        self.renamed.extend(changes.renamed);
         for (path, kinds) in changes.paths {
             let queued = self.changes.entry(path).or_default();
             for kind in kinds {
@@ -590,6 +616,7 @@ struct DirState {
     /// `ENOSPC`/`EMFILE`): later directories are never seen, so the tree is
     /// polled instead — surfaced via [`Watcher::unwatched_reason`].
     exhausted: Mutex<Option<String>>,
+    known_files: OnceLock<KnownFiles>,
 }
 
 impl DirState {
@@ -619,7 +646,7 @@ impl DirState {
             polled = polled || self.poll_if_exhausted(|| ());
         }
         loop {
-            let events = {
+            let mut events = {
                 let mut q = self.queue.lock();
                 while q.is_empty() && !self.stopped() {
                     self.wake.wait(&mut q);
@@ -649,8 +676,9 @@ impl DirState {
             // count can exceed the raw event count; never let the log arithmetic underflow.
             let queued = events.changes.values().map(Vec::len).sum::<usize>();
             let coalesced = received.saturating_sub(queued);
+            let renamed = std::mem::take(&mut events.renamed);
             let events = events.into_events();
-            let (mut batch, rule_dirs) = self.filter.batch_detailed(&events);
+            let (mut batch, rule_dirs, folders) = self.filter.batch_with_folders(&events);
             if let Some(scope) = &mut batch.rescan {
                 scope.flat = self.mode == WatchMode::Flat;
             }
@@ -660,6 +688,7 @@ impl DirState {
                 // the poller won't report what is already in it.
                 polled = polled || self.poll_if_exhausted(|| self.update_watches(&mut batch, &rule_dirs));
             }
+            self.add_folder_files(&mut batch, folders, &renamed);
             let processing_ms = processing.elapsed().as_millis();
             let callback = Instant::now();
             if !batch.is_empty() && !self.stopped() {
@@ -719,6 +748,105 @@ impl DirState {
         for dir in rule_dirs {
             self.resync(dir);
         }
+        Self::add_discovered(batch, discovered);
+    }
+
+    /// The OS reports a folder that was renamed, moved or replaced without its files. Adds the ones
+    /// that arrived (a watch per directory has listed them, see `update_watches`) and the ones that
+    /// are gone. Both or neither: with one side alone, a renamed file would vanish or show up twice.
+    fn add_folder_files(&self, batch: &mut FsBatch, mut folders: Vec<PathBuf>, renamed: &HashSet<PathBuf>) {
+        let Some(known_files) = self.known_files.get().filter(|_| self.mode != WatchMode::Flat) else { return };
+        if self.mode == WatchMode::Recursive {
+            // The list is sorted: what is below a folder directly follows it. A folder with something
+            // listed below it was reported file by file (`git checkout`), unless it was renamed.
+            let alone = |dir: &PathBuf| {
+                let next = batch.created.get(batch.created.partition_point(|p| p <= dir));
+                renamed.contains(dir) || !next.is_some_and(|p| p.starts_with(dir))
+            };
+            // Or something was written into it right after it arrived: then the rest is not listed.
+            let listed =
+                |path: &PathBuf| [&batch.created, &batch.ignored].iter().any(|l| l.binary_search(path).is_ok());
+            let complete = |dir: &Path| {
+                std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().all(|entry| listed(&entry.path())))
+            };
+            // Only the topmost is read, not every folder of a checkout.
+            let mut top: Option<PathBuf> = None;
+            folders.retain(|dir| {
+                let nested = top.as_ref().is_some_and(|top| dir.starts_with(top));
+                if !nested {
+                    top = Some(dir.clone());
+                }
+                alone(dir) || (!nested && !complete(dir))
+            });
+            // A rename that only changes case leaves both names reachable where case doesn't count.
+            let respelled: Vec<PathBuf> = folders
+                .iter()
+                .filter_map(|dir| ide_core::canonicalize(dir).ok().filter(|on_disk| on_disk != dir))
+                .collect();
+            if !respelled.is_empty() {
+                folders.retain(|dir| ide_core::canonicalize(dir).is_ok_and(|on_disk| !respelled.contains(&on_disk)));
+            }
+        } else {
+            folders.clear();
+        }
+        // Whatever may have been a folder: only the index can tell. One that took the place of
+        // another lacks some of its files, and Windows reports a folder moved elsewhere as removed.
+        let moved_away = batch.removed.iter().filter(|_| cfg!(windows));
+        let left: Vec<PathBuf> = renamed.iter().chain(&folders).chain(moved_away).cloned().collect();
+        if left.is_empty() {
+            return;
+        }
+        let Some(mut gone) = known_files(&left, FOLDER_FILE_LIMIT) else { return };
+        let Some(mut arrived) = self.list_below(&folders) else { return };
+        // Back since the batch looked for it: its own event follows.
+        let reported = [&batch.removed, &batch.created, &batch.modified];
+        arrived.created.retain(|path| reported.iter().all(|list| list.binary_search(path).is_err()));
+        arrived.ignored.retain(|path| batch.ignored.binary_search(path).is_err());
+        let mut with_folder = [&arrived.created[..], &arrived.ignored].concat();
+        Self::add_discovered(batch, arrived);
+        // Listeners close editors: only what the disk confirms.
+        gone.retain(|path| {
+            use std::io::ErrorKind::{NotADirectory, NotFound};
+            let missing = |e: std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
+            batch.removed.binary_search(path).is_err() && path.symlink_metadata().is_err_and(missing)
+        });
+        if !gone.is_empty() {
+            with_folder.extend_from_slice(&gone);
+            batch.removed.append(&mut gone);
+            batch.removed.sort();
+        }
+        with_folder.sort();
+        batch.with_folder = with_folder;
+    }
+
+    /// What is below `folders`, without the contents of ignored and excluded folders;
+    /// `None` past [`FOLDER_FILE_LIMIT`].
+    fn list_below(&self, folders: &[PathBuf]) -> Option<FsBatch> {
+        let mut found = FsBatch::default();
+        // A folder that replaced another still has the rules of the old one cached.
+        self.filter.gitignore.invalidate_trees(folders.iter().map(PathBuf::as_path));
+        let mut stack: Vec<PathBuf> =
+            Subtrees::new(folders.iter().map(PathBuf::as_path)).iter().map(Path::to_path_buf).collect();
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                if found.created.len() + found.ignored.len() >= FOLDER_FILE_LIMIT || self.stopped() {
+                    return None;
+                }
+                let path = entry.path();
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                let listed = found.created.len();
+                self.filter.report_discovered(&path, is_dir, &mut found);
+                if is_dir && found.created.len() > listed {
+                    stack.push(path);
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// Merges what a scan found into the batch.
+    fn add_discovered(batch: &mut FsBatch, mut discovered: FsBatch) {
         if !discovered.created.is_empty() {
             let known: HashSet<&PathBuf> = batch.created.iter().chain(&batch.modified).collect();
             let fresh = discovered.created.into_iter().filter(|p| !known.contains(p)).collect::<Vec<_>>();
@@ -1109,9 +1237,16 @@ impl EventFilter {
         self.batch_detailed(events).0
     }
 
-    /// The coalesced, filtered batch plus the directories whose ignore rules
-    /// changed (their cached matchers have been rebuilt already).
+    #[cfg(test)]
     pub fn batch_detailed(&self, events: &[Event]) -> (FsBatch, Vec<PathBuf>) {
+        let (batch, rule_dirs, _) = self.batch_with_folders(events);
+        (batch, rule_dirs)
+    }
+
+    /// The coalesced, filtered batch, the directories whose ignore rules
+    /// changed (their cached matchers have been rebuilt already), and the created
+    /// or replaced folders, sorted, that are neither ignored nor excluded.
+    fn batch_with_folders(&self, events: &[Event]) -> (FsBatch, Vec<PathBuf>, Vec<PathBuf>) {
         let events = events.iter().filter(|event| is_change_event(event));
         let mut changes: BTreeMap<PathBuf, Change> = BTreeMap::new();
         for ev in events.clone() {
@@ -1174,6 +1309,7 @@ impl EventFilter {
 
         let mut batch = FsBatch::default();
         let mut excluded_dirs = BTreeSet::new();
+        let mut folders = Vec::new();
         for (path, change) in changes {
             if change == Change::Vcs {
                 batch.vcs.push(path);
@@ -1232,6 +1368,9 @@ impl EventFilter {
                     }
                     batch.ignored.push(path.clone());
                 }
+                if is_dir && !ignored && !excluded {
+                    folders.push(path.clone());
+                }
             }
             match change {
                 Change::Created => batch.created.push(path),
@@ -1247,7 +1386,7 @@ impl EventFilter {
             excludes: self.excludes.clone(),
         });
         let rule_dirs = batch.ignore_rules.clone();
-        (batch, rule_dirs)
+        (batch, rule_dirs, folders)
     }
 }
 
@@ -2530,6 +2669,7 @@ mod tests {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             exhausted: Mutex::new(None),
+            known_files: OnceLock::new(),
         }
     }
 
@@ -2564,6 +2704,283 @@ mod tests {
                 state.update_watches(&mut batch, &dirs);
                 assert_eq!(*state.watched.lock(), expected, "resync {rule}, polled={polled}");
             }
+        }
+    }
+
+    /// A state whose `known_files` answers with the files listed below `root` now, as an index does.
+    fn state_with_known_files(root: &Path, mode: WatchMode) -> DirState {
+        let state = DirState { mode, ..quiet_directory_state(root, false) };
+        let mut known = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() { stack.push(entry.path()) } else { known.push(entry.path()) }
+            }
+        }
+        let _ = state.known_files.set(Box::new(move |folders, limit| {
+            let below = |p: &&PathBuf| folders.iter().any(|dir| p.starts_with(dir) && *p != dir);
+            let files: Vec<PathBuf> = known.iter().filter(below).cloned().collect();
+            (files.len() <= limit).then_some(files)
+        }));
+        state
+    }
+
+    /// The batch the listeners get for `events`.
+    fn delivered(state: &DirState, events: &[Event]) -> FsBatch {
+        let mut pending = PendingEvents::default();
+        for event in events {
+            let mut changes = QueuedChanges::default();
+            queue_changes(&state.filter, event, &mut changes);
+            pending.add(changes, Instant::now());
+        }
+        let renamed = std::mem::take(&mut pending.renamed);
+        let (mut batch, rule_dirs, folders) = state.filter.batch_with_folders(&pending.into_events());
+        if state.mode == WatchMode::PerDirectory {
+            state.update_watches(&mut batch, &rule_dirs);
+        }
+        state.add_folder_files(&mut batch, folders, &renamed);
+        batch
+    }
+
+    fn write_all(root: &Path, files: &[&str]) {
+        for file in files {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+    }
+
+    /// A rename as each platform reports it.
+    fn rename_events(from: &Path, to: &Path) -> [Vec<Event>; 3] {
+        let name = |mode, path: &Path| ev(EventKind::Modify(ModifyKind::Name(mode)), vec![path.to_path_buf()]);
+        [
+            vec![name(RenameMode::Any, from), name(RenameMode::Any, to)],
+            vec![name(RenameMode::From, from), name(RenameMode::To, to)],
+            vec![ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![from.to_path_buf(), to.to_path_buf()])],
+        ]
+    }
+
+    #[test]
+    fn a_renamed_folder_brings_its_files() {
+        for mode in [WatchMode::Recursive, WatchMode::PerDirectory] {
+            for style in 0..3 {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = ide_core::canonicalize(tmp.path()).unwrap();
+                write_all(&root, &[".git/HEAD", "a/x.rs", "a/deep/y.rs", "a/gone.rs", "a/out/z.rs", "a/deps/d.rs"]);
+                std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
+                let state = state_with_known_files(&root, mode);
+                state.watch_tree(&root, false, &mut FsBatch::default());
+                // A file goes just before the rename and one comes just after it: both have events of
+                // their own, which must not pass for a complete list.
+                std::fs::remove_file(root.join("a/gone.rs")).unwrap();
+                std::fs::rename(root.join("a"), root.join("b")).unwrap();
+                write_all(&root, &["b/new.rs"]);
+                let mut events = vec![ev(EventKind::Remove(RemoveKind::File), vec![root.join("a/gone.rs")])];
+                events.extend(rename_events(&root.join("a"), &root.join("b")).into_iter().nth(style).unwrap());
+                events.push(ev(EventKind::Create(CreateKind::File), vec![root.join("b/new.rs")]));
+                let batch = delivered(&state, &events);
+
+                let paths = |rel: &[&str]| rel.iter().map(|p| root.join(p)).collect::<Vec<_>>();
+                assert_eq!(
+                    batch.created,
+                    paths(&["b", "b/deep", "b/deep/y.rs", "b/new.rs", "b/x.rs"]),
+                    "{mode:?} {style}"
+                );
+                assert!(batch.ignored.contains(&root.join("b/out")), "{batch:?}");
+                let unreported = ["a/deep/y.rs", "a/x.rs"].map(|p| root.join(p));
+                assert!(unreported.iter().all(|p| batch.with_folder.contains(p)), "{batch:?}");
+                assert!(!batch.with_folder.contains(&root.join("a")), "{batch:?}");
+                for file in ["a", "a/deep/y.rs", "a/gone.rs", "a/x.rs"] {
+                    assert!(batch.removed.contains(&root.join(file)), "{mode:?} {style} {file}: {batch:?}");
+                }
+                assert!(!batch.removed.iter().any(|p| p.starts_with(root.join("b"))), "{batch:?}");
+            }
+        }
+    }
+
+    /// macOS clones a folder in one step, with one event.
+    #[test]
+    fn a_folder_created_in_one_step_brings_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let state = state_with_known_files(&root, WatchMode::Recursive);
+        write_all(&root, &["copy/x.rs", "copy/deep/y.rs"]);
+        let batch = delivered(&state, &[ev(EventKind::Create(CreateKind::Folder), vec![root.join("copy")])]);
+        let expected = ["copy", "copy/deep", "copy/deep/y.rs", "copy/x.rs"].map(|p| root.join(p));
+        assert_eq!((batch.created, batch.removed), (expected.to_vec(), Vec::new()));
+    }
+
+    #[test]
+    fn what_the_os_reported_is_not_marked_as_brought_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write_all(&root, &[".git/HEAD", "b/x.rs", "b/y.rs", "b/out/z.rs"]);
+        std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
+        let state = state_with_known_files(&root, WatchMode::Recursive);
+        let renamed = ev(EventKind::Modify(ModifyKind::Name(RenameMode::Any)), vec![root.join("b")]);
+        let created = ["b/out", "b/x.rs"].map(|p| ev(EventKind::Create(CreateKind::Any), vec![root.join(p)]));
+        let batch = delivered(&state, &[&[renamed][..], &created].concat());
+        assert_eq!(batch.with_folder, vec![root.join("b/y.rs")], "{batch:?}");
+        assert!(batch.ignored.contains(&root.join("b/out")), "{batch:?}");
+    }
+
+    #[test]
+    fn files_still_on_disk_are_not_reported_as_removed() {
+        for mode in [WatchMode::Recursive, WatchMode::PerDirectory] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
+            write_all(&root, &["a/x.rs", "a/y.rs"]);
+            let state = state_with_known_files(&root, mode);
+            state.watch_tree(&root, false, &mut FsBatch::default());
+            std::fs::rename(root.join("a"), root.join("b")).unwrap();
+            let events = &rename_events(&root.join("a"), &root.join("b"))[1];
+            let mut pending = PendingEvents::default();
+            for event in events {
+                let mut changes = QueuedChanges::default();
+                queue_changes(&state.filter, event, &mut changes);
+                pending.add(changes, Instant::now());
+            }
+            let renamed = std::mem::take(&mut pending.renamed);
+            let (mut batch, _, folders) = state.filter.batch_with_folders(&pending.into_events());
+            assert!(batch.removed.contains(&root.join("a")), "{batch:?}");
+            // The folder is made again under its old name after the batch looked for it.
+            write_all(&root, &["a/x.rs"]);
+            state.add_folder_files(&mut batch, folders, &renamed);
+            assert!(!batch.removed.contains(&root.join("a/x.rs")), "{mode:?} {batch:?}");
+            assert!(batch.removed.contains(&root.join("a/y.rs")), "{mode:?} {batch:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_whose_name_a_file_takes_at_once_reports_its_files_as_gone() {
+        for mode in [WatchMode::Recursive, WatchMode::PerDirectory] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
+            write_all(&root, &["a/deep/x.rs"]);
+            let state = state_with_known_files(&root, mode);
+            std::fs::rename(root.join("a"), root.join("b")).unwrap();
+            std::fs::write(root.join("a"), "").unwrap();
+            let rename = |mode, name| ev(EventKind::Modify(ModifyKind::Name(mode)), vec![root.join(name)]);
+            let created = ev(EventKind::Create(CreateKind::File), vec![root.join("a")]);
+            for from in [RenameMode::Any, RenameMode::From] {
+                let to = if from == RenameMode::Any { from } else { RenameMode::To };
+                let batch = delivered(&state, &[rename(from, "a"), rename(to, "b"), created.clone()]);
+                assert_eq!(batch.removed, vec![root.join("a/deep/x.rs")], "{from:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_that_cannot_be_looked_at_are_not_reported_as_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write_all(&root, &["a/old.rs", "a/locked/live.rs", "next/locked/live.rs"]);
+        let state = state_with_known_files(&root, WatchMode::Recursive);
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        std::fs::rename(root.join("next"), root.join("a")).unwrap();
+        let locked = root.join("a/locked");
+        let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let blocked = locked.join("live.rs").symlink_metadata().is_err(); // Not for root.
+        let events = [ev(EventKind::Modify(ModifyKind::Name(RenameMode::Any)), vec![root.join("a")])];
+        let batch = delivered(&state, &events);
+        mode(0o755);
+        assert!(batch.removed.contains(&root.join("a/old.rs")), "{batch:?}");
+        assert!(!blocked || !batch.removed.contains(&locked.join("live.rs")), "{batch:?}");
+    }
+
+    #[test]
+    fn a_folder_past_the_limit_is_reported_alone_on_both_sides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        // Fewer files than the limit, more entries with the folders.
+        for dir in 0..600 {
+            std::fs::create_dir_all(root.join(format!("a/d{dir}"))).unwrap();
+        }
+        for file in 0..9_990 {
+            std::fs::write(root.join(format!("a/d{}/f{file}", file % 600)), "").unwrap();
+        }
+        let state = state_with_known_files(&root, WatchMode::Recursive);
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        let batch = delivered(&state, &rename_events(&root.join("a"), &root.join("b"))[0]);
+        assert_eq!((batch.created, batch.removed), (vec![root.join("b")], vec![root.join("a")]));
+
+        // What is left fits.
+        for dir in 10..600 {
+            std::fs::remove_dir_all(root.join(format!("b/d{dir}"))).unwrap();
+        }
+        let state = state_with_known_files(&root, WatchMode::Recursive);
+        std::fs::rename(root.join("b"), root.join("a")).unwrap();
+        let batch = delivered(&state, &rename_events(&root.join("b"), &root.join("a"))[0]);
+        let files = 10 * 9_990_usize.div_ceil(600);
+        assert_eq!((batch.created.len(), batch.removed.len()), (1 + 10 + files, 1 + files));
+    }
+
+    #[test]
+    fn a_case_only_rename_lists_no_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write_all(&root, &["notes/x.rs"]);
+        if !root.join("NOTES").exists() {
+            return; // Case counts on this volume.
+        }
+        for (style, events) in rename_events(&root.join("notes"), &root.join("Notes")).iter().enumerate() {
+            let state = state_with_known_files(&root, WatchMode::Recursive);
+            std::fs::rename(root.join("notes"), root.join("Notes")).unwrap();
+            let (batch, alone) = (delivered(&state, events), state.filter.batch(events));
+            std::fs::rename(root.join("Notes"), root.join("notes")).unwrap();
+            assert_same_batch(&batch, &alone);
+            assert!(batch.removed.is_empty(), "{style}: {batch:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_reported_file_by_file_is_not_looked_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write_all(&root, &["new/x.rs", "part/x.rs", "part/deep/y.rs"]);
+        let state = quiet_directory_state(&root, false);
+        let state = DirState { mode: WatchMode::Recursive, ..state };
+        let asked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let _ = state.known_files.set({
+            let asked = asked.clone();
+            Box::new(move |folders, _| {
+                asked.lock().extend_from_slice(folders);
+                Some(Vec::new())
+            })
+        });
+        let created = ["new", "new/x.rs", "part", "part/x.rs"]
+            .map(|p| ev(EventKind::Create(CreateKind::Any), vec![root.join(p)]));
+        let removed = ["old", "old/x.rs"].map(|p| ev(EventKind::Remove(RemoveKind::Any), vec![root.join(p)]));
+        let batch = delivered(&state, &[&created[..], &removed[..]].concat());
+        // `part` arrived whole and was written to: the event for one file doesn't stand for the rest.
+        assert_eq!(batch.with_folder, ["part/deep", "part/deep/y.rs"].map(|p| root.join(p)));
+        let asked = asked.lock();
+        assert!(!asked.contains(&root.join("new")) && asked.contains(&root.join("part")), "{asked:?}");
+        // Only Windows can't tell a deleted file from a folder moved away.
+        assert_eq!(asked.contains(&root.join("old")), cfg!(windows), "{asked:?}");
+    }
+
+    #[test]
+    fn a_replaced_folder_swaps_its_files_under_its_own_rules() {
+        // macOS resolves both moves by what is there now; Windows tells removal and creation apart.
+        for style in 0..2 {
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
+            write_all(&root, &[".git/HEAD", "a/old.rs", "a/both.rs"]);
+            std::fs::write(root.join("a/.gitignore"), "new.rs\n").unwrap();
+            let state = state_with_known_files(&root, WatchMode::Recursive);
+            assert!(state.filter.gitignore.is_ignored(&root.join("a/new.rs"), false));
+            write_all(outside.path(), &["next/new.rs", "next/both.rs"]);
+            std::fs::rename(root.join("a"), outside.path().join("a")).unwrap();
+            std::fs::rename(outside.path().join("next"), root.join("a")).unwrap();
+            let mode = |i: usize| [[RenameMode::Any; 2], [RenameMode::From, RenameMode::To]][style][i];
+            let events = [0, 1].map(|i| ev(EventKind::Modify(ModifyKind::Name(mode(i))), vec![root.join("a")]));
+            let batch = delivered(&state, &events);
+            assert!(batch.created.contains(&root.join("a/new.rs")), "{style}: {batch:?}");
+            assert_eq!(batch.removed, vec![root.join("a/.gitignore"), root.join("a/old.rs")], "{style}");
         }
     }
 

@@ -7,6 +7,8 @@ import { getContext, setContext } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
+  projectViewFolders,
+  projectViewSelection,
   provideEditorService,
   registerDocumentLabel,
   registerFileEditorProvider,
@@ -28,8 +30,10 @@ import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import {
   initProjectTree,
+  loadDir,
   revealPath,
   selectModel,
+  setExpanded,
   setSelection,
   setViewMode,
   setViewOption,
@@ -45,6 +49,7 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { executeAction, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
@@ -176,6 +181,15 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("tells which of the selected paths are folders", async () => {
+    const { rows, row } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("src"));
+    fireEvent.mouseDown(row("README.md"), { metaKey: true });
+    expect(projectViewSelection()).toEqual([ROOT + "/src", ROOT + "/README.md"]);
+    expect(projectViewFolders()).toEqual([ROOT + "/src"]);
+  });
+
   it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
     const path = ROOT + "/Plan.md.packed";
     fs = new MemoryFs({ [path]: "archive" }, ROOT);
@@ -2590,6 +2604,40 @@ describe("File Details", () => {
 
   it.each([null, 0])("shows only the size when mtimeMs is %s", (mtimeMs) => {
     expect(formatFileDetails({ size: 512, mtimeMs })).toBe("512 B");
+  });
+
+  it("shows a loading row while the first flattened package is read slowly", async () => {
+    const java = `${ROOT}/lib/src/main/java`;
+    await fs.createFile(`${java}/com/acme/App.java`);
+    useProject.setState({ project: { root: ROOT, name: "acme" } as ProjectInfo });
+    useProjectRoots.setState({
+      root: ROOT,
+      detected: [{ path: "lib/src/main/java", kind: "source", detectedFrom: "lib/pom.xml" }],
+      attached: [],
+    });
+    const readDir = fs.readDir.bind(fs);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === `${java}/com`) await held;
+      return readDir(path);
+    });
+    setViewOption("compact", true);
+    setViewOption("flattenPackages", true);
+    try {
+      const { rows } = setup();
+      await act(() => loadDir(ROOT, true));
+      act(() => setExpanded(new Set([ROOT, `${ROOT}/lib`, `${ROOT}/lib/src`, `${ROOT}/lib/src/main`, java])));
+      const loading = () => screen.queryByText("Loading…");
+      await waitFor(() => expect(loading()).toBeTruthy());
+      await act(async () => release());
+      await waitFor(() => expect(rows()).toContain("com.acme"));
+      expect(loading()).toBeNull();
+    } finally {
+      setViewOption("flattenPackages", false);
+      useProject.setState({ project: null });
+      useProjectRoots.setState({ root: null, detected: [], attached: [] });
+    }
   });
 
   it("toggles File Details from Appearance and persists the option", () => {

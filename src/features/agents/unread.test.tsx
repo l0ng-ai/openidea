@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
@@ -75,6 +76,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       status: "ok",
       data: view === "lastTurn" ? `before the last turn: ${path}` : `base of ${path}`,
     }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: await backend.entries }),
   },
 }));
@@ -967,6 +971,11 @@ describe("Send to Agent menus", () => {
       expect(send("editor")).toMatchObject({ arg: undefined });
       expect(send("editorTab")).toMatchObject({ arg: ["/p/a.ts"] });
       expect(send("projectView", [false, true])).toMatchObject({ arg: ["/p/a.ts", "/p/src/"] });
+      // The editor and the Project view show it near the top, not among the other groups.
+      const actions = (part: "top" | "rest") =>
+        menuGroupItems("editor", { paths: ["/p/a.ts"] }, part).flatMap((i) => ("action" in i ? [i.action] : []));
+      expect(actions("top")).toEqual(["agents.sendToAgent"]);
+      expect(actions("rest")).not.toContain("agents.sendToAgent");
     } finally {
       dispose();
     }

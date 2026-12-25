@@ -29,6 +29,7 @@ import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
+  Checkbox,
   copyText,
   Dialog,
   EditableCombo,
@@ -49,6 +50,8 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
+import { formatArgs, parseArgs } from "./agentArgs";
+import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
   cursorModelDefaults,
@@ -58,7 +61,7 @@ import {
 } from "./composerModel";
 import { findableById, typedModelSearch } from "./ConfigPickers";
 import { providerLogo, slugifyId } from "./model";
-import { useAgents } from "./store";
+import { saveHiddenProviders, useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
   afterInstall,
@@ -183,7 +186,23 @@ export function agentStatus(
   return null;
 }
 
-function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; phone: boolean }) {
+function useHiddenProviders() {
+  const form = useSettingsForm();
+  const hidden = useAgents((s) => s.hiddenProviders);
+  return form.useExternal("agents.hiddenProviders", hidden, saveHiddenProviders);
+}
+
+function AgentItem({
+  agent,
+  working,
+  phone,
+  hidden,
+}: {
+  agent: Agent;
+  working: boolean;
+  phone: boolean;
+  hidden: boolean;
+}) {
   const status = agent.provider
     ? agentStatus(agent.provider, agent.registry)
     : registryUpdate(null, agent.registry)
@@ -193,6 +212,11 @@ function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; 
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
       <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
+      {hidden && (
+        <span className={styles.tag}>
+          <T>Hidden</T>
+        </span>
+      )}
       {working ? (
         <Spinner size={12} />
       ) : (
@@ -216,6 +240,7 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
+  const hidden = useHiddenProviders();
   const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
     if (backend !== tauriCommands) return null;
     if (cachedProviders) return cachedProviders;
@@ -517,7 +542,11 @@ export function AgentList({
           rowHeight={phone ? 44 : 28}
           sectionHeight={26}
           aria-label={tx("Agents")}
-          renderItem={(r) => <AgentItem phone={phone} agent={r as Agent} working={jobOf(r as Agent) != null} />}
+          renderItem={(r) =>
+            !isSection(r) && (
+              <AgentItem phone={phone} agent={r} working={jobOf(r) != null} hidden={hidden.value.includes(r.id)} />
+            )
+          }
         />
       ) : !providers ? (
         <div className={styles.loadingList}>
@@ -784,37 +813,6 @@ function Details({
       )}
     </section>
   );
-}
-
-/** Splits arguments on whitespace, honoring single and double quotes. */
-function parseArgs(text: string): string[] {
-  const out: string[] = [];
-  let current: string | null = null;
-  let quote: '"' | "'" | null = null;
-  for (const ch of text.trim()) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      current ??= "";
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current !== null) {
-        out.push(current);
-        current = null;
-      }
-    } else {
-      current = (current ?? "") + ch;
-    }
-  }
-  if (quote) throw new Error(tx("Close the quoted argument before applying."));
-  if (current !== null) out.push(current);
-  return out;
-}
-
-/** Quotes one argv token at a time; `parseArgs` can read the result without shell expansion. */
-function formatArgs(args: readonly string[]): string {
-  return args.map((arg) => (/^[\w./:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'"'"'`)}'`)).join(" ");
 }
 
 function CustomAgentModal({
@@ -1223,6 +1221,7 @@ function ProviderSettings({
   onChanged?: () => void;
 }) {
   const form = useSettingsForm();
+  const hidden = useHiddenProviders();
   const host = useRemote((state) => state.session?.host);
   const [claudeRevision, setClaudeRevision] = useState(0);
   const recheckClaudeAccount = () => setClaudeRevision((n) => n + 1);
@@ -1266,16 +1265,16 @@ function ProviderSettings({
     onChanged?.();
     return value;
   });
-  const envBase = formatEnv(launchEnv(agent.env));
+  const envBase = formatAgentEnv(launchEnv(agent.env));
   const env = form.useExternal(`agents.${agent.id}.env`, envBase, async (draft) => {
-    const parsed = parseEnv(draft);
+    const parsed = keepLineBreaks(agent.env, parseEnv(draft));
     const account = agent.env[COPILOT_GITHUB_ACCOUNT_ENV];
     if (account) parsed[COPILOT_GITHUB_ACCOUNT_ENV] = account;
     await backend.setEnv(agent.id, parsed);
     await refresh();
     recheckClaudeAccount();
     onChanged?.();
-    return formatEnv(launchEnv(parsed));
+    return formatAgentEnv(launchEnv(parsed));
   });
   const saveIcon = (dark: boolean) => async (draft: string) => {
     const path = draft.trim();
@@ -1548,6 +1547,14 @@ function ProviderSettings({
         )
       )}
       <Section title="New Tasks">
+        <Checkbox
+          label="Show in agent pickers"
+          checked={!hidden.value.includes(agent.id)}
+          disabled={hidden.saving}
+          onChange={(show) =>
+            hidden.set(show ? hidden.value.filter((id) => id !== agent.id) : [...hidden.value, agent.id].sort())
+          }
+        />
         <AgentDefaults
           agent={agent}
           backend={backend}
@@ -1740,24 +1747,7 @@ function ProviderSettings({
   );
 }
 
-/** `NAME=value` pairs separated by `;` or new lines. */
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const raw of text.split(/[;\n]/)) {
-    const pair = raw.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? "" : pair.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(tx`Expected NAME=value: ${pair}`);
-    env[key] = pair.slice(eq + 1).trim();
-  }
-  return env;
-}
-
-const formatEnv = (env: Record<string, string>) =>
-  Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
+const parseEnv = (text: string) => parseAgentEnv(text, (pair) => new Error(tx`Expected NAME=value: ${pair}`));
 
 /** Login hints are plain text with optional backtick-delimited command spans. */
 function LoginHint({ text }: { text: string }) {

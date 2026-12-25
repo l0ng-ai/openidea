@@ -1,7 +1,7 @@
 /** Local change operations: commit, rollback, add, stash. */
 import { Fragment, useEffect, useId, useState } from "react";
-import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
-import { attachDocument } from "@/editor/api";
+import type { CommitApplyKind, CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
+import { attachDocument, onEditorEvent } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { commandSession } from "@/platform/hostCommands";
@@ -12,7 +12,13 @@ import { upsertTaskSoon } from "@/workbench/tasks";
 import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
-import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
+import {
+  commitTargetsGit,
+  contributedCheckProblems,
+  currentPlan,
+  selectionOf,
+  type CommitPress,
+} from "./commitSelection";
 import {
   captureCommitDraft,
   keepMessageAfterCommit,
@@ -180,18 +186,39 @@ function cancelActiveCommit() {
   if (activeCommit.request != null) void commands.cancelRequest(activeCommit.request).catch(() => {});
 }
 
+export async function commitWithRequest(root: string | null, message: string, options: CommitOptions) {
+  if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
+  const request = nextRequestId();
+  if (activeCommit) activeCommit.request = request;
+  try {
+    return await call(commands.vcsCommit(root, message.trim(), options, request));
+  } finally {
+    if (activeCommit?.request === request) activeCommit.request = null;
+  }
+}
+
 async function runCommitOperation(
   operation: "commit" | "check",
   onEmpty?: () => void,
   requireSyncChecks = false,
 ): Promise<CommittedRepository[] | undefined> {
+  return withCommitOperation(operation, () => prepareAndCommit(operation === "check", onEmpty, requireSyncChecks));
+}
+
+export async function withCommitOperation<T>(
+  kind: "commit" | "check" | "hunk",
+  run: () => Promise<T>,
+): Promise<T | undefined> {
+  const operation = kind === "check" ? "check" : "commit";
   const { amend, amendLoading, amendPreview, operation: active } = useCommit.getState();
   if (
     active ||
-    (amend && ((amendLoading && operation === "commit") || amendPreview?.status === "loading" || !commitTargetsGit()))
+    (kind !== "hunk" &&
+      amend &&
+      ((amendLoading && operation === "commit") || amendPreview?.status === "loading" || !commitTargetsGit()))
   )
     return;
-  useCommit.setState({ operation });
+  useCommit.setState({ operation, committingHunk: kind === "hunk" });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
   if (task) {
@@ -199,7 +226,7 @@ async function runCommitOperation(
     upsertTaskSoon({ ...task, message: null, fraction: null, done: false, cancel: cancelActiveCommit });
   }
   try {
-    return await prepareAndCommit(operation === "check", onEmpty, requireSyncChecks);
+    return await run();
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return;
     if (isCancelled(error)) return;
@@ -210,7 +237,7 @@ async function runCommitOperation(
   } finally {
     if (task) upsertTaskSoon({ ...task, message: null, fraction: 1, done: true });
     activeCommit = null;
-    useCommit.setState({ operation: null });
+    useCommit.setState({ operation: null, committingHunk: false });
   }
 }
 
@@ -288,11 +315,34 @@ async function prepareAndCommit(
       sameCommitDraft(draft, useCommit.getState())
     );
   };
-  const requested = stagingAreaOn() ? currentPlan() : null;
-  await saveAll();
-  await refreshNow();
+  // The staging area's selection is the index. Without it, a change another program makes after the
+  // press must not get into the commit unseen, and the user's own must not be left out: see `CommitPress`.
+  const staging = stagingAreaOn();
+  const requested = staging ? currentPlan() : null;
+  let press: CommitPress | undefined;
+  if (staging) {
+    await saveAll();
+    await refreshNow();
+  } else {
+    const written = new Set<string>();
+    // Commit's save doesn't write, or report, a file an autosave is writing already.
+    const stopListening = onEditorEvent((e) => {
+      if (e.type === "docSaved") written.add(stripSlash(e.path));
+    });
+    try {
+      // An edit autosaved just before the press may not be listed yet.
+      await refreshNow();
+      if (!current()) return;
+      const { status, roots } = useVcs.getState();
+      press = { listed: new Set(status.map((f) => stripSlash(f.path))), roots, written };
+      await saveAll(written);
+      await refreshNow();
+    } finally {
+      stopListening();
+    }
+  }
   if (!current()) return;
-  const plan = currentPlan();
+  const plan = currentPlan(press);
   if (
     requested?.stagedRepositorySelection &&
     (requested.repositories.length !== plan.repositories.length ||
@@ -486,14 +536,9 @@ async function prepareAndCommit(
         const root = repo.root || null;
         const checkRoot = root ?? useVcs.getState().root;
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
-        const request = nextRequestId();
-        if (activeCommit) activeCommit.request = request;
-        if (activeCommit?.cancelled) void commands.cancelRequest(request).catch(() => {});
         committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await call(commands.vcsCommit(root, message.trim(), repo.options, request)).finally(() => {
-          if (activeCommit?.request === request) activeCommit.request = null;
-        });
+        const id = await commitWithRequest(root, message, repo.options);
         committing = false;
         commits.push({ repo: root, id });
         if (postpone && checkRoot && projectIsOpen()) {

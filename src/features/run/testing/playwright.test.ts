@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { testBasesFor } from "../context";
 import { detectRunTargets, targetConfig } from "../targets";
 import { createTestParser, frameworkFor, nodeOutput, parseAll, TestResults, withTestReporting } from "./index";
 import { failedTestPaths, rerunFailedConfigs, testsConfigs } from "./rerun";
+import { clearTestStates, recordTestStates, testState } from "./states";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
   name: over.id,
@@ -121,6 +122,117 @@ describe("Playwright list reporter", () => {
   });
 });
 
+// Printed by Playwright 1.64: the header of a failure ends with the steps it happened in, and has no rule when
+// it is wider than 100 columns.
+const STEPS = `
+Running 5 tests using 1 worker
+
+  ✘  1 [chromium] › tests/cart.spec.ts:4:3 › cart › opens (4ms)
+  ✘  2 [chromium] › tests/cart.spec.ts:4:3 › cart › opens (retry #1) (15ms)
+  ✘  3 [chromium] › tests/cart.spec.ts:11:3 › cart › tagged @smoke (3ms)
+  ✘  4 [chromium] › tests/cart.spec.ts:31:1 › top › level (4ms)
+  ✘  5 [chromium] › tests/cart.spec.ts:36:1 › a very long title that goes on and on until the line is wider than the terminal (6ms)
+  ✘  6 [chromium] › tests/cart.spec.ts:41:1 › no step (4ms)
+
+
+  1) [chromium] › tests/cart.spec.ts:4:3 › cart › opens › open the cart › check the total ──────────
+
+    Error: in nested steps
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: in nested steps again
+
+  2) [chromium] › tests/cart.spec.ts:11:3 › cart › tagged @smoke › open the cart ───────────────────
+
+    Error: in a tagged test
+
+  3) [chromium] › tests/cart.spec.ts:31:1 › top › level › a › b ────────────────────────────────────
+
+    Error: in a step with a separator
+
+  4) [chromium] › tests/cart.spec.ts:36:1 › a very long title that goes on and on until the line is wider than the terminal › a step
+
+    Error: under a wide header
+
+  5) [chromium] › tests/cart.spec.ts:41:1 › no step ────────────────────────────────────────────────
+
+    Error: outside steps
+
+  5 failed
+`;
+
+describe("Playwright failures inside test.step", () => {
+  const file = "tests/cart.spec.ts";
+  /** The error lines of every node that has output, by its path. */
+  const errors = (r: TestResults) => {
+    const found: Record<string, string[]> = {};
+    const visit = (n: TestResults["roots"][number]) => {
+      const lines = n.output.map((l) => l.trim()).filter((l) => l.startsWith("Error: "));
+      if (lines.length) found[n.path.join("/")] = lines;
+      n.children.forEach(visit);
+    };
+    r.roots.forEach(visit);
+    return found;
+  };
+
+  it("belong to the test, not to a test named after the step", () => {
+    const r = results(STEPS);
+    const at = `${file}/[chromium]`;
+    expect(errors(r)).toEqual({
+      [`${at}/cart/opens`]: ["Error: in nested steps", "Error: in nested steps again"],
+      [`${at}/cart/tagged @smoke`]: ["Error: in a tagged test"],
+      [`${at}/top/level`]: ["Error: in a step with a separator"],
+      [`${at}/a very long title that goes on and on until the line is wider than the terminal`]: [
+        "Error: under a wide header",
+      ],
+      [`${at}/no step`]: ["Error: outside steps"],
+    });
+    expect(r.get(key(file, "[chromium]", "cart", "opens"))!.children).toEqual([]);
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 5 });
+  });
+
+  it("are told from a test of the same titles by the line it is declared at", () => {
+    // `test("opens")` with a step "cart", and `describe("opens")` with a test "cart".
+    const r = results(`
+  ✘  1 ${file}:1:1 › opens (4ms)
+  ✘  2 ${file}:5:3 › opens › cart (4ms)
+
+  1) ${file}:1:1 › opens › cart ────────────
+
+    Error: in the step
+
+  2) ${file}:5:3 › opens › cart ────────────
+
+    Error: in the test
+
+  2 failed
+`);
+    expect(errors(r)).toEqual({
+      [`${file}/opens`]: ["Error: in the step"],
+      [`${file}/opens/cart`]: ["Error: in the test"],
+    });
+  });
+
+  it("keep numbered lines of the error", () => {
+    const r = results(`
+  ✘  1 ${file}:1:1 › opens (4ms)
+  ✓  2 ${file}:5:1 › closes (1ms)
+
+  1) ${file}:1:1 › opens › read the list ────────────
+
+    Error: list differs
+    1) first
+    2) ${file}:5:1 › closes
+  3) other.spec.ts:1:1 › not run here
+    Error: after the list
+
+  1 failed
+`);
+    expect(errors(r)).toEqual({ [`${file}/opens`]: ["Error: list differs", "Error: after the list"] });
+  });
+});
+
 describe("Playwright configurations", () => {
   it("are recognised by the recorded runner or the command line", () => {
     expect(frameworkFor(script)).toBe("playwright");
@@ -139,7 +251,7 @@ describe("Playwright configurations", () => {
   it("rerun failed tests by file and title, per project", async () => {
     const one = await rerunFailedConfigs(script, failedTestPaths(results(WINDOWS)));
     expect(one.map((c) => c.args)).toEqual([
-      ["run", "e2e", "--", "tests/cart.spec.ts", "--grep", "(?:^| )(?:cart fails)(?: @\\S+)*$"],
+      ["run", "e2e", "--", "tests/cart.spec.ts", "--grep", "(?:^| )(?:cart(?: @\\S+)* fails)(?: @\\S+)*$"],
     ]);
     expect(new RegExp(one[0]!.args.at(-1)!).test(" cart.spec.ts cart fails @slow")).toBe(true);
     expect(new RegExp(one[0]!.args.at(-1)!).test(" cart.spec.ts cart fails later")).toBe(false);
@@ -152,13 +264,132 @@ describe("Playwright configurations", () => {
     expect(split.map((c) => [c.name, c.args])).toEqual([
       [
         "2 tests (chromium)",
-        ["playwright", "test", "e2e/a.spec.ts", "--grep", "(?:^| )(?:a one)(?: @\\S+)*$", "--project", "chromium"],
+        [
+          "playwright",
+          "test",
+          "e2e/a.spec.ts",
+          "--grep",
+          "(?:^| )(?:a(?: @\\S+)* one)(?: @\\S+)*$",
+          "--project",
+          "chromium",
+        ],
       ],
       [
         "2 tests (firefox)",
-        ["playwright", "test", "e2e/b.spec.ts", "--grep", "(?:^| )(?:b\\.c two)(?: @\\S+)*$", "--project", "firefox"],
+        [
+          "playwright",
+          "test",
+          "e2e/b.spec.ts",
+          "--grep",
+          "(?:^| )(?:b\\.c(?: @\\S+)* two)(?: @\\S+)*$",
+          "--project",
+          "firefox",
+        ],
       ],
     ]);
+  });
+});
+
+describe("Playwright tags", () => {
+  afterEach(clearTestStates);
+
+  const file = "tests/cart.spec.ts";
+  const spec = `import { test, expect } from "@playwright/test";
+test.describe("cart", { tag: "@cart" }, () => {
+  test("adds", { tag: "@smoke" }, () => {});
+  test("removes @slow", { tag: ["@smoke", "@slow"] }, () => {});
+  test("links @smoke", () => {});
+  test("links", () => {});
+  test.describe("totals", () => {
+    test("sums", { tag: "@a.b" }, () => {});
+  });
+});
+test("top", { tag: "@smoke" }, () => {});
+test("plain", () => {});
+`;
+  // Printed by Playwright 1.64 for `spec`: the tags come after the title, the describe block's first.
+  const TAGGED = `
+  ✘  1 tests/cart.spec.ts:3:3 › cart › adds @cart @smoke (3ms)
+  ✘  2 tests/cart.spec.ts:4:3 › cart › removes @slow @cart @smoke (3ms)
+  ✘  3 tests/cart.spec.ts:5:3 › cart › links @smoke @cart (3ms)
+  ✓  4 tests/cart.spec.ts:6:3 › cart › links @cart (1ms)
+  ✘  5 tests/cart.spec.ts:8:5 › cart › totals › sums @cart @a.b (3ms)
+  ✘  6 tests/cart.spec.ts:11:1 › top @smoke (4ms)
+  ✓  7 tests/cart.spec.ts:12:1 › plain (3ms)
+`;
+  const state = (...path: string[]) => testState({ path, file });
+
+  it("color the icons of tests by their title in the source", () => {
+    recordTestStates(results(TAGGED));
+    const states = detectRunTargets(spec, file).map((t) => [t.path.join("/"), state(...t.path)]);
+    expect(states).toEqual([
+      ["cart", "failed"],
+      ["cart/adds", "failed"],
+      ["cart/removes @slow", "failed"],
+      ["cart/links @smoke", "failed"],
+      ["cart/links", "passed"],
+      ["cart/totals", "failed"],
+      ["cart/totals/sums", "failed"],
+      ["top", "failed"],
+      ["plain", "passed"],
+    ]);
+  });
+
+  it("in a title are part of it, whatever the order of the results", () => {
+    const lines = ["  ✘  1 tests/a.spec.ts:1:1 › links @smoke (3ms)", "  -  2 tests/a.spec.ts:2:1 › links"];
+    for (const text of [lines, [...lines].reverse()]) {
+      clearTestStates();
+      recordTestStates(results(text.join("\n")));
+      expect(testState({ path: ["links @smoke"], file: "tests/a.spec.ts" })).toBe("failed");
+      expect(testState({ path: ["links"], file: "tests/a.spec.ts" })).toBeNull();
+    }
+    recordTestStates(
+      results("  ✘  1 tests/b.spec.ts:1:1 › mails a @b now (3ms)\n  ✘  2 tests/b.spec.ts:2:1 › @c (3ms)"),
+    );
+    expect(testState({ path: ["mails a"], file: "tests/b.spec.ts" })).toBeNull();
+    expect(testState({ path: ["@c"], file: "tests/b.spec.ts" })).toBe("failed");
+  });
+
+  it("leave a title without a result when either of two tests may have it", () => {
+    // `test("adds", { tag: ["@x", "@y"] })` and `test("adds @a")`.
+    recordTestStates(
+      results("  ✘  1 tests/cart.spec.ts:1:1 › adds @x @y (3ms)\n  ✓  2 tests/cart.spec.ts:2:1 › adds @a (3ms)"),
+    );
+    expect(state("adds")).toBeNull();
+    expect(state("adds @a")).toBe("passed");
+  });
+
+  it("added or removed between runs keep the last result", () => {
+    recordTestStates(results("  ✘  1 tests/cart.spec.ts:3:3 › adds @smoke (3ms)"));
+    expect(state("adds")).toBe("failed");
+    recordTestStates(results("  ✓  1 tests/cart.spec.ts:3:3 › adds (3ms)"));
+    expect(state("adds")).toBe("passed");
+    recordTestStates(results("  ✘  1 tests/cart.spec.ts:3:3 › adds @slow (3ms)"));
+    expect(state("adds")).toBe("failed");
+  });
+
+  it("select a rerun's tests where Playwright's grep text has them: after the title that declares them", async () => {
+    // `<file> <title> <tags>…`, as `--grep` sees the tests of `spec`.
+    const greps = [
+      " cart.spec.ts cart @cart adds @smoke",
+      " cart.spec.ts cart @cart removes @slow @smoke @slow",
+      " cart.spec.ts cart @cart links @smoke",
+      " cart.spec.ts cart @cart totals sums @a.b",
+      " cart.spec.ts top @smoke",
+    ];
+    const paths = failedTestPaths(results(TAGGED));
+    expect(paths).toHaveLength(greps.length);
+    const reruns = await Promise.all(paths.map((path) => testsConfigs(npx, [path], "one test")));
+    for (const [i, [rerun]] of reruns.entries()) {
+      const re = new RegExp(rerun!.args.at(-1)!);
+      expect(greps.filter((g) => re.test(g))).toEqual([greps[i]]);
+      expect(re.test(" cart.spec.ts plain")).toBe(false);
+    }
+    const [links] = await testsConfigs(npx, [[file, "links @smoke"]], "one test");
+    const re = new RegExp(links!.args.at(-1)!);
+    expect(re.test(" cart.spec.ts links @smoke")).toBe(true);
+    expect(re.test(" cart.spec.ts links @smoker")).toBe(false);
+    expect(re.test(" cart.spec.ts links @slow")).toBe(false);
   });
 });
 

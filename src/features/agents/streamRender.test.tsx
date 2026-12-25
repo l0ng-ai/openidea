@@ -2,6 +2,7 @@
  * A streamed chunk changes the last message only: the rows of the history above it must
  * not render again, however long the conversation is.
  */
+import { conversationOf } from "@/test/conversation";
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
@@ -38,6 +39,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentSubscribe: async () => ({ status: "ok", data: harness.tasks }),
     agentProviders: async () => ({ status: "ok", data: [] }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: [] }),
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({
@@ -506,6 +510,18 @@ describe("streaming into a long conversation", () => {
     ).toBe(false);
     expect(canUpdateEntryInPlace(baseTool, { ...baseTool, locations: ["/project/a.ts"] })).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "hi" }, { type: "agent", text: "hi there" })).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 100 },
+      ),
+    ).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 200 },
+      ),
+    ).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "" }, { type: "agent", text: "hi" })).toBe(false);
     expect(
       canUpdateEntryInPlace(

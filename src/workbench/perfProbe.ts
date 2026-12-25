@@ -16,6 +16,7 @@ import { openProject, useProject } from "@/platform/project";
 import { isTauri } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
+import { featuresReady } from "@/platform/startupReadiness";
 
 export interface PerfProbe {
   /** Seeds file contents for the in-memory document backend (plain-browser mode). */
@@ -27,6 +28,8 @@ export interface PerfProbe {
   diagnosticsPublished(generation: number): boolean;
   /** Opens project `path` in this window (as the welcome screen does), without the window chooser. */
   openProject(path: string): Promise<void>;
+  /** Resolves once every deferred feature is active. */
+  settled(): Promise<void>;
   runAction(id: string, arg?: unknown): Promise<boolean>;
   /** Effective keymap bindings of an action, e.g. `["Ctrl+Shift+A"]`. */
   bindings(id: string): string[];
@@ -247,6 +250,7 @@ export function installPerfProbe(): () => void {
       );
     },
     openProject: async (path) => void (await openProject(path)),
+    settled: () => featuresReady(),
     runAction: (id, arg) => executeAction(id, arg),
     bindings: (id) => bindingsFor(id),
     setCursor(offset) {

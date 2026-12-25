@@ -23,11 +23,24 @@ export interface CommentHost {
   opaque: ReadonlySet<string>;
   /** The literal's text without quotes, substitutions and escapes. */
   content(literal: SyntaxNode, input: Input): { from: number; to: number }[];
+  /** Custom lookup for the comment preceding `node` (defaults to `node.prevSibling`). */
+  commentBefore?(node: SyntaxNode): SyntaxNode | null;
+  /** Where a comment is written for `commentBefore` to find it, or null (defaults to `commentStart`). */
+  commentStart?(node: SyntaxNode): number | null;
+  /** Whether the code around `literal` names its language already (a tag, an annotation), even while it is empty. */
+  embedded?(literal: SyntaxNode, input: Input): boolean;
+  /** Optional filter for target nodes (e.g. only concatenation `BinaryExpression`). */
+  canTarget?(node: SyntaxNode, input: Input): boolean;
+  /** Optional filter for join nodes (e.g. only `.` in PHP or `+` in C++). */
+  canJoin?(node: SyntaxNode, input: Input): boolean;
+  /** Optional parser wrapper applied after `parseMixed` (e.g. YAML incremental fragment invalidation). */
+  wrapParser?(parser: Parser): Parser;
   /** The host's own embedded languages (JPQL and SpEL in Java), by lowercase id. */
   own?: (id: string) => Parser | null;
 }
 
-const COMMENTS = new Set(["LineComment", "BlockComment", "Comment"]);
+// `comment` is the node of the modes that only have a tokenizer (Kotlin).
+const COMMENTS = new Set(["LineComment", "BlockComment", "Comment", "comment"]);
 
 const LANGUAGE_COMMENT = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]+)/;
 
@@ -40,6 +53,11 @@ const IDEA_IDS: Record<string, string> = {
   oracle: "PLSQL",
   shellscript: "Shell",
 };
+
+/** The mode a comment's language id names. */
+export function commentMode(id: string, resolve: LanguageResolver): Language | LanguageDescription | null {
+  return resolve(IDEA_IDS[id.toLowerCase()] ?? id);
+}
 
 /** The ids completed after `language=`. */
 export const LANGUAGE_IDS = [
@@ -108,31 +126,56 @@ function firstLiteral(node: SyntaxNode, host: CommentHost): SyntaxNode | null {
   return null;
 }
 
-function joinedLiterals(node: SyntaxNode, host: CommentHost, out: SyntaxNode[] = []): SyntaxNode[] {
+function isJoin(node: SyntaxNode, host: CommentHost, input: Input): boolean {
+  return host.joins.has(node.name) && (!host.canJoin || host.canJoin(node, input));
+}
+
+function joinedLiterals(node: SyntaxNode, host: CommentHost, input: Input, out: SyntaxNode[] = []): SyntaxNode[] {
   if (host.literals.has(node.name)) out.push(node);
-  else if (host.joins.has(node.name))
-    for (let child = node.firstChild; child; child = child.nextSibling) joinedLiterals(child, host, out);
+  else if (isJoin(node, host, input))
+    for (let child = node.firstChild; child; child = child.nextSibling) joinedLiterals(child, host, input, out);
   return out;
 }
 
-/** The `language=` comment right before a node: its id and the literals of the fragment that follows. */
+/** The `language=` comment right before a node, its id and the literals of the fragment that follows. */
 export function commentFragment(
   ref: SyntaxNodeRef,
   input: Input,
   host: CommentHost,
-): { id: string; literals: SyntaxNode[] } | null {
+): { comment: SyntaxNode; id: string; literals: SyntaxNode[] } | null {
   // Called for every node on each parse: rule out the rest before materializing the node.
   if (!host.targets.has(ref.name)) return null;
   const node = ref.node;
-  const comment = node.prevSibling;
+  if (host.canTarget && !host.canTarget(node, input)) return null;
+  const comment = host.commentBefore ? host.commentBefore(node) : node.prevSibling;
   if (!comment || !COMMENTS.has(comment.name)) return null;
   const id = commentLanguageId(comment, input);
   if (!id) return null;
-  let literal = firstLiteral(node, host);
-  if (!literal) return null;
-  while (literal.parent && literal.parent.from >= node.from && host.joins.has(literal.parent.name))
-    literal = literal.parent;
-  return { id, literals: joinedLiterals(literal, host) };
+  const literals = fragmentLiterals(node, input, host);
+  return literals && { comment, id, literals };
+}
+
+/** The literals a `language=` comment right before `node` names. */
+export function fragmentLiterals(node: SyntaxNode, input: Input, host: CommentHost): SyntaxNode[] | null {
+  const literal = firstLiteral(node, host);
+  return literal && literalsJoinedTo(literal, node.from, input, host);
+}
+
+/** The literals of the fragment `literal` is in, joined from `from` on. */
+export function literalsJoinedTo(literal: SyntaxNode, from: number, input: Input, host: CommentHost): SyntaxNode[] {
+  let root = literal;
+  while (root.parent && root.parent.from >= from && isJoin(root.parent, host, input)) root = root.parent;
+  return joinedLiterals(root, host, input);
+}
+
+/**
+ * The start of `node`, unless the parser puts a comment there outside the node's parent, or in the
+ * code before it that it could not read.
+ */
+export function commentStart(node: SyntaxNode): number | null {
+  const { parent } = node;
+  for (let before = node.prevSibling; before; before = before.lastChild) if (before.type.isError) return null;
+  return parent && !parent.type.isTop && parent.from === node.from ? null : node.from;
 }
 
 /** The nested parse for a node right after a `language=` comment, mounted on that node. */
@@ -143,12 +186,16 @@ export function commentInjection(host: CommentHost, resolve: LanguageResolver) {
     const { id } = fragment;
     const overlay = fragment.literals.flatMap((l) => host.content(l, input));
     if (!overlay.length) return null;
-    const lower = id.toLowerCase();
-    const own = host.own?.(lower);
+    const own = host.own?.(id.toLowerCase());
     if (own) return { parser: own, overlay };
-    const mode = resolve(IDEA_IDS[lower] ?? id);
+    const mode = commentMode(id, resolve);
     return mode ? { parser: modeParser(mode), overlay } : null;
   };
+}
+
+/** A host's language data: what `language=` completes, and what Inject language works with. */
+export function commentLanguageData(host: CommentHost, ids: readonly string[] = LANGUAGE_IDS) {
+  return { openideaCompletion: languageIdCompletion(ids), languageComments: { host, ids } };
 }
 
 /** Completes the language id after `language=` in a comment. */

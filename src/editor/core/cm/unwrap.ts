@@ -7,6 +7,7 @@
 import type { EditorState, Text } from "@codemirror/state";
 import { tx } from "@/platform/i18n";
 import { stringContinuationLines } from "./reformatOnBrace";
+import { documentLanguage } from "./renderedDocs";
 
 export interface ChainNode {
   kind: string;
@@ -137,18 +138,105 @@ function keyword(doc: Text, n: ChainNode): string {
   );
 }
 
+/** Nodes besides `STATEMENTS` and `CLAUSES` whose body may be one statement without braces. */
+const CONTROL = new Set(["do_while_statement", "when_entry"]);
+/** Kotlin nodes that hold a list of statements; anywhere else an `if` or `try` is a value. */
+const KOTLIN_LISTS = new Set([
+  "block",
+  "lambda_literal",
+  "source_file",
+  "labeled_expression",
+  "annotated_expression",
+  "ERROR",
+]);
+/** Kotlin nodes where a value needs no parentheses, whatever its operators are. */
+const KOTLIN_WHOLE_VALUES = new Set([
+  "property_declaration",
+  "assignment",
+  "function_body",
+  "return_expression",
+  "throw_expression",
+  "value_argument",
+  "parenthesized_expression",
+]);
+
+/** What `parent` takes in the place of `target`: any statements, a single one or a block, or a value. */
+function placeOf(target: ChainNode, parent: ChainNode | undefined, kotlin: boolean): "list" | "body" | "value" {
+  if (!parent) return "list";
+  const control = STATEMENTS.has(parent.kind) || parent.kind in CLAUSES || CONTROL.has(parent.kind);
+  if (control && target.field !== "condition") return "body";
+  return (kotlin ? !KOTLIN_LISTS.has(parent.kind) : target.field === "value") ? "value" : "list";
+}
+
+/** The loop whose header is all of `line`: the Kotlin grammar does not see its body on the next line. */
+function loopHeader(line: string): "for" | "while" | null {
+  const loop = /^\s*(?:\w+@\s*)?(for|while)\s*\(/.exec(line)?.[1] as "for" | "while" | undefined;
+  if (!loop) return null;
+  let depth = 0;
+  for (let i = line.indexOf("("); i < line.length; i++) {
+    if (line[i] === "(") depth++;
+    else if (line[i] === ")" && !--depth) return line.slice(i + 1).trim() ? null : loop;
+  }
+  return null;
+}
+
+/** A comment that takes the rest of the line. */
+const TRAILING_COMMENT = /^\s*(?:\/\/.*|\/\*(?:[^*]|\*(?!\/))*\*\/\s*)$/;
+
+/** `statement` is the child of `body` the caret is in, `parent` the parent of `target`. Null when the body can't replace `target`. */
 function replacement(
   state: EditorState,
   target: ChainNode,
   body: ChainNode,
-): Pick<UnwrapOption, "from" | "to" | "insert" | "retained"> {
+  statement: ChainNode | undefined,
+  parent: ChainNode | undefined,
+): Pick<UnwrapOption, "from" | "to" | "insert" | "retained"> | null {
   const { doc } = state;
   const startLine = doc.lineAt(target.from);
   const endLine = doc.lineAt(target.to);
-  const wholeLines =
-    !doc.sliceString(startLine.from, target.from).trim() && !doc.sliceString(target.to, endLine.to).trim();
+  const base = leading(startLine.text);
+  const tail = doc.sliceString(target.to, endLine.to);
+  const raw = doc.sliceString(body.from, body.to);
+  const startsLine = !doc.sliceString(startLine.from, target.from).trim();
+  const wholeLines = startsLine && !tail.trim();
+  // Mid-line (`} else if (…) {…}`): the branch stays a braced block.
+  const asBlock = { from: target.from, to: target.to, insert: raw, retained: { from: body.from, to: body.to } };
+  // In Kotlin braces that follow no keyword make a lambda, which nothing calls.
+  const kotlin = state.facet(documentLanguage) === "kotlin";
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    const inner = raw.slice(1, -1).trim();
+    const single = statement
+      ? doc.sliceString(statement.from, statement.to) === inner && !/comment/.test(statement.kind)
+      : /^[^\n;{}/=]+$/.test(inner);
+    let place = placeOf(target, parent, kotlin);
+    const loop =
+      kotlin && place === "list" && startsLine && startLine.number > 1
+        ? loopHeader(doc.line(startLine.number - 1).text)
+        : null;
+    if (loop) place = "body";
+    if (place === "value" && kotlin) {
+      if (!single || (statement && /assignment|declaration|_statement$/.test(statement.kind))) return null;
+      const { insert, retained } = unwrapBody(state, body, base);
+      const value = insert.trimStart();
+      const whole = KOTLIN_WHOLE_VALUES.has(parent!.kind) || /^\w+$/.test(value);
+      return { from: target.from, to: target.to, insert: whole ? value : `(${value})`, retained };
+    }
+    // Without braces only the first statement would belong to the loop or branch around, and an `else` after it
+    // could go to another `if`.
+    const alone =
+      single && statement && !STATEMENTS.has(statement.kind) && !/declaration|function/.test(statement.kind);
+    // The `while (…)` line may also end a `do`, and what follows that is no block.
+    if (place === "body" && !(alone && wholeLines)) return loop === "while" ? null : asBlock;
+    if (place === "value" && (!single || inner.endsWith(";"))) return asBlock;
+    if (place === "list" && kotlin && !wholeLines) {
+      const { insert, retained } = unwrapBody(state, body, base);
+      // The rest of the line must not end up in a comment that ends the body.
+      const ending = /\/\/.*$/.test(insert) && tail.trim() && !TRAILING_COMMENT.test(tail) ? `\n${base}` : "";
+      return { from: target.from, to: target.to, insert: insert.trimStart() + ending, retained };
+    }
+  }
   if (wholeLines) {
-    const { insert, retained } = unwrapBody(state, body, leading(startLine.text));
+    const { insert, retained } = unwrapBody(state, body, base);
     // An empty body removes the statement's lines altogether.
     if (!retained) {
       const to = endLine.number < doc.lines ? endLine.to + 1 : endLine.to;
@@ -157,13 +245,7 @@ function replacement(
     }
     return { from: startLine.from, to: endLine.to, insert, retained };
   }
-  // Mid-line (`} else if (…) {…}`): the branch stays a braced block.
-  return {
-    from: target.from,
-    to: target.to,
-    insert: doc.sliceString(body.from, body.to),
-    retained: { from: body.from, to: body.to },
-  };
+  return asBlock;
 }
 
 /**
@@ -179,21 +261,23 @@ export function unwrapOptions(state: EditorState, chain: readonly ChainNode[]): 
     const clause = CLAUSES[w.kind];
     if (!clause && !STATEMENTS.has(w.kind)) continue;
     if (!isBody(child)) continue;
-    let target = w;
+    let target = i;
     let label = clause ?? keyword(state.doc, w);
     if (clause) {
-      const stmt = chain.slice(i + 1).find((n) => STATEMENTS.has(n.kind));
-      if (!stmt) continue;
-      target = stmt;
+      target = chain.findIndex((n, k) => k > i && STATEMENTS.has(n.kind));
+      if (target < 0) continue;
       // Python / Rust `elif` / `else if` chains: the whole `if` goes.
     } else if (child.field === "alternative") label = "else";
-    const key = `${target.from}:${target.to}:${label}`;
+    const { from, to } = chain[target]!;
+    const key = `${from}:${to}:${label}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const change = replacement(state, chain[target]!, child, chain[i - 2], chain[target + 1]);
+    if (!change) continue;
     out.push({
       label: tx`Unwrap '${label}'`,
-      target: { from: target.from, to: target.to },
-      ...replacement(state, target, child),
+      target: { from, to },
+      ...change,
     });
   }
   return out;

@@ -3,7 +3,8 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
-import { CJK_PUNCTUATION } from "@/platform/urlText";
+import { onOtherShare, shareRoot } from "@/platform/paths";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
@@ -23,6 +24,8 @@ export interface FileTarget {
   resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name (`com.acme.OrderController$Inner`). */
   className?: string;
+  /** A logger's class, its package maybe shortened, rather than a stack frame's file. */
+  jvmClass?: boolean;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -54,8 +57,18 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 // All link matchers anchor on a fixed delimiter or bounded suffix so scanning
 // stays strictly linear even on multi-kilobyte lines with no matches.
 const URL_RE = new RegExp(`\\bhttps?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+`, "g");
+// Node prints ES modules this way, with spaces and other characters percent-encoded.
+// A name's own `?` and `#` are encoded too: a bare one starts a query or a hash, not part of the file.
+const FILE_URL_RE = new RegExp(
+  `\\bfile:\\/\\/\\/(?:[A-Za-z]:\\/)?[^\\s:?#<>"'\`${CJK_PUNCTUATION}]+:\\d+(?::\\d+)?(?![\\w/])`,
+  "g",
+);
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
+/** `com.acme.OrderService`, `c.a.OrderService$Item`: a lower-case package, in full or shortened, and a class. */
+const LOGGER_CLASS_RE =
+  /(?:^|[^\p{L}\p{M}\p{N}_$./\\-])((?:[\p{Ll}_][\p{L}\p{M}\p{N}_$]*\.)+\p{Lu}[\p{L}\p{M}\p{N}_$]*)/gu;
+const LOG_LEVEL_RE = /\b(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b/i;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
 
@@ -265,7 +278,7 @@ function trimUrl(url: string): string {
 }
 
 /** Merges sorted non-overlapping `added` links into sorted non-overlapping `existing` links. */
-function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
+export function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
   if (added.length === 0) return existing;
   if (existing.length === 0) return added;
   const out: OutputLink[] = [];
@@ -308,6 +321,19 @@ export function findOutputLinks(text: string): OutputLink[] {
       const url = trimUrl(m[0]);
       links.push({ kind: "url", start: m.index, end: m.index + url.length, url });
     }
+  }
+
+  if (hasColon && text.includes("file:///")) {
+    const free = makeOverlapFilter(links);
+    const added: OutputLink[] = [];
+    FILE_URL_RE.lastIndex = 0;
+    for (let m = FILE_URL_RE.exec(text); m; m = FILE_URL_RE.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const target = fileUrlTarget(m[0]);
+      if (target && free(start, end)) added.push({ kind: "file", start, end, target: { ...target, resolve: "path" } });
+    }
+    links = mergeLinks(links, added);
   }
 
   if (hasPython) {
@@ -426,15 +452,53 @@ export function findOutputLinks(text: string): OutputLink[] {
   return links;
 }
 
-/** Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept. */
+/**
+ * The class names a JVM logger printed in a log line, not looked up yet. The console asks for them
+ * when a line is hovered: doing it while output streams in would slow a busy console down.
+ */
+export function findJvmLoggerLinks(text: string): OutputLink[] {
+  // A stack frame links its file already.
+  if (text.length > 4000 || !LOG_LEVEL_RE.test(text) || /^\s*at\s/.test(text)) return [];
+  const links = findOutputLinks(text);
+  const free = makeOverlapFilter(links);
+  const found: OutputLink[] = [];
+  for (const m of text.matchAll(LOGGER_CLASS_RE)) {
+    const className = m[1]!;
+    const end = m.index + m[0].length;
+    const start = end - className.length;
+    if (!free(start, end)) continue;
+    // `com.acme.Foo.bar(Foo.java:42)`: the line of its own link.
+    const frame = links.find((l) => l.kind === "file" && l.target.className === className);
+    found.push({
+      kind: "file",
+      start,
+      end,
+      target: {
+        path: className,
+        line: frame?.kind === "file" ? frame.target.line : undefined,
+        resolve: "name",
+        className,
+        jvmClass: true,
+      },
+    });
+  }
+  return found;
+}
+
+/**
+ * Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept, except that one
+ * naming a network share `base` is not on loses the share: run output must not lead there.
+ */
 export function joinPath(base: string, path: string): string {
   const p = path.replace(/\\/g, "/").replace(/^file:\/\//, "");
   const full = p.startsWith("/") || /^[A-Za-z]:\//.test(p) ? p : `${base.replace(/\/+$/, "")}/${p}`;
+  const share = onOtherShare(full, base) ? "" : shareRoot(full);
   const out: string[] = [];
-  for (const seg of full.split("/")) {
+  for (const seg of full.slice(share.length).split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") out.pop();
     else out.push(seg);
   }
+  if (share) return [shareRoot(base), ...out].join("/");
   return (/^[A-Za-z]:$/.test(out[0] ?? "") ? "" : "/") + out.join("/");
 }

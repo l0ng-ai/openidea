@@ -9,22 +9,29 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   | Request                                                                  | Meaning                                         |
   | ------------------------------------------------------------------------ | ----------------------------------------------- |
   | `{"id":1,"op":"compile","options":[…],"sources":[…],"encoding":"UTF-8"}` | Compile with javac (`ToolProvider`), in process |
+  | `{"id":2,"op":"inspect","options":[…],"packages":[…],"libraries":[…]}`   | Fingerprint packages of the class path          |
   | `{"op":"cancel","id":1}`                                                 | Stop that compilation at javac's next phase     |
   | `{"op":"exit"}`                                                          | Finish the queued requests, then exit           |
 
   Replies carry the request's `id`: `diagnostic` (1-based line, 0-based UTF-16 column),
   `output` (a class file and the source it came from), `generated` (a source an annotation
-  processor wrote, with the source of its originating element when there is one), `output-text`,
-  then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
+  processor wrote, with the source of its originating element when there is one), `imports` (what
+  a source imports), `lookups` (the packages javac listed on the class path), `output-text`,
+  then `done`. `inspect` answers with `libraries`: a changed library recompiles a module only when
+  a package its compilation listed now holds other classes (`Libraries.java`). Requests run in
+  parallel, but only as many compilations as the heap holds (`HeapGate.java`). `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
   originating elements, the server wraps the annotation processors' `Filer` to find that source
   (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
   nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
-  `-Dmaven.ext.class.path`. With `-Dopenidea.build.output=<dir>` it redirects every project's
-  output to `<dir>/<groupId>.<artifactId>/classes|test-classes`, and resolves reactor
-  projects to those folders. With `-Dopenidea.build.model=<file>` it writes, after the build,
+  `-Dmaven.ext.class.path`. `-Dopenidea.build.output=<dir>` marks the IDE's runs, which write
+  to the projects' own output folders and resolve reactor projects to them. A project whose
+  folders can't be shared gets `<dir>/<groupId>.<artifactId>/classes|test-classes`: another
+  source set writes the same folder or one inside it, the folder holds the project or its
+  sources, or the project has an Eclipse `.project` file (jdtls compiles such a project in
+  place). With `-Dopenidea.build.model=<file>` it writes, after the build,
   each project's source roots, classpaths, resources and the configuration maven-compiler-plugin's
   mojos get (including the resolved `annotationProcessorPaths`), as JSON.
   Next to that file, `poms/<groupId>.<artifactId>.pom` holds each project's dependencies as the
@@ -41,6 +48,10 @@ OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-pl
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's
 modules with the server. Each module keeps its own resources plugin version. Aggregators without
 a version reuse one from the reactor so the build can run without repository metadata.
+Maven builds outside the IDE use the same folders. Each build of the IDE compares the classes and
+copied resources with what it left there: what `mvn clean` removed or another build changed is
+built again, identical files stay, and classes of sources that are gone are removed. Classes
+other plugins put there (`dependency:unpack`) stay.
 On incremental runs the extension sets the resources plugin's `overwrite` option unless the
 project already sets it. This lets older plugins copy changes that keep or backdate a timestamp.
 

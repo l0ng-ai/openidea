@@ -97,6 +97,7 @@ const UNTRANSLATED = new Set<string>([
   "Cargo",
   "CMake",
   "Flutter",
+  "Go Playground",
   "Prettier",
   "oxfmt",
   "Biome",
@@ -111,6 +112,7 @@ const UNTRANSLATED = new Set<string>([
   "Laravel Pint",
   "Xdebug",
   "Zig",
+  "YAML",
   // Resource kinds of a browser's network panel
   "Fetch/XHR",
   "JS",
@@ -771,4 +773,20 @@ describe.each(Object.keys(catalogs))("source-text catalog %s", (locale) => {
     const stale = Object.keys(catalog).filter((key) => !scan.literals.has(shape(key)) && !BUILT_AT_RUNTIME.has(key));
     expect(stale).toEqual([]);
   });
+});
+
+it("translates the Invert Boolean menu and hint text in Chinese", () => {
+  const zh = catalogs.zh as Record<string, string>;
+  expect(zh["Invert Boolean…"]).toBe("反转布尔值…");
+  expect(zh["Invert Boolean is not supported for {name}"]).toBe("{name} 不支持反转布尔值");
+  expect(zh["Caret should be on a boolean variable, parameter, attribute or method"]).toBe(
+    "光标应位于布尔变量、参数、属性或方法上",
+  );
+  expect(zh["Selected code should contain a boolean variable, parameter, attribute or method"]).toBe(
+    "所选代码应包含布尔变量、参数、属性或方法",
+  );
+  expect(zh["A use through an unresolved receiver may refer to this boolean"]).toBe(
+    "通过未解析接收者的用法可能指向此布尔值",
+  );
+  expect(zh["A decorator target may refer to this boolean"]).toBe("装饰器目标可能指向此布尔值");
 });

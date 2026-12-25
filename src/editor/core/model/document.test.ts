@@ -597,7 +597,7 @@ describe("DocumentManager + slots", () => {
         const dirty = state[path]?.dirty;
         if (dirty !== undefined && dirty !== previous[path]?.dirty) transitions.push(dirty);
       });
-      let pending: Promise<void> | undefined;
+      let pending: Promise<string | undefined> | undefined;
       try {
         slot.dispatchLocal({ changes: { from: 4, insert: " saved" } });
         await model.sync.whenIdle();
@@ -689,7 +689,7 @@ describe("DocumentManager + slots", () => {
       await write.promise;
       await originalSave(doc);
     });
-    let pending: Promise<void> | undefined;
+    let pending: Promise<string | undefined> | undefined;
     try {
       slot.dispatchLocal({ changes: { from: 4, insert: " first" } });
       await model.sync.whenIdle();
@@ -1163,6 +1163,28 @@ describe("DocumentManager + slots", () => {
       expect(manager.byPath.has("/p/b.txt")).toBe(false);
       await manager.saveAll("explicit");
       expect(backend.files.get("/p/a.txt")).toBe("changed a\n");
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("reports the paths its save wrote, and nothing for a file it did not write", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a\n", "/p/b.txt": "b\n" }, { files: { autoSave: false } });
+    try {
+      const a = await manager.acquire("/p/a.txt");
+      const slot = new EditorSlot(a, "t1", host);
+      backend.patch(a.doc, [{ from: 0, to: 0, insert: "changed " }]);
+      slot.dispose();
+      await manager.acquire("/p/b.txt");
+      await new Promise((r) => setTimeout(r, 0));
+      const written = new Set<string>();
+      await manager.saveAll("explicit", false, undefined, written);
+      expect(backend.files.get("/p/a.txt")).toBe("changed a\n");
+      expect(written).toEqual(new Set(["/p/a.txt"]));
+      // A save that writes nothing reports nothing.
+      written.clear();
+      await manager.saveAll("explicit", false, undefined, written);
+      expect(written.size).toBe(0);
     } finally {
       manager.stop();
     }

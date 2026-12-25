@@ -135,6 +135,18 @@ smoke! {
     openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
 }
 
+/// Add New Project of a solution: the project alone, without a solution or `.gitignore` of its own.
+#[test]
+#[ignore]
+fn dotnet_for_an_existing_solution() {
+    let (_tmp, dir) = create_project("dotnet", false, &[("template", "classlib"), ("solution", "existing")]);
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.retain(|n| n != "obj");
+    names.sort();
+    assert_eq!(names, ["Class1.cs", "smoke-app.csproj"]);
+}
+
 /// A JavaScript project without Git keeps the edited package name and Gleam's starter files.
 #[test]
 #[ignore]

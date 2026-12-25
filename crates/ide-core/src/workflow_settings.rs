@@ -315,6 +315,8 @@ pub struct CommitSettings {
     pub cleanup: bool,
     /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
     pub fix_on_commit: bool,
+    /// Apply the fixes `go fix` suggests to Go files before composing the commit.
+    pub go_fix: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -357,6 +359,7 @@ impl Default for CommitSettings {
             optimize_imports: false,
             cleanup: false,
             fix_on_commit: false,
+            go_fix: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,
@@ -590,6 +593,8 @@ pub struct BuildSettings {
     /// Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options.
     #[specta(optional)]
     pub javac_heap_mb: Option<u32>,
+    /// JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`.
+    pub javac_vm_options: String,
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
@@ -604,6 +609,7 @@ impl Default for BuildSettings {
             open_tool_window: "onError".into(),
             focus_tool_window: "never".into(),
             javac_heap_mb: None,
+            javac_vm_options: String::new(),
             xcode_index_build: true,
             javac_options: String::new(),
         }

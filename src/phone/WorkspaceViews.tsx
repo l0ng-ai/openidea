@@ -438,7 +438,10 @@ export function ProjectRow({
           swipeClose.onClose();
         }}
       >
-        <T>Close</T>
+        <Icon name="close" size={16} />
+        <span>
+          <T>Close</T>
+        </span>
       </button>
     </div>
   );

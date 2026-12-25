@@ -93,6 +93,8 @@ export class DocSync {
   buffer: ChangeSet | null = null;
   /** Number of local edit requests acked; `saveAndHandOff` compares it to find edits made during a save. */
   acked = 0;
+  /** The version of the text that the last change of `localText` was made to; null when it had local edits. */
+  changedFrom: number | null = null;
 
   private inflightBase = 0;
   /** inflight was transformed over a remote patch; its request will be rejected. */
@@ -126,9 +128,15 @@ export class DocSync {
     return !this.inflight && !this.buffer && !this.resyncing;
   }
 
+  /** The version whose text `localText` is; null with local edits. */
+  private get textVersion(): number | null {
+    return this.inflight || this.buffer ? null : this.serverVersion;
+  }
+
   /** Records a local change (CodeMirror coordinates of the current local text). */
   local(changes: ChangeSet) {
     if (this.disposed || changes.empty) return;
+    this.changedFrom = this.textVersion;
     this.localText = changes.apply(this.localText);
     this.buffer = this.buffer ? this.buffer.compose(changes) : changes;
     if (!this.flushScheduled) {
@@ -358,6 +366,7 @@ export class DocSync {
       this.hardResync(e);
       return;
     }
+    this.changedFrom = this.textVersion;
     this.confirmed = p.apply(this.confirmed);
     this.serverVersion = patch.version;
     if (this.inflight) {
@@ -409,6 +418,7 @@ export class DocSync {
       this.recoverDraft(snap, reason);
       return;
     }
+    this.changedFrom = this.textVersion;
     const hadLocal = !!this.inflight || !!this.buffer;
     const local = this.localText.toString();
     this.inflight = null;

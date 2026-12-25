@@ -14,13 +14,14 @@ import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigat
 import { showHint } from "@/editor/lsp/hint";
 import { registerActions, executeAction, type Action } from "@/platform/actions";
 import { call, commands, isCancelled, nextRequestId, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService } from "@/workbench/contributions";
 import { fileIconName } from "@/ui";
 import { registerRelatedProvider, relatedItems } from "@/editor/relatedProviders";
-import { createTestFor, gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
+import { createTestFor, gotoTestOrSubject, methodAtCaretInOutline, type TestNavDeps } from "./gotoTest";
 import { componentFileItems } from "./componentFiles";
 import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
@@ -31,11 +32,15 @@ import {
   memberAt,
   methodSignature,
   methodStop,
+  placeItem,
+  promptOutline,
   superMethods,
   topLevelTypeAt,
   withdrawnLevelsEmpty,
+  type CaretMember,
   type SuperDeps,
 } from "./structureNav";
+import { documentedMember, phpInheritDocNavigation } from "./phpInheritDoc";
 import { tx } from "@/platform/i18n";
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
@@ -103,10 +108,25 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
 
 async function superMethod(view: EditorView) {
   const ctx = docOf(view);
-  if (!ctx) return;
-  const at = await caretOutline(view, ctx);
-  if (!at) return;
-  const { method, type } = memberAt(at.outline, at.caret);
+  const at = ctx && (await caretOutline(view, ctx));
+  if (at) await openSuper(view, ctx, memberAt(at.outline, at.caret));
+}
+
+/** The super method whose comment `{@inheritDoc}` in the comment that ends at `commentEnd` inherits. */
+async function inheritedDoc(view: EditorView, commentEnd: number, superseded?: () => boolean) {
+  const ctx = docOf(view);
+  const at = ctx && (await caretOutline(view, ctx));
+  if (!at || superseded?.()) return;
+  const member = documentedMember(at.outline, offsetToPos(view.state.doc, commentEnd));
+  await openSuper(view, ctx, member ?? { method: null, type: null }, superseded);
+}
+
+async function openSuper(
+  view: EditorView,
+  ctx: EditorDocContext,
+  { method, type }: CaretMember,
+  superseded?: () => boolean,
+) {
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
   if (method && type)
@@ -118,9 +138,13 @@ async function superMethod(view: EditorView) {
     );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
-    locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
+    const placed = await Promise.all(
+      supers.map((s) => placeItem(s, (path) => withDoc(path, (doc) => promptOutline(outlineOf(doc))))),
+    );
+    locs = placed.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
   }
   if (!locs.length && method) locs = await superFallback(ctx, method.selection_range.start);
+  if (superseded?.()) return;
   locs = dedupeLocations(locs);
   const head = view.state.selection.main.head;
   if (!locs.length) {
@@ -149,10 +173,14 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
   return {
     projectRoot: () => useProject.getState().project?.root ?? null,
     roots: () => currentRoots(),
+    // Older remote servers only have the fuzzy search.
     findByName: async (name) =>
-      (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
-    open: async (path, offset) => {
-      const selection = offset !== undefined && path === ctx.path ? offsetToPos(view.state.doc, offset) : undefined;
+      hostSupports("find_files_named")
+        ? findFilesNamed(name)
+        : (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
+    open: async (path, target) => {
+      const selection =
+        typeof target === "number" ? (path === ctx.path ? offsetToPos(view.state.doc, target) : undefined) : target;
       await editorService().openFile(path, { selection, focus: true });
     },
     choose: (title, items) =>
@@ -175,6 +203,13 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
       const outline = await call(commands.docOutline(ctx.doc));
       return topLevelTypeAt(outline, offsetToPos(view.state.doc, view.state.selection.main.head))?.name ?? null;
     },
+    methodAtCaret: async () => {
+      await whenSynced(view);
+      const outline = await outlineOf(ctx.doc);
+      const method = methodAtCaretInOutline(outline, offsetToPos(view.state.doc, view.state.selection.main.head));
+      return method;
+    },
+    outline: (path) => withDoc(path, outlineOf),
     createPythonTest: (req) =>
       void createPythonTest(view, ctx, req).catch((e) => showHint(view, String(e), { tone: "error" })),
     createTest: ({ directory, name, extension }) =>
@@ -323,7 +358,7 @@ export function registerNavigationActions(): () => void {
   const unregister = registerActions([
     editorAction("navigate.gotoTest", "Test", gotoTest, { keywords: ["go to test", "test subject", "create test"] }),
     editorAction("navigate.createTest", "Create Test…", createTest, {
-      keywords: ["new test", "generate test", "pytest"],
+      keywords: ["new test", "generate test", "pytest", "unittest"],
     }),
     alsoInDiff(
       editorAction("navigate.superMethod", "Super Method", superMethod, {
@@ -364,6 +399,9 @@ export function registerNavigationActions(): () => void {
   };
 }
 
+/** Go to Declaration on PHPDoc's `{@inheritDoc}`. */
+export const phpInheritDoc = (ctx: EditorDocContext) => phpInheritDocNavigation(ctx, inheritedDoc);
+
 export { implementationGutter } from "./implementationGutter";
 export { springAopGutter } from "./springAopGutter";
 export { springEventGutter } from "./springEventGutter";
@@ -371,3 +409,5 @@ export { recursionGutter } from "./recursionGutter";
 export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";
+export { PythonCreateTestDialog } from "./PythonCreateTestDialog";
+export { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonTestDialogStore";

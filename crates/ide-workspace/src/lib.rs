@@ -15,6 +15,7 @@ pub mod process;
 pub mod project_discovery;
 pub mod recent;
 pub mod roots;
+pub mod sass_members;
 pub mod settings;
 pub mod settings_sync;
 mod style_imports;

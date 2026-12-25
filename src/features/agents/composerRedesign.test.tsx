@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
@@ -6,6 +7,9 @@ import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 
 const ipcMocks = vi.hoisted(() => ({
   ghPrList: vi.fn(),
+  get agentConversation(): ReturnType<typeof conversationOf> {
+    return conversationOf(this.agentEntries);
+  },
   agentEntries: vi.fn(),
   findFiles: vi.fn(),
   findDirs: vi.fn(),
@@ -17,6 +21,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       ghPrList: (...args: unknown[]) => ipcMocks.ghPrList(...args),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: (...args: unknown[]) => ipcMocks.agentEntries(...args),
       findFiles: (...args: unknown[]) => ipcMocks.findFiles(...args),
       findDirs: (...args: unknown[]) => ipcMocks.findDirs(...args),

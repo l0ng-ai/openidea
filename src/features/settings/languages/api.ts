@@ -29,30 +29,46 @@ interface SdkCache {
   byKind: Partial<Record<SdkKind, Sdk[]>>;
   loading: Partial<Record<SdkKind, boolean>>;
   errors: Partial<Record<SdkKind, string>>;
+  /** Incremented whenever an SDK is added via `rememberSdk` (even when reusing a path). */
+  revisions?: Partial<Record<SdkKind, number>>;
 }
 
-export const useSdks = create<SdkCache>(() => ({ byKind: {}, probed: {}, loading: {}, errors: {} }));
+export const useSdks = create<SdkCache>(() => ({ byKind: {}, probed: {}, loading: {}, errors: {}, revisions: {} }));
 
 const inflight = new Map<SdkKind, Promise<Sdk[]>>();
+/**
+ * Lists created solely by `rememberSdk` before any machine scan ran in this window.
+ * Kept as a `WeakSet` on the array instance so `detectSdks` still runs its first real
+ * scan and merges those remembered SDKs, while direct store seeds in tests stay unaffected.
+ */
+const provisionalLists = new WeakSet<Sdk[]>();
 
 /** Detected SDKs of `kind`; cached unless `force`. */
 export function detectSdks(kind: SdkKind, force = false): Promise<Sdk[]> {
   const cached = useSdks.getState().byKind[kind];
-  if (cached && !force) return Promise.resolve(cached);
+  if (cached && !provisionalLists.has(cached) && !force) return Promise.resolve(cached);
   const running = inflight.get(kind);
   if (running) return running;
   if (!isTauri()) {
-    useSdks.setState((s) => ({ byKind: { ...s.byKind, [kind]: [] } }));
-    return Promise.resolve([]);
+    useSdks.setState((s) => ({ byKind: { ...s.byKind, [kind]: s.byKind[kind] ? [...s.byKind[kind]] : [] } }));
+    return Promise.resolve(useSdks.getState().byKind[kind] ?? []);
   }
   useSdks.setState((s) => ({ loading: { ...s.loading, [kind]: true } }));
   const p = call(commands.sdkDetect(kind))
     .then((list) => {
-      useSdks.setState((s) => ({
-        byKind: { ...s.byKind, [kind]: list },
-        errors: { ...s.errors, [kind]: undefined },
-      }));
-      return list;
+      let merged = list;
+      useSdks.setState((s) => {
+        const prev = s.byKind[kind];
+        merged =
+          !force && prev && provisionalLists.has(prev)
+            ? [...prev.filter((x) => !list.some((y) => y.path === x.path)), ...list]
+            : list;
+        return {
+          byKind: { ...s.byKind, [kind]: merged },
+          errors: { ...s.errors, [kind]: undefined },
+        };
+      });
+      return merged;
     })
     .catch((e: unknown) => {
       useSdks.setState((s) => ({ errors: { ...s.errors, [kind]: String((e as Error)?.message ?? e) } }));
@@ -70,8 +86,14 @@ export function detectSdks(kind: SdkKind, force = false): Promise<Sdk[]> {
 export function rememberSdk(kind: SdkKind, sdk: Sdk) {
   const remember = () =>
     useSdks.setState((s) => {
-      const list = s.byKind[kind] ?? [];
-      return { byKind: { ...s.byKind, [kind]: [sdk, ...list.filter((x) => x.path !== sdk.path)] } };
+      const prev = s.byKind[kind];
+      const next = [sdk, ...(prev ?? []).filter((x) => x.path !== sdk.path)];
+      if (!prev || provisionalLists.has(prev)) provisionalLists.add(next);
+      const rev = (s.revisions?.[kind] ?? 0) + 1;
+      return {
+        byKind: { ...s.byKind, [kind]: next },
+        revisions: { ...s.revisions, [kind]: rev },
+      };
     });
   remember();
   // An already-running scan may not include this newly added environment.

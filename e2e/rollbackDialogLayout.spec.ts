@@ -1,4 +1,4 @@
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, test, testWindows } from "./fixtures";
 import type { DiffEntryRequest, FileStatus } from "../src/bindings";
 
 test("Rollback fits a short window and scopes its options to checked files", async ({ workbench: page }) => {
@@ -93,6 +93,49 @@ test("Rollback fits a short window and scopes its options to checked files", asy
   await expect(dialog).toBeHidden();
   await expect.poll(() => ipcCalls(page, "vcs_discard")).toEqual([{ paths: [modified[0]] }]);
   expect(await ipcCalls(page, "vcs_unstage")).toEqual([]);
+});
+
+testWindows("Ctrl+Alt+Z in the Commit menu rolls back the right-clicked file", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const branch = { head: "main", headCommit: "c1", upstream: null, ahead: 0, behind: 0, operation: null };
+    const h = window.__ipc.handlers;
+    h.vcs_roots = () => [{ root, ...branch }];
+    h.vcs_branch_info = () => branch;
+    h.vcs_status = () =>
+      ["build.gradle.kts", "settings.gradle.kts"].map((relPath) => ({
+        path: root + "/" + relPath,
+        relPath,
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      }));
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs, refreshNow } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root });
+    await refreshNow();
+  });
+  await page.keyboard.press("Control+k");
+  const changes = page.getByRole("tree", { name: "Changes", exact: true });
+  await changes.getByText("build.gradle.kts", { exact: true }).click();
+  await changes.getByText("settings.gradle.kts", { exact: true }).click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: /^Rollback/ })).toBeVisible();
+
+  await page.keyboard.press("Control+Alt+z");
+
+  const dialog = page.getByRole("dialog", { name: "Rollback Changes", exact: true });
+  const files = dialog.getByRole("tree", { name: "Files to roll back" });
+  await expect(menu).toBeHidden();
+  await expect(files).toBeFocused();
+  await expect(files.getByRole("checkbox", { name: "Include settings.gradle.kts", exact: true })).toBeChecked();
+  await expect(files.getByRole("checkbox", { name: "Include build.gradle.kts", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(changes).toBeFocused();
+  expect(await ipcCalls(page, "vcs_discard")).toEqual([]);
 });
 
 test("a selected submodule can restore the parent index and checkout separately", async ({ workbench: page }) => {

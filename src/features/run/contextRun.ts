@@ -9,7 +9,7 @@ import { executeAction, getAction } from "@/platform/actions";
 import { parseArgs } from "@/platform/commandLine";
 import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { useBuildModel } from "@/platform/buildModel";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -44,7 +44,7 @@ import { isPythonPackage, loadPythonPackages } from "./pythonPackages";
 import { remoteDebugBlocked } from "./remote";
 import { toolEnv } from "./runtimes";
 import { adoptTemporary, debugSingleInstance, loadConfigs, modifyTemporary, startRun, useRun } from "./store";
-import { zigTargets } from "./targets";
+import { detectRunTargets, zigTargets } from "./targets";
 import { tx } from "@/platform/i18n";
 
 const CONTENT_LIMIT = 400_000;
@@ -120,6 +120,32 @@ export async function produceResolved(input: ContextInput, dir = false): Promise
     lang === "php" || lang === "shebang",
   );
   return produceContext(fresh, env);
+}
+
+/** A run point of a file as an agent sees it: its 1-based line and the configuration it starts. */
+export interface RunPoint {
+  line: number;
+  elementText: string;
+  config: RunConfig;
+}
+
+/** The run points of a file, or the one enclosing `line` (1-based), for the MCP server. */
+export async function runPoints(path: string, content: string, line: number | null): Promise<RunPoint[]> {
+  await ensureConfigs();
+  const input: ContextInput = { ...projectContext(), path, content };
+  if (line !== null) {
+    const p = await produceResolved({ ...input, line: line - 1 });
+    if (p?.missing) throw new Error([p.missing.title, p.missing.body].filter(Boolean).join(": "));
+    return p?.config ? [{ line, elementText: p.name, config: p.config }] : [];
+  }
+  const points = new Map<number, RunPoint>();
+  const rel = input.root ? relativePath(input.root, path) : path;
+  for (const target of detectRunTargets(content, rel)) {
+    if (points.has(target.line + 1)) continue;
+    const config = produceContext({ ...input, line: target.line }, OPTIMISTIC)?.config;
+    if (config) points.set(target.line + 1, { line: target.line + 1, elementText: target.name, config });
+  }
+  return [...points.values()];
 }
 
 function reportMissing(p: Produced) {

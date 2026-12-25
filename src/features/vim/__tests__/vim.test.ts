@@ -293,6 +293,32 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it.each(["inoremap", "imap"])("does nothing for a key mapped to <nop> with %s", (command) => {
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc(`${command} X <nop>\n${command} <C-u> <Nop>\nnnoremap x <NOP>`).commands);
+    Vim.handleKey(cm as never, "x", "user");
+    Vim.handleKey(cm as never, "i", "user");
+    Vim.handleKey(cm as never, "X", "user");
+    Vim.handleKey(cm as never, "<C-u>", "user");
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+    expect(cm.state.vim?.insertMode).toBe(true);
+    view.destroy();
+  });
+
+  it("runs a mapping with joined flags, and leaves the key of an <expr> one to Vim", () => {
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc("nnoremap <nowait><silent> X x\nnnoremap <expr> j v:count ? 'j' : 'gj'").commands);
+    Vim.handleKey(cm as never, "X", "user");
+    expect(view.state.doc.toString()).toBe("ne two\nthree");
+    Vim.handleKey(cm as never, "j", "user");
+    expect(cm.state.vim?.visualMode).toBeFalsy();
+    expect(view.state.selection.main.head).toBe("ne two\n".length);
+    applyRcCommands([]);
+    view.destroy();
+  });
+
   it("breaks insert undo at <C-g>u instead of inserting it literally", () => {
     const view = makeView([vimExtension(), history()]);
     const cm = getCM(view)!;

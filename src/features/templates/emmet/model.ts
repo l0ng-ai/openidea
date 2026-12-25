@@ -7,6 +7,7 @@
 import type { UserConfig } from "emmet";
 import { razorContextAt } from "@/editor/core/cm/razor/scan";
 import { scanExpressions } from "@/editor/core/cm/svelte/scan";
+import { useEmmetSettings } from "./store";
 
 type Emmet = typeof import("emmet");
 let emmet: Emmet | null = null;
@@ -29,7 +30,7 @@ export interface EmmetSyntax {
 }
 
 /** Languages with markup expansion; `<style>` / `<script>` regions are handled. */
-const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "razor"]);
+const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "gohtml", "razor"]);
 const STYLESHEET_LANGUAGES: Record<string, string> = { css: "css", scss: "scss", less: "less", sass: "sass" };
 /** Languages with JSX expansion (`.card` → `<div className="card">`); the context comes from the syntax tree. */
 export const JSX_LANGUAGES = new Set(["typescriptreact", "javascriptreact"]);
@@ -75,9 +76,9 @@ export function syntaxAt(language: string, before: string): EmmetSyntax | null {
   // Razor: only in markup, not in C# (`@{ var a = 1; }`) or a comment (`@* … *@`).
   if (language === "razor" && razorContextAt(text, text.length) !== "markup") return null;
   if (lastMatch(text, /<!--/g) > lastMatch(text, /-->/g)) return null;
-  // Not inside a Django or Jinja tag, variable or comment (`{% if user|`).
+  // Not inside a Django, Jinja or Go template tag, variable or comment (`{% if user|`).
   if (
-    (language === "django-html" || language === "jinja-html") &&
+    (language === "django-html" || language === "jinja-html" || language === "gohtml") &&
     lastMatch(text, /\{[%{#]/g) > lastMatch(text, /[%}#]\}/g)
   )
     return null;
@@ -102,6 +103,19 @@ function field(index: number, placeholder: string): string {
 /** Escapes text so CodeMirror's snippet parser leaves it as is. */
 function escapeSnippet(text: string): string {
   return text.replace(/[$#]\{/g, (m) => `${m[0]}\\{`);
+}
+
+/** CSS property names in Emmet's stylesheet snippets, e.g. `m` → `margin`, `c` → `color:${1:#000}`. */
+let cssPropertyNames: Set<string> | null = null;
+
+function knownCssProperties(engine: Emmet): Set<string> {
+  if (cssPropertyNames) return cssPropertyNames;
+  const names = new Set<string>();
+  for (const value of Object.values(engine.resolveConfig({ type: "stylesheet", syntax: "css" }).snippets)) {
+    const match = /^([a-z][a-z-]*)(?:\s*:|$)/.exec(value);
+    if (match) names.add(match[1]!);
+  }
+  return (cssPropertyNames = names);
 }
 
 function config(syntax: EmmetSyntax, fields: boolean): UserConfig {
@@ -140,13 +154,81 @@ export function expandAt(line: string, col: number, syntax: EmmetSyntax): Expans
   if (/^\d/.test(abbr) || abbr.startsWith("/")) return null;
   let snippet: string;
   try {
-    snippet = emmet.default(abbr, config(syntax, true));
+    const userConfig = config(syntax, true);
+    // Emmet's stylesheet.strictMatch drops full property names (`margin`, `color`), so reject only
+    // expansions that introduce a property the stylesheet snippets do not define.
+    if (syntax.type === "stylesheet" && !useEmmetSettings.getState().expandUnknown) {
+      const resolved = emmet.resolveConfig(userConfig);
+      const nodes = emmet.parseStylesheet(abbr, resolved);
+      const known = knownCssProperties(emmet);
+      if (nodes.some((node) => node.name !== undefined && !known.has(node.name))) return null;
+      snippet = emmet.stringifyStylesheet(nodes, resolved);
+    } else {
+      snippet = emmet.default(abbr, userConfig);
+    }
   } catch {
     return null;
   }
-  // Stylesheets: unknown words expand to themselves (`foo` → `foo: ;`) or nothing.
+  // Stylesheets: unknown words expand to themselves (`foo` → `foo: ${0};`) unless rejected above, or nothing.
   if (!snippet || (syntax.type === "stylesheet" && !/[:;]/.test(snippet))) return null;
   return { from: found.start, to: found.end, snippet };
+}
+
+// ---------------------------------------------------------------------------
+// Surround with Emmet
+
+/** Elements an abbreviation may repeat, except one per line: `p*99999999` or `ul*>li*` would freeze the IDE. */
+const MAX_REPEAT = 10_000;
+/** What Emmet itself turns into an `href` when it wraps it with `a`. */
+const LINK_RE = /^(?:(?:(?:https?:|ftp:|file:)?\/\/|(?:www|ftp)\.)\S*|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,5})$/;
+/** Stands for a `"` of the wrapped text, which has to be escaped only in an attribute. */
+const QUOTE = "\uE002";
+
+/**
+ * `text` wrapped with `abbreviation` as a CodeMirror snippet: in the innermost element, or line
+ * by line in one with a `*` without a count (`ul>li*`). Null when the abbreviation is not valid
+ * or has no place for the text.
+ */
+export function wrapWithAbbreviation(abbreviation: string, text: string, syntax: EmmetSyntax): string | null {
+  const abbr = abbreviation.trim();
+  if (!emmet || !abbr || /^\d/.test(abbr)) return null;
+  const engine = emmet.default;
+  const operators = abbr.replace(/\\[\s\S]|\{[^}]*\}|\[[^\]]*\]/g, "");
+  const parts = /\*(?!\d)/.test(operators)
+    ? text
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : [text];
+  const repeat = [...operators.matchAll(/\*(\d*)/g)].reduce((n, m) => n * (m[1] ? Number(m[1]) || 1 : parts.length), 1);
+  if (repeat > Math.max(MAX_REPEAT, parts.length)) return null;
+  const base = config(syntax, true);
+  const wrap = (wrapped: string[]) =>
+    engine(abbr, {
+      ...base,
+      text: wrapped,
+      options: {
+        ...base.options,
+        "output.text": (t: string) => t.replace(/[{}]/g, "\\$&"),
+        // Otherwise `a` gets an empty `href` without a tab stop.
+        "markup.href": LINK_RE.test(text),
+      },
+    });
+  try {
+    // Emmet drops the text (`lorem`), repeats it (`!`) or puts it into a void element (`br`).
+    const probe = wrap(parts.map((_, i) => `\uE000${i}\uE001`));
+    const found = [...probe.matchAll(/\uE000(\d+)\uE001(?:\s*<\/([^>]*)>)?/g)];
+    const placed =
+      new Set(found.map((m) => m[1])).size === parts.length &&
+      // `$#` puts it anywhere, any number of times.
+      (abbr.includes("$#") || (found.length === parts.length && found.every((m) => m[2] && !VOID.has(m[2]))));
+    if (!placed) return null;
+    return wrap(parts.map((part) => part.replaceAll('"', QUOTE)))
+      .replace(/="[^"]*"/g, (value) => value.replaceAll(QUOTE, "&quot;"))
+      .replaceAll(QUOTE, '"');
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +333,53 @@ export function enclosingTag(source: string, pos: number, language: string): Tag
   }
   for (const open of stack) finish(open, text.length);
   return best;
+}
+
+/** Whether every tag in `text` is opened and closed there. Names in capitals are components, never void elements. */
+function tagsBalanced(text: string): boolean {
+  const open: string[] = [];
+  TAG_RE.lastIndex = 0;
+  for (const [, slash, name, , selfClosing] of text.matchAll(TAG_RE)) {
+    if (!name) continue;
+    if (slash) {
+      if (open.pop() !== name) return false;
+    } else if (!selfClosing && !VOID.has(name)) open.push(name);
+  }
+  return !open.length;
+}
+
+/**
+ * The syntax for wrapping `from..to` of a `language` document (not JSX), or null where an end of the
+ * range is not in markup: in a tag, comment, `{…}` / `{{ … }}`, script or style. `whole`: the range
+ * must also not hold only one of the tags of an element or a template block.
+ */
+export function wrapSyntax(
+  source: string,
+  language: string,
+  from: number,
+  to: number,
+  whole: boolean,
+): EmmetSyntax | null {
+  if (!MARKUP_LANGUAGES.has(language)) return null;
+  const expressions =
+    language === "svelte"
+      ? scanExpressions(source)
+      : language === "razor"
+        ? []
+        : [...source.matchAll(/\{\{[\s\S]*?(?:\}\}|$)/g)].map((m) => ({ from: m.index, to: m.index + m[0].length }));
+  // The `<` and `>` of the code in them are not markup.
+  let text = "";
+  for (const e of expressions) text += source.slice(text.length, e.from) + "_".repeat(e.to - e.from);
+  text += source.slice(text.length);
+  let syntax: EmmetSyntax | null = null;
+  for (const pos of [from, to]) {
+    syntax = syntaxAt(language, text.slice(0, pos));
+    if (syntax?.type !== "markup" || expressions.some((e) => e.from < pos && pos < e.to)) return null;
+    const tag = enclosingTag(text, pos, "html");
+    if (tag && tag.from < pos && pos < tag.to) return null;
+  }
+  const block = /\{(?:[#:/]|%)/.test(source.slice(from, to));
+  return whole && (block || !tagsBalanced(text.slice(from, to))) ? null : syntax;
 }
 
 export interface TextEdit {

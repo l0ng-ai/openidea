@@ -3,7 +3,7 @@
 //! Indexing never blocks the UI: queries answer from whatever is indexed so far
 //! and `IdeEvent::IndexState` tells the UI when it is complete ("dumb mode").
 
-use ide_core::{IdeResult, MatchIndices, Range, SharedSink, SymbolKind};
+use ide_core::{IdeResult, MatchIndices, Range, SharedSink, Subtrees, SymbolKind};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -599,6 +599,24 @@ impl ProjectIndex {
         out
     }
 
+    /// The indexed files below any of `folders`, VCS-ignored ones left out. `None` past
+    /// `limit`, or when the index is busy: a file watcher waits for this.
+    pub fn files_below(&self, folders: &[PathBuf], limit: usize) -> Option<Vec<PathBuf>> {
+        let filter = self.shared.filter();
+        let data = self.shared.data.try_read_for(Duration::from_millis(100))?;
+        let known = |path: &Path| {
+            filter.rel(path).is_some_and(|rel| data.dirs.contains_key(format!("{rel}/").as_str()))
+                || filter.roots().any(|root| root.starts_with(path))
+        };
+        let folders = Subtrees::new(folders.iter().map(PathBuf::as_path).filter(|path| known(path)));
+        if folders.is_empty() {
+            return Some(Vec::new());
+        }
+        let files = data.files.iter().flatten().filter(|e| !e.ignored && folders.contains(&e.path));
+        let files: Vec<PathBuf> = files.take(limit + 1).map(|e| e.path.to_path_buf()).collect();
+        (files.len() <= limit).then_some(files)
+    }
+
     /// Refreshes ignore matchers and indexed entries in the affected subtrees.
     pub fn ignore_rules_changed(&self, dirs: &[PathBuf]) {
         let filter = self.shared.filter();
@@ -673,7 +691,7 @@ impl ProjectIndex {
     /// Releases spare memory and compacts the on-disk cache ("Clear caches").
     /// Blocking; call off the UI thread.
     pub fn compact(&self) {
-        self.shared.data.write().shrink();
+        self.shared.shrink_data();
         if let Some(store) = &self.shared.store {
             if let Err(e) = store.compact() {
                 tracing::debug!("index compact: {e}");
@@ -899,6 +917,20 @@ pub mod bench_support {
 
         pub fn find_symbols(&self, query: &str, filter: SymbolFilter, limit: usize) -> Vec<SymbolMatch> {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
+        }
+
+        pub fn symbols_named_within(
+            &self,
+            name: &str,
+            kind: Option<SymbolKind>,
+            roots: &[PathBuf],
+            limit: usize,
+        ) -> Vec<SymbolMatch> {
+            matching::symbols_named_within(&self.data, name, kind, roots, limit)
+        }
+
+        pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
+            matching::symbols_named_any(&self.data, names, root, limit)
         }
 
         pub fn inheritance(&self) -> Vec<ClassDecl> {

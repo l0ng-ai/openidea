@@ -1,21 +1,26 @@
 /** What the Services toolbar, context menu and `docker.*` actions do with a node of a connection. */
 import { writeClipboardText } from "@/platform/clipboard";
+import { parseArgs } from "@/platform/commandLine";
 import { tx, txTemplate } from "@/platform/i18n";
-import type { PruneTarget } from "@/platform/ipc";
+import type { ComposeService, PruneTarget } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
-import { promptText } from "./dialogs";
+import { openCreateContainerDialog } from "./createContainer";
+import { promptExec, promptText } from "./dialogs";
+import { rememberExec } from "./execHistory";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
 import {
+  composeServiceOf,
   imageRemovalRef,
   isDevContainer,
   isRunning,
   nodeContainers,
   nodeLabel,
+  serviceReplicas,
   shortId,
   type DockerTarget,
   type ServiceNode,
@@ -31,6 +36,7 @@ import {
   pushImage,
   refresh,
   removeObjects,
+  scaleService,
   setDockerFilters,
   useServices,
   type DetailTab,
@@ -256,15 +262,46 @@ export function execShell(t: DockerTarget | null, root = false) {
   });
 }
 
+/**
+ * Exec…: asks for a command and runs it in the container, without a shell around it (as
+ * `docker exec` does). The terminal tab stays when the command ends, so its output can be read.
+ */
+export async function execPrompt(t: DockerTarget | null) {
+  const c = t?.node.kind === "container" ? t.node.container : null;
+  if (!t || !c || !isRunning(c)) return;
+  const command = await promptExec(c.name);
+  if (!command) return;
+  const args = parseArgs(command);
+  // As in a shell, a leading space keeps the command (a password in it) out of the history.
+  if (!/^\s/.test(command)) rememberExec(command.trim());
+  const snap = connectionState(t.conn).snapshot;
+  void executeAction("terminal.runCommand", {
+    program: snap?.executable ?? "docker",
+    args: [...(snap?.globalArgs ?? []), "exec", "-it", c.id, ...args],
+    name: `${c.name}: ${args[0]}`,
+    keepOpen: true,
+  });
+}
+
 /** Push Image…: the image under another repository or tag when the name is changed. */
 export async function pushPrompt(conn: string, image: string) {
   const target = await promptText("Push Image", "Push as:", "e.g. registry.example.com/team/app:1.0", image);
   if (target) await pushImage(conn, image, target);
 }
 
-export async function pullPrompt(conn: string) {
-  const ref = await promptText("Pull Image", "Image to pull:", "e.g. postgres:16 or ghcr.io/org/app:latest");
-  if (ref) await pullImage(conn, ref);
+export async function pullPrompt(conn: string, image = "", platform: string | null = null) {
+  const label = platform ? tx`Image to pull for ${platform}:` : "Image to pull:";
+  const ref = await promptText("Pull Image", label, "e.g. postgres:16 or ghcr.io/org/app:latest", image);
+  if (ref) await pullImage(conn, ref, platform);
+}
+
+/** Scale…: runs the service in the number of containers entered. */
+export async function scalePrompt(conn: string, service: ComposeService) {
+  const now = serviceReplicas(connectionState(conn).snapshot, service);
+  // Not 0: a service without containers is gone from the tree, and could not be scaled back.
+  const valid = (v: string) => /^[1-9]\d{0,3}$/.test(v);
+  const count = await promptText(tx`Scale ${service.service}`, "Number of containers:", "", String(now), valid);
+  if (count) await scaleService(conn, service, Number(count));
 }
 
 const PRUNE: Array<[PruneTarget, string, string]> = [
@@ -354,6 +391,13 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
   }
   if (n.kind === "container") {
     const running = isRunning(n.container);
+    const service = composeServiceOf(n.container);
+    if (service)
+      items.push({
+        label: "Scale…",
+        disabled: !service.files.length || !!targetBusy(t) || !!useServices.getState().task,
+        run: () => void scalePrompt(conn, service),
+      });
     items.push(
       n.container.state === "paused"
         ? { label: "Unpause", icon: "resume", run: () => void containerOp(conn, [n.container.id], "unpause") }
@@ -408,11 +452,14 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
       { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
+      { label: "Exec…", icon: "terminal", disabled: !running, run: () => void execPrompt(t) },
       { kind: "separator" },
       { label: "Copy Container ID", icon: "copy", run: () => copy(n.container.id) },
       { label: "Copy Image Name", run: () => copy(n.container.image) },
     );
   }
+  if (n.kind === "image")
+    items.push({ label: "Create Container…", icon: "plus", run: () => openCreateContainerDialog(conn, n.image) });
   if (n.kind === "image" || n.kind === "volume" || n.kind === "network") {
     items.push({ label: "Dashboard", icon: "layout", run: () => showDetail("dashboard") });
     if (n.kind === "image") {

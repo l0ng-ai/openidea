@@ -1,9 +1,11 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{IdeError, IdeResult, IpcBytes, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -313,7 +315,7 @@ pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeRe
     .await
 }
 
-fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+pub(super) fn notify_vcs_of_created_file(project: &Project, path: &Path) {
     let paths = &[path.to_path_buf()];
     let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
         // New SVN paths go through the same frontend confirmation as Git's.
@@ -366,17 +368,20 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
 }
 
 #[command(trust = always)]
-pub fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
-    ide_vfs::create_dir(&path)
+pub async fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
+    super::blocking(move || ide_vfs::create_dir(&path)).await
 }
 
 /// The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 /// keeps its scratches on the server, where its file commands run.
 #[command(trust = always)]
-pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
+pub async fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
     let dir = host.data_dir.join("scratches");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's
@@ -594,6 +599,48 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     .await
 }
 
+/// How far a copy is: `path` is the item being copied, below the folder it is copied from.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct CopyProgress {
+    pub done: u32,
+    pub total: u32,
+    pub path: String,
+}
+
+/// Copies files and folders in order; why each one could not be copied. Cancelling removes the one
+/// being copied and leaves out the rest.
+pub(super) fn copy_items(
+    copies: &[ide_workspace::FileMove],
+    cancel: &CancellationToken,
+    on_progress: &Channel<CopyProgress>,
+) -> Vec<Option<IdeError>> {
+    let mut total = copies.len() as u32;
+    for c in copies {
+        // What can't be read is reported by its copy.
+        total += ide_vfs::count_items(&c.from, cancel).unwrap_or(0);
+    }
+    let mut done = 0;
+    let mut last: Option<std::time::Instant> = None;
+    let mut step = |item: &Path, top: &Path| {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(80)) {
+            let path = top.parent().and_then(|dir| item.strip_prefix(dir).ok()).unwrap_or(item);
+            let path = path.to_string_lossy().into_owned();
+            let _ = on_progress.send(CopyProgress { done, total: total.max(done), path });
+            last = Some(std::time::Instant::now());
+        }
+        done += 1;
+        Ok(())
+    };
+    let copy = |c: &ide_workspace::FileMove| {
+        step(&c.from, &c.from)?;
+        ide_workspace::file_ops::copy_with(&c.from, &c.to, &mut |item| step(item, &c.from))
+    };
+    copies.iter().map(copy).map(Result::err).collect()
+}
+
 /// Whether both paths reach the same file, however they are spelled; fails when either is missing.
 #[command(trust = always)]
 pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool> {
@@ -652,6 +699,94 @@ pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> Id
     .await
 }
 
+/// Path and 0-based line numbers to read for a preview.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLinesQuery {
+    pub path: PathBuf,
+    pub lines: Vec<u32>,
+}
+
+/// Reads only the requested lines of each file, as `fs_read_text` reads each file: `None` for a
+/// file that can't be read, and `None` for a line past the end. Cancellable with `cancel_request`.
+#[command(trust = always)]
+pub async fn fs_read_file_lines(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    files: Vec<FileLinesQuery>,
+) -> IdeResult<Vec<Option<Vec<Option<String>>>>> {
+    let project = host.project(window).ok();
+    let cancel = host.begin_project_read_request(window, request);
+    let result = host
+        .blocking(move || {
+            let read = |query: &FileLinesQuery| {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let text = match &project {
+                    Some(p) => p.text_of(&query.path).ok(),
+                    None => ide_vfs::load_text(&query.path).ok().map(|t| t.text),
+                }?;
+                Some(lines_at(&text, &query.lines))
+            };
+            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+            let chunk = files.len().div_ceil(workers).max(1);
+            let out = std::thread::scope(|scope| {
+                let parts: Vec<_> = files
+                    .chunks(chunk)
+                    .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                    .collect();
+                parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect::<Vec<_>>()
+            });
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            Ok(out)
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
+/// Lines of `text` as `text.split(/\r\n?|\n/)` would, keeping only `wanted` (0-based).
+fn lines_at(text: &str, wanted: &[u32]) -> Vec<Option<String>> {
+    let mut found = vec![None; wanted.len()];
+    if wanted.is_empty() {
+        return found;
+    }
+    let mut index: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (i, line) in wanted.iter().copied().enumerate() {
+        index.entry(line).or_default().push(i);
+    }
+    let last = *wanted.iter().max().unwrap();
+    let mut line_no = 0u32;
+    let mut rest = text;
+    loop {
+        let (head, next) = match rest.find(['\r', '\n']) {
+            Some(i) => {
+                let tail = &rest[i..];
+                let skip = if tail.starts_with("\r\n") { 2 } else { 1 };
+                (&rest[..i], Some(&tail[skip..]))
+            }
+            None => (rest, None),
+        };
+        if let Some(slots) = index.get(&line_no) {
+            for &slot in slots {
+                found[slot] = Some(head.to_string());
+            }
+        }
+        match next {
+            Some(tail) if line_no < last => {
+                line_no += 1;
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
 /// The file `window` may hand to the OS's default application: `path` itself, resolved, when it is a
 /// file inside the window's project (its folder or a content root). The window must be trusted and
 /// open locally; a remote window's files live on its own machine and are not launched here.
@@ -680,9 +815,14 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry, fs_canonicalize, inside_any_root, window_project};
+    use super::{
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, inside_any_root,
+        window_project,
+    };
+    use crate::ops::Channel;
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
+    use ide_core::{CancellationToken, Pos, Range, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -782,6 +922,104 @@ mod tests {
         // Unknown window with no open project is rejected.
         assert!(fs_canonicalize(&host, "other", inside).await.is_err());
     }
+
+    #[tokio::test]
+    async fn fs_read_file_lines_returns_requested_lines_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let crlf = root.join("crlf.txt");
+        std::fs::write(&crlf, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+        let open = root.join("open.txt");
+        std::fs::write(&open, "disk\nkeep\n").unwrap();
+        let missing = root.join("missing.txt");
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+
+        let info = crate::ops::doc::doc_open(&host, "main", open.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+
+        let got = fs_read_file_lines(
+            &host,
+            "main",
+            ide_core::RequestId(1),
+            vec![
+                FileLinesQuery { path: crlf.clone(), lines: vec![1, 3] },
+                FileLinesQuery { path: open, lines: vec![0] },
+                FileLinesQuery { path: missing, lines: vec![0] },
+                FileLinesQuery { path: crlf, lines: vec![9] },
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(got[0], Some(vec![Some("beta".into()), Some("".into())]));
+        assert_eq!(got[1], Some(vec![Some("unsaved".into())]));
+        assert_eq!(got[2], None);
+        assert_eq!(got[3], Some(vec![None]));
+    }
+
+    #[test]
+    fn a_folder_copy_reports_progress_and_a_cancelled_one_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |path: &str| tmp.path().join(path);
+        std::fs::create_dir_all(at("from/sub")).unwrap();
+        for i in 0..20 {
+            std::fs::write(at(&format!("from/sub/{i}.txt")), "x").unwrap();
+        }
+        std::fs::write(at("one.txt"), "1").unwrap();
+        let copy = |from: &str, to: &str| ide_workspace::FileMove { from: at(from).into(), to: at(to).into() };
+
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let channel = Channel::new(move |p: CopyProgress| sink.lock().push(p));
+        let copies = [copy("from", "to"), copy("one.txt", "two.txt")];
+        let failed = copy_items(&copies, &CancellationToken::new(), &channel);
+        assert!(failed.iter().all(Option::is_none), "{failed:?}");
+        assert_eq!(std::fs::read_dir(at("to/sub")).unwrap().count(), 20);
+        assert!(at("two.txt").exists());
+        let first = seen.lock()[0].clone();
+        assert_eq!((first.done, first.total, first.path.as_str()), (0, 23, "from"));
+
+        // Cancelled inside the folder: what was copied of it goes, and the rest isn't started.
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let channel = Channel::new(move |_: CopyProgress| stop.cancel());
+        let copies = [copy("from", "gone"), copy("one.txt", "three.txt"), copy("missing", "four.txt")];
+        let failed = copy_items(&copies, &cancel, &channel);
+        assert!(
+            failed.iter().all(|e| e.as_ref().is_some_and(|e| matches!(e.kind, ErrorKind::Cancelled))),
+            "{failed:?}"
+        );
+        assert!(!at("gone").exists() && !at("three.txt").exists() && at("from/sub/19.txt").exists());
+
+        // An existing destination is refused and kept.
+        let channel = Channel::new(|_: CopyProgress| {});
+        assert!(copy_items(&[copy("from", "to")], &CancellationToken::new(), &channel)[0].is_some());
+        assert!(at("to/sub/19.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_line_read_cancelled_before_it_begins_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        let request = ide_core::RequestId(7);
+        host.cancel_request(request);
+        let files = vec![FileLinesQuery { path: file, lines: vec![0] }];
+        let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Cancelled));
+    }
 }
 
 ide_command::domain!(
@@ -799,6 +1037,7 @@ ide_command::domain!(
     fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,
+    fs_read_file_lines,
     fs_read_text,
     fs_read_texts,
     fs_refresh,

@@ -900,6 +900,16 @@ describe("narrow window", () => {
     expect(isToolWindowVisible("project")).toBe(true);
   });
 
+  it("keeps the sides hidden when the window widens in Distraction Free Mode, and shows them after it", () => {
+    collapseSidesForNarrowWindow();
+    enterDistractionFreeLayout();
+    restoreSidesAfterNarrowWindow();
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(saved().left).toBe("project");
+    exitDistractionFreeLayout();
+    expect(isToolWindowVisible("project")).toBe(true);
+  });
+
   it("includes the hidden sides in a saved layout snapshot and drops them when a layout is applied", () => {
     collapseSidesForNarrowWindow();
     const snapshot = toolWindowLayoutSnapshot();

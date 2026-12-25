@@ -1,0 +1,52 @@
+// Groovy Server Pages: the GSP layer of a page, delimited as Grails' own page
+// scanner does. Comments, directives and the elements holding Groovy are parsed
+// here; the template text between them is HTML and the elements' code is Groovy,
+// both mounted by `./index.ts`. Regenerate with `pnpm gen:gsp-grammar`.
+
+@top Document { (Text | Comment | Directive | Declaration | OutputScriptlet | Scriptlet | Expression)* }
+
+Scriptlet { "<%" ScriptletCode? "%>" | "%{" BraceScriptletCode? "}%" }
+
+OutputScriptlet { "<%=" ScriptletCode? "%>" }
+
+Declaration { "<%!" ScriptletCode? "%>" | "!{" DeclarationCode? DeclarationEnd }
+
+Expression { "${" ExpressionCode? ExpressionEnd }
+
+@skip { space } {
+  Directive {
+    "<%@" directive "%>" |
+    "@{" directive DirectiveEnd
+  }
+
+  // The model of a page has no name before it: `@{ model="Book book" }`.
+  directive { DirectiveName { name }? Attribute* }
+
+  Attribute { AttributeName { name } Is { "=" } AttributeValue }
+}
+
+// Tried in this order, before the tokens below: a comment before `<%` and `%{`.
+@external tokens comment from "./tokens" { Comment }
+@external tokens text from "./tokens" { Text }
+@external tokens scriptletCode from "./tokens" { ScriptletCode }
+@external tokens braceScriptletCode from "./tokens" { BraceScriptletCode }
+@external tokens declarationCode from "./tokens" { DeclarationCode }
+@external tokens expressionCode from "./tokens" { ExpressionCode }
+
+@tokens {
+  space { $[ \t\n\r]+ }
+
+  name { $[a-zA-Z_] $[a-zA-Z0-9_\-]* }
+
+  AttributeValue {
+    '"' !["]* '"'? |
+    "'" ![']* "'"?
+  }
+
+  ExpressionEnd { "}" }
+  DirectiveEnd { "}" }
+  // `}%` closes a declaration too.
+  DeclarationEnd { "}!" | "}%" }
+
+  "<%" "<%=" "<%!" "<%@" "%>" "%{" "}%" "!{" "@{" "${"
+}
