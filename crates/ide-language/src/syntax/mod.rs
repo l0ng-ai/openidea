@@ -13,6 +13,7 @@ pub(crate) mod lines;
 mod literals;
 mod outline;
 mod php_align;
+mod property_keys;
 mod python_exports;
 mod python_facts;
 mod python_fixtures;
@@ -28,7 +29,7 @@ mod vue;
 mod web;
 
 use crate::{FoldRange, LanguageConfig, LanguageRegistry, ScriptRegion, SymbolTag, shader_languages, ui_toolkit};
-pub use bundler_aliases::bundler_aliases;
+pub use bundler_aliases::{bundler_additional_data, bundler_aliases};
 pub use cache::{MAX_CACHED_TREES, SyntaxCache, SyntaxCacheStats};
 pub use configuration::ConfigurationKey;
 pub use external::{ExternalFold, ExternalSymbol, ExternalSyntax, ExternalToken, set_external_syntax};
@@ -40,13 +41,14 @@ pub use lines::{shift_pos, shift_range};
 pub use literals::{Literal, LiteralKind, SpellingKind, SpellingRegion};
 pub use outline::{merge_flavors, merge_impl_traits, merge_kinds, merge_visibility};
 pub use php_align::PhpAlignment;
+pub use property_keys::PropertyKey;
 pub use python_facts::{MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression};
 pub use python_fixtures::{
     PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport, PytestModule,
     resolve_fixture, visible_fixtures,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::{Language, Parser, Tree};
 pub use vue::{VueComponentImport, VueRefAccess, VueRefElement};
@@ -62,6 +64,8 @@ pub struct Syntax {
     /// Language id (and grammar name) -> index into `grammars`.
     by_lang: HashMap<String, usize>,
     comments: HashMap<String, folding::CommentTokens>,
+    /// Languages whose files are also highlighted by the languages embedded in them.
+    injecting: HashSet<String>,
 }
 
 pub(crate) struct Grammar {
@@ -69,6 +73,8 @@ pub(crate) struct Grammar {
     pub(crate) language: Language,
     outline: OnceLock<Option<outline::OutlineQuery>>,
     highlights: OnceLock<Option<highlight::HighlightQuery>>,
+    injections: OnceLock<Option<highlight::InjectionQuery>>,
+    embedded: OnceLock<Option<highlight::HighlightQuery>>,
     kinds: OnceLock<folding::KindTable>,
 }
 
@@ -85,6 +91,32 @@ impl Grammar {
                     tracing::error!("outline query for {} is invalid: {e}", self.spec.name);
                     None
                 }
+            })
+            .as_ref()
+    }
+
+    /// The query that highlights this grammar's code inside another language's file: its own
+    /// highlights, else the ones kept for embedded code.
+    fn embedded_query(&self) -> Option<&highlight::HighlightQuery> {
+        self.highlight_query().or_else(|| {
+            self.embedded
+                .get_or_init(|| {
+                    let h = grammars::embedded_highlights(self.spec.name)?;
+                    highlight::HighlightQuery::new(&self.language, self.spec.name, h.query, h.first_wins)
+                        .inspect_err(|e| tracing::error!("embedded highlights for {} are invalid: {e}", self.spec.name))
+                        .ok()
+                })
+                .as_ref()
+        })
+    }
+
+    fn injection_query(&self) -> Option<&highlight::InjectionQuery> {
+        self.injections
+            .get_or_init(|| {
+                let source = grammars::injections(self.spec.name)?;
+                highlight::InjectionQuery::new(&self.language, source)
+                    .inspect_err(|e| tracing::error!("injections query for {} is invalid: {e}", self.spec.name))
+                    .ok()
             })
             .as_ref()
     }
@@ -122,6 +154,8 @@ impl Syntax {
                 language: Language::new(spec.language),
                 outline: OnceLock::new(),
                 highlights: OnceLock::new(),
+                injections: OnceLock::new(),
+                embedded: OnceLock::new(),
                 kinds: OnceLock::new(),
             })
             .collect();
@@ -144,7 +178,8 @@ impl Syntax {
                 comments.entry(name.clone()).or_insert_with(|| folding::CommentTokens::from(cfg));
             }
         }
-        Self { grammars, by_lang, comments }
+        let injecting = languages.iter().filter(|cfg| cfg.injections).map(|cfg| cfg.id.as_str().to_owned()).collect();
+        Self { grammars, by_lang, comments, injecting }
     }
 
     /// Names of the bundled grammars (valid values for `tree-sitter = "..."`).
@@ -184,6 +219,7 @@ impl Syntax {
                 self.outline(region_lang, region_text)
             }))
         })
+        .or_else(|| external::outline(lang, text))
         .or_else(|| self.builtin_outline(lang, text))
         .unwrap_or_default()
     }
@@ -292,6 +328,47 @@ impl Syntax {
         tags
     }
 
+    /// The highlight triples of `tree`, with the languages embedded in the document when `lang`
+    /// opted in to injections.
+    pub(crate) fn highlight_data(&self, lang: &LanguageId, g: &Grammar, tree: &Tree, text: &str) -> Option<Vec<u32>> {
+        let query = g.highlight_query()?;
+        let layers =
+            if self.injecting.contains(lang.as_str()) { self.injected_layers(g, tree, text) } else { Vec::new() };
+        Some(highlight::highlights(query, tree, text, &layers))
+    }
+
+    /// One layer per bundled language the document embeds (one level: injected trees are not
+    /// searched for injections). Languages that are not bundled, or have no highlights query, are skipped.
+    fn injected_layers(&self, g: &Grammar, tree: &Tree, text: &str) -> Vec<highlight::Layer<'_>> {
+        let Some(injections) = g.injection_query() else { return Vec::new() };
+        let mut by_language: Vec<(&Grammar, Vec<std::ops::Range<usize>>)> = Vec::new();
+        for injection in injections.injections(tree, text) {
+            let Some(target) = self.by_lang.get(&injection.language).map(|&i| &self.grammars[i]) else { continue };
+            if target.embedded_query().is_none() {
+                continue;
+            }
+            match by_language.iter_mut().find(|(known, _)| std::ptr::eq(*known, target)) {
+                Some((_, ranges)) => ranges.push(injection.range),
+                None => by_language.push((target, vec![injection.range])),
+            }
+        }
+        by_language
+            .into_iter()
+            .filter_map(|(target, ranges)| {
+                let query = target.embedded_query()?;
+                let tree = parse_ranges(&target.language, text, &ranges)?;
+                Some(highlight::Layer { query, tree })
+            })
+            .collect()
+    }
+
+    /// `[from, to]` UTF-16 offset pairs, flattened, of the parts of `text` written in a script
+    /// language inside a document of another (CFScript in a CFML page). Where a language's
+    /// comment tokens differ between them, the editor asks which applies at a position.
+    pub fn script_ranges(&self, lang: &LanguageId, text: &str) -> Vec<u32> {
+        self.analyze(lang, text, |g, tree, text| Some(script_ranges_of(g, tree, text))).unwrap_or_default()
+    }
+
     /// Tags of the `<cfscript>` blocks and script-style components of a CFML document, in
     /// document coordinates.
     fn script_tags(&self, tree: &Tree, text: &str) -> Vec<SymbolTag> {
@@ -370,7 +447,7 @@ impl Syntax {
     /// Highlighting from the grammar's own query, a plugin's syntax provider, or the
     /// built-in parser for languages without a grammar; `None` without any of them.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
-        self.analyze(lang, text, |g, tree, text| Some(highlight::highlights(g.highlight_query()?, tree, text)))
+        self.analyze(lang, text, |g, tree, text| self.highlight_data(lang, g, tree, text))
             .or_else(|| external::highlights(lang, text))
             .or_else(|| self.builtin_highlights(lang, text))
             .map(SyntaxHighlights::new)
@@ -465,6 +542,58 @@ impl Default for Syntax {
 /// Parses `text`; `old` (already `edit`ed to match `text`) makes it incremental.
 fn parse(language: &Language, text: &str, old: Option<&Tree>) -> Option<Tree> {
     parse_cancellable(language, text, old, &|| false).ok()
+}
+
+/// [`Syntax::script_ranges`] of an already parsed document.
+pub(crate) fn script_ranges_of(g: &Grammar, tree: &Tree, text: &str) -> Vec<u32> {
+    if g.spec.name != "cfml" {
+        return Vec::new();
+    }
+    let lines = lines::LineIndex::new(text);
+    cfml::script_regions(tree, text)
+        .into_iter()
+        .flat_map(|region| [lines.utf16_at(region.base) as u32, lines.utf16_at(region.base + region.text.len()) as u32])
+        .collect()
+}
+
+/// Parses only `ranges` of `text` (byte ranges, in any order); positions stay those of the whole text.
+fn parse_ranges(language: &Language, text: &str, ranges: &[std::ops::Range<usize>]) -> Option<Tree> {
+    let mut sorted: Vec<std::ops::Range<usize>> = ranges.to_vec();
+    sorted.sort_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in sorted {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    let line_starts: Vec<usize> =
+        std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1)).collect();
+    let point = |byte: usize| {
+        let row = line_starts.partition_point(|&start| start <= byte) - 1;
+        tree_sitter::Point { row, column: byte - line_starts[row] }
+    };
+    let included: Vec<tree_sitter::Range> = merged
+        .iter()
+        .map(|r| tree_sitter::Range {
+            start_byte: r.start,
+            end_byte: r.end,
+            start_point: point(r.start),
+            end_point: point(r.end),
+        })
+        .collect();
+    PARSER.with(|p| {
+        let mut parser = p.borrow_mut();
+        let tree = parser
+            .set_language(language)
+            .ok()
+            .and_then(|()| parser.set_included_ranges(&included).ok())
+            .and_then(|()| parser.parse(text, None));
+        // The parser is pooled: the next parse must see the whole text.
+        let _ = parser.set_included_ranges(&[]);
+        parser.reset();
+        tree
+    })
 }
 
 /// [`parse`] that gives up once `cancelled` returns true (polled while parsing).

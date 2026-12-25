@@ -6,6 +6,8 @@ import { useProject } from "@/platform/project";
 import { registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { fontZoom, resetAllEditorsFontZoom, setFontZoom, stepAllEditorsFontZoom, wheelZoom } from "./cm/prefs";
+import { createMemoryBackend } from "./backend";
+import { EditorController } from "./controller";
 import { resetWheelZoomGesture } from "@/platform/wheelZoom";
 
 const zoomOf = (view: EditorView) => view.state.field(fontZoom, false);
@@ -141,5 +143,36 @@ describe("editor font zoom (active editor by default, all editors when configure
     resetAllEditorsFontZoom();
     expect(zoomOf(first)).toBe(0);
     expect(zoomOf(makeView())).toBe(0);
+  });
+
+  it("gives a hidden tab the zoom set meanwhile, and leaves its own zoom alone otherwise", async () => {
+    const controller = new EditorController(createMemoryBackend({ "/p/a.ts": "a", "/p/b.ts": "b" }));
+    controller.start();
+    await controller.openFile("/p/a.ts");
+    const a = controller.activeSlot!;
+    await controller.openFile("/p/b.ts");
+    const b = controller.activeSlot!;
+    const parent = document.createElement("div");
+    stepAllEditorsFontZoom(b.mount(parent), 3);
+    b.unmount();
+    // Its state is from before the zoom.
+    expect(zoomOf(a.mount(parent))).toBe(3);
+    a.view!.dispatch({ effects: setFontZoom.of(5) });
+    a.unmount();
+    expect(zoomOf(a.mount(parent))).toBe(5);
+    a.unmount();
+    resetAllEditorsFontZoom();
+    expect(zoomOf(a.mount(parent))).toBe(0);
+    a.unmount();
+  });
+
+  it("keeps the zoom of all editors after a restart", async () => {
+    stepAllEditorsFontZoom(makeView(), 4);
+    vi.resetModules();
+    const restarted = await import("./cm/prefs");
+    expect(restarted.getSharedFontZoom()).toBe(4);
+    resetAllEditorsFontZoom();
+    vi.resetModules();
+    expect((await import("./cm/prefs")).getSharedFontZoom()).toBe(0);
   });
 });

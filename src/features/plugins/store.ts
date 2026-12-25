@@ -22,6 +22,8 @@ import { translatorOf, usePluginCatalogs } from "./pluginText";
 export const SETTINGS_PAGE_ID = "plugins";
 /** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
 export const PERMISSIONS_FOCUS = "permissions:";
+/** `plugins#reviews:<id>`: that plugin's Reviews tab in the marketplace. */
+export const REVIEWS_FOCUS = "reviews:";
 
 interface PluginsState {
   plugins: PluginInfo[];
@@ -412,6 +414,16 @@ async function packageFolder(backend: PluginsBackend, picked: string): Promise<s
 interface InstallOptions {
   /** No notification when it installs (a batch reports once). */
   quiet?: boolean;
+  /**
+   * Installs only what needs nothing confirmed (an update installed at startup): when the
+   * install page would ask something, nothing is installed and this runs instead.
+   */
+  onNeedsConsent?: () => void;
+}
+
+/** Installs the unpacked package in `dir` (a downloaded update), after the installs already queued. */
+export function installPluginFrom(dir: string, options: InstallOptions = {}): Promise<string | null> {
+  return nextInstall(() => installFromDisk(dir, false, options));
 }
 
 /**
@@ -445,6 +457,10 @@ export async function installFromDisk(
   let installed: string | null = null;
   try {
     const preview = await backend.previewInstall(dir);
+    if (preview.needsConsent && options.onNeedsConsent) {
+      options.onNeedsConsent();
+      return null;
+    }
     const consent: Consent | null = preview.needsConsent
       ? await askConsent({
           pluginId: preview.id,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
 import * as ipc from "@/platform/ipc";
 import * as openUrlMod from "@/platform/openUrl";
@@ -643,5 +643,222 @@ describe("multi-repo PR resolution", () => {
       expect.objectContaining({ search: "head:feat/checkout" }),
     );
     vi.restoreAllMocks();
+  });
+});
+
+describe("branch pull requests refresh", () => {
+  const REPO = "/work/repos/checkout-api";
+  const OTHER = "/work/repos/Alpha";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-1");
+    useAgents.setState({ composers: new Map([["task-1", emptyDraft()]]) });
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+    vi.spyOn(ipc.commands, "vcsRemotes").mockResolvedValue([] as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  const emit = (root: string, times = 1) =>
+    act(() => {
+      for (let i = 0; i < times; i++) ipc.emitLocalIdeEvent({ type: "vcsChanged", root });
+    });
+
+  async function open(roots: string[] = [REPO], overrides: Partial<AgentTask> = {}) {
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue(
+      roots.map((root) => ({
+        root,
+        kind: "git",
+        head: "feat/checkout",
+      })) as never,
+    );
+    const ghPrList = vi.spyOn(ipc.commands, "ghPrList").mockResolvedValue([] as never);
+    const task = makeTask({ cwd: REPO, projectRoot: REPO, ...overrides });
+    const view = render(<SessionAssets task={task} entries={[]} head="feat/checkout" />);
+    await advance(0);
+    expect(ghPrList).toHaveBeenCalledTimes(1);
+    return { ...view, task, ghPrList };
+  }
+
+  it("reads once after a burst of repository changes", async () => {
+    const { ghPrList } = await open();
+    ghPrList.mockClear();
+    await emit(REPO, 10);
+    await advance(2_000);
+    expect(ghPrList).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a change in another repository of the window", async () => {
+    const { ghPrList } = await open([OTHER, REPO], {
+      projectRoot: "/work/repos",
+    });
+    ghPrList.mockClear();
+    await emit(OTHER);
+    await advance(10_000);
+    expect(ghPrList).not.toHaveBeenCalled();
+  });
+
+  it("reads once more after the changes that arrived during a read", async () => {
+    const { ghPrList } = await open();
+    ghPrList.mockClear();
+    let finish = () => {};
+    ghPrList.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve([] as never);
+        }),
+    );
+    await emit(REPO);
+    await advance(2_000);
+    expect(ghPrList).toHaveBeenCalledTimes(1);
+    await emit(REPO, 3);
+    await act(async () => finish());
+    await advance(2_000);
+    expect(ghPrList).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads at once when the turn ends", async () => {
+    const { ghPrList, task, rerender } = await open([REPO], {
+      status: "running",
+    });
+    ghPrList.mockClear();
+    rerender(<SessionAssets task={{ ...task, status: "ready" }} entries={[]} head="feat/checkout" />);
+    expect(ghPrList).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads after a change reported for the window root", async () => {
+    const { ghPrList } = await open([OTHER, REPO], {
+      projectRoot: "/work/repos",
+    });
+    ghPrList.mockClear();
+    await emit("/work/repos");
+    await advance(2_000);
+    expect(ghPrList).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a pending read when unmounted", async () => {
+    const { ghPrList, unmount } = await open();
+    ghPrList.mockClear();
+    const timers = vi.getTimerCount();
+    await emit(REPO);
+    unmount();
+    await advance(10_000);
+    expect(ghPrList).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(timers);
+  });
+});
+
+describe("SessionAssets lazy popup enrichment", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-lazy");
+    useAgents.setState({ composers: new Map([["task-lazy", emptyDraft()]]) });
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([{ root: "/repo", kind: "git", head: "main" }] as never);
+    vi.spyOn(ipc.commands, "vcsRemotes").mockResolvedValue([
+      { name: "origin", url: "git@github.com:acme/monorepo.git" },
+    ] as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("defers multi-PR and issue ghApi enrichment until the popup opens, while enriching a single PR pill eagerly", async () => {
+    const ghApi = vi.spyOn(ipc.commands, "ghApi").mockImplementation(((
+      _repo: string | null,
+      req: { endpoint: string },
+    ) => {
+      if (req.endpoint.endsWith("/pulls/101")) {
+        return Promise.resolve(JSON.stringify({ title: "PR 101 title", state: "open", draft: false, merged: false }));
+      }
+      if (req.endpoint.endsWith("/pulls/102")) {
+        return Promise.resolve(JSON.stringify({ title: "PR 102 title", state: "open", draft: false, merged: false }));
+      }
+      return Promise.resolve("{}");
+    }) as never);
+
+    const singlePrEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t1",
+        title: "gh pr checks 101",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+    ];
+    const singleView = render(
+      <SessionAssets task={makeTask({ id: "task-lazy" })} entries={singlePrEntries} head="main" />,
+    );
+    await waitFor(() =>
+      expect(ghApi).toHaveBeenCalledWith(
+        "/repo",
+        expect.objectContaining({ endpoint: "repos/acme/monorepo/pulls/101" }),
+      ),
+    );
+    singleView.unmount();
+
+    ghApi.mockClear();
+    resetSessionAssetsCacheForTests();
+
+    const multiPrEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t1",
+        title: "gh pr checks 101",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t2",
+        title: "gh pr checks 102",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t3",
+        title: "gh issue create -R acme/monorepo",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "https://github.com/acme/monorepo/issues/55",
+        diffs: [],
+      },
+    ];
+    render(<SessionAssets task={makeTask({ id: "task-lazy" })} entries={multiPrEntries} head="main" />);
+    const prPill = await screen.findByRole("button", { name: "2 Pull Requests" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(ghApi).not.toHaveBeenCalled();
+
+    fireEvent.click(prPill);
+    const prDialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+    await waitFor(() => {
+      expect(within(prDialog).getByText("PR 101 title")).toBeInTheDocument();
+      expect(within(prDialog).getByText("PR 102 title")).toBeInTheDocument();
+    });
   });
 });

@@ -17,6 +17,7 @@ import { Badge, lazyComponent, lazyWhen } from "@/ui";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
+  type CommitMessageTarget,
   maybeEditorService,
   notifyTabTitlesChanged,
   provideAgentsService,
@@ -68,7 +69,9 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
-import { trackEditorCopies } from "./references";
+import { hasSelection, trackEditorCopies } from "./references";
+import { activateAgentDiffReview } from "./AgentDiffReview";
+import { registerSelectionButton } from "./selectionButton";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -101,7 +104,7 @@ import {
   releaseClosedTaskCache,
   setAutoResumeOnce,
   trackNetworkOnline,
-  trackPromptHistory,
+  trackAgentPreferences,
   trackRemovedElsewhere,
   useAgents,
   sessionLocation,
@@ -115,6 +118,8 @@ import {
   trackComparisonAvailability,
   useAgentsHeaderMenu,
 } from "./taskActions";
+import { useTaskListOptions } from "./taskListOptions";
+import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
@@ -127,6 +132,15 @@ export { activateSettingsPages } from "./settingsPages";
 function AutomationPromptMark() {
   const changed = useAutomations((s) => s.draftPrompt !== (s.dialog.editing?.prompt.text ?? ""));
   return changed ? createElement(Badge, { dot: true, tone: "accent", children: tx("Unsaved prompt changes") }) : null;
+}
+
+function isCommitMessageTarget(arg: unknown): arg is CommitMessageTarget {
+  const target = arg as Partial<CommitMessageTarget> | undefined;
+  return (
+    typeof target?.changes === "function" &&
+    typeof target.revision === "function" &&
+    typeof target.setMessage === "function"
+  );
 }
 
 function trackAgentButtonSetting(): () => void {
@@ -190,7 +204,7 @@ export function activate(): () => void {
     trackAutomationPromptDirty(),
     trackUnsentImages(),
     trackTabIcons(),
-    trackPromptHistory(),
+    trackAgentPreferences(),
     trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
@@ -203,6 +217,7 @@ export function activate(): () => void {
       setAutoResumeOnce,
     }),
     activateSettingsPages(),
+    activateAgentDiffReview(),
     trackEditorCopies(),
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
@@ -476,12 +491,14 @@ export function activate(): () => void {
       component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    registerSelectionButton(),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "editorTab", "projectView"],
       order: 80,
+      top: true,
       items: (menu, { paths, dirs }) =>
-        paths.length && !paths.some(isVirtualUri) && agentsHere()
+        paths.length && agentsHere() && (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
           ? [
               {
                 kind: "action",
@@ -751,6 +768,22 @@ export function activate(): () => void {
         run: () => setAutomatedRunFilter("hidden"),
       },
       {
+        id: "agents.sortByCreated",
+        title: "Sort Agent Tasks by Creation Time",
+        category: "Agents",
+        keywords: ["agent", "tasks", "sort", "order", "created"],
+        toggled: () => useTaskListOptions.getState().sortBy === "created",
+        run: () => sortTasksBy("created"),
+      },
+      {
+        id: "agents.sortByUpdated",
+        title: "Sort Agent Tasks by Last Updated",
+        category: "Agents",
+        keywords: ["agent", "tasks", "sort", "order", "updated", "recent"],
+        toggled: () => useTaskListOptions.getState().sortBy === "updated",
+        run: () => sortTasksBy("updated"),
+      },
+      {
         id: "agents.sendToAgent",
         title: "Send to Agent",
         description:
@@ -789,9 +822,9 @@ export function activate(): () => void {
         when: "projectOpen && vcsAvailable",
         keywords: ["agent", "commit", "message", "ai", "copilot", "generate"],
         indicatesRunning: true,
-        run: async () => {
+        run: async ({ arg }) => {
           const { generateCommitMessage } = await import("./commitMessage");
-          await generateCommitMessage();
+          await generateCommitMessage(isCommitMessageTarget(arg) ? arg : undefined);
         },
       },
       {

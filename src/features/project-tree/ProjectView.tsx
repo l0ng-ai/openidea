@@ -23,7 +23,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -32,8 +32,9 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -72,6 +73,7 @@ import {
   T,
   type DragSession,
   type IconName,
+  type MenuItem,
   type TreeHandle,
   type TreeRowState,
   type WindowLeaveWatch,
@@ -899,6 +901,8 @@ export function ProjectView() {
   const decorationProviders = useFileDecorations((s) => s.providers);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
+  // Flatten Packages reads the build modules to tell source roots.
+  useBuildPresentation((s) => s.modules);
   const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
   const facets = useProject((s) => s.settings?.projectStructure?.facets);
   const webRoots = useMemo(
@@ -1093,7 +1097,8 @@ export function ProjectView() {
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||
@@ -1117,7 +1122,13 @@ export function ProjectView() {
             : loadOutline(n.path),
     [],
   );
-  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
+  const showLoadingRow = useCallback(
+    (node: ProjectNode) =>
+      !node.dir ||
+      slowListings.has(node.path) ||
+      !!model.unreadPackages?.get(node.key)?.some((path) => slowListings.has(path)),
+    [slowListings, model.unreadPackages],
+  );
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
@@ -1217,9 +1228,17 @@ export function ProjectView() {
     }
     const menuPath = group?.menuPath;
     if (menuPath) {
-      // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
-      const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
-      if (items.length) showContextMenu(e, items);
+      // A solution group: Jump to Source opens the `.sln`, then the contributed items of its `.sln`
+      // (Build, Add Existing Project…).
+      const jump: MenuItem = {
+        id: "jumpToSource",
+        label: "Jump to Source",
+        icon: "edit",
+        shortcut: shortcutLabel("project.open", "F4"),
+        run: () => void openFile(menuPath),
+      };
+      const contributed = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      showContextMenu(e, contributed.length ? [jump, { kind: "separator" }, ...contributed] : [jump]);
       return;
     }
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
@@ -1682,9 +1701,9 @@ export function ProjectView() {
         }
         getChildren={getChildren}
         isExpandable={isExpandable}
-        // A nested class row expands with its chevron; double-click opens its declaration.
+        // A file, a class or a member expands with its chevron; double-click and Enter open it.
         activateExpandable={(node) =>
-          !!node.classChild || (!node.dir && !isArchiveNode(node) && model.children.has(node.key))
+          !!node.classChild || (!node.dir && !isArchiveNode(node) && (!node.group || model.children.has(node.key)))
         }
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}

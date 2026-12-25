@@ -44,6 +44,22 @@ The project then opens at the container's `remoteWorkspaceFolder`, as its `remot
 The Welcome dialog shows connection errors inline. In a local project, **Reopen in Container** reports failures in
 a notification. The message includes the end of the CLI's log when available.
 
+### When the configuration changes
+
+`devcontainer up` starts an existing container as it is. When `devcontainer.json`, its Dockerfile or its Compose files
+changed since OpenIDEA built the container (you edited them, pulled or switched branches), opening the project in the
+container lists the changed files first:
+
+- **Rebuild** removes the container and builds a new one. The project folder and volumes stay; other files in the
+  container are lost.
+- **Open Existing Container** opens the old container. OpenIDEA asks again the next time.
+
+Comments, the order of properties and properties that need no rebuild, such as `remoteEnv` and `forwardPorts`, don't
+count as a change to `devcontainer.json`. Neither do `postStartCommand` and `postAttachCommand`, but the CLI runs them
+as they were when the container was created: rebuild it to use the new ones. OpenIDEA doesn't ask about containers
+built by an earlier version or another tool. It doesn't check local features, files that the Dockerfile copies, or
+files that a Compose file refers to (`include`, `extends`, `env_file`, `.env`).
+
 ### What applies from `devcontainer.json`
 
 - Everything `devcontainer up` handles: image, Dockerfile, features, mounts and the lifecycle commands. They run once,

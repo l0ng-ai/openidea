@@ -40,6 +40,20 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  it("puts the result of an arithmetic query above every match, in the All tab only", async () => {
+    const { c, last } = setup({ findFiles: async () => [fm("2+2")] });
+    const names = () => buildRows(last().sections, { headers: false, mix: last().query }).map((r) => r.key);
+    c.run({ query: "2+2", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["calculator", "f:/p/2+2"]);
+    c.run({ query: "2+2", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+    c.run({ query: "2+", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+  });
+
   describe("library archive files", () => {
     const lib = (entry: string, score: number) => ({
       path: `/m2/demo-1.0.jar!/${entry}`,
@@ -81,6 +95,22 @@ describe("SeController", () => {
         undefined,
         "demo-1.0.jar",
       ]);
+    });
+
+    it("lists the files of library folders, and once those that are the project's too", async () => {
+      const tasks = { ...fm("site-packages/celery/tasks.py"), path: "/py/site-packages/celery/tasks.py" };
+      const { c, last } = setup({
+        findFiles: async () => [fm(".venv/lib/tasks.py")],
+        findLibraryFiles: async () => [fm(".venv/lib/tasks.py"), tasks],
+      });
+      c.run({ query: "tasks", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key).sort()).toEqual([
+        "f:/p/.venv/lib/tasks.py",
+        "f:/py/site-packages/celery/tasks.py",
+      ]);
+      expect(items.some((i) => i.kind === "file" && i.archive)).toBe(false);
     });
 
     it("matches the query as typed in the archives before dropping its wildcards", async () => {

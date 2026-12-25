@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AgentSwarm, SwarmPost } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { Button, T } from "@/ui";
+import { firstEntry } from "./historyPage";
 import { loadEntries, openTask, useAgents } from "./store";
 import { stateOfMember } from "./swarm";
 import { SwarmAvatar } from "./SwarmAvatar";
@@ -51,7 +52,7 @@ export function SwarmOverview({
   useEffect(() => {
     if (!entries) void loadEntries(swarm.coordinator);
   }, [entries, swarm.coordinator]);
-  const prompt = entries?.find((e) => e.type === "user")?.text;
+  const prompt = firstEntry(entries) ? undefined : entries?.find((e) => e.type === "user")?.text;
   const all = useMemo(() => workAt(posts), [posts]);
   const items = owner ? all.filter((i) => i.owner === owner) : all;
   const threads = workThreads(items);

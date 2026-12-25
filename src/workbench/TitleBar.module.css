@@ -23,6 +23,12 @@
   background: var(--bg-elev);
   box-shadow: inset 0 -1px 0 var(--border);
 }
+/* Windows frames a frameless window on its other three sides only. */
+:global(:root[data-os="windows"]) .minimal.frameless {
+  background-image: linear-gradient(var(--border-window), var(--border-window));
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+}
 .minimal .windowTitle {
   margin-left: var(--space-2);
 }
@@ -154,6 +160,18 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+.entrySeparator {
+  flex: none;
+  height: 16px;
+  margin: 0 var(--space-1);
+  border-left: 1px solid var(--border-strong);
+}
+/* Nothing to separate: the entry before it shows nothing, at the start of a group or after another separator. */
+.drag + .item:empty + .entrySeparator,
+.item:empty:first-child + .entrySeparator,
+.entrySeparator + .item:empty + .entrySeparator {
+  display: none;
 }
 .tools {
   display: flex;

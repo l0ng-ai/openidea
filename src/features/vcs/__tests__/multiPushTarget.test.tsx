@@ -737,6 +737,27 @@ it("does not ask about a protected target, which is never forced", async () => {
   ]);
 });
 
+it("cannot force when every target is protected", async () => {
+  await openPushDialog();
+  const force = screen.getByRole("checkbox", { name: "Force (with lease)" });
+  for (const repo of ["a", "b"])
+    fireEvent.change(screen.getByRole("combobox", { name: `Target branch of ${repo}` }), { target: { value: "main" } });
+  fireEvent.click(force);
+  expect(screen.getByRole("button", { name: "Force Push" })).toBeInTheDocument();
+
+  check("c");
+  expect(force).toBeDisabled();
+  expect(force).not.toBeChecked();
+  expect(screen.getByTitle("Force push to protected branch 'main' is prohibited")).toContainElement(force);
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(forceOf(mocks.ops)).toEqual([
+    ["/p/a", false],
+    ["/p/b", false],
+  ]);
+  expect(mocks.ask).not.toHaveBeenCalled();
+});
+
 it("does not ask without Force", async () => {
   await openPushDialog();
   fireEvent.click(screen.getByRole("button", { name: "Push" }));

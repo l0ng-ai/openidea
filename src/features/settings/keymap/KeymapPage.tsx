@@ -542,7 +542,7 @@ export function KeymapPage() {
           rowHeight={phone ? 48 : undefined}
           roots={roots}
           getKey={(n) => n.key}
-          getLabel={(n) => (n.kind === "group" ? n.name : n.action.title)}
+          getLabel={(n) => (n.kind === "group" ? tx(n.name) : n.action.title)}
           getChildren={(n) => (n.kind === "group" ? n.children : undefined)}
           isExpandable={(n) => n.kind === "group"}
           expanded={expanded}
@@ -581,7 +581,7 @@ export function KeymapPage() {
             n.kind === "group" ? (
               <span className={styles.catRow}>
                 <Icon name={groupIcon(n.path, state.expanded)} size={14} className={styles.catIcon} />
-                <span className={styles.catName}>{n.name}</span>
+                <span className={styles.catName}>{tx(n.name)}</span>
               </span>
             ) : (
               <span className={styles.actionRow} title={n.action.title}>

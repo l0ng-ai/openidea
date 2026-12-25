@@ -2,10 +2,12 @@
  * A streamed chunk changes the last message only: the rows of the history above it must
  * not render again, however long the conversation is.
  */
+import { conversationOf } from "@/test/conversation";
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { EditorShownProvider } from "@/workbench/contributions";
 import { conversationRows } from "./session/conversationRows";
 import { SessionEditor } from "./SessionEditor";
 import { canUpdateEntryInPlace, SESSION_KIND, sessionKey } from "./model";
@@ -37,6 +39,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentSubscribe: async () => ({ status: "ok", data: harness.tasks }),
     agentProviders: async () => ({ status: "ok", data: [] }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: [] }),
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({
@@ -505,6 +510,18 @@ describe("streaming into a long conversation", () => {
     ).toBe(false);
     expect(canUpdateEntryInPlace(baseTool, { ...baseTool, locations: ["/project/a.ts"] })).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "hi" }, { type: "agent", text: "hi there" })).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 100 },
+      ),
+    ).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 200 },
+      ),
+    ).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "" }, { type: "agent", text: "hi" })).toBe(false);
     expect(
       canUpdateEntryInPlace(
@@ -518,5 +535,35 @@ describe("streaming into a long conversation", () => {
         { type: "thought", text: "ab", startedMs: 200 },
       ),
     ).toBe(false);
+  });
+
+  it("does not re-render finished replies when switching away from and back to a kept-alive tab", async () => {
+    useProject.setState({ settings: { agents: { smoothText: true } } as never });
+    const entries = history(10);
+    harness.tasks = [{ ...task, status: "ready" }];
+    harness.tauri = true;
+    await connect();
+    harness.tauri = false;
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+
+    const { rerender } = render(
+      <EditorShownProvider value={true}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    await screen.findByText("Reply 9");
+
+    harness.replies.clear();
+    rerender(
+      <EditorShownProvider value={false}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    rerender(
+      <EditorShownProvider value={true}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    expect([...harness.replies.entries()]).toEqual([]);
   });
 });

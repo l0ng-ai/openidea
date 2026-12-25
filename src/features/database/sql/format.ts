@@ -9,7 +9,7 @@
  * SQL Server's `GO`, SQL*Plus's `/` and MySQL's `DELIMITER` (lines of their own
  * that end the statement before them); after `DELIMITER x`, statements end at `x`.
  */
-import type { SqlCaseStyle, SqlWordCase } from "@/platform/editorSettings";
+import type { SqlCaseStyle, SqlWordCase, SqlWrapping } from "@/platform/editorSettings";
 import {
   CLAUSE_WORDS,
   isReserved,
@@ -20,6 +20,8 @@ import {
   type SqlDriver,
 } from "./dialect";
 import { lex, type Token } from "./lexer";
+
+type SqlFormatStyle = SqlCaseStyle & Partial<SqlWrapping> & { hardWrapAt?: number };
 
 export interface SqlEdit {
   from: number;
@@ -40,7 +42,7 @@ export function formatSql(
   text: string,
   driver: SqlDriver,
   range: { from: number; to: number } | null = null,
-  wordCase: SqlCaseStyle = KEEP_CASE,
+  style: SqlFormatStyle = KEEP_CASE,
 ): SqlEdit[] {
   const lexed = lex(text, driver);
   const items: Item[] = [
@@ -67,7 +69,7 @@ export function formatSql(
     if (range && (last.to < range.from || first.from > range.to)) return;
     const lead = text.slice(lineStart(text, first.from), first.from);
     const indent = /^[ \t]*$/.test(lead) ? lead : "";
-    edits.push({ from: first.from, to: last.to, insert: formatStatement(done.slice(a), indent, driver, wordCase) });
+    edits.push({ from: first.from, to: last.to, insert: formatStatement(done.slice(a), text, indent, driver, style) });
   };
   let depth = 0;
   let delimiter = ";";
@@ -204,7 +206,9 @@ const ITEM_COLUMN: Record<string, number> = { SELECT: 7, FROM: 5, SET: 4, VALUES
 const CALL_KEYWORDS = new Set(["CAST"]);
 
 interface Frame {
-  kind: "query" | "create" | "plain";
+  kind: "query" | "create" | "plain" | "list";
+  /** Bracket depth for arrays and objects inside a wrapping list. */
+  wrap?: { brackets: number };
   /** Column where the block's clauses start. */
   indent: number;
   clause: string;
@@ -260,10 +264,29 @@ function casedWord(it: Item, prev: Item | null, next: Item | undefined, driver: 
   return applyCase(it.text, wordCase.identifiers);
 }
 
-function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCase: SqlCaseStyle): string {
+/** A long target can leave too little room for even one aligned column name. */
+function columnsFit(items: Item[], start: number, width: number): boolean {
+  for (let i = start; i < items.length; i++) {
+    const item = items[i]!;
+    if (isP(item, ")") || isP(item, "(")) break;
+    if ((item.kind === "word" || item.kind === "quoted") && item.text.length + 1 > width) return false;
+  }
+  return true;
+}
+
+function formatStatement(
+  items: Item[],
+  source: string,
+  base: string,
+  driver: SqlDriver,
+  style: SqlFormatStyle,
+): string {
   const lines: string[] = [];
   let line = "";
+  const margin = (style.hardWrapAt ?? 120) - base.length;
+  let split: { at: number; indent: number; depth: number } | null = null;
   const newline = (column: number) => {
+    split = null;
     lines.push(line.trimEnd());
     line = " ".repeat(column);
   };
@@ -279,11 +302,14 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
 
   items.forEach((it, i) => {
     const frame = frames.at(-1)!;
-    const word = it.kind === "word" ? it.upper : "";
+    const glued = isGlued(prev, it, items[i - 2], driver);
+    /** `#order` names a temporary table, not a clause. */
+    const inName = glued && isP(prev, "#");
+    const word = it.kind === "word" && !inName ? it.upper : "";
     const isQuery = frame.kind === "query";
 
     // Line breaks before the token.
-    const afterLineComment = prev?.kind === "comment" && /^(--|#|\/\/)/.test(prev.text);
+    const afterLineComment = isLineComment(prev);
     if (afterLineComment) {
       newline(isQuery && frame.clause in ITEM_COLUMN ? frame.indent + ITEM_COLUMN[frame.clause]! : frame.indent);
     } else if (ended && it.kind !== "comment") {
@@ -306,6 +332,10 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
       }
     }
 
+    if (style.keepExistingLineBreaks && prev && !atLineStart() && source.slice(prev.to, it.from).includes("\n")) {
+      newline(frame.kind === "list" && isP(it, ")") ? frames.at(-2)!.indent : frame.indent);
+    }
+
     // The token itself; a comma after a line comment moves before it (`a, -- why`).
     if (afterLineComment && isP(it, ",")) {
       const last = lines.at(-1)!;
@@ -314,13 +344,37 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
     } else {
       if (
         !atLineStart() &&
+        !glued &&
         !((driver === "snowflake" || driver === "postgres") && isTightPath(prev, it)) &&
         spaceBefore(prev, it, items[i - 2], unary)
       )
         line += " ";
-      line += casedWord(it, prev, items[i + 1], driver, wordCase);
+      line += inName ? it.text : casedWord(it, prev, items[i + 1], driver, style);
     }
-    unary = it.kind === "punct" && (it.text === "-" || it.text === "+") && (!prev || isOperatorLike(prev));
+    unary = !glued && it.kind === "punct" && (it.text === "-" || it.text === "+") && (!prev || isOperatorLike(prev));
+
+    // Measure rendered text so case, spaces and nested expressions all count.
+    // Break only after the opening parenthesis or a list comma, never inside a value.
+    const closingList = frame.kind === "list" && isP(it, ")");
+    const trailer =
+      (closingList && isP(items[i + 1], ";")) || ((closingList || isLineComment(it)) && isP(items[i + 1], ",")) ? 1 : 0;
+    if (split && line.length + trailer > margin) {
+      const rest = line.slice(split.at).trimStart();
+      // A subquery opened in the moved expression aligns relative to its new position.
+      const shift = line.length - rest.length - split.indent;
+      frames[split.depth - 1]!.indent = split.indent;
+      for (let j = split.depth; j < frames.length; j++) {
+        if (frames[j]!.kind === "query") frames[j]!.indent -= shift;
+      }
+      line = line.slice(0, split.at);
+      newline(split.indent);
+      line += rest;
+    }
+    if (closingList) split = null;
+    if (frame.wrap) {
+      if (isP(it, "[") || isP(it, "{")) frame.wrap.brackets++;
+      if (isP(it, "]") || isP(it, "}")) frame.wrap.brackets = Math.max(0, frame.wrap.brackets - 1);
+    }
 
     // Bookkeeping and breaks after the token.
     frame.count++;
@@ -331,6 +385,12 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
     }
     if (isQuery && word) {
       if (isClause(word)) frame.clause = word;
+      else if (
+        (style.wrapColumns || style.keepExistingLineBreaks) &&
+        (word === "INSERT" || word === "REPLACE") &&
+        (!frame.clause || isP(prev, ")"))
+      )
+        frame.clause = "INSERT";
       else if (word === "ON" && frame.clause === "VALUES") frame.clause = "CONFLICT";
       if (word === "BETWEEN") frame.between = true;
     }
@@ -339,7 +399,7 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
       if (create && frames.length === 1 && isCreateBodyParen(items, i)) {
         // `create table t\n(\n    a int,\n    …\n)`.
         line = line.slice(0, -1).trimEnd();
-        newline(frame.indent);
+        if (!atLineStart()) newline(frame.indent);
         line += "(";
         frames.push({ kind: "create", indent: frame.indent + 4, clause: "", count: 0, between: false });
         newline(frame.indent + 4);
@@ -348,6 +408,32 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
         (next.upper === "SELECT" || next.upper === "WITH" || (driver === "duckdb" && next.upper === "FROM"))
       ) {
         frames.push({ kind: "query", indent: line.length, clause: "", count: 0, between: false });
+      } else if (
+        isQuery &&
+        (frame.clause === "INSERT" || (frame.clause === "VALUES" && (style.wrapValues || style.keepExistingLineBreaks)))
+      ) {
+        const wrap = frame.clause === "INSERT" ? style.wrapColumns : style.wrapValues;
+        const continuation = frame.indent + 4;
+        const breakColumns =
+          wrap &&
+          frame.clause === "INSERT" &&
+          style.alignColumns !== false &&
+          !columnsFit(items, i + 1, margin - line.length);
+        const startsOnNewLine =
+          wrap && style.keepExistingLineBreaks && next && source.slice(it.to, next.from).includes("\n");
+        const indent = breakColumns || startsOnNewLine || style.alignColumns === false ? continuation : line.length;
+        frames.push({
+          kind: "list",
+          indent,
+          clause: "",
+          count: 0,
+          between: false,
+          wrap: wrap ? { brackets: 0 } : undefined,
+        });
+        if (breakColumns) newline(indent);
+        else if (wrap && next && !isP(next, ")"))
+          split = { at: line.length, indent: continuation, depth: frames.length };
+        if (frame.clause === "INSERT") frame.clause = "";
       } else {
         frames.push({ kind: "plain", indent: frame.indent, clause: "", count: 0, between: false });
       }
@@ -356,6 +442,8 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
     } else if (it.kind === "punct" && it.text === ",") {
       if (atLineStart()) {
         // Already broken after a line comment.
+      } else if (frame.wrap?.brackets === 0 && !isLineComment(items[i + 1])) {
+        split = { at: line.length, indent: frame.indent, depth: frames.length };
       } else if (frame.kind === "create") newline(frame.indent);
       else if (isQuery && frame.clause in ITEM_COLUMN) newline(frame.indent + ITEM_COLUMN[frame.clause]!);
     }
@@ -364,6 +452,8 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
   lines.push(line.trimEnd());
   return lines.map((l, i) => (i === 0 ? l.trimStart() : l ? base + l : l)).join("\n");
 }
+
+const isLineComment = (t: Item | null | undefined) => t?.kind === "comment" && /^(--|#|\/\/)/.test(t.text);
 
 const isP = (t: Item | null | undefined, p: string) => !!t && t.kind === "punct" && t.text === p;
 
@@ -383,6 +473,38 @@ function isTightPath(prev: Item | null, it: Item): boolean {
     // `name!member` is a service role or a model's method.
     (isP(it, ":") || isP(prev, ":") || isP(it, "[") || isP(prev, "[") || isP(it, "]") || isP(it, "!") || isP(prev, "!"))
   );
+}
+
+/**
+ * Whether `it` continues the token `prev` began: the lexer reads operators such as `<=>`, numbers such as
+ * `1e-6`, `N'…'` strings, `#temp` names and `@@variables` in pieces, and a space inside one changes the SQL.
+ */
+function isGlued(prev: Item | null, it: Item, beforePrev: Item | undefined, driver: SqlDriver): boolean {
+  if (!prev || prev.to !== it.from) return false;
+  if (it.kind === "string") return prev.kind === "word" && /^(?:[bnx]|_\w+)$/i.test(prev.text);
+  const exponent = (t: Item | undefined) => t?.kind === "number" && /^(?!0x)[\d.]+e$/i.test(t.text);
+  if (isP(it, "-") || isP(it, "+")) {
+    if (exponent(prev)) return true;
+  } else if (it.kind === "number" && (isP(prev, "-") || isP(prev, "+"))) {
+    return exponent(beforePrev) && beforePrev!.to === prev.from;
+  }
+  if (it.kind === "param") return isP(prev, "@");
+  // SQL Server's `#temp`, Oracle's `serial#`.
+  if ((driver === "sqlServer" || driver === "oracle") && (isP(prev, "#") || isP(it, "#")))
+    return [prev, it].every((t) => t.kind === "word" || t.kind === "number" || isP(t, "#"));
+  if (prev.kind !== "punct") return false;
+  // SQLite's `?1` and `$name`.
+  if (it.kind === "number") return prev.text === "?";
+  if (it.kind === "word") return prev.text === "$";
+  if (it.kind !== "punct") return false;
+  if (driver === "postgres" || driver === "duckdb") {
+    // As PostgreSQL reads them: an operator ends in `+` or `-` only with one of these characters in it.
+    if (/^[-+]$/.test(it.text)) return /^[-+*/<>=~!@#%^&|]*[~!@#%^&|]/.test(prev.text);
+    return (
+      /^[-+*/<>=~!@#%^&|]+$/.test(prev.text) && (/^[-*/<>=~!@#%^&|]+$/.test(it.text) || prev.text + it.text === "@?")
+    );
+  }
+  return /^[-+*/<>=~!%^&|]+$/.test(prev.text) && /^[*<>=&|]+$/.test(it.text);
 }
 
 function spaceBefore(prev: Item | null, it: Item, beforePrev: Item | undefined, unary: boolean): boolean {
@@ -425,9 +547,9 @@ function isCreateBodyParen(items: Item[], i: number): boolean {
 }
 
 /** `text` with every statement formatted. */
-export function formatted(text: string, driver: SqlDriver, wordCase: SqlCaseStyle = KEEP_CASE): string {
+export function formatted(text: string, driver: SqlDriver, style: SqlFormatStyle = KEEP_CASE): string {
   let out = text;
-  for (const e of formatSql(text, driver, null, wordCase).reverse())
+  for (const e of formatSql(text, driver, null, style).reverse())
     out = out.slice(0, e.from) + e.insert + out.slice(e.to);
   return out;
 }

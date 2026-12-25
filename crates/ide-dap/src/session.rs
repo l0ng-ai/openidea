@@ -131,7 +131,11 @@ pub(crate) struct Session {
     /// The run whose JVM this session attached to (Debug of a build tool's run, Attach to
     /// Process on a run): that run's thread dumps go through this session.
     pub run: Option<RunId>,
+    /// Delve's `core` mode: the session shows a crashed program's memory, nothing runs.
+    pub core_dump: bool,
     pub stream_tracer: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::StreamTracer>>>,
+    pub(crate) class_redefiner: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::ClassRedefiner>>>,
+    pub(crate) hot_swap: Arc<tokio::sync::Mutex<crate::hot_swap::HotSwap>>,
     /// Given at start: the class breakpoints must be armed before `configurationDone`.
     pub(crate) exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
     /// A notebook kernel's session: the prefix of its notebook's cell URIs (`…/a.ipynb#`).
@@ -393,7 +397,10 @@ impl Session {
             dotnet: Mutex::default(),
             jvm_memory: tokio::sync::Mutex::default(),
             run: None,
+            core_dump: false,
             stream_tracer: parking_lot::Mutex::new(None),
+            class_redefiner: parking_lot::Mutex::new(None),
+            hot_swap: Arc::default(),
             exception_classes: None,
             notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
@@ -495,8 +502,11 @@ impl Session {
     /// Sends the breakpoints of one file (disabled ones omitted, plus an optional
     /// temporary line) and returns verification states aligned with `breakpoints`.
     /// Whether this session gets the breakpoints of `path`: a notebook cell's go only to the
-    /// session of that notebook's kernel, which knows the cell's code.
+    /// session of that notebook's kernel, which knows the cell's code. A core dump gets none.
     pub(crate) fn takes(&self, path: &Path) -> bool {
+        if self.core_dump {
+            return false;
+        }
         let path = path.to_string_lossy();
         !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
             || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
@@ -953,12 +963,18 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));
                 reason = quirks.stop_reason(reason);
             }
+            let mut description = str_("description").or_else(|| str_("text"));
+            // Delve stops on the thread that crashed by failing to continue: "runtime error".
+            if s.core_dump {
+                reason = "core dump".into();
+                description = None;
+            }
             mgr.restore_breakpoints(s).await;
             s.suspended.emit_synced(|| {
                 s.emit(DebugEvent::Stopped {
                     thread_id: int("threadId").unwrap_or(0),
                     reason,
-                    description: str_("description").or_else(|| str_("text")),
+                    description,
                     all_threads_stopped: all,
                 });
             });
@@ -993,7 +1009,8 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         }
         // The program the adapter started: Stop must wait for it, not for the adapter's reply.
         // `process` is the DAP event; java-debug announces the same thing as `processid`.
-        "process" | "processid" => {
+        // A core dump's pid is the crashed program's: here it may be any other process.
+        "process" | "processid" if !s.core_dump => {
             if let Some(pid) = int("systemProcessId").or_else(|| int("processId")).filter(|p| *p > 0) {
                 s.debuggee_pid.store(pid, Ordering::Release);
             }
@@ -1418,7 +1435,12 @@ fn program_started(
     json!({ "processId": pid })
 }
 
-/// One output pipe of the program, decoded as `encoding` (`\r\n` as `\n`; colours are kept).
+/// How long part of a line whose encoding is not known yet waits for the rest of the line.
+const HELD_LINE: Duration = Duration::from_millis(30);
+
+/// One output pipe of the program, decoded as the Run console decodes it: as `encoding`, on
+/// Windows with the system's code page for lines that are not UTF-8 (`\r\n` as `\n`; colours are
+/// kept).
 fn forward_piped_output(
     s: &Session,
     mut reader: impl std::io::Read + Send + 'static,
@@ -1427,33 +1449,66 @@ fn forward_piped_output(
 ) -> std::io::Result<()> {
     let session = s.id;
     let sink = s.owner.sink.clone();
-    let mut decoder = ide_run::OutputDecoder::for_label(encoding);
+    let decoder = ide_run::OutputDecoder::for_pipes(encoding);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
-        let emit = |output: String| {
-            if !output.is_empty() {
-                sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
-            }
-        };
+        decode_piped_output(&rx, decoder, |output| {
+            sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
+        });
+    })?;
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-read-{}", session.0)).spawn(move || {
         let mut buf = vec![0u8; 8192];
-        let mut text = String::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => decoder.decode_into(&buf[..n], &mut text),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     tracing::warn!(%session, "debuggee {category}: {e}");
                     break;
                 }
             }
-            // A `\r` at the end may start a `\r\n`.
-            let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
-            emit(std::mem::replace(&mut text, rest).replace("\r\n", "\n"));
         }
-        text.push_str(&decoder.finish());
-        emit(text.replace("\r\n", "\n"));
     })?;
     Ok(())
+}
+
+/// Emits what arrives on `rx` as text until its sender is gone.
+pub(crate) fn decode_piped_output(
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    mut decoder: ide_run::OutputDecoder,
+    emit: impl Fn(String),
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let emit = |text: String| {
+        let text = text.replace("\r\n", "\n");
+        if !text.is_empty() {
+            emit(text);
+        }
+    };
+    let mut text = String::new();
+    loop {
+        let bytes = if decoder.holds() {
+            rx.recv_timeout(HELD_LINE)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match bytes {
+            Ok(bytes) => decoder.decode_into(&bytes, &mut text),
+            // Nothing more came: show a held prompt.
+            Err(RecvTimeoutError::Timeout) => decoder.release(&mut text),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A `\r` at the end may start a `\r\n`.
+        let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
+        emit(std::mem::replace(&mut text, rest));
+    }
+    text.push_str(&decoder.finish());
+    emit(text);
 }
 
 /// A terminal's cursor position query (DSR). ConPTY sends one when it starts and runs the program

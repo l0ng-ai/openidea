@@ -22,6 +22,7 @@ vi.mock("./ipc", async (orig) => ({
     request();
     return referenceResponse();
   },
+  readLinesAt: async () => new Map([["/p/b.rs", ["", "    used();", "    used();"]]]),
   readManyFileLines: async () => new Map([["/p/b.rs", ["", "    used();", "    used();"]]]),
 }));
 const channels: { onmessage: (refs: unknown) => void }[] = [];
@@ -98,7 +99,7 @@ describe("findUsages", () => {
         const done = findUsages();
         await vi.waitFor(() => expect(referenceResponse).toHaveBeenCalled());
         expect(lspReferences.mock.lastCall![5]).toBe(true);
-        channels[0]!.onmessage({ locations: [at], incomplete: null, librariesSearched: true });
+        channels.at(-1)!.onmessage({ locations: [at], incomplete: null, librariesSearched: true });
         await vi.waitFor(() =>
           expect(activeUsageSearch(useUsages.getState())).toMatchObject({
             loading: true,

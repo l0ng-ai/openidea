@@ -11,7 +11,7 @@ mod private;
 mod rules;
 mod watch;
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -25,8 +25,8 @@ pub use archive::{
     read_archive_dir, read_archive_entry, split_archive_path,
 };
 pub use bytes::{
-    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, image_mime, on_local_drive,
-    probe, read_data_url, read_image_head, read_range, same_share,
+    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, first_line, image_mime,
+    on_local_drive, probe, read_data_url, read_image_head, read_range, same_share,
 };
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
@@ -362,6 +362,17 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     ops::copy(from, to)
 }
 
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
+    ops::copy_with(from, to, before)
+}
+
+/// The number of items below `path`, not following links; 0 for a file.
+pub fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    ops::count_items(path, cancel)
+}
+
 /// Walks every non-ignored file of a project in parallel (ignore crate),
 /// honouring .gitignore, .ignore and `excludes`. Shared by index and search.
 ///
@@ -370,10 +381,18 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
 /// boundary for the outer repository's rules. Symlinks to files are visited, symlinked
 /// directories are not followed.
 pub fn walk_files(root: &Path, excludes: &[String], visit: impl Fn(&Path) + Send + Sync) {
+    walk_files_below(root, root, excludes, visit);
+}
+
+/// [`walk_files`] for the folder `dir` of the project `root`; nothing when `dir` is excluded.
+pub fn walk_files_below(root: &Path, dir: &Path, excludes: &[String], visit: impl Fn(&Path) + Send + Sync) {
     let excludes = Arc::new(ExcludeMatcher::new(excludes));
+    if dir.strip_prefix(root).is_ok_and(|rel| !rel.as_os_str().is_empty() && excludes.is_excluded(rel)) {
+        return;
+    }
     let base = root.to_path_buf();
-    let mut builder = ignore::WalkBuilder::new(root);
-    builder.hidden(false).require_git(ide_core::ignored::inside_git_repo(root)).follow_links(false);
+    let mut builder = ignore::WalkBuilder::new(dir);
+    builder.hidden(false).require_git(ide_core::ignored::inside_git_repo(dir)).follow_links(false);
     builder.filter_entry(move |entry| {
         if entry.depth() > 0 && entry.file_name() == ".git" {
             return false;
@@ -409,6 +428,9 @@ pub struct FsBatch {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// The paths above that nothing reported (sorted): what a renamed or moved folder brought or
+    /// took along. The folder itself is only in the lists above.
+    pub with_folder: Vec<PathBuf>,
     /// VCS metadata (`.git/HEAD`, `index`, `refs/**`): reported separately so
     /// generic `fsChanged` consumers do not treat the backend's own index
     /// refresh as a worktree edit and schedule another `vcs_status` (which

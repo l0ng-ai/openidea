@@ -11,6 +11,7 @@ import {
   httpRequestText,
   introspectionTarget,
   introspectionToSdl,
+  isConfigFile,
   jsonWithoutTemplates,
   parseConfig,
   parseVariables,
@@ -24,7 +25,7 @@ import {
   unresolvedTypes,
   type SchemaFile,
 } from "./model";
-import { schemaOf } from "./store";
+import { configurationFor, endpointFor, schemaOf } from "./store";
 
 describe("parseYaml", () => {
   it("reads nested maps, lists and flow lists", () => {
@@ -55,6 +56,71 @@ extensions:
   it("reads lists of maps", () => {
     expect(parseYaml("items:\n  - name: a\n    url: x\n  - b\n")).toEqual({ items: [{ name: "a", url: "x" }, "b"] });
   });
+
+  it("reads lists whose dashes line up with their key", () => {
+    expect(
+      parseYaml(`schema:
+- a.graphql
+- 'https://api.dev/graphql':
+    headers:
+      X: y
+documents:
+-
+  name: q
+  files:
+  - q.graphql
+- excluded:
+  - old.graphql
+  last: z
+include: src
+`),
+    ).toEqual({
+      schema: ["a.graphql", { "https://api.dev/graphql": { headers: { X: "y" } } }],
+      documents: [
+        { name: "q", files: ["q.graphql"] },
+        { excluded: ["old.graphql"], last: "z" },
+      ],
+      include: "src",
+    });
+  });
+
+  it("reads an unquoted key that holds colons", () => {
+    expect(
+      parseYaml(`schema:
+  - https://api.dev:4000/graphql:
+      headers:
+        Authorization: Bearer x
+  - http://localhost:4000/graphql
+include: src
+`),
+    ).toEqual({
+      schema: [
+        { "https://api.dev:4000/graphql": { headers: { Authorization: "Bearer x" } } },
+        "http://localhost:4000/graphql",
+      ],
+      include: "src",
+    });
+    expect(parseYaml("a:b: http://c:1/d\n")).toEqual({ "a:b": "http://c:1/d" });
+  });
+
+  it("reads list items with more than one space after the dash", () => {
+    expect(parseYaml("items:\n-   name: a\n    url: x\n-   b\nlast: z\n")).toEqual({
+      items: [{ name: "a", url: "x" }, "b"],
+      last: "z",
+    });
+  });
+
+  it("splits flow lists only at commas between items", () => {
+    expect(parseYaml(`a: ["x/*.{graphql,gql}", 'p,q', y/{b,c}.gql, z]\nb: []\n`)).toEqual({
+      a: ["x/*.{graphql,gql}", "p,q", "y/{b,c}.gql", "z"],
+      b: [],
+    });
+  });
+
+  it("does not take the next key or outer item as the value of an empty key", () => {
+    expect(parseYaml("- a:\n- b: x\n")).toEqual([{ a: "" }, { b: "x" }]);
+    expect(parseYaml("a:\nc: x\n")).toEqual({ a: "", c: "x" });
+  });
 });
 
 describe("parseConfig", () => {
@@ -65,6 +131,10 @@ describe("parseConfig", () => {
     );
     expect(c).toEqual({
       schema: ["schema.graphql"],
+      documents: [],
+      include: [],
+      exclude: [],
+      projects: [],
       endpoints: [{ name: "local", url: "http://localhost/graphql", headers: {} }],
       dynamic: false,
       variables: [],
@@ -76,15 +146,79 @@ describe("parseConfig", () => {
     expect(parseConfig(".graphqlrc", '{ "schemaPath": "s.graphqls" }').schema).toEqual(["s.graphqls"]);
   });
 
+  it("reads the endpoints after an unindented schema list", () => {
+    const text =
+      "schema:\n- a.graphql\n- types/*.graphql\nextensions:\n  endpoints:\n    dev: http://localhost/graphql\n";
+    expect(parseConfig(".graphqlrc.yml", text)).toMatchObject({
+      schema: ["a.graphql", "types/*.graphql"],
+      endpoints: [{ name: "dev", url: "http://localhost/graphql", headers: {} }],
+    });
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "dev", line: 5, project: null }]);
+  });
+
+  it("reads a schema URL with headers and the endpoints after it", () => {
+    const text = `schema:
+  - https://api.dev/graphql:
+      headers:
+        Authorization: Bearer \${TOKEN}
+  - schema.graphql
+extensions:
+  endpoints:
+    dev: http://localhost/graphql
+`;
+    expect(parseConfig(".graphqlrc.yml", text)).toEqual({
+      schema: ["https://api.dev/graphql", "schema.graphql"],
+      documents: [],
+      include: [],
+      exclude: [],
+      projects: [],
+      endpoints: [{ name: "dev", url: "http://localhost/graphql", headers: {} }],
+      dynamic: false,
+      variables: ["TOKEN"],
+    });
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "dev", line: 7, project: null }]);
+  });
+
+  it("does not take options lined up with a schema URL as pointers", () => {
+    const text = "schema:\n  - https://api.dev/graphql:\n    headers:\n      X: y\n    method: POST\n  - a.graphql\n";
+    expect(parseConfig(".graphqlrc.yml", text).schema).toEqual(["https://api.dev/graphql", "a.graphql"]);
+  });
+
   it("takes the keys of a schema map as pointers", () => {
     expect(parseConfig(".graphqlrc.json", '{"schema":{"https://api.dev/graphql":{"headers":{}}}}').schema).toEqual([
       "https://api.dev/graphql",
     ]);
   });
 
-  it("does not evaluate JS/TS configs and survives broken ones", () => {
-    expect(parseConfig("graphql.config.ts", "export default {}").dynamic).toBe(true);
+  it.each(["js", "cjs", "mjs", "ts", "cts", "mts"])("finds .%s configs and does not evaluate them", (ext) => {
+    for (const name of [`graphql.config.${ext}`, `.graphqlrc.${ext}`]) {
+      expect(isConfigFile(name)).toBe(true);
+      expect(parseConfig(name, "export default { schema: 'a.graphql' }")).toMatchObject({ dynamic: true, schema: [] });
+    }
+  });
+
+  it("does not take other files for configs", () => {
+    for (const name of ["graphql.config.d.ts", "graphql.config.test.ts", "my.graphqlrc.ts", ".graphqlrc.tsx"])
+      expect(isConfigFile(name)).toBe(false);
+  });
+
+  it("survives broken configs", () => {
     expect(parseConfig("graphql.config.json", "{").schema).toEqual([]);
+  });
+});
+
+describe("discoverSchemas", () => {
+  it("runs against the readable config of a folder that also has a JS/TS one", () => {
+    const yaml = "schema: schema.graphql\nextensions:\n  endpoints:\n    dev: http://localhost/graphql\n";
+    const configs = [
+      { path: "/p/.graphqlrc.ts", config: parseConfig(".graphqlrc.ts", "export default {}") },
+      { path: "/p/graphql.config.yml", config: parseConfig("graphql.config.yml", yaml) },
+    ];
+    const projects = discoverSchemas("/p", configs, []);
+    expect(schemaOf(projects, "/p/queries/q.graphql")).toMatchObject({
+      configPath: "/p/graphql.config.yml",
+      endpoints: [{ name: "dev" }],
+    });
   });
 });
 
@@ -95,6 +229,14 @@ describe("globToRegExp", () => {
     expect(globToRegExp("src/*.{graphql,gql}").test("src/q.gql")).toBe(true);
     expect(globToRegExp("src/*.graphql").test("src/a/q.graphql")).toBe(false);
     expect(globToRegExp("./schema.graphql").test("schema.graphql")).toBe(true);
+    const nested = globToRegExp("{app/**,lib/{a,b}}/*.graphql");
+    expect(["app/x/q.graphql", "lib/b/q.graphql", "lib/q.graphql"].map((p) => nested.test(p))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(globToRegExp("a{b,c}d,}.gql").test("acd,}.gql")).toBe(true);
+    expect(globToRegExp("a{b.gql").test("a{b.gql")).toBe(true);
   });
 });
 
@@ -129,6 +271,69 @@ directive @auth on FIELD_DEFINITION
     ]);
     expect(schemaStats(project!).types).toBe(3);
   });
+
+  const missing = (schema: string) => {
+    const [project] = discoverSchemas("/p", [], [{ path: "/p/s.graphql", ...analyzeSchema(schema) }]);
+    return unresolvedTypes(project!).map(({ diagnostic: d }) => [d.message.split("'")[1], d.range.start]);
+  };
+
+  it("does not take directives and their arguments as types", () => {
+    const schema = `
+directive @auth(requires: Role = ADMIN) repeatable on OBJECT | FIELD_DEFINITION
+enum Role { ADMIN }
+interface Node { id: ID! }
+type User implements Node @key(fields: "id", resolvable: false) @auth(requires: ADMIN) { id: ID! }
+type Query @auth(rule: {role: ADMIN}) {
+  me(id: ID @auth(requires: ADMIN)): User @auth (
+    requires: ADMIN
+  )
+  gone: Missing @cacheControl(maxAge: 5, scope: PRIVATE)
+}
+extend union Found @tag(name: "x")
+extend union Found @tag(name: "y") = User | Gone
+`;
+    expect(missing(schema)).toEqual([
+      ["Missing", { line: 9, col: 8 }],
+      ["Gone", { line: 12, col: 44 }],
+    ]);
+    expect(analyzeSchema(schema).stats).toEqual({ types: 3, inputs: 0, enums: 1, directives: 1 });
+  });
+
+  it("does not take the fields of a default value as types, and reads on after it", () => {
+    const schema = `
+enum Status { ACTIVE }
+input Filter { status: Status = ACTIVE, inner: Filter = {status: ACTIVE} }
+type Query {
+  users(filter: Filter = {inner: {status: ACTIVE}}, any: [Filter!] = [{status: ACTIVE}, {}]): String
+  gone: Missing
+}
+`;
+    expect(missing(schema)).toEqual([["Missing", { line: 5, col: 8 }]]);
+  });
+
+  it.each([
+    ["a default value", "type Query { a(f: F = {s: ): Int }\ninput F { s(x: Int): Int }", ["Query", "F"]],
+    ["a directive's arguments", "type A { a: ID @x(r: B }\ntype C { c(x: ID): ID }", ["A", "C"]],
+    ["a directive on a scalar", "scalar A @x(\ntype C { c(x: ID): ID }", ["A", "C"]],
+    ["a directive's name", "scalar A @\ntype C { c: ID }", ["A", "C"]],
+  ])("keeps the definitions below %s that is still being typed", (_what, schema, defined) => {
+    expect(analyzeSchema(schema).defined).toEqual(defined);
+  });
+
+  it("does not read an enum value named like a keyword as a definition", () => {
+    expect(analyzeSchema("enum Shape { union @deprecated circle square }").defined).toEqual(["Shape"]);
+  });
+
+  it("reads an escaped triple quote as part of a description", () => {
+    const schema = `
+"""
+Write \\""" to quote: type Fake { a: Nope }
+"""
+type Query { a: Int }
+`;
+    expect(missing(schema)).toEqual([]);
+    expect(analyzeSchema(schema).defined).toEqual(["Query"]);
+  });
 });
 
 const file = (path: string): SchemaFile => ({
@@ -152,7 +357,7 @@ describe("discoverSchemas", () => {
       [
         {
           path: "/p/api/.graphqlrc.yml",
-          config: { schema: ["*.graphqls", "https://x.dev/graphql"], endpoints: [], dynamic: false, variables: [] },
+          config: parseConfig(".graphqlrc.yml", "schema: ['*.graphqls', 'https://x.dev/graphql']"),
         },
       ],
       files,
@@ -160,6 +365,170 @@ describe("discoverSchemas", () => {
     expect(p.root).toBe("/p/api");
     expect(p.files.map((f) => f.path)).toEqual(["/p/api/user.graphqls"]);
     expect(p.remote).toEqual(["https://x.dev/graphql"]);
+  });
+});
+
+describe("a config with projects", () => {
+  const yaml = `projects:
+  # the public API
+  app:
+    schema: app/schema.graphql
+    documents: app/src/**/*.graphql
+    extensions:
+      endpoints:
+        default: http://localhost:4000/graphql
+  admin:
+    schema:
+    - admin/*.graphqls
+    include: admin/**
+    exclude: admin/old/**
+    extensions:
+      endpoints:
+        default:
+          url: http://localhost:5000/graphql
+        app: http://localhost:5001/graphql
+`;
+  const json = JSON.stringify(
+    {
+      projects: {
+        app: { schema: "a.graphql", extensions: { endpoints: { default: "http://a" } } },
+        admin: { schema: "b.graphql", extensions: { endpoints: { default: { url: "http://b" } } } },
+      },
+    },
+    null,
+    2,
+  );
+  const discover = (text: string, paths: string[] = [], path = "/p/.graphqlrc.yml") =>
+    discoverSchemas("/p", [{ path, config: parseConfig(".graphqlrc.yml", text) }], paths.map(file));
+
+  it("is one schema per project, with its own files and endpoints", () => {
+    const projects = discover(yaml, ["/p/app/schema.graphql", "/p/admin/user.graphqls", "/p/other.graphql"]);
+    expect(projects.map((p) => [p.name, p.files.map((f) => f.path), p.endpoints.map((e) => e.url)])).toEqual([
+      ["app", ["/p/app/schema.graphql"], ["http://localhost:4000/graphql"]],
+      ["admin", ["/p/admin/user.graphqls"], ["http://localhost:5000/graphql", "http://localhost:5001/graphql"]],
+    ]);
+    expect(new Set(projects.map((p) => p.key)).size).toBe(2);
+  });
+
+  it.each([
+    ["/p/app/schema.graphql", "app"],
+    ["/p/app/src/a/q.graphql", "app"],
+    ["/p/admin/user.graphqls", "admin"],
+    ["/p/admin/q.graphql", "admin"],
+    // In no project: the first one without include and exclude.
+    ["/p/admin/old/q.graphql", "app"],
+    ["/p/q.graphql", "app"],
+  ])("finds the project of %s", (path, name) => {
+    expect(schemaOf(discover(yaml, ["/p/app/schema.graphql", "/p/admin/user.graphqls"]), path)?.name).toBe(name);
+  });
+
+  it("has no schema for a file outside projects that all name their files", () => {
+    const projects = discover("projects:\n  a:\n    include: a/**\n  b:\n    include: b/**\n");
+    expect(schemaOf(projects, "/p/b/q.graphql")?.name).toBe("b");
+    expect(schemaOf(projects, "/p/c/q.graphql")).toBeNull();
+    expect(configurationFor(projects, "/p/c/q.graphql")).toBe("/p/.graphqlrc.yml");
+  });
+
+  it("does not look for a file's project in a config of another folder", () => {
+    const projects = [...discover(yaml), ...discover("schema: s.graphql", [], "/p/app/.graphqlrc.yml")];
+    expect(schemaOf(projects, "/p/app/src/q.graphql")).toMatchObject({ configPath: "/p/app/.graphqlrc.yml" });
+  });
+
+  it("takes what a project leaves out from the top level", () => {
+    const text = `schema: base.graphql
+documents: '**/*.graphql'
+extensions:
+  endpoints:
+    dev: http://dev
+projects:
+  own:
+    schema: own.graphql
+    extensions:
+      endpoints:
+        dev: http://own
+  bare:
+  same:
+    schema:
+    documents: same/**
+`;
+    expect(discover(text).map((p) => [p.name, p.pointers, p.endpoints.map((e) => e.url)])).toEqual([
+      ["own", ["own.graphql"], ["http://own"]],
+      ["bare", ["base.graphql"], ["http://dev"]],
+      ["same", ["base.graphql"], ["http://dev"]],
+    ]);
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([
+      { endpoint: "dev", line: 10, project: "own" },
+      { endpoint: "dev", line: 4, project: "bare" },
+    ]);
+  });
+
+  it("marks each project's endpoints, also when their names repeat", () => {
+    expect(endpointLines(".graphqlrc.yml", yaml)).toEqual([
+      { endpoint: "default", line: 7, project: "app" },
+      { endpoint: "default", line: 15, project: "admin" },
+      { endpoint: "app", line: 17, project: "admin" },
+    ]);
+    const lines = json.split("\n");
+    expect(endpointLines("graphql.config.json", json).map((e) => [e.project, lines[e.line]!.trim()])).toEqual([
+      ["app", '"default": "http://a"'],
+      ["admin", '"default": {'],
+    ]);
+  });
+
+  it("does not give every file to the first project for a glob at the top level", () => {
+    const projects = discover(
+      "documents: '**/*.graphql'\nprojects:\n  a:\n    schema: a/*.graphql\n  b:\n    schema: b/*.graphql\n",
+      ["/p/a/s.graphql", "/p/b/s.graphql"],
+    );
+    expect(schemaOf(projects, "/p/b/s.graphql")?.name).toBe("b");
+  });
+
+  it("finds the projects below an endpoint called projects", () => {
+    const text = `extensions:
+  endpoints:
+    projects: http://x
+    dev: http://y
+projects:
+  app:
+    extensions:
+      endpoints:
+        local: http://z
+`;
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "local", line: 8, project: "app" }]);
+  });
+
+  it("runs a file against the endpoint of its own project", () => {
+    const projects = discover(`projects:
+  app:
+    documents: app/**
+    extensions:
+      endpoints:
+        dev: http://app
+  admin:
+    documents: admin/**
+    extensions:
+      endpoints:
+        dev: http://admin
+        prod: http://admin-prod
+`);
+    const url = (path: string, endpointBySchema = {}) => endpointFor({ projects, endpointBySchema }, path)?.url;
+    expect(url("/p/app/q.graphql")).toBe("http://app");
+    expect(url("/p/admin/q.graphql")).toBe("http://admin");
+    const chosen = { [schemaOf(projects, "/p/admin/q.graphql")!.key]: "prod" };
+    expect(url("/p/admin/q.graphql", chosen)).toBe("http://admin-prod");
+    expect(url("/p/app/q.graphql", chosen)).toBe("http://app");
+  });
+
+  it("does not introspect two projects into one default file", () => {
+    const targets = discover("projects:\n  a:\n    include: a/**\n  web/b:\n    schema: b/*.graphql\n");
+    expect(targets.map(introspectionTarget)).toEqual(["/p/a.schema.graphql", "/p/web-b.schema.graphql"]);
+    expect(schemaOf(targets, "/p/web-b.schema.graphql")?.name).toBe("web/b");
+    expect(introspectionTarget(discover("projects:\n  商店:\n    include: a/**\n")[0]!)).toBe("/p/商店.schema.graphql");
+    expect(introspectionTarget(discover(yaml)[0]!)).toBe("/p/app/schema.graphql");
+  });
+
+  it.each(["projects:\n", "projects: x\n", "projects:\n  - a\n"])("reads %j as a single project", (text) => {
+    expect(discover(`schema: s.graphql\n${text}`)).toMatchObject([{ name: null, pointers: ["s.graphql"] }]);
   });
 });
 
@@ -292,11 +661,11 @@ fragment H on Node { "}" }
       [
         {
           path: "/p/.graphqlrc.yml",
-          config: { schema: ["schema.graphql"], endpoints: [], dynamic: false, variables: [] },
+          config: parseConfig(".graphqlrc.json", '{"schema":["schema.graphql"]}'),
         },
         {
           path: "/p/api/.graphqlrc.yml",
-          config: { schema: ["*.graphqls"], endpoints: [], dynamic: false, variables: [] },
+          config: parseConfig(".graphqlrc.json", '{"schema":["*.graphqls"]}'),
         },
       ],
       files,
@@ -396,7 +765,7 @@ input Filter {
       [
         {
           path: "/p/graphql.config.yml",
-          config: { schema: ["types/*.graphqls", "./api.graphql"], endpoints: [], dynamic: false, variables: [] },
+          config: parseConfig(".graphqlrc.json", '{"schema":["types/*.graphqls","./api.graphql"]}'),
         },
       ],
       [],
@@ -408,6 +777,16 @@ input Filter {
 });
 
 describe("endpointLines", () => {
+  it("tells an endpoint from one whose name goes on after a colon", () => {
+    const yaml = "extensions:\n  endpoints:\n    dev:eu: http://eu/g\n    dev: http://d/g\n";
+    expect(endpointLines(".graphqlrc.yml", yaml)).toEqual([
+      { endpoint: "dev:eu", line: 2, project: null },
+      { endpoint: "dev", line: 3, project: null },
+    ]);
+    const json = '{"extensions":{\n"endpoints":{\n"dev":"http://d/g"}}}';
+    expect(endpointLines(".graphqlrc.json", json)).toEqual([{ endpoint: "dev", line: 2, project: null }]);
+  });
+
   it("finds each endpoint's line in YAML and JSON configs", () => {
     const yaml = `schema: s.graphql
 extensions:
@@ -417,8 +796,8 @@ extensions:
     local: http://l/
 `;
     expect(endpointLines("graphql.config.yml", yaml)).toEqual([
-      { endpoint: "countries", line: 3 },
-      { endpoint: "local", line: 5 },
+      { endpoint: "countries", line: 3, project: null },
+      { endpoint: "local", line: 5, project: null },
     ]);
     const json = `{
   "extensions": {
@@ -427,7 +806,7 @@ extensions:
     }
   }
 }`;
-    expect(endpointLines("graphql.config.json", json)).toEqual([{ endpoint: "dev", line: 3 }]);
+    expect(endpointLines("graphql.config.json", json)).toEqual([{ endpoint: "dev", line: 3, project: null }]);
     expect(endpointLines("graphql.config.yml", "schema: s.graphql")).toEqual([]);
   });
 });

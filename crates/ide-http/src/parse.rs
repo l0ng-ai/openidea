@@ -5,6 +5,9 @@
 //! ### Get user                 # separator; the rest of the line names the request
 //! # @name getUser              # explicit name
 //! # @no-cookie-jar             # do not save the cookies it receives
+//! # @no-redirect               # return a redirect instead of following it
+//! # @timeout 600               # seconds without data from the server (or `100 ms`, `2 m`)
+//! # @connection-timeout 10     # the same for connecting
 //! GET https://{{host}}/users/1
 //! Accept: application/json
 //!
@@ -14,9 +17,10 @@
 //!
 //! Response handlers (`> {% … %}`, `> file.js`) run after the response. Pre-request
 //! scripts (`< {% … %}`, `< file.js`) before the request line run before the request
-//! is sent. Response redirects (`>> file`) and references to previous responses
-//! (`<> file`) are recognised and skipped. A `< {% … %}` block after the request
-//! line is skipped entirely: it is not a body and it is not executed.
+//! is sent. Response redirects (`>> file`, `>>! file`) save the response body to a
+//! file. References to previous responses (`<> file`) are recognised and skipped. A
+//! `< {% … %}` block after the request line is skipped entirely: it is not a body
+//! and it is not executed.
 //! `import path.http` (first block only) and `run <file | #name>` are directives,
 //! not request lines. Lines inside `< {% … %}` stay script text.
 
@@ -24,7 +28,8 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-pub const METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
+pub const METHODS: &[&str] =
+    &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT", crate::grpc::METHOD];
 
 /// One request of a file, as shown by the gutter and the Run All list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -69,6 +74,15 @@ pub enum Script {
     File(String),
 }
 
+/// A response redirect directive (`>> path` or `>>! path`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseRedirect {
+    /// Destination path as written (variables not yet substituted).
+    pub path: String,
+    /// `true` for `>>!` (overwrite if existing), `false` for `>>` (keep existing, add suffix).
+    pub overwrite: bool,
+}
+
 /// A request with every part still unsubstituted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawRequest {
@@ -78,8 +92,15 @@ pub struct RawRequest {
     /// `< {% … %}` and `< path` above the request line, in file order.
     pub pre_scripts: Vec<Script>,
     pub handlers: Vec<Script>,
+    /// `>> path` or `>>! path` response redirect, if present.
+    pub response_redirect: Option<ResponseRedirect>,
     /// `# @no-cookie-jar` above the request line.
     pub no_cookie_jar: bool,
+    /// `# @no-redirect` above the request line.
+    pub no_redirect: bool,
+    /// Values of `# @timeout` and `# @connection-timeout` above the request line, as written.
+    pub timeout: Option<String>,
+    pub connection_timeout: Option<String>,
 }
 
 /// `import path` as written. `line` is 0-based.
@@ -149,16 +170,21 @@ fn comment_text(line: &str) -> Option<&str> {
     t.strip_prefix('#').or_else(|| t.strip_prefix("//")).map(str::trim_start)
 }
 
-/// `# @no-cookie-jar` / `// @no-cookie-jar`, a note after it allowed.
-fn is_no_cookie_jar(line: &str) -> bool {
-    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some("@no-cookie-jar")
+/// Whether `line` is `# @tag` / `// @tag`, a note after it allowed.
+fn has_tag(line: &str, tag: &str) -> bool {
+    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some(tag)
 }
 
-/// `# @name foo` / `// @name foo` / `# @name=foo`.
-fn name_tag(line: &str) -> Option<String> {
-    let rest = comment_text(line)?.strip_prefix("@name")?;
-    let name = rest.trim_start_matches([' ', '\t', '=']).trim();
-    (!name.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| name.to_owned())
+/// The value of `# @name foo` / `// @name foo` / `# @name=foo`.
+fn tag_value(line: &str, tag: &str) -> Option<String> {
+    let rest = comment_text(line)?.strip_prefix(tag)?;
+    let value = rest.trim_start_matches([' ', '\t', '=']).trim();
+    (!value.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| value.to_owned())
+}
+
+/// The value of `# @timeout 5 s`. Words (`# @timeout is set by the gateway`) are a plain comment.
+fn timeout_tag(line: &str, tag: &str) -> Option<String> {
+    tag_value(line, tag).filter(|value| !value.starts_with(char::is_alphabetic))
 }
 
 /// `@name = value` (file variable).
@@ -333,6 +359,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         // request line, `@var`, `# @name`, `import`, or `run`.
         let mut pre_scripts = Vec::new();
         let mut no_cookie_jar = false;
+        let mut no_redirect = false;
+        let mut timeout = None;
+        let mut connection_timeout = None;
         let mut request = None;
         let mut script_line = None;
         let first_entry = file.entries.len();
@@ -362,10 +391,16 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                 i += 1;
                 continue;
             }
-            if let Some(n) = name_tag(line) {
+            if let Some(n) = tag_value(line, "@name") {
                 name = Some(n);
-            } else if is_no_cookie_jar(line) {
+            } else if has_tag(line, "@no-cookie-jar") {
                 no_cookie_jar = true;
+            } else if has_tag(line, "@no-redirect") {
+                no_redirect = true;
+            } else if let Some(value) = timeout_tag(line, "@timeout") {
+                timeout = Some(value);
+            } else if let Some(value) = timeout_tag(line, "@connection-timeout") {
+                connection_timeout = Some(value);
             } else if let Some(v) = file_variable(line) {
                 file.variables.push(v);
             } else if line.trim().is_empty() || is_comment(line) {
@@ -442,6 +477,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         }
         let mut headers = Vec::new();
         let mut handlers = Vec::new();
+        let mut header_redirect = None;
         while i < lines.len() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -456,6 +492,11 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             if is_inline_open(l, '>') {
                 let source = take_inline(&lines, &mut i, '>');
                 handlers.push(Script::Inline(source));
+                continue;
+            }
+            if let Some(redirect) = response_redirect_line(l) {
+                header_redirect = Some(redirect);
+                i += 1;
                 continue;
             }
             if l.trim().is_empty() {
@@ -475,8 +516,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         }
         let body_start = i.min(lines.len());
         let mut body_imports = Vec::new();
-        let ParsedBody { parts: body, inline_lines, handlers: more_handlers } =
+        let ParsedBody { parts: body, inline_lines, handlers: more_handlers, response_redirect } =
             body_and_handlers(&lines[body_start..], start + body_start as u32, &mut body_imports, cancel)?;
+        let response_redirect = response_redirect.or(header_redirect);
         if block_index > 0 {
             file.misplaced_imports.extend(
                 body_imports
@@ -515,7 +557,11 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             body,
             pre_scripts,
             handlers,
+            response_redirect,
             no_cookie_jar,
+            no_redirect,
+            timeout,
+            connection_timeout,
         }));
     }
     Ok(file)
@@ -582,6 +628,18 @@ pub(crate) fn is_http_ext(path: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("http") || ext.eq_ignore_ascii_case("rest"))
+}
+
+/// Whether every line of `text` stays text in a request's body: none starts the next request, names
+/// a file or opens a script.
+pub(crate) fn is_body_text(text: &str) -> bool {
+    text.lines().all(|line| {
+        let t = line.trim_start();
+        !(is_separator(line)
+            || ["< ", "> ", "<>", ">>"].iter().any(|&prefix| t.starts_with(prefix))
+            || is_inline_open(line, '<')
+            || is_inline_open(line, '>'))
+    })
 }
 
 /// `< {%` or `> {%` at the start of `line` (leading whitespace ignored).
@@ -670,11 +728,21 @@ struct ParsedBody {
     parts: Vec<BodyPart>,
     inline_lines: Option<(u32, u32)>,
     handlers: Vec<Script>,
+    response_redirect: Option<ResponseRedirect>,
 }
 
-/// Body parts, inline-only contiguous line range `(start, end)` (0-based, inclusive), and response
-/// handlers. `imports` receives the lines that read as an `import` directive (offset into `lines`,
-/// path); they stay in the body.
+/// Parses `>> path` (keep existing, add numeric suffix) or `>>! path` (overwrite).
+fn response_redirect_line(line: &str) -> Option<ResponseRedirect> {
+    let t = line.trim_start();
+    let (overwrite, rest) =
+        if let Some(rest) = t.strip_prefix(">>!") { (true, rest) } else { (false, t.strip_prefix(">>")?) };
+    let path = rest.strip_prefix(char::is_whitespace)?.trim();
+    (!path.is_empty()).then(|| ResponseRedirect { path: path.to_owned(), overwrite })
+}
+
+/// Body parts, inline-only contiguous line range `(start, end)` (0-based, inclusive), response
+/// handlers, and optional `>>` / `>>!` response redirect. `imports` receives the lines that read
+/// as an `import` directive (offset into `lines`, path); they stay in the body.
 fn body_and_handlers(
     lines: &[&str],
     first: u32,
@@ -683,6 +751,7 @@ fn body_and_handlers(
 ) -> IdeResult<ParsedBody> {
     let mut out: Vec<(u32, BodyPart)> = Vec::new();
     let mut handlers = Vec::new();
+    let mut response_redirect = None;
     let mut i = 0;
     while i < lines.len() {
         if cancel.is_cancelled() {
@@ -698,6 +767,11 @@ fn body_and_handlers(
         if is_inline_open(l, '>') {
             let source = take_inline(lines, &mut i, '>');
             handlers.push(Script::Inline(source));
+            continue;
+        }
+        if let Some(redirect) = response_redirect_line(l) {
+            response_redirect = Some(redirect);
+            i += 1;
             continue;
         }
         if t.starts_with("<>") || t.starts_with(">>") {
@@ -736,7 +810,7 @@ fn body_and_handlers(
         None
     };
     let parts = out.into_iter().map(|(_, p)| p).collect();
-    Ok(ParsedBody { parts, inline_lines: inline_range, handlers })
+    Ok(ParsedBody { parts, inline_lines: inline_range, handlers, response_redirect })
 }
 
 fn trim_handler_source(source: &str) -> String {
@@ -877,6 +951,20 @@ https://example.com/health
     }
 
     #[test]
+    fn grpc_requests_name_a_server_without_a_scheme() {
+        let f = parse(
+            "### Greet\nGRPC localhost:9003/example.Greeter/SayHello\nAuthorization: Bearer x\n\n{\"name\": \"World\"}\n",
+        );
+        let r = f.request(0);
+        assert_eq!(
+            (r.block.method.as_str(), r.block.url.as_str()),
+            ("GRPC", "localhost:9003/example.Greeter/SayHello")
+        );
+        assert_eq!(r.headers, vec![("Authorization".into(), "Bearer x".into())]);
+        assert_eq!(r.body, vec![BodyPart::Text("{\"name\": \"World\"}".into())]);
+    }
+
+    #[test]
     fn plain_text_is_not_a_request() {
         assert!(parse("hello world\n").request_len() == 0);
         assert!(parse("GET\n").request_len() == 0);
@@ -891,8 +979,27 @@ https://example.com/health
             f.request(0).handlers,
             vec![Script::Inline("client.global.set(\"a\", 1);".into()), Script::File("./ok.js".into()),]
         );
+        assert_eq!(
+            f.request(0).response_redirect,
+            Some(ResponseRedirect { path: "saved.json".into(), overwrite: false })
+        );
         assert!(f.request(0).body.is_empty());
         assert!(f.request(0).pre_scripts.is_empty());
+    }
+
+    #[test]
+    fn parses_response_redirect_with_or_without_blank_line_and_overwrite() {
+        let direct = parse("GET https://example.com/file.zip\n>>! ./out/file.zip\n");
+        assert_eq!(
+            direct.request(0).response_redirect,
+            Some(ResponseRedirect { path: "./out/file.zip".into(), overwrite: true })
+        );
+        let after_body = parse("POST https://example.com/export\n\n{\"id\":1}\n>> ./report-{{$timestamp}}.pdf\n");
+        assert_eq!(
+            after_body.request(0).response_redirect,
+            Some(ResponseRedirect { path: "./report-{{$timestamp}}.pdf".into(), overwrite: false })
+        );
+        assert_eq!(after_body.request(0).body, vec![BodyPart::Text("{\"id\":1}".into())]);
     }
 
     #[test]

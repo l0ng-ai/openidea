@@ -14,7 +14,14 @@ use crate::body::BodyChunk;
 /// `req` as a cURL command line, one option per line (POSIX shell quoting). Binary files of the
 /// body are read by their path, relative to the request file. `--insecure` without `verify_certificate`.
 pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
+    if req.method == crate::grpc::METHOD {
+        return to_grpcurl(req, verify_certificate);
+    }
     let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
+    // cURL takes `[1-3]` and `{a,b}` in a URL as patterns for several URLs.
+    if req.url.contains(['[', ']', '{', '}']) {
+        parts.push("--globoff".to_owned());
+    }
     if !verify_certificate {
         parts.push("--insecure".to_owned());
     }
@@ -41,6 +48,26 @@ pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
     }
 }
 
+/// A gRPC request as the grpcurl command that sends it.
+fn to_grpcurl(req: &PreparedRequest, verify_certificate: bool) -> String {
+    let (scheme, rest) = req.url.split_once("://").unwrap_or(("grpc", &req.url));
+    let (address, method) = rest.split_once('/').unwrap_or((rest, ""));
+    let mut parts = vec!["grpcurl".to_owned()];
+    if !matches!(scheme, "grpcs" | "https") {
+        parts[0].push_str(" -plaintext");
+    } else if !verify_certificate {
+        parts[0].push_str(" -insecure");
+    }
+    for (k, v) in &req.headers {
+        parts.push(format!("-H {}", quote(&format!("{k}: {v}"))));
+    }
+    if let Some(body) = &req.body {
+        parts.push(format!("-d {}", quote(&body.display())));
+    }
+    parts.push(format!("{} {}", quote(address), quote(method)));
+    parts.join(" \\\n  ")
+}
+
 /// The shell command writing `chunk` to stdout, with its `;`.
 fn piped(chunk: &BodyChunk) -> String {
     match chunk {
@@ -63,6 +90,38 @@ mod tests {
         let req =
             PreparedRequest { name: None, method: "GET".into(), url: "https://h/".into(), headers: vec![], body: None };
         assert_eq!(to_curl(&req, false), "curl -X GET 'https://h/' \\\n  --insecure");
+    }
+
+    #[test]
+    fn a_grpc_request_becomes_a_grpcurl_command() {
+        let mut req = PreparedRequest {
+            name: None,
+            method: "GRPC".into(),
+            url: "http://localhost:9003/example.Greeter/SayHello".into(),
+            headers: vec![("Authorization".into(), "Bearer x".into())],
+            body: Some("{\"name\": \"World\"}".into()),
+        };
+        assert_eq!(
+            to_curl(&req, true),
+            "grpcurl -plaintext \\\n  -H 'Authorization: Bearer x' \\\n  -d '{\"name\": \"World\"}' \\\n  'localhost:9003' 'example.Greeter/SayHello'"
+        );
+        req.url = "grpcs://api.example.com/example.Greeter/SayHello".into();
+        req.headers.clear();
+        req.body = None;
+        assert_eq!(to_curl(&req, true), "grpcurl \\\n  'api.example.com' 'example.Greeter/SayHello'");
+        assert_eq!(to_curl(&req, false), "grpcurl -insecure \\\n  'api.example.com' 'example.Greeter/SayHello'");
+    }
+
+    #[test]
+    fn brackets_in_a_url_are_not_patterns_in_curl() {
+        for url in ["https://h/?filter[id]=1", "https://h/?id={1,2}"] {
+            let req =
+                PreparedRequest { name: None, method: "GET".into(), url: url.into(), headers: vec![], body: None };
+            let curl = to_curl(&req, true);
+            assert_eq!(curl, format!("curl -X GET '{url}' \\\n  --globoff"));
+            // And back.
+            assert_eq!(from_curl(&curl).unwrap(), format!("GET {url}\n"));
+        }
     }
 
     #[test]

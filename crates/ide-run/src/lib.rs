@@ -304,8 +304,12 @@ pub struct RunAttach {
 
 pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_external_detection};
 
+/// What a Python run gets unless its configuration sets it: unbuffered output, and the variable
+/// loguru, colorama and others read to print colours although the console is a pipe.
+pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_HOSTED", "1")];
+
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
-/// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
+/// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
 }
@@ -467,6 +471,12 @@ fn strings(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>)
 /// Complete environment for a preparatory tool belonging to this run configuration.
 pub fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
     process::resolved_env(root, config)
+}
+
+/// What `config` sets for its process: its `.env` files, its own variables and the search path
+/// its program is found on. Unlike [`resolved_env`], without the inherited variables.
+pub fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    process::configured_env(root, config)
 }
 
 /// Run configurations from another IDE's project file (`.vscode/launch.json`), not yet saved:

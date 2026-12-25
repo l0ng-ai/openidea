@@ -13,6 +13,7 @@ import type {
   AgentRetry,
   AgentTokens,
   AgentUsage,
+  TokenTotals,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
 import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
@@ -836,6 +837,15 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
+/** A selection chip needs both a registered file and a line mention still in the draft. */
+export function hasLineReference(draft: ComposerDraft, file: FileRef): boolean {
+  if (!draft.files.some((ref) => ref.path === file.path && ref.rel === file.rel)) return false;
+  return messageTokens(draft.text).some((token) => {
+    const mention = token.kind === "file" ? parseMention(token.value) : null;
+    return mention?.rel === file.rel && !!mention.lines;
+  });
+}
+
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -1082,9 +1092,9 @@ export function usageLabel(u: AgentUsage): {
 } {
   const percent = Math.min(100, Math.round((u.used / u.size) * 100));
   return {
-    short: `${tokens(u.used)}/${tokens(u.size)} (${percent}%)`,
+    short: `${tokenCount(u.used)}/${tokenCount(u.size)} (${percent}%)`,
     percent,
-    detail: tx`${tokens(u.used)} / ${tokens(u.size)} tokens`,
+    detail: tx`${tokenCount(u.used)} / ${tokenCount(u.size)} tokens`,
   };
 }
 
@@ -1255,16 +1265,16 @@ export function costLabel(c: AgentCost): string {
   }
 }
 
-/** The last turn's tokens: "in 77.3k · cached 51.3k · out 509". */
-export function turnTokensLabel(t: AgentTokens): string {
-  const parts = [tx`in ${tokens(t.input)}`];
-  if (t.cached) parts.push(tx`cached ${tokens(t.cached)}`);
-  parts.push(tx`out ${tokens(t.output)}`);
+/** A turn's or a session's tokens: "in 77.3k · cached 51.3k · out 509". */
+export function turnTokensLabel(t: AgentTokens | TokenTotals): string {
+  const parts = [tx`in ${tokenCount(t.input)}`];
+  if (t.cached) parts.push(tx`cached ${tokenCount(t.cached)}`);
+  parts.push(tx`out ${tokenCount(t.output)}`);
   return parts.join(" · ");
 }
 
 /** `850`, `83.1k`, `1M`. */
-function tokens(n: number): string {
+export function tokenCount(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${+(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
   return `${Math.round(n)}`;

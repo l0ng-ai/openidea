@@ -17,6 +17,7 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+mod ipc_trace;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -35,6 +36,7 @@ mod relaunch;
 mod remote_container;
 mod remote_dev;
 mod remote_iroh;
+mod remote_windows;
 mod remote_wsl;
 mod system_notifications;
 
@@ -45,6 +47,8 @@ mod titlebar;
 mod tray;
 mod updates;
 mod web_server;
+#[cfg(target_os = "macos")]
+mod wheel_speed;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -149,7 +153,16 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings(&builder);
 
-    let app = tauri::Builder::default().manage(WindowsState::default());
+    let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
+        |_webview, _callback, _index, body| {
+            ipc_trace::note_channel(match body {
+                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
+            });
+            // Not handled here: the channel sends it as usual.
+            false
+        },
+    );
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
@@ -204,6 +217,7 @@ pub fn run() {
         if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
     });
     app.invoke_handler(move |request| {
+        ipc_trace::note_command(request.message.command());
         let webview = request.message.webview_ref();
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
@@ -261,8 +275,13 @@ pub fn run() {
         let state = AppState::new(app.handle().clone(), local_data_dir)?;
         let windows = app.state::<WindowsState>();
         if let Ok(cwd) = std::env::current_dir() {
-            match windows::cli_launch(&std::env::args().collect::<Vec<_>>(), &cwd) {
-                Ok(Some(launch)) => windows.set_launch("main", launch),
+            let args: Vec<_> = std::env::args().collect();
+            match windows::external_launch(&args, &cwd, &state.ssh) {
+                Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", *launch),
+                // Once the projects of the last session are open again.
+                Ok(Some(windows::ExternalLaunch::LinkedFile(_))) => {
+                    windows::on_second_instance(app.handle(), args, String::new());
+                }
                 Ok(None) => {}
                 Err(error) => windows::report_cli_error(app.handle(), error),
             }
@@ -287,6 +306,8 @@ pub fn run() {
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
         dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
+        wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
@@ -422,6 +443,9 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
+            for link in urls.iter().filter(|url| url.scheme() == ide_cli::link::SCHEME) {
+                windows::on_second_instance(app, vec![String::new(), link.to_string()], String::new());
+            }
             let paths = windows::opened_paths(urls);
             if app.try_state::<AppState>().is_some() {
                 windows::open_paths(app, paths);
@@ -435,7 +459,7 @@ pub fn run() {
             tracing::info!(?code, "exit requested");
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
@@ -447,6 +471,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

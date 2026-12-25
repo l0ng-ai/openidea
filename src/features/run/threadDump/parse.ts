@@ -11,7 +11,10 @@ export interface DumpThread {
   stateDetail: string;
   /** Raw `at …` / `- …` lines, left-trimmed, so the console's link parser can read them. */
   frames: string[];
-  /** Monitors and ownable synchronizers, formatted as `<type> <<address>>`. */
+  /**
+   * Monitors and ownable synchronizers, formatted as `<type> <<address>>`, and the classes being
+   * initialized, as `Class initialization monitor for <class>`.
+   */
   holds: string[];
   /** The lock the thread is blocked on or parked for, in the same format as `holds`. */
   waitsOn: string | null;
@@ -47,6 +50,9 @@ const STATE_LINE = /^java\.lang\.Thread\.State:\s*([A-Z_]+)(?:\s*\((.*)\))?/;
 const FRAME_LINE = /^(?:at |- )/;
 const LOCK_LINE =
   /^-\s+(waiting to lock|waiting on|parking to wait for|waiting to re-lock in wait\(\)|locked)\s+<(0x[0-9a-f]+)>\s+\((?:an? )?(.+)\)\s*$/;
+const CLASS_INIT = "Class initialization monitor for ";
+const CLASS_INIT_WAIT_LINE = /^-\s+waiting on the (Class initialization monitor for .+)$/;
+const CLASS_INIT_FRAME = /^at (.+)\.<clinit>\(/;
 const OWNABLE_LINE = /^-\s+<(0x[0-9a-f]+)>\s+\((?:an? )?(.+)\)\s*$/;
 const OWNABLE_HEADING = /^Locked ownable synchronizers:/;
 
@@ -103,6 +109,10 @@ function newThread(name: string, attrs: string): DumpThread {
 
 function applyStackLine(thread: DumpThread, line: string): void {
   thread.frames.push(line);
+  const initializing = CLASS_INIT_FRAME.exec(line)?.[1];
+  if (initializing) thread.holds.push(CLASS_INIT + initializing);
+  const classInit = CLASS_INIT_WAIT_LINE.exec(line)?.[1];
+  if (classInit) thread.waitsOn ??= classInit;
   const lock = LOCK_LINE.exec(line);
   if (!lock) return;
   const label = lockLabel(lock[3] ?? "", lock[2] ?? "");
@@ -118,6 +128,77 @@ function deadlockWaitsFor(line: string): string | null {
   return line.startsWith("waiting") ? line.replace(/,$/, "") : null;
 }
 
+/** Parked threads count only in a text dump: a JSON one has no `stateDetail` and no synchronizer owners. */
+function waitsForOwner(t: DumpThread): boolean {
+  if (t.waitsOn === null) return false;
+  return (
+    t.state === "BLOCKED" || (t.state === "WAITING" && t.stateDetail === "parking") || t.waitsOn.startsWith(CLASS_INIT)
+  );
+}
+
+/**
+ * Cycles in the wait-for graph of lock contention; each thread waits on at most one lock.
+ * A thread in wait() has no edge: it waits for a notify, which is no deadlock. It still lists the
+ * monitor it wait()s on as owned, also while it is BLOCKED to get it back, so that listing does not
+ * make it the owner. A lock with two owners is left out: classes of two loaders can share a name.
+ */
+export function monitorCycles(threads: DumpThread[]): DeadlockLink[][] {
+  const ownerOf = new Map<string, number>();
+  threads.forEach((t, i) => {
+    const waits = waitsForOwner(t);
+    for (const lock of t.holds) {
+      if (lock === t.waitsOn || (!waits && !lock.startsWith(CLASS_INIT))) continue;
+      ownerOf.set(lock, (ownerOf.get(lock) ?? i) === i ? i : -1);
+    }
+  });
+
+  const next = threads.map((t) => {
+    const owner = t.waitsOn !== null && waitsForOwner(t) ? ownerOf.get(t.waitsOn) : undefined;
+    return owner ?? -1;
+  });
+
+  const label = (i: number) => {
+    const t = threads[i];
+    return (t && threadLabel(t)) || `#${i}`;
+  };
+
+  const done = new Set<number>();
+  const cycles: DeadlockLink[][] = [];
+  for (let start = 0; start < threads.length; start++) {
+    const path: number[] = [];
+    let at = start;
+    while (at !== -1 && !done.has(at) && !path.includes(at)) {
+      path.push(at);
+      at = next[at] ?? -1;
+    }
+    if (at !== -1 && path.includes(at)) {
+      const members = path.slice(path.indexOf(at));
+      const first = members.indexOf(Math.min(...members));
+      const ordered = [...members.slice(first), ...members.slice(0, first)];
+      cycles.push(
+        ordered.map((i) => ({
+          thread: label(i),
+          waitsFor: threads[i]?.waitsOn ?? "",
+          heldBy: label(next[i] ?? i),
+        })),
+      );
+    }
+    for (const i of path) done.add(i);
+  }
+  return cycles;
+}
+
+/** Deadlocks through a class's static initializer: the JVM's own report leaves them out. */
+function classInitCycles(threads: DumpThread[]): DeadlockLink[][] {
+  if (!threads.some((t) => t.waitsOn?.startsWith(CLASS_INIT))) return [];
+  return monitorCycles(threads).filter((links) => links.some((l) => l.waitsFor.startsWith(CLASS_INIT)));
+}
+
+function markDeadlocked(threads: DumpThread[], cycles: DeadlockLink[][]): void {
+  const names = new Set(cycles.flatMap((links) => links.map((l) => l.thread)));
+  for (const t of threads) if (names.has(t.name) || names.has(threadLabel(t))) t.deadlocked = true;
+}
+
 export function isThreadDump(text: string): boolean {
   return THREAD_HEADER_ANYWHERE.test(text);
 }
@@ -125,6 +206,8 @@ export function isThreadDump(text: string): boolean {
 export function parseThreadDump(text: string): ThreadDump | null {
   const threads: DumpThread[] = [];
   const deadlocks: DeadlockLink[][] = [];
+  // Where each dump's threads start: a pasted log can hold several, taken at different moments.
+  const starts = [0];
   let header = "";
   let current: DumpThread | null = null;
   let inOwnable = false;
@@ -150,8 +233,9 @@ export function parseThreadDump(text: string): ThreadDump | null {
     }
 
     if (section === "threads") {
-      if (!header && trimmed.startsWith("Full thread dump")) {
-        header = trimmed;
+      if (trimmed.startsWith("Full thread dump")) {
+        header ||= trimmed;
+        starts.push(threads.length);
         continue;
       }
       const start = THREAD_HEADER.exec(line);
@@ -201,7 +285,12 @@ export function parseThreadDump(text: string): ThreadDump | null {
 
   if (threads.length === 0) return null;
 
-  const deadlocked = new Set(deadlocks.flatMap((links) => links.map((l) => l.thread)));
-  for (const t of threads) t.deadlocked = deadlocked.has(t.name);
+  markDeadlocked(threads, deadlocks);
+  starts.forEach((from, i) => {
+    const dumped = threads.slice(from, starts[i + 1]);
+    const cycles = classInitCycles(dumped);
+    markDeadlocked(dumped, cycles);
+    deadlocks.push(...cycles);
+  });
   return { header, threads, deadlocks };
 }

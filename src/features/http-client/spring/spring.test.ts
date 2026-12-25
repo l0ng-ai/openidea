@@ -211,6 +211,19 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("keeps literal exclamation marks in required values and skips negated conditions", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"tag=go!", "!debug", "type!=test"})
+class ItemController {
+    @GetMapping(path = "/items", headers = {"X-Mode=!live", "!X-Skip", "X-Id!=bad"})
+    String list() { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?tag=go!\nX-Mode: !live\n",
+    );
+  });
+
   it("includes headers required by name while keeping bound defaults", () => {
     const [controller] = springControllers(`
 @RestController
@@ -336,6 +349,18 @@ describe("server address", () => {
       "https://localhost:8443",
     );
     expect(hostFromConfig([parseYaml("spring:\n  webflux:\n    base-path: /rx\n")])).toBe("http://localhost:8080/rx");
+  });
+
+  it("takes the default of nested placeholders", () => {
+    const host = (port: string, path = "") =>
+      hostFromConfig([parseProperties(`server.port=${port}\nserver.servlet.context-path=${path}\n`)]);
+    expect(host("${PORT:${SERVER_PORT:8181}}")).toBe("http://localhost:8181");
+    expect(host("${A:${B:${C:8181}}}", "${BASE:/${NAME:shop}/v1}")).toBe("http://localhost:8181/shop/v1");
+    expect(host("${PORT_${ENV:dev}:8181}")).toBe("http://localhost:8181");
+    expect(host("8181", "${BASE:/{tenant}}/${VERSION:v1}")).toBe("http://localhost:8181/{tenant}/v1");
+    expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
+    // The innermost placeholder has no default.
+    expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {

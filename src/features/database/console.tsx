@@ -91,6 +91,7 @@ import {
   sourceById,
   useDatabase,
 } from "./store";
+import { ALL_ROWS, supportsAllRows } from "./resultView";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
 import { databaseRequest, projectRequest } from "./requests";
@@ -112,7 +113,7 @@ import { exceedsSqlCodeInsightLimit } from "./sqlSupport";
 import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
 export { SQL_LANGUAGE, previewRanges };
-const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
+const ROW_LIMITS = ["100", "500", "1000", "5000", "50000", String(ALL_ROWS)];
 
 /** Runs `from`–`to` of `view`, following each statement as it executes. */
 async function executeRange(view: EditorView, path: string, from: number, to: number) {
@@ -475,6 +476,7 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   const source = sources.find((s) => s.id === boundId);
   const canExplain = supportsExplain(source);
   const driver = source?.driver;
+  const canAllRows = !driver || supportsAllRows(driver);
   const jdbc = driver === "jdbc";
   const supportsTransactions = driver !== "clickhouse" && !jdbc;
   const switchable = schemaSwitchable(driver);
@@ -599,7 +601,11 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
         variant="ghost"
         aria-label="Row limit"
         value={String(maxRows)}
-        options={ROW_LIMITS.map((v) => ({ value: v, label: tx`${Number(v).toLocaleString("en")} rows` }))}
+        options={ROW_LIMITS.map((v) => ({
+          value: v,
+          label: Number(v) === ALL_ROWS ? tx`All` : tx`${Number(v).toLocaleString("en")} rows`,
+          disabled: Number(v) === ALL_ROWS && !canAllRows,
+        }))}
         onChange={(v) => useDatabase.setState({ maxRows: Number(v) })}
       />
       {ddlTable && <IconButton icon="refresh" title="Reload the DDL" onClick={() => void reloadDdl(path)} />}
@@ -1059,7 +1065,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
   };
 }
 
-const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [] });
+// `filter: false` marks the empty list as the final answer, so the fallback does not move on to the grammar's keywords.
+const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
 
 function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));

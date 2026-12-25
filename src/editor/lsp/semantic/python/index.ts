@@ -18,8 +18,21 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonCopyStringIntentions } from "./copyString";
+import { pythonTripleQuotedIntentions } from "./tripleQuoted";
+import { pythonCollectionIntentions } from "./collections";
+import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonInvertIfIntentions } from "./invertIf";
+import { pythonDeMorganIntentions } from "./deMorgan";
+import { pythonFlipComparisonIntentions } from "./flipComparison";
+import { pythonNegateComparisonIntentions } from "./negateComparison";
+import { pythonConditionalIntentions } from "./conditional";
+import { pythonSplitIfIntentions } from "./splitIf";
+import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonYieldFromIntentions } from "./yieldFrom";
+import { pythonTypeCommentIntentions } from "./typeComment";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -66,12 +79,30 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonCopyStringIntentions(view),
+      ...pythonTripleQuotedIntentions(view),
+      ...pythonCollectionIntentions(view),
+      ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),
+      ...pythonInvertIfIntentions(view),
+      ...pythonDeMorganIntentions(view),
+      ...pythonFlipComparisonIntentions(view),
+      ...pythonNegateComparisonIntentions(view),
+      ...pythonConditionalIntentions(view),
+      ...pythonSplitIfIntentions(view),
+      ...pythonLambdaIntentions(view),
+      ...pythonYieldFromIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
   asyncIntentions: async (view, signal) =>
-    (await Promise.all([pythonTypeHintIntentions(view, signal), pythonLibraryImports(view, signal)])).flat(),
+    (
+      await Promise.all([
+        pythonTypeHintIntentions(view, signal),
+        pythonTypeCommentIntentions(view, signal),
+        pythonLibraryImports(view, signal),
+      ])
+    ).flat(),
   implementMethods: implementPythonAbstractMethods,
   overrideMethods: overridePythonMethods,
   generate: pythonGenerateEntries,

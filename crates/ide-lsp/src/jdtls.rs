@@ -31,6 +31,7 @@ pub(crate) fn type_receiver(before: &str) -> bool {
 }
 
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const COMPILER_OUTPUTS: &str = "openidea.java.compilerOutputs";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
@@ -43,6 +44,7 @@ pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
 mod move_refactoring;
+pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
@@ -324,9 +326,9 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
-    /// Class directories the IDE's Java build wrote for this launch (empty when it built
-    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    /// Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+    /// jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+    /// `.class` files under them.
     pub output_dirs: Vec<String>,
     /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
     /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
@@ -524,9 +526,8 @@ impl LaunchScope {
 /// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
 /// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
 /// not a Java compile error, and a main-class launch does not need the copied jars.
-/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
-/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
-/// marker keeps the two consistent when the Java sources compiled.
+/// The IDE's Java build never runs the mojo; ignoring the marker gives a launch jdtls
+/// compiles the same result when the Java sources compiled.
 fn is_reactor_packaging_mojo_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
@@ -578,6 +579,12 @@ fn missing_outputs(cp: &JavaClasspath, project_root: &Path) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.starts_with(project_root) && p.extension().is_none() && !p.exists())
         .collect()
+}
+
+/// Puts each folder jdtls compiled into before the Maven output folder it stands for in `paths`,
+/// which keeps the resources.
+fn insert_compiler_outputs(paths: &mut Vec<String>, outputs: &HashMap<String, String>) {
+    *paths = std::mem::take(paths).into_iter().flat_map(|p| [outputs.get(&p).cloned(), Some(p)]).flatten().collect();
 }
 
 /// `vscode.java.startDebugSession` answers the port as a number (or numeric string); asked for
@@ -1472,6 +1479,22 @@ impl LspManager {
         Ok(parse_classpaths(&v))
     }
 
+    /// Maven's output folder → the folder jdtls compiles those sources into. Classpaths name the
+    /// former (which this creates when missing, or they would leave it out), so only a launch of
+    /// the classes jdtls compiled needs the latter.
+    async fn java_compiler_outputs(
+        &self,
+        module: &Path,
+        cancel: &CancellationToken,
+    ) -> IdeResult<HashMap<String, String>> {
+        let (_, run) = self.jdtls(module, cancel).await?;
+        if !run.caps.read().commands().iter().any(|command| command == COMPILER_OUTPUTS) {
+            return Ok(HashMap::new());
+        }
+        let v = self.jdtls_project_command(module, COMPILER_OUTPUTS, Vec::new(), cancel).await?;
+        serde_json::from_value(v).map_err(|e| IdeError::internal(format!("{COMPILER_OUTPUTS}: {e}")))
+    }
+
     /// The JDK home jdtls uses for the project containing `path`.
     pub async fn java_vm_location(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<Option<PathBuf>> {
         let uri = crate::uri::path_to_uri_string(path);
@@ -1503,13 +1526,16 @@ impl LspManager {
         if build == Some(JavaBuildStatus::Cancelled) {
             return Err(IdeError::cancelled());
         }
-        let (cp, java_home) = {
+        let (outputs, cp, java_home) = {
             let (server, _) = self.jdtls(module, cancel).await?;
             let _lock = if build_lock_held {
                 None
             } else {
                 Some(cancellable_wait(cancel, server.java_build_lock.lock()).await?)
             };
+            // Maven writes its own output in a delegated build.
+            let outputs =
+                if build_lock_held { HashMap::new() } else { self.java_compiler_outputs(module, cancel).await? };
             let cp = match self.java_classpath(module, test, cancel).await {
                 Ok(cp) => Some(cp),
                 Err(e)
@@ -1536,7 +1562,7 @@ impl LspManager {
                     None
                 }
             };
-            (cp, java_home)
+            (outputs, cp, java_home)
         };
         // An output folder deleted outside the IDE (`mvn clean` in a terminal) leaves JDT's
         // incremental state current: the build compiles nothing and the launch fails with
@@ -1545,7 +1571,10 @@ impl LspManager {
             (Some(_), Some(found)) if !full_build && !build_lock_held => {
                 let (server, _) = self.jdtls(module, cancel).await?;
                 let absent = server.java_absent_outputs.lock();
-                missing_outputs(found, &self.project_root).into_iter().filter(|p| !absent.contains(p)).collect()
+                missing_outputs(found, &self.project_root)
+                    .into_iter()
+                    .filter(|p| !absent.contains(p) && !outputs.contains_key(&*p.to_string_lossy()))
+                    .collect()
             }
             _ => Vec::new(),
         };
@@ -1595,7 +1624,11 @@ impl LspManager {
         } else {
             build
         };
-        let cp = cp.unwrap_or_default();
+        let mut cp = cp.unwrap_or_default();
+        if build.is_some() {
+            insert_compiler_outputs(&mut cp.class_paths, &outputs);
+            insert_compiler_outputs(&mut cp.module_paths, &outputs);
+        }
         Ok(JavaLaunchInfo {
             build,
             project_root: cp.project_root,
@@ -2350,6 +2383,14 @@ mod tests {
     }
 
     #[test]
+    fn compiler_outputs_come_before_the_maven_folder_with_the_resources() {
+        let outputs = HashMap::from([("/p/app/target/classes".to_owned(), "/ws/app/target/classes".to_owned())]);
+        let mut paths = vec!["/p/app/target/classes".to_owned(), "/m2/a.jar".to_owned()];
+        insert_compiler_outputs(&mut paths, &outputs);
+        assert_eq!(paths, ["/ws/app/target/classes", "/p/app/target/classes", "/m2/a.jar"]);
+    }
+
+    #[test]
     fn missing_outputs_are_project_folders_that_no_longer_exist() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("demo");
@@ -2659,6 +2700,8 @@ mod tests {
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }

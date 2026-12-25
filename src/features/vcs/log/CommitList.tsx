@@ -37,6 +37,7 @@ import {
   goToRef,
   isMine,
   loadMore,
+  goToLogTop,
   loadNewer,
   selectCommit,
   toggleCommitSelection,
@@ -48,6 +49,7 @@ import { currentRepo, currentRepoRoot, useVcs } from "../store";
 import { ColumnHeaders } from "./ColumnHeaders";
 import { CommitSignature } from "./CommitMessage";
 import { CommitRow } from "./CommitRow";
+import type { GraphContinuation } from "./GraphCell";
 import { rootSegment } from "./RootCell";
 import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 
@@ -217,19 +219,38 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     () => presentLogGraph(all, { collapseLinear, linearizeMerges, longEdges }, fragments, keep ?? new Set()),
     [all, collapseLinear, linearizeMerges, longEdges, fragments, keep],
   );
-  const { edges: highlighted, nodes: highlightedNodes } = useMemo(() => {
-    const empty = { edges: new Set<string>(), nodes: new Set<string>() };
+  const {
+    edges: highlighted,
+    nodes: highlightedNodes,
+    continuation,
+  } = useMemo(() => {
+    const empty = {
+      edges: new Set<string>(),
+      nodes: new Set<string>(),
+      continuation: null as GraphContinuation | null,
+    };
     if (!hoverColor) return empty;
     const nodeId = hoverColor.startsWith("node:") ? hoverColor.slice(5) : null;
     const merge = nodeId ?? linear?.fragments.get(hoverColor);
     const fragment = merge ? linear?.nodes.get(merge) : null;
     const nodes = new Set(fragment);
+    let continuation: GraphContinuation | null = null;
     if (!fragment) {
-      const source = nodeId
-        ? displayedGraph.find((c) => c.id === nodeId)
-        : displayedGraph.find((c) => c.parents.some((p) => `${c.id}\0${p}` === hoverColor));
+      const sourceIndex = nodeId
+        ? displayedGraph.findIndex((c) => c.id === nodeId)
+        : displayedGraph.findIndex((c) => c.parents.some((p) => `${c.id}\0${p}` === hoverColor));
+      const source = sourceIndex >= 0 ? displayedGraph[sourceIndex] : undefined;
       const target = source?.parents.find((p) => nodeId || `${source.id}\0${p}` === hoverColor);
       if (source) nodes.add(source.id);
+      if (!nodeId && sourceIndex >= 0) {
+        // A merge parent already on another lane is drawn as a diagonal into that lane;
+        // keep the hovered path going along the lane from the join down to its target.
+        const stub = rows[sourceIndex]?.down.find((s) => s.edge === hoverColor);
+        const nextEdge = stub ? rows[sourceIndex + 1]?.up.find((u) => u.from === stub.to)?.edge : undefined;
+        if (stub && nextEdge && nextEdge !== hoverColor) {
+          continuation = { edge: nextEdge, fromRow: sourceIndex + 1, color: stub.color };
+        }
+      }
       const byId = new Map(displayedGraph.map((c) => [c.id, c]));
       const children = new Map<string, number>();
       for (const c of displayedGraph) for (const p of c.parents) children.set(p, (children.get(p) ?? 0) + 1);
@@ -248,8 +269,9 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           nodes.has(c.id) ? c.parents.filter((p) => nodes.has(p)).map((p) => `${c.id}\0${p}`) : [],
         ),
       ),
+      continuation,
     };
-  }, [hoverColor, linear, displayedGraph, headKeys]);
+  }, [hoverColor, linear, displayedGraph, headKeys, rows]);
   const filterBranches = useGitLog((s) => s.filters.branches);
   const currentBranch = useVcs((s) => s.branch?.head ?? null);
   // Nothing to tell apart when the log is filtered to the current branch.
@@ -438,6 +460,11 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
       else void goToParent(lead);
       return;
     }
+    if (e.key === "Home" && earlier && !e.shiftKey) {
+      e.preventDefault();
+      void goToLogTop(scope ?? undefined);
+      return;
+    }
     let next: number;
     if (e.key === "ArrowDown") next = Math.min(commits.length - 1, selectedIndex + 1);
     else if (e.key === "ArrowUp") next = Math.max(0, selectedIndex - 1);
@@ -592,9 +619,19 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   return (
     <div className={styles.listWrap}>
       {earlier && (
-        <button type="button" disabled={loading} onClick={() => void loadNewer(scope ?? undefined)}>
-          {tx("Load Newer Commits")}
-        </button>
+        <div className={styles.newer}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={loading}
+            onClick={() => void loadNewer(scope ?? undefined)}
+          >
+            {tx("Load Newer Commits")}
+          </button>
+          <button type="button" className={styles.linkButton} onClick={() => void goToLogTop(scope ?? undefined)}>
+            {tx("Go to Top")}
+          </button>
+        </div>
       )}
       {speedSearch && (
         <div role="status" className={styles.speedSearch}>
@@ -689,6 +726,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 commit={c}
                 fileHistoryTarget={fileHistoryTarget}
                 graph={rows[v.index]}
+                rowIndex={v.index}
                 top={v.start - ROW}
                 height={row}
                 selected={selectedSet.has(commitKey(c))}
@@ -703,6 +741,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 hoverColor={hoverColor}
                 highlighted={highlighted}
                 highlightedNodes={highlightedNodes}
+                continuation={continuation}
                 onHover={rowHandlers.onHover}
                 onFragment={rowHandlers.onFragment}
                 onNavigate={rowHandlers.onNavigate}

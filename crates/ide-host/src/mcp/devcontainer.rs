@@ -510,7 +510,7 @@ async fn start(call: Call) -> IdeResult<Output> {
         if call.cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        call.project.require_trust()?;
+        call.require_trust()?;
         // The CLI's rebuild flag resolves labels again. Remove only the ID shown for approval.
         ops::docker_remove(&call.host, DockerEndpoint::Default, DockerObject::Container, vec![id.to_owned()], true)
             .await?;
@@ -521,6 +521,7 @@ async fn start(call: Call) -> IdeResult<Output> {
     let removed = removed.map(str::to_owned);
     let folder_for_override = target.folder().to_path_buf();
     let config_for_override = ide_core::ipc_path::to_ipc(config);
+    let (data_dir, config_for_up) = (call.host.local_data_dir.clone(), config_for_override.clone());
     let cancel = call.cancel.clone();
     let up = call
         .host
@@ -529,14 +530,22 @@ async fn start(call: Call) -> IdeResult<Output> {
                 ensure_inside(target.folder(), config)?;
             }
             let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-            ide_remote::devcontainer::up(
-                &cli,
-                &docker,
-                &target,
-                &extra,
-                limit,
-                &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
-                &cancel,
+            crate::devcontainer_built::remember_built(
+                &data_dir,
+                &DockerEndpoint::Default,
+                target.folder(),
+                &config_for_up,
+                || {
+                    ide_remote::devcontainer::up(
+                        &cli,
+                        &docker,
+                        &target,
+                        &extra,
+                        limit,
+                        &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
+                        &cancel,
+                    )
+                },
             )
         })
         .await?;
@@ -638,7 +647,7 @@ started in the container may keep running there. The container must be running (
             let envs = envs_of(&call)?;
             let target = target(&call)?;
             let config = target.config().ok_or_else(|| no_config(&call))?.to_path_buf();
-            if let Some(run) = call.host.mcp_agent_runs.get(call.root(), &name).filter(|r| r.running()) {
+            if let Some(run) = call.host.mcp_agent_runs.get(call.window_root(), &name).filter(|r| r.running()) {
                 return Err(busy(&run));
             }
             let data_dir = call.host.local_data_dir.clone();
@@ -673,7 +682,7 @@ started in the container may keep running there. The container must be running (
                 detail,
                 cwd: call.root().to_path_buf(),
                 env: Vec::new(),
-                execution: Execution::Container { id: container.id, config, argv },
+                execution: Execution::Container { id: container.id, folder: call.root().to_path_buf(), config, argv },
                 extra,
             };
             start_in_tab(&call, tab, EXEC_TIMEOUT_MS).await

@@ -12,13 +12,14 @@ use ide_agent::{
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
     AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
-    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
+    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
+    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
+    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
+    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
+    WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -197,6 +198,22 @@ pub async fn agent_test_model(
     resolved.test_model(&model).await
 }
 
+/// Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session.
+#[command(trust = trusted)]
+pub async fn agent_complete_prompt(
+    host: &Host,
+    window: &str,
+    service: String,
+    model: String,
+    protocol: ide_ai::AiProtocol,
+    prompt: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
+    service.complete(&model, &prompt).await
+}
+
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
 #[command(trust = trusted)]
 pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::hermes::HermesProfile>> {
@@ -294,6 +311,23 @@ pub async fn agent_copilot_auth_status(host: &Host, window: &str) -> IdeResult<C
             Ok(ide_agent::copilot_auth_status_with(Some(&custom_dir), None, &cwd).await)
         }
     }
+}
+
+/// The account Claude Code agent `id` is signed in to; `None` when unknown.
+#[command(trust = outside_restricted)]
+pub async fn agent_claude_auth_status(host: &Host, window: &str, id: String) -> IdeResult<Option<ClaudeAuthStatus>> {
+    host.require_trust_if_project(window)?;
+    if let Ok(project) = host.project(window) {
+        let agents = project.agents.clone();
+        return host.blocking(move || Ok(agents.claude_auth_status(&id))).await;
+    }
+    let custom_dir = host.config_dir.join("agents");
+    let secrets = host.agent_secrets.clone();
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    host.blocking(move || {
+        Ok(ide_agent::claude_auth_status_without_project(Some(&custom_dir), Some(secrets.as_ref()), &cwd, &id))
+    })
+    .await
 }
 
 const REMOTE_SESSION_ENV_VARS: [&str; 5] =
@@ -642,6 +676,75 @@ pub async fn agent_entries(
     host.automations.route_entries(host, window, task, subagent, <[AgentEntry]>::to_vec).await
 }
 
+/// Image data (base64) a conversation is sent with; one with more sends references instead. The
+/// web view holds the whole response as one string, which must stay far below its limits.
+const INLINE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct Conversation {
+    entries: Vec<AgentEntry>,
+    /// The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`.
+    images: Vec<MobileImageRef>,
+}
+
+impl Conversation {
+    fn select(entries: &[AgentEntry], inline: usize) -> Self {
+        let total: usize = entries.iter().flat_map(entry_images).map(|image| image.data.len()).sum();
+        if total <= inline {
+            return Self { entries: entries.to_vec(), images: Vec::new() };
+        }
+        let mut images = Vec::new();
+        // One entry at a time: a copy of the whole conversation would double its images.
+        let entries = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let mut entry = entry.clone();
+                detach_images(&mut entry, i as u32, &mut images);
+                entry
+            })
+            .collect();
+        Self { entries, images }
+    }
+}
+
+/// [`agent_entries`] for showing the conversation: its images come as references when there are
+/// too many of them for one response.
+#[command(trust = always)]
+pub async fn agent_conversation(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+) -> IdeResult<Conversation> {
+    host.automations
+        .route_entries(host, window, task, subagent, |entries| Conversation::select(entries, INLINE_IMAGE_BYTES))
+        .await
+}
+
+fn entry_images(entry: &AgentEntry) -> &[ide_agent::AgentImage] {
+    match entry {
+        AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. } => images,
+        _ => &[],
+    }
+}
+
+/// Takes the image data out of the entry at `index` of its conversation.
+fn detach_images(entry: &mut AgentEntry, index: u32, refs: &mut Vec<MobileImageRef>) {
+    let (AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. }) = entry else { return };
+    for (i, image) in images.iter_mut().enumerate() {
+        let data = std::mem::take(&mut image.data);
+        let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
+        refs.push(MobileImageRef {
+            entry: index,
+            index: i as u32,
+            hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
+            width,
+            height,
+        });
+    }
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct MobileConversation {
     /// Absolute index of the first entry in the compressed page.
@@ -728,22 +831,8 @@ impl HistoryPage {
 
     fn encode(mut self) -> IdeResult<MobileConversation> {
         let mut images = Vec::new();
-        for (entry, item) in self.entries.iter_mut().enumerate() {
-            let (AgentEntry::User { images: attachments, .. } | AgentEntry::Tool { images: attachments, .. }) = item
-            else {
-                continue;
-            };
-            for (index, attachment) in attachments.iter_mut().enumerate() {
-                let data = std::mem::take(&mut attachment.data);
-                let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
-                images.push(MobileImageRef {
-                    entry: (self.start + entry) as u32,
-                    index: index as u32,
-                    hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
-                    width,
-                    height,
-                });
-            }
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            detach_images(entry, (self.start + i) as u32, &mut images);
         }
         Ok(MobileConversation {
             start: self.start as u32,
@@ -790,7 +879,8 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
 }
 
 /// Sessions on this machine that no task holds yet, newest first: those of the open project
-/// (`SessionScope::Project`) or every project (`SessionScope::All`).
+/// (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
+/// of every project (`SessionScope::All`).
 #[command(trust = trusted)]
 pub async fn agent_external_sessions(
     host: &Host,
@@ -799,14 +889,14 @@ pub async fn agent_external_sessions(
 ) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
-    let mut sessions = blocking_value({
+    let mut sessions = blocking({
         let agents = agents.clone();
         move || agents.external_sessions(scope)
     })
     .await?;
     // Other ACP agents list their own sessions, which starts them: only in a trusted project.
     if host.require_trust(window).is_ok() {
-        sessions.extend(agents.listed_sessions(scope).await);
+        sessions.extend(agents.listed_sessions(scope).await?);
         sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
     }
     Ok(sessions)
@@ -3309,7 +3399,7 @@ mod tests {
 
     #[test]
     fn mobile_pages_keep_pending_questions_accessible() {
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
         assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 8);
         if let AgentEntry::Question { chosen, .. } = &mut entries[8] {
@@ -3323,7 +3413,7 @@ mod tests {
         use base64::Engine as _;
         use flate2::read::GzDecoder;
 
-        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string(), sent_ms: None }).collect();
         let mut before = None;
         let mut full = Vec::new();
         loop {
@@ -3355,7 +3445,7 @@ mod tests {
             "images": [{"data": data, "mimeType":"image/png", "name":"shot.png", "inlineNumber": 1}]
         }))
         .unwrap();
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[0] = prompt.clone();
         entries[53] = prompt;
         let page = HistoryPage::select(&entries, None, None).unwrap().encode().unwrap();
@@ -3371,6 +3461,28 @@ mod tests {
         assert_eq!(mobile_images::dimensions(&thumb), Some((480, 240)));
         assert_eq!(mobile_images::resolve(Some(data.clone()), &image.hash, false).unwrap(), data);
         assert!(mobile_images::resolve(Some("replaced".into()), &image.hash, false).is_err());
+    }
+
+    #[test]
+    fn a_conversation_with_too_many_images_sends_references() {
+        let entry = |data: &str| -> AgentEntry {
+            serde_json::from_value(serde_json::json!({
+                "type": "user", "text": "look", "attachments": [], "images": [{"data": data, "mimeType": "image/png"}]
+            }))
+            .unwrap()
+        };
+        let entries = [entry("aaaa"), AgentEntry::Agent { text: "reply".into(), sent_ms: None }, entry("bbbb")];
+
+        let inline = Conversation::select(&entries, 8);
+        assert_eq!(inline.entries, entries);
+        assert!(inline.images.is_empty());
+
+        let detached = Conversation::select(&entries, 7);
+        assert_eq!(detached.entries, [entry(""), entries[1].clone(), entry("")]);
+        let refs: Vec<_> = detached.images.iter().map(|i| (i.entry, i.index)).collect();
+        assert_eq!(refs, [(0, 0), (2, 0)]);
+        let last = &detached.images[1];
+        assert_eq!(mobile_images::resolve(Some("bbbb".into()), &last.hash, false).unwrap(), "bbbb");
     }
 
     #[tokio::test]
@@ -3959,9 +4071,13 @@ pub async fn agent_workspace_observability(
     let store_dir = project.agents.store_dir();
     let agents = project.agents.clone();
     let index_lock = project.observability_index_lock.clone();
+    let index_cache = project.observability_index.clone();
     let use_index = obs_settings.enabled;
 
-    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
+    // The catalog is cached with a short TTL and invalidated when MCP/skill/memory/plugin
+    // settings change, so frequent workspace polls during a streaming turn do not rebuild
+    // every schema and re-read IDE sources on each request.
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, false).await;
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3978,8 +4094,23 @@ pub async fn agent_workspace_observability(
         // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
         let _index_guard = index_lock.lock();
         let headers = agents.task_observability_headers();
-        let mut records =
-            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+        let stamp_of = |dir: &std::path::Path| {
+            std::fs::metadata(dir.join("observability-index.jsonl")).ok().map(|m| (m.len(), m.modified().ok()))
+        };
+        let mut records = if use_index {
+            let stamp = stamp_of(&store_dir);
+            let mut cache = index_cache.lock();
+            match cache.as_ref() {
+                Some(cached) if cached.stamp == stamp => cached.records.clone(),
+                _ => {
+                    let loaded = ide_agent::load_index_records(&store_dir);
+                    *cache = Some(crate::project::CachedObservabilityIndex { stamp, records: loaded.clone() });
+                    loaded
+                }
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
 
         let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
         let mut stale_ids = Vec::new();
@@ -4010,6 +4141,10 @@ pub async fn agent_workspace_observability(
         }
         // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
         if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            *index_cache.lock() = Some(crate::project::CachedObservabilityIndex {
+                stamp: stamp_of(&store_dir),
+                records: records.clone(),
+            });
             agents.ack_observability_revs(&ack_revs);
         }
         let all: Vec<_> = records.into_values().collect();
@@ -4167,6 +4302,7 @@ ide_command::domain!(
     agent_cancel,
     agent_refresh_usage_limits,
     agent_context_usage,
+    agent_conversation,
     agent_changes,
     agent_recorded_changes,
     agent_cli_install,
@@ -4184,8 +4320,10 @@ ide_command::domain!(
     agent_automation_set_enabled,
     agent_automation_snapshot,
     agent_checkout_branch,
+    agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
+    agent_complete_prompt,
     agent_copilot_auth_status,
     agent_create,
     agent_create_batch,

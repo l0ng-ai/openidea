@@ -3,6 +3,7 @@
  * properties (getter and setter) for the chosen attributes, besides Override / Implement Methods.
  */
 import type { EditorView } from "@codemirror/view";
+import { PYTHON_KEYWORDS } from "@/editor/refactor/signature";
 import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
 import type { GenerateEntry } from "../languages";
@@ -141,12 +142,18 @@ export function initText(fields: readonly PythonField[], indent: string, unit: s
   ].join("\n");
 }
 
+/** The property name for `attr`: without leading underscores, and `from_` for `_from` (PEP 8). */
+function propertyName(attr: PythonField): string {
+  const name = attr.name.replace(/^_+/, "");
+  return PYTHON_KEYWORDS.has(name) ? `${name}_` : name;
+}
+
 /**
  * The property for `attr`: a getter and setter over `self._name`, or over the attribute itself when
  * it is already private (`_x`, or name-mangled `__x`, which the class reads as written).
  */
 export function propertyText(attr: PythonField, indent: string, unit: string): string {
-  const name = attr.name.replace(/^_+/, "") || attr.name;
+  const name = propertyName(attr);
   const field = attr.name.startsWith("_") ? attr.name : `_${name}`;
   const type = attr.annotation;
   return [
@@ -205,7 +212,13 @@ export async function generatePythonProperties(view: EditorView): Promise<void> 
   if (!cls) return;
   const { lines, header } = cls;
   const taken = new Set(classMembers(lines, header).map((m) => m.name));
-  const attrs = propertyAttributes(lines, header).filter((a) => !taken.has(a.name.replace(/^_+/, "") || a.name));
+  const all = propertyAttributes(lines, header);
+  const names = new Set(all.map((a) => a.name));
+  const attrs = all.filter((a) => {
+    const name = propertyName(a);
+    // `_` and `_2d` leave no valid name once the underscores are gone.
+    return /^\p{L}/u.test(name) && !taken.has(name) && (name === a.name || !names.has(name));
+  });
   if (!attrs.length) {
     showHint(view, "No attributes to generate properties for");
     return;

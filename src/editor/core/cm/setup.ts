@@ -19,7 +19,6 @@ import {
   bracketMatching,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
   type LanguageSupport,
   type MatchResult,
 } from "@codemirror/language";
@@ -31,8 +30,8 @@ import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/
 import { usePlatform } from "@/platform/platformInfo";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
-import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme, textCursorFor } from "./theme";
+import { boundedSyntaxHighlighting } from "./boundedHighlighting";
+import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -59,6 +58,7 @@ import {
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
+import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
@@ -67,6 +67,7 @@ import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
 import { joinBraceReformat } from "./reformatOnBrace";
 import { editorBaseKeymap } from "./baseKeymap";
+import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
@@ -421,9 +422,11 @@ const tooltipSpace = tooltips({
 
 export function baseExtensions(o: SetupOptions): Extension {
   return [
+    recordedInput,
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
+    bottomSpace,
     openideaTheme,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
     textCursorFor(usePlatform.getState().os),
@@ -455,7 +458,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     indentOnInput(),
     syntaxHighlightField,
     highlightingLevelField,
-    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
+    compartments.highlighting.of(boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,
@@ -475,6 +478,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     tabKeymap,
     keymap.of([{ key: "Backspace", run: deletePairBackward }, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
+    jsxCodeComments,
     compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),

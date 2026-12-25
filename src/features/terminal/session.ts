@@ -5,6 +5,8 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
+import { recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
 import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
@@ -205,25 +207,30 @@ const CURSOR: Record<TerminalSettingsValid["cursorShape"], "block" | "underline"
 
 const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
-export async function openExternal(url: string) {
+export async function openExternal(url: string, allowHandlers = false) {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
 }
 
 /**
- * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser.
+ * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser by default so
+ * sign-in links never reach plugin URL handlers.
  * xterm's default confirms with `window.confirm` and then calls `window.open`,
  * which does nothing in the app's webview.
  */
-export const LINK_HANDLER: ILinkHandler = {
-  activate: (event, uri) => {
-    event.preventDefault();
-    if (/^https?:\/\//i.test(uri)) void openExternal(uri);
-  },
-};
+export function createLinkHandler(allowHandlers = false): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(uri)) void openExternal(uri, allowHandlers);
+    },
+  };
+}
+
+export const LINK_HANDLER: ILinkHandler = createLinkHandler(false);
 
 export async function openFileLink(link: Extract<TerminalLink, { kind: "file" }>, cwd: string) {
   const selection = link.line ? { line: link.line - 1, col: Math.max(0, (link.col ?? 1) - 1) } : undefined;
@@ -359,6 +366,10 @@ export class TerminalSession {
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
     return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
+  }
+  /** The tab stays when the program ends (`command.keepOpen`). */
+  get keepOpen() {
+    return this.opts.command?.keepOpen === true;
   }
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
@@ -614,6 +625,13 @@ export class TerminalSession {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
+      {
+        dispose: registerToolPasteHistory(
+          this.host,
+          () => this.pasteFromHistory(),
+          () => !!this.clipboardTarget() && this.host.isConnected,
+        ),
+      },
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
@@ -656,6 +674,18 @@ export class TerminalSession {
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
     return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+  }
+  pasteFromHistory() {
+    const target = this.clipboardTarget();
+    if (!target) return;
+    openToolPasteHistory(
+      {
+        element: this.host,
+        canPaste: () => this.host.isConnected && target.current(),
+        focus: () => this.focus(),
+      },
+      (text) => this.paste(text),
+    );
   }
   /** Applies Settings › Tools › Terminal changes to a live session. */
   applySettings(t: TerminalSettingsValid) {
@@ -896,7 +926,8 @@ export class TerminalSession {
     if (!textarea) return;
     // WKWebView: xterm drops commits IMEs without composition events inject (Doubao) and
     // misses text that lands after its textarea snapshot. Deliver those here.
-    if (usePlatform.getState().os === "macos") {
+    const os = usePlatform.getState().os;
+    if (os === "macos") {
       this.disposables.push({
         dispose: ownTerminalInput({ host: this.host, textarea, send: (data) => this.send(data) }),
       });
@@ -904,16 +935,34 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
+      // A voice shortcut's Meta would make xterm send the unconverted text.
+      if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();
       else this.ime.keystroke();
     };
+    // Keep xterm's start offset valid if the next composition begins before its timer runs.
+    const takeSuffix = (text: string | null) => {
+      if (!text || !textarea.value.endsWith(text)) return false;
+      textarea.value = textarea.value.slice(0, -text.length);
+      return true;
+    };
     const onInput = (e: InputEvent) => {
       if (e.inputType === "insertFromComposition" || e.inputType === "insertCompositionText") this.ime.input();
+      // xterm already sent direct input. Leaving it in a later keyCode-229 snapshot
+      // makes xterm send DEL when Enter clears the textarea before the diff runs.
+      if (os === "windows" && e.inputType === "insertText" && !e.isComposing && !this.ime.hasPendingInput) {
+        takeSuffix(e.data);
+      }
     };
     const onCompositionStart = () => this.ime.compositionStart();
-    // Bubble phase, i.e. after xterm's own listener: the rebase must land behind the emissions
-    // that xterm's composition and textarea-diff paths already scheduled.
-    const onCompositionEnd = () => this.ime.finish();
+    // Bubble phase, after xterm queued its read of the textarea.
+    const onCompositionEnd = (e: CompositionEvent) => {
+      const composed = this.ime.isComposing;
+      this.ime.finish();
+      // Enter can beat xterm's deferred selection update and flush an empty range.
+      // When WebView2 already applied the commit, send it now and leave its timer nothing to read.
+      if (os === "windows" && composed && takeSuffix(e.data)) this.term.input(e.data);
+    };
     this.host.addEventListener("keydown", onKeyDown, true);
     textarea.addEventListener("input", onInput, true);
     textarea.addEventListener("compositionstart", onCompositionStart, true);
@@ -1105,6 +1154,10 @@ export class TerminalSession {
     return this.ptyId;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Backend PTY id for session persistence, including tabs waiting to attach. */
   get persistedTerminalId(): TerminalId | null {
     return this.ptyId ?? this.opts.attachTerminalId ?? null;
@@ -1203,6 +1256,8 @@ export class TerminalSession {
     void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
+          // Every further keystroke fails too: replace this terminal's error instead of stacking them.
+          key: `terminal-write-${this.key}`,
           level: "error",
           title: tx("Cannot write to terminal"),
           body: error instanceof Error ? tx(error.message) : String(error),
@@ -1258,6 +1313,7 @@ export class TerminalSession {
   copySelection(): boolean {
     const text = this.term.getSelection();
     if (!text) return false;
+    recordClipboard(text);
     noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
     void writeClipboardText(text).catch(() => undefined);
     return true;

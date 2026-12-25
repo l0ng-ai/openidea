@@ -5,6 +5,9 @@ import {
   inBundle,
   messageBasenames,
   propertyDefinition,
+  resourcesRoot,
+  templateLocations,
+  templatePath,
   templatesRoot,
   thymeleafReferenceAt,
   thymeleafReferences,
@@ -65,6 +68,8 @@ describe("definitions", () => {
 });
 
 describe("project layout", () => {
+  const basenames = (properties: string, ...yaml: string[]) => messageBasenames({ properties, yaml });
+
   it("resolves the templates folder", () => {
     expect(templatesRoot("/p/web/src/main/resources/templates/fragments/nav.html")).toBe(
       "/p/web/src/main/resources/templates",
@@ -73,17 +78,142 @@ describe("project layout", () => {
     expect(templatesRoot("/p/static/index.html")).toBeNull();
   });
 
+  it("resolves the classpath folder", () => {
+    expect(resourcesRoot("/p/src/main/resources/views/a.html")).toBe("/p/src/main/resources");
+    expect(resourcesRoot("/p/templates/a/b.html")).toBe("/p");
+    expect(resourcesRoot("/p/static/index.html")).toBeNull();
+  });
+
+  // What Spring Boot 3.5's template resolver finds for each setting.
+  it.each([
+    ["", "sub/b", "templates/sub/b.html"],
+    ["", "/a", "templates/a.html"],
+    ["", "a.v2", "templates/a.v2.html"],
+    ["spring.thymeleaf.prefix=classpath:/views/", "a", "views/a.html"],
+    ["spring.thymeleaf.prefix = classpath:views/", "a", "views/a.html"],
+    ["spring.thymeleaf.prefix classpath:/views//", "a", "views/a.html"],
+    ["spring.thymeleaf.prefix=classpath\\:/views/\r\n", "a", "views/a.html"],
+    ["spring.thymeleaf.prefix=classpath:/", "a", "a.html"],
+    ["spring.thymeleaf.prefix=classpath:/views", "a", "viewsa.html"],
+    ["spring.thymeleaf.prefix=classpath:/views", "/a", "views/a.html"],
+    ["spring.thymeleaf.prefix=classpath:/views/p-", "a", "views/p-a.html"],
+    ["spring.thymeleaf.suffix=", "a.html", "templates/a.html"],
+    ["spring.thymeleaf.suffix=", "a", "templates/a"],
+    ["spring.thymeleaf.suffix=.th.html", "a", "templates/a.th.html"],
+    ["spring.thymeleaf.suffix=.xhtml", "a.html", "templates/a.html"],
+  ])("places templates by %j: %s is %s", (properties, name, file) => {
+    // A UNC path keeps its leading slashes.
+    const { locations, certain } = templateLocations("//wsl/p/res", { properties, yaml: [] });
+    expect(locations.map((location) => templatePath(location, name))).toEqual([`//wsl/p/res/${file}`]);
+    expect(certain).toBe(true);
+  });
+
+  it("reads the template location from YAML", () => {
+    const yaml = (text: string) => templateLocations("/r", { properties: "", yaml: [text] });
+    expect(yaml('---\nspring:\n  thymeleaf:\n    prefix: "classpath:/views/" # c\n    suffix: .xhtml\n')).toEqual({
+      locations: [{ prefix: "/r/views/", suffix: ".xhtml" }],
+      certain: true,
+    });
+    expect(yaml("spring:\n  thymeleaf:\n    suffix:\n    cache: false\n")).toEqual({
+      locations: [{ prefix: "/r/templates/", suffix: "" }],
+      certain: true,
+    });
+    expect(yaml("server:\n  port: 1\n---\nserver:\n  port: 2\n").certain).toBe(true);
+  });
+
+  it.each([
+    ["a file: prefix", "spring.thymeleaf.prefix=file:src/main/resources/templates/", 0],
+    ["no scheme", "spring.thymeleaf.prefix=/WEB-INF/views/", 0],
+    ["an empty prefix", "spring.thymeleaf.prefix=", 0],
+    ["a placeholder", "spring.thymeleaf.prefix=classpath:/${theme}/", 0],
+    ["a parent folder", "spring.thymeleaf.prefix=classpath:/views/../x/", 0],
+    ["a placeholder suffix", "spring.thymeleaf.suffix=${ext}", 0],
+    ["two values", "spring.thymeleaf.prefix=classpath:/a/\nspring.thymeleaf.prefix=classpath:/b/", 2],
+    ["a profile's document", "x=1\n#---\nspring.thymeleaf.prefix=classpath:/a/", 1],
+  ])("is not certain of the location with %s", (_, properties, count) => {
+    const { locations, certain } = templateLocations("/r", { properties, yaml: [] });
+    expect([locations.length, certain]).toEqual([count, false]);
+  });
+
+  it("is not certain of the location when a profile may replace it", () => {
+    const base = { properties: "spring.thymeleaf.prefix=classpath:/views/", yaml: [] };
+    const other = { properties: "", yaml: ["server:\n  port: 1\n"] };
+    expect(templateLocations("/r", { ...base, profiles: other }).certain).toBe(true);
+    expect(templateLocations("/r", { ...base, profiles: { ...base, yaml: [] } }).certain).toBe(false);
+    const suffix = { properties: "", yaml: ["spring.thymeleaf.suffix: .xhtml\n"] };
+    // Without the profile, Spring Boot's defaults still apply.
+    expect(templateLocations("/r", { properties: "", yaml: [], profiles: suffix })).toEqual({
+      locations: [
+        { prefix: "/r/templates/", suffix: ".html" },
+        { prefix: "/r/templates/", suffix: ".xhtml" },
+      ],
+      certain: true,
+    });
+  });
+
+  it("tries the last value of a property first", () => {
+    const properties = "spring.thymeleaf.prefix=classpath:/old/\nspring.thymeleaf.prefix=classpath:/new/\n";
+    const { locations } = templateLocations("/r", { properties, yaml: [] });
+    expect(locations.map((location) => location.prefix)).toEqual(["/r/new/", "/r/old/"]);
+  });
+
   it("reads Spring's message basenames", () => {
-    expect(messageBasenames("")).toEqual(["messages"]);
-    expect(messageBasenames("spring.messages.basename=i18n.messages, classpath:labels\n")).toEqual([
+    expect(basenames("", "")).toEqual(["messages"]);
+    expect(basenames("spring.messages.basename=i18n.messages, classpath:labels\n")).toEqual([
       "i18n/messages",
       "labels",
     ]);
-    expect(messageBasenames("spring:\n  messages:\n    basename: i18n/messages\n")).toEqual(["i18n/messages"]);
-    expect(messageBasenames("spring:\r\n  messages:\r\n    basename: i18n/messages\r\n")).toEqual(["i18n/messages"]);
+    expect(basenames("", "spring:\n  messages:\n    basename: i18n/messages\n")).toEqual(["i18n/messages"]);
+    expect(basenames("", "spring:\r\n  messages:\r\n    basename: i18n/messages\r\n")).toEqual(["i18n/messages"]);
     expect(inBundle("messages_zh_CN.properties", "i18n/messages")).toBe(true);
     expect(inBundle("messages.properties", "messages")).toBe(true);
     expect(inBundle("messagesx.properties", "messages")).toBe(false);
+  });
+
+  it.each([
+    ["other keys before it", "    encoding: UTF-8\n    cache-duration: 1h\n    basename: i18n/a"],
+    ["comments and blank lines", "    # bundles\n\n    basename: i18n/a # main"],
+    ["quotes and a comment", `    basename: "i18n/a" # main`],
+    ["a nested key before it", "    extra:\n      basename: wrong\n    basename: i18n/a"],
+  ])("reads a YAML basename with %s", (_, body) => {
+    expect(basenames("", `spring:\n  messages: # i18n\n${body}\n    fallback-to-system-locale: false\n`)).toEqual([
+      "i18n/a",
+    ]);
+  });
+
+  it.each([
+    ["an indented list", "    basename: # bundles\n      - i18n/a\n      # second\n      - 'i18n/b' # b"],
+    ["a list at the key's indent", "    basename:\n    - i18n/a\n    - i18n/b"],
+    ["an inline list", `    basename: [i18n/a, "i18n/b"] # both`],
+    ["a quoted comma-separated value", `    basename: "i18n/a, i18n/b"`],
+  ])("reads YAML basenames from %s", (_, body) => {
+    expect(basenames("", `spring:\n  messages:\n${body}\n    encoding: UTF-8\n  mvc:\n    x:\n    - y\n`)).toEqual([
+      "i18n/a",
+      "i18n/b",
+    ]);
+  });
+
+  it("reads dotted YAML keys and ignores a basename outside spring.messages", () => {
+    expect(basenames("", "spring.messages:\n  encoding: UTF-8\n  basename: i18n/a\n")).toEqual(["i18n/a"]);
+    expect(basenames("", "spring.messages.basename: i18n/a\n")).toEqual(["i18n/a"]);
+    expect(basenames("", "app:\n  messages:\n    basename: other\n")).toEqual(["messages"]);
+    expect(basenames("", "spring:\n  messages:\n    basename:\n    encoding: UTF-8\n")).toEqual(["messages"]);
+  });
+
+  it("takes the first YAML document and prefers application.properties", () => {
+    const document = (base: string) => `spring:\n  messages:\n    basename: ${base}\n`;
+    expect(basenames("", `${document("a")}---\n${document("b")}`, document("c"))).toEqual(["a"]);
+    expect(basenames("", "spring.messages.basename: a\n---\nspring.messages.basename: b\n")).toEqual(["a"]);
+    expect(basenames("", "server:\n  port: 1\n", document("c"))).toEqual(["c"]);
+    expect(basenames("spring.messages.basename=p\n", document("a"))).toEqual(["p"]);
+  });
+
+  it("joins the continuation lines of a property", () => {
+    expect(basenames("spring.messages.basename=i18n/a,\\\n    i18n/b\nx=y\n")).toEqual(["i18n/a", "i18n/b"]);
+    expect(basenames("spring.messages.basename=\\\r\n  i18n/a, \\\r\n  i18n/b\r\nx=y\r\n")).toEqual([
+      "i18n/a",
+      "i18n/b",
+    ]);
   });
 });
 
@@ -192,10 +322,27 @@ describe("unresolvedThymeleafReferences", () => {
     expect(await check(text, { properties: "spring.thymeleaf.prefix\r\n", yaml: [] })).toEqual([]);
     expect(
       await check(text, { properties: "", yaml: ["spring:\n  thymeleaf:\n    cache: false\n    suffix: .xhtml\n"] }),
-    ).toEqual([]);
+    ).toEqual(["missing"]);
     expect(await check(text, { properties: "", yaml: ["spring.thymeleaf:\n  prefix: classpath:/views/\n"] })).toEqual(
       [],
     );
+  });
+
+  it("checks templates where the application config puts them", async () => {
+    const resources = "/p/src/main/resources";
+    files[`${resources}/views/nav.html`] = `<nav th:fragment="menu"></nav>`;
+    const text = `<div th:replace="~{nav :: menu}"></div><div th:replace="~{nav :: gone}"></div><div th:replace="~{missing}"></div>`;
+    const views = { properties: "spring.thymeleaf.prefix=classpath:/views/\n", yaml: [] };
+    expect(await check(text, views, `${resources}/views/index.html`)).toEqual(["gone", "missing"]);
+    // The usual defaults, written out.
+    const defaults = "spring:\n  thymeleaf:\n    prefix: classpath:/templates/\n    suffix: .html\n";
+    expect(await check(`<div th:replace="~{fragments/navx}"></div>`, { properties: "", yaml: [defaults] })).toEqual([
+      "fragments/navx",
+    ]);
+    // Not a template of this resolver, and a location that is not on the classpath.
+    expect(await check(text, undefined, `${resources}/views/index.html`)).toEqual([]);
+    const outside = { properties: "spring.thymeleaf.prefix=file:/srv/views/\n", yaml: [] };
+    expect(await check(text, outside, `${resources}/views/index.html`)).toEqual([]);
   });
 
   it("handles many unclosed inline tokens and HTML comments in linear time", async () => {

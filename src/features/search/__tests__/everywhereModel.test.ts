@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Action } from "@/platform/actions";
 import type { SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
+import type { SearchablePlugin } from "@/workbench/contributions";
 import {
   buildRows,
   fileItem,
@@ -13,6 +14,7 @@ import {
   mergeSymbols,
   splitSymbolQuery,
   parseCommand,
+  pluginRows,
   sectionsFor,
   stableIndex,
   symbolItem,
@@ -71,6 +73,18 @@ describe("mergeSymbols", () => {
     expect(r.items[2]!.lsp).toBe(true);
     expect(r.items[2]!.indices).toEqual([0, 1, 2]);
     expect(r.items[2]!.rel).toBe("C.kt");
+  });
+
+  it("lists a symbol once when the language server adds its parameters", () => {
+    const lsp = [
+      ws("formatMoney()", "function", "/p/money.ts", 3),
+      ws("add(int, int)", "method", "/p/A.java", 5),
+      ws("add(int)", "method", "/p/A.java", 9),
+    ];
+    const money = [sym("formatMoney", "function", "/p/money.ts", 3)];
+    expect(mergeSymbols(money, lsp, "formatMoney", opts).items.map((i) => i.name)).toEqual(["formatMoney"]);
+    const add = [sym("add", "method", "/p/A.java", 5)];
+    expect(mergeSymbols(add, lsp, "add", opts).items.map((i) => i.line)).toEqual([5, 9]);
   });
 
   it("matches qualified queries against the LSP symbol's container", () => {
@@ -406,6 +420,7 @@ describe("items and rows", () => {
     expect(sectionsFor("all", true)).toEqual(["recent", "recentActions"]);
     expect(sectionsFor("classes", true)).toEqual([]);
     expect(sectionsFor("all", false)).toEqual([
+      "calculator",
       "classes",
       "files",
       "symbols",
@@ -499,9 +514,22 @@ describe("parseCommand", () => {
       "/endpoints",
       "/actions",
       "/text",
+      "/plugins",
     ]);
     const fi = parseCommand("/FI");
     expect(fi?.kind === "list" && fi.rows.map((r) => r.key)).toEqual(["cmd:files"]);
+    const p = parseCommand("/p");
+    expect(p).toEqual({
+      kind: "list",
+      rows: [{ kind: "command", key: "cmd:plugins", name: "/plugins", tab: null, label: "Plugins" }],
+    });
+  });
+
+  it("enters plugin mode for /plugins with an optional query", () => {
+    expect(parseCommand("/plugins")).toEqual({ kind: "plugins", rest: "" });
+    expect(parseCommand("/plugins ")).toEqual({ kind: "plugins", rest: "" });
+    expect(parseCommand("/plugins que")).toEqual({ kind: "plugins", rest: "que" });
+    expect(parseCommand("/PLUGINS theme")).toEqual({ kind: "plugins", rest: "theme" });
   });
 
   it("runs a complete command followed by a space", () => {
@@ -512,7 +540,83 @@ describe("parseCommand", () => {
   it("leaves paths and other queries alone", () => {
     expect(parseCommand("/Users/me/a.py")).toBeNull();
     expect(parseCommand("/fil x")).toBeNull();
+    expect(parseCommand("/plugins/foo")).toBeNull();
     expect(parseCommand("upg")).toBeNull();
+  });
+});
+
+describe("pluginRows", () => {
+  const plugin = (partial: Partial<SearchablePlugin> & Pick<SearchablePlugin, "id" | "name">): SearchablePlugin => ({
+    version: "1.0.0",
+    searchText: `${partial.id}\n${partial.name}`.toLowerCase(),
+    description: `${partial.name} description`,
+    enabled: true,
+    busy: false,
+    ...partial,
+  });
+
+  it("lists every plugin in provider order for an empty query", () => {
+    const plugins = [
+      plugin({ id: "hello", name: "Hello", version: "2.1.0", description: "Greets", enabled: false, busy: true }),
+      plugin({ id: "toy", name: "Toy Language", version: "0.3.0" }),
+    ];
+    expect(pluginRows(plugins, "")).toEqual([
+      {
+        kind: "plugin",
+        key: "plugin:hello",
+        id: "hello",
+        name: "Hello",
+        version: "2.1.0",
+        enabled: false,
+        busy: true,
+        description: "Greets",
+        nameIndices: [],
+      },
+      {
+        kind: "plugin",
+        key: "plugin:toy",
+        id: "toy",
+        name: "Toy Language",
+        version: "0.3.0",
+        enabled: true,
+        busy: false,
+        description: "Toy Language description",
+        nameIndices: [],
+      },
+    ]);
+    expect(pluginRows(plugins, "   ")).toHaveLength(2);
+  });
+
+  it("fuzzy-matches names with highlight indices", () => {
+    const plugins = [plugin({ id: "theme", name: "Harbor Night Theme" })];
+    expect(pluginRows(plugins, "hnt")).toEqual([
+      expect.objectContaining({ id: "theme", name: "Harbor Night Theme", nameIndices: [0, 7, 13] }),
+    ]);
+    expect(pluginRows(plugins, "night")).toEqual([expect.objectContaining({ nameIndices: [7, 8, 9, 10, 11] })]);
+  });
+
+  it("falls back to searchText substring matches without name highlights", () => {
+    const plugins = [
+      plugin({ id: "alpha", name: "Alpha", searchText: "alpha\npython support\nthe author" }),
+      plugin({ id: "beta", name: "Beta", searchText: "beta\nnothing here" }),
+    ];
+    expect(pluginRows(plugins, "PYTHON")).toEqual([expect.objectContaining({ id: "alpha", nameIndices: [] })]);
+    expect(pluginRows(plugins, "the author")).toEqual([expect.objectContaining({ id: "alpha", nameIndices: [] })]);
+  });
+
+  it("ranks name matches above searchText matches and keeps provider order on ties", () => {
+    const plugins = [
+      plugin({ id: "fallback", name: "Other", searchText: "other\ntoy example" }),
+      plugin({ id: "toy-two", name: "Toy Two" }),
+      plugin({ id: "toy-one", name: "Toy One" }),
+    ];
+    expect(pluginRows(plugins, "toy").map((r) => r.id)).toEqual(["toy-two", "toy-one", "fallback"]);
+    const tied = [plugin({ id: "a", name: "Alpha One" }), plugin({ id: "b", name: "Alpha Two" })];
+    expect(pluginRows(tied, "alpha").map((r) => r.id)).toEqual(["a", "b"]);
+  });
+
+  it("returns no rows when nothing matches", () => {
+    expect(pluginRows([plugin({ id: "hello", name: "Hello" })], "zzzz")).toEqual([]);
   });
 });
 

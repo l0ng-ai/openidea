@@ -222,7 +222,7 @@ impl PathFilter {
     pub(crate) fn stamp(&self) -> String {
         let mut stamp = format!("ignored_folders=names\ninclude_root={}\n", self.config.0.include_root);
         for folder in &self.config.0.folders {
-            stamp.push_str(&folder.to_string_lossy());
+            stamp.push_str(&crate::store::exact_text(folder));
             stamp.push('\n');
         }
         stamp.push_str("--\n");
@@ -231,7 +231,7 @@ impl PathFilter {
             stamp.push('\n');
         }
         for (folder, excludes) in &self.config.0.excludes {
-            stamp.push_str(&format!("-- {}\n", folder.to_string_lossy()));
+            stamp.push_str(&format!("-- {}\n", crate::store::exact_text(folder)));
             for exclude in excludes {
                 stamp.push_str(exclude);
                 stamp.push('\n');
@@ -303,16 +303,18 @@ impl PathFilter {
 
     /// `/`-separated path relative to its root, as displayed; paths in extra
     /// content roots start with the root's folder name. The second element is
-    /// whether the path is also a key of the persistent store.
+    /// whether the path is also a key of the persistent store: below the project
+    /// root, and valid UTF-8 there.
     pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<(Cow<'a, str>, bool)> {
         let (base, prefix) = self.base_of(path)?;
-        let rel = rel_str(path.strip_prefix(base).ok()?);
+        let below = path.strip_prefix(base).ok()?;
+        let rel = rel_str(below);
         if rel.is_empty() {
             return None;
         }
         Some(match prefix {
             Some(p) => (Cow::Owned(format!("{p}/{rel}")), false),
-            None => (rel, true),
+            None => (rel, below.to_str().is_some()),
         })
     }
 
@@ -327,8 +329,35 @@ impl PathFilter {
         if !self.include_root || self.extra.iter().any(|e| path.starts_with(&e.path)) {
             return None;
         }
-        let rel = rel_str(path.strip_prefix(&self.root).ok()?);
-        (!rel.is_empty()).then(|| rel.into_owned())
+        self.saved_name(path).map(Cow::into_owned)
+    }
+
+    /// The `/`-separated path below the project root that leads back to `path` when saved:
+    /// `None` outside the root and where that part is not valid UTF-8, since its lossy form
+    /// can be another file's name.
+    pub(crate) fn saved_name<'a>(&self, path: &'a Path) -> Option<Cow<'a, str>> {
+        let below = path.strip_prefix(&self.root).ok()?;
+        below.to_str()?;
+        let rel = rel_str(below);
+        (!rel.is_empty()).then_some(rel)
+    }
+
+    /// [`Self::saved_name`]'s answer to whether it is `name`, without building it: the rule is
+    /// stated once, there.
+    pub(crate) fn is_saved_as(&self, path: &Path, name: &str) -> bool {
+        // The common case: the root, one separator, then `name` with the platform's separators.
+        let below = path.as_os_str().as_encoded_bytes().strip_prefix(self.root.as_os_str().as_encoded_bytes());
+        if let Some((&separator, rest)) = below.and_then(<[u8]>::split_first)
+            && std::path::is_separator(char::from(separator))
+            && rest.len() == name.len()
+            && rest
+                .iter()
+                .zip(name.bytes())
+                .all(|(&p, n)| p == n || n == b'/' && std::path::is_separator(char::from(p)))
+        {
+            return true;
+        }
+        self.saved_name(path).as_deref() == Some(name)
     }
 
     /// Recent Files' stored form: the store key for a project file, the absolute
@@ -819,6 +848,73 @@ tmp/
     }
 
     #[test]
+    fn a_path_is_saved_as_its_saved_name_and_nothing_else() {
+        let mut rows = vec![
+            ("/proj", "/proj/src/a.rs", "src/a.rs", true),
+            ("/proj", "/proj/src/a.rs", "a.rs", false),
+            ("/proj", "/proj/src/a.rsx", "src/a.rs", false),
+            ("/proj", "/proj/src/a.r", "src/a.rs", false),
+            ("/proj", "/proj//src/./a.rs", "src/a.rs", true),
+            ("/proj", "/projxa.rs", "a.rs", false),
+            ("/proj", "/other/a.rs", "a.rs", false),
+            ("/", "/src/a.rs", "src/a.rs", true),
+        ];
+        if cfg!(unix) {
+            rows.push(("/proj", r"/proj/x\y.rs", r"x\y.rs", true));
+            rows.push(("/proj", r"/proj/x\y.rs", "x/y.rs", false));
+        }
+        if cfg!(windows) {
+            rows.push((r"C:\proj", r"C:\proj\src\a.rs", "src/a.rs", true));
+            rows.push((r"C:\", r"C:\src\a.rs", "src/a.rs", true));
+        }
+        for (root, path, name, answer) in rows {
+            let filter = PathFilter::new(Path::new(root), &Vec::new().into(), &[]);
+            let path = Path::new(path);
+            assert_eq!(filter.is_saved_as(path, name), answer, "{root} {} {name}", path.display());
+            assert_eq!(filter.saved_name(path).as_deref() == Some(name), answer, "{root} {} {name}", path.display());
+        }
+    }
+
+    #[cfg(unix)]
+    fn unreadable_folder(bytes: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+
+    #[cfg(unix)]
+    fn stamp_of(roots: crate::IndexRoots) -> String {
+        PathFilter::new(Path::new("/proj"), &roots, &[]).stamp()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_folders_that_read_alike_give_different_stamps() {
+        let stamp = |folder: &[u8]| stamp_of(vec![unreadable_folder(folder)].into());
+        assert_ne!(stamp(b"/p\xfe/x"), stamp(b"/p\xff/x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_excludes_of_folders_that_read_alike_give_different_stamps() {
+        let stamp = |folder: &[u8]| {
+            let excludes = [(unreadable_folder(folder), vec!["/gen".to_owned()])].into();
+            stamp_of(crate::IndexRoots { include_root: true, excludes, ..Default::default() })
+        };
+        assert_ne!(stamp(b"/p\xfe/x"), stamp(b"/p\xff/x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_an_unpaired_surrogate_has_no_saved_name() {
+        use std::os::windows::ffi::OsStringExt;
+        let root = Path::new(r"C:\proj");
+        let filter = PathFilter::new(root, &Vec::new().into(), &[]);
+        let name = std::ffi::OsString::from_wide(&[u16::from(b'a'), 0xD800]);
+        assert_eq!(filter.saved_name(&root.join(name)), None);
+        assert_eq!(filter.saved_name(&root.join("a\u{fffd}")).as_deref(), Some("a\u{fffd}"));
+    }
+
+    #[test]
     fn each_root_applies_its_own_excluded_folders() {
         let dir = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(dir.path()).unwrap();
@@ -933,15 +1029,27 @@ tmp/
             "app/.wt/feature/out/g.rs",
             "shared/src/h.rs",
             "shared/out/i.rs",
+            "app/rules/dropped.rs",
+            "app/rules/kept.rs",
+            "app/rules/.hidden.rs",
+            "app/rules/personal.rs",
+            "app/rules/by_ignore.rs",
         ] {
             touch(&base, f);
+        }
+        std::fs::write(root.join("rules/.gitignore"), "dropped.rs\n").unwrap();
+        std::fs::write(root.join("rules/.ignore"), "by_ignore.rs\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("rules/kept.rs"), root.join("rules/link.rs")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("rules/linked_dir")).unwrap();
         }
         std::fs::write(root.join(".gitignore"), "*.log\nbuild/\n").unwrap();
         std::fs::write(inside.join(".gitignore"), "out/\n").unwrap();
         std::fs::write(outside.join(".gitignore"), "out/\n").unwrap();
         // A worktree the repository ignores: a content root of its own inside the project.
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
-        std::fs::write(root.join(".git/info/exclude"), "/.wt/\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "/.wt/\npersonal.rs\n").unwrap();
         std::fs::write(inside.join(".git"), "gitdir: ../../.git/worktrees/feature\n").unwrap();
         let filter = PathFilter::new(&root, &vec![inside.clone(), outside.clone()].into(), &["/private".into()]);
         let dirs: Vec<PathBuf> = [
@@ -951,6 +1059,7 @@ tmp/
             "app/build/classes",
             "app/build/classes/p",
             "app/private",
+            "app/rules",
             "app/.wt",
             "app/.wt/feature",
             "app/.wt/feature/out",
@@ -974,6 +1083,11 @@ tmp/
         assert!(listed.contains(&(root.join("build/classes/C.class"), true)));
         assert!(listed.contains(&(inside.join("out/g.rs"), true)));
         assert!(listed.contains(&(outside.join("src/h.rs"), false)));
+        for (name, ignored) in
+            [("dropped", true), ("by_ignore", true), ("personal", true), ("kept", false), (".hidden", false)]
+        {
+            assert!(listed.contains(&(root.join(format!("rules/{name}.rs")), ignored)), "{name}");
+        }
         let rust = |p: &Path| p.extension().is_some_and(|e| e == "rs");
         let kept = sorted(filter.list_files(dirs.iter().map(PathBuf::as_path), rust));
         assert_eq!(kept, listed.iter().filter(|(p, _)| rust(p)).cloned().collect::<Vec<_>>());

@@ -402,11 +402,80 @@ pub(super) fn kind_value(kind: SyntaxHighlightKind) -> u8 {
     1 + kind as u8
 }
 
-/// `[from, to, kind]` UTF-16 triples for `text`; see [`SyntaxHighlights::data`].
-pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32> {
-    // (byte len, rank, start, end, paint): painted largest first, then by rank,
-    // so inner nodes and winning patterns overwrite.
-    let mut captures: Vec<(usize, usize, usize, usize, Paint)> = Vec::new();
+/// A grammar's `injections.scm`: which ranges hold another language, and which.
+pub(crate) struct InjectionQuery {
+    query: Query,
+    content: u32,
+    language: Option<u32>,
+}
+
+/// A range of the document written in another language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Injection {
+    /// Lowercased language name: a bundled grammar's name.
+    pub language: String,
+    pub range: std::ops::Range<usize>,
+}
+
+impl InjectionQuery {
+    pub(crate) fn new(language: &Language, source: &str) -> Result<Self, tree_sitter::QueryError> {
+        let query = Query::new(language, source)?;
+        let capture = |name: &str| query.capture_names().iter().position(|n| *n == name).map(|i| i as u32);
+        let content = capture("injection.content").ok_or_else(|| tree_sitter::QueryError {
+            row: 0,
+            column: 0,
+            offset: 0,
+            message: "injections query has no @injection.content capture".to_owned(),
+            kind: tree_sitter::QueryErrorKind::Capture,
+        })?;
+        let language = capture("injection.language");
+        Ok(Self { query, content, language })
+    }
+
+    /// The static `(#set! injection.language "…")` of a pattern.
+    fn static_language(&self, pattern: usize) -> Option<&str> {
+        self.query
+            .property_settings(pattern)
+            .iter()
+            .find(|p| &*p.key == "injection.language")
+            .and_then(|p| p.value.as_deref())
+    }
+
+    pub(crate) fn injections(&self, tree: &Tree, text: &str) -> Vec<Injection> {
+        let mut found: Vec<Injection> = Vec::new();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&self.query, tree.root_node(), text.as_bytes());
+        while let Some(m) = matches.next() {
+            let named = self.language.and_then(|index| {
+                m.captures.iter().find(|c| c.index == index).map(|c| text[c.node.byte_range()].trim().to_owned())
+            });
+            let Some(language) = named.or_else(|| self.static_language(m.pattern_index).map(str::to_owned)) else {
+                continue;
+            };
+            for capture in m.captures.iter().filter(|c| c.index == self.content) {
+                let range = capture.node.byte_range();
+                let injection = Injection { language: language.to_ascii_lowercase(), range };
+                if injection.range.start < injection.range.end && !found.contains(&injection) {
+                    found.push(injection);
+                }
+            }
+        }
+        found
+    }
+}
+
+/// One capture to paint: wider nodes first, so inner nodes overwrite; a later layer (injected
+/// code) overwrites the host on equal width, then the pattern order decides.
+struct Painted {
+    width: usize,
+    layer: usize,
+    rank: usize,
+    start: usize,
+    end: usize,
+    paint: Paint,
+}
+
+fn collect_paints(q: &HighlightQuery, tree: &Tree, text: &str, layer: usize, out: &mut Vec<Painted>) {
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&q.query, tree.root_node(), text.as_bytes());
     while let Some(m) = matches.next() {
@@ -418,15 +487,32 @@ pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32
                 let r = c.node.byte_range();
                 if r.start < r.end {
                     let rank = if q.first_wins { usize::MAX - m.pattern_index } else { m.pattern_index };
-                    captures.push((r.end - r.start, rank, r.start, r.end, paint));
+                    out.push(Painted { width: r.end - r.start, layer, rank, start: r.start, end: r.end, paint });
                 }
             }
         }
     }
-    captures.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+}
+
+/// A parse of the injected ranges of one language, highlighted by that language's query.
+pub(crate) struct Layer<'a> {
+    pub query: &'a HighlightQuery,
+    pub tree: Tree,
+}
+
+/// `[from, to, kind]` UTF-16 triples for `text`; see [`SyntaxHighlights::data`]. `layers` are the
+/// injected languages' trees over the same text; their captures compete with the host's by node
+/// size alone.
+pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str, layers: &[Layer]) -> Vec<u32> {
+    let mut captures: Vec<Painted> = Vec::new();
+    collect_paints(q, tree, text, 0, &mut captures);
+    for (i, layer) in layers.iter().enumerate() {
+        collect_paints(layer.query, &layer.tree, text, i + 1, &mut captures);
+    }
+    captures.sort_by(|a, b| b.width.cmp(&a.width).then(a.layer.cmp(&b.layer)).then(a.rank.cmp(&b.rank)));
 
     let mut painted = vec![NONE; text.len()];
-    for &(_, _, start, end, paint) in &captures {
+    for &Painted { start, end, paint, .. } in &captures {
         let v = match paint {
             Paint::Kind(k) => kind_value(k),
             Paint::Clear => NONE,
@@ -539,6 +625,104 @@ mod tests {
         }
         // An expansion inside a string is not string-coloured.
         assert!(!got.iter().any(|(word, kind)| word.contains("${process}") && *kind == K::String), "{got:?}");
+    }
+
+    fn has(got: &[(String, SyntaxHighlightKind)], text: &str, kind: SyntaxHighlightKind) -> bool {
+        got.iter().any(|(word, k)| word == text && *k == kind)
+    }
+
+    #[test]
+    fn cfml_highlights_a_cfscript_block_through_the_injected_grammar() {
+        use SyntaxHighlightKind as K;
+        let src = "<cfset total = 1>\n<cfscript>\n  function add(a, b) {\n    return a + b;\n  }\n</cfscript>\n";
+        let got = spans("cfml", src);
+        assert!(has(&got, "function", K::Keyword), "{got:?}");
+        assert!(has(&got, "return", K::Keyword), "{got:?}");
+    }
+
+    #[test]
+    fn cfml_highlights_a_script_style_component() {
+        use SyntaxHighlightKind as K;
+        let src = "component displayname=\"Users\" {\n  public string function name() {\n    return \"x\";\n  }\n}\n";
+        let got = spans("cfml", src);
+        assert!(has(&got, "function", K::Keyword), "{got:?}");
+        assert!(
+            has(&got, "\"x\"", K::String) || got.iter().any(|(w, k)| w.contains('x') && *k == K::String),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn cfml_highlights_the_sql_of_a_cfquery() {
+        use SyntaxHighlightKind as K;
+        let src = "<cfquery name=\"q\">\n  SELECT id FROM users WHERE id = 1\n</cfquery>\n";
+        let got = spans("cfml", src);
+        assert!(got.iter().any(|(w, k)| w.eq_ignore_ascii_case("select") && *k == K::Keyword), "{got:?}");
+    }
+
+    #[test]
+    fn a_host_that_has_not_opted_in_to_injections_is_highlighted_by_its_own_grammar_only() {
+        use SyntaxHighlightKind as K;
+        let src = "<cfscript>\n  function add(a, b) {\n    return a + b;\n  }\n</cfscript>\n<cfquery name=\"q\">SELECT id FROM users</cfquery>\n";
+        let mut configs = crate::LanguageRegistry::load(None).unwrap().all();
+        configs.iter_mut().for_each(|c| c.injections = false);
+        let plain = crate::Syntax::with_languages(&configs);
+        let h = plain.highlights(&ide_core::LanguageId::new("cfml"), src).unwrap();
+        let units: Vec<u16> = src.encode_utf16().collect();
+        let got: Vec<(String, K)> = h
+            .data
+            .chunks(3)
+            .map(|t| (String::from_utf16(&units[t[0] as usize..t[1] as usize]).unwrap(), h.kinds[t[2] as usize]))
+            .collect();
+        assert!(!has(&got, "return", K::Keyword), "{got:?}");
+        assert!(!got.iter().any(|(w, k)| w.eq_ignore_ascii_case("select") && *k == K::Keyword), "{got:?}");
+        assert!(!spans("cfml", src).is_empty());
+    }
+
+    #[test]
+    fn cfml_highlights_script_and_style_elements_with_the_embedded_grammars() {
+        use SyntaxHighlightKind as K;
+        let src = "<script>\n  const total = 1;\n</script>\n<style>\n  .box { color: red; }\n</style>\n";
+        let got = spans("cfml", src);
+        assert!(has(&got, "const", K::Keyword), "{got:?}");
+        assert!(got.iter().any(|(w, _)| w == "color" || w == "red" || w == ".box"), "{got:?}");
+    }
+
+    #[test]
+    fn cfml_injections_keep_utf16_offsets_after_multibyte_text() {
+        use SyntaxHighlightKind as K;
+        let src = "<p>héllo 😀</p>\n<cfscript>\n  return \"ü\";\n</cfscript>\n";
+        let got = spans("cfml", src);
+        assert!(has(&got, "return", K::Keyword), "{got:?}");
+    }
+
+    #[test]
+    fn cfml_highlighting_survives_unclosed_mismatched_and_empty_injections() {
+        for src in [
+            "<cfscript>\nfunction broken( {\n",
+            "<cfquery name=\"q\">SELECT",
+            "<cfscript></cfscript><cfquery></cfquery><script></script><style></style>",
+            "component {\nfunction f() {\n",
+            "<cffunction name=\"a\"></cfif></cffunction><cfscript>",
+            "",
+        ] {
+            let _ = crate::Syntax::new().highlights(&ide_core::LanguageId::new("cfml"), src);
+        }
+    }
+
+    #[test]
+    fn embedded_highlights_do_not_change_the_files_of_the_embedded_language() {
+        let syntax = crate::Syntax::new();
+        assert!(syntax.highlights(&ide_core::LanguageId::new("javascript"), "const total = 1;\n").is_none());
+        assert!(syntax.highlights(&ide_core::LanguageId::new("css"), ".box { color: red; }\n").is_none());
+    }
+
+    #[test]
+    fn cfscript_files_are_highlighted_by_the_cfscript_grammar() {
+        use SyntaxHighlightKind as K;
+        let got = spans("cfscript", "// note\nfunction add(a, b) {\n  return a + b;\n}\n");
+        assert!(has(&got, "function", K::Keyword), "{got:?}");
+        assert!(has(&got, "// note", K::Comment), "{got:?}");
     }
 
     #[test]

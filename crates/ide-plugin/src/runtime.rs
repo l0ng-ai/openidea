@@ -27,6 +27,7 @@ use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inl
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
 use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
+use crate::wit_host::rename_policy_bindings::exports::openidea::plugin::rename_policy_provider as wit_rename_policy;
 use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
 use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
 use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
@@ -48,6 +49,7 @@ use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use crate::wit_host::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider as wit_tab;
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
@@ -75,7 +77,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.26";
+pub const API_VERSION: &str = "1.27";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -648,6 +650,8 @@ pub trait HostApi: Send + Sync {
     fn document(&self, path: &Path) -> Option<(u64, String)>;
     /// Ask visible editors for this plugin's line markers again.
     fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
+    /// Invalidate this plugin's cached editor tab titles.
+    fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Ask visible editors for this plugin's rendered documentation again (API 1.25).
     fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
@@ -709,6 +713,14 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(Vec<u8>, bool), HostError>;
     /// Closes an owned stream, including when its resource is dropped.
     fn http_stream_close(&self, id: u64);
+    /// Starts `request` (its host is granted) without waiting for it (API 1.26) and
+    /// returns its id; `request.timeout` bounds the whole request. Once it finishes,
+    /// the plugin's timer `timer` (if any) fires in window `client`.
+    fn fetch_start(&self, request: HttpRequest, client: Option<&str>, timer: Option<String>) -> Result<u64, HostError>;
+    /// `None` while request `id` is in flight; then its outcome, once, which frees it.
+    fn fetch_poll(&self, id: u64) -> Result<Option<Result<HttpResponse, HostError>>, HostError>;
+    /// Cancels request `id` and frees it, including when its resource is dropped.
+    fn fetch_cancel(&self, id: u64);
 
     fn websocket_connect(
         &self,
@@ -770,6 +782,22 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Vec<u8>, HostError>;
     /// Closes an owned IPC connection, including when its resource is dropped.
     fn ipc_close(&self, id: u64);
+    /// Checks the effective executable without starting it or disclosing its path.
+    fn program_state(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        root: Option<&Path>,
+    ) -> Result<crate::ProgramState, HostError>;
+    /// Asks the invoking window to confirm a previously missing executable.
+    fn approve_program(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        client: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostError>;
+
     /// Runs the approved file of `process:<program>` with `cmd.env` added to
     /// the inherited environment, and waits.
     fn run_process(
@@ -790,6 +818,10 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
     ) -> Result<ProcessOutput, HostError>;
+    /// Read the current OS input source for this window, if the desktop can supply it.
+    fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
+        Ok(None)
+    }
     /// Delivers every event of `kind`, dropping its path filter.
     fn subscribe(&self, kind: EventKind);
     /// Delivers `kind` (`file-opened`, `file-saved`, `files-changed`) only for matching paths.
@@ -1418,6 +1450,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    editor_tab_title: Option<wit_tab::Guest>,
     rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
@@ -1429,6 +1462,7 @@ struct Exports {
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
+    rename_policy: Option<wit_rename_policy::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
@@ -1536,6 +1570,9 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::ProblemsChanged => {
             wit_events::Event::Other(wit_types::Extension { kind: "problems-changed".into(), data: "{}".into() })
         }
+        WorkbenchEvent::WindowFocused => {
+            wit_events::Event::Other(wit_types::Extension { kind: "window-focused".into(), data: "{}".into() })
+        }
         WorkbenchEvent::ProblemsChangedPaths(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "problems-changed-paths".into(),
             data: serde_json::to_string(&value).expect("problems paths serialize"),
@@ -1636,6 +1673,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let editor_tab_title_indices = wit_tab::GuestIndices::new(&pre).ok();
         let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
@@ -1649,6 +1687,7 @@ impl Runtime {
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
+        let rename_policy_indices = wit_rename_policy::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
         let exec_indices = wit_exec::GuestIndices::new(&pre).ok();
@@ -1710,6 +1749,8 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let editor_tab_title =
+            editor_tab_title_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover = match hover_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
@@ -1738,6 +1779,8 @@ impl Runtime {
         let completion_resolve =
             completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rename_policy =
+            rename_policy_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1764,6 +1807,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                editor_tab_title,
                 rendered_doc,
                 commit_checks,
                 inlay,
@@ -1775,6 +1819,7 @@ impl Runtime {
                 inline_suggestions,
                 completion_resolve,
                 rename,
+                rename_policy,
                 run_configurations,
                 launch_configurations,
                 execution_configurations,
@@ -2514,6 +2559,36 @@ impl Runtime {
             .collect())
     }
 
+    /// The separately exported policy may refuse a rename or validate its proposed name.
+    pub fn check_rename_policy(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<crate::RenamePolicyDecision, CallError> {
+        if self.exports.rename_policy.is_none() {
+            return Err(CallError::missing_export("rename-policy-provider"));
+        }
+        let d = wit_rename_policy::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let decision = self.call("rename.policy", invocation, timeout, |e, store| {
+            e.rename_policy.as_ref().expect("checked").call_check(store, &d, pos_to_wit(at), new_name)
+        })?;
+        Ok(match decision {
+            wit_rename_policy::Decision::NotApplicable => crate::RenamePolicyDecision::NotApplicable,
+            wit_rename_policy::Decision::Allowed => crate::RenamePolicyDecision::Allowed,
+            wit_rename_policy::Decision::Rejected(reason) => {
+                crate::RenamePolicyDecision::Rejected(clip(reason, MAX_TITLE))
+            }
+        })
+    }
+
     /// Checks whether `at` can be renamed by this plugin (`rename-provider`, API 1.21).
     pub fn provide_prepare_rename(
         &mut self,
@@ -2613,6 +2688,34 @@ impl Runtime {
             e.hover_append.as_ref().expect("checked").call_append(store, &d)
         })
         .map(|result| result.filter(|value| !value.trim().is_empty() && value.len() <= (16 << 10)))
+    }
+
+    /// A plain-text title and tooltip for a file's editor tab.
+    pub fn provide_editor_tab_title(
+        &mut self,
+        project: &Path,
+        path: &Path,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<crate::EditorTabPresentation>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::ProjectRead)) {
+            return Ok(None);
+        }
+        if self.exports.editor_tab_title.is_none() {
+            return Err(CallError::missing_export("editor-tab-title-provider"));
+        }
+        let (project, path) = (to_ipc(project), to_ipc(path));
+        self.call("editor-tab-title", invocation, timeout, |e, store| {
+            e.editor_tab_title.as_ref().expect("checked").call_present(store, &project, &path)
+        })
+        .map(|answer| {
+            answer.and_then(|p| {
+                let title =
+                    p.title.filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control) && s.len() <= 1024);
+                let tooltip = p.tooltip.filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'));
+                (title.is_some() || tooltip.is_some()).then_some(crate::EditorTabPresentation { title, tooltip })
+            })
+        })
     }
 
     /// Alternate HTML for one rendered doc comment, from memory (API 1.25).

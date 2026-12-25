@@ -120,7 +120,8 @@
 .disabledItem .itemLabel {
   color: var(--fg-faint);
 }
-.modified {
+.modified,
+.mono.modified {
   color: var(--link);
 }
 .editor {
@@ -204,14 +205,25 @@
   justify-content: flex-end;
 }
 .postfixOptions,
-.postfixDependentOptions {
+.postfixDependentOptions,
+.emmetOptions,
+.emmetDependentOptions {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-1);
 }
-.postfixDependentOptions {
+.postfixDependentOptions,
+.emmetDependentOptions {
   padding-inline-start: calc(var(--space-4) + var(--space-2));
+}
+.emmetRadioGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.emmetRadioLabel {
+  color: var(--fg-muted);
 }
 .postfixWorkspace {
   display: grid;
@@ -286,9 +298,10 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
-.postfixPreview {
+.postfixPreview,
+.emmetPreview {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -304,10 +317,12 @@
   color: var(--fg-strong);
 }
 .postfixDescription code,
-.postfixPreview pre {
+.postfixPreview pre,
+.emmetPreview pre {
   font-family: var(--font-mono);
 }
-.postfixPreview pre {
+.postfixPreview pre,
+.emmetPreview pre {
   margin: var(--space-1) 0 0;
   padding: var(--space-2);
   border: 1px solid var(--border);
@@ -319,6 +334,25 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
+}
+.emmetPreview {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+}
+.emmetExamples {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.emmetExample {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-1);
+}
+.emmetExample > code {
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
 }
 @container settings-content (width < 600px) {
   .postfixWorkspace {
@@ -332,6 +366,9 @@
   }
   .postfixBrowser .list {
     max-height: clamp(128px, 24vh, 192px);
+  }
+  .emmetExamples {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .mono {
@@ -423,6 +460,80 @@
 .liveEditor {
   height: 100%;
   overflow-wrap: anywhere;
+}
+.contextRow {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.contextSummary {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-emphasis);
+}
+.defineLink {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: default;
+}
+.defineLink:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.defineLink:focus-visible {
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.defineLink:disabled {
+  color: var(--fg-faint);
+}
+.contextPopup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 300px;
+  max-height: 440px;
+  overflow: auto;
+  padding: var(--space-2);
+}
+.contextGroups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.contextGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.contextGroupTitle {
+  padding: 2px 4px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.contextGroupOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-0-5) var(--space-3);
+  padding: 0 4px;
+}
+.contextCustom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.contextCustom input {
+  width: 100%;
+  min-width: 0;
 }
 .liveMetadata {
   display: grid;

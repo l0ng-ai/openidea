@@ -1,4 +1,4 @@
-use super::blocking;
+use super::{Channel, blocking};
 mod nearest;
 
 use crate::Host;
@@ -63,6 +63,11 @@ async fn prepare_actions(
     .await
 }
 
+/// How long the language server may take before the plugins' items are shown without its own.
+const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `on_early` receives the plugins' items when the language server is slower than they are; the
+/// answer that follows holds them again, merged with the server's.
 #[command(trust = trusted_file)]
 pub async fn lsp_completion(
     host: &Host,
@@ -71,8 +76,13 @@ pub async fn lsp_completion(
     doc: DocId,
     pos: Pos,
     trigger: Option<String>,
+    on_early: Channel<CompletionList>,
 ) -> IdeResult<CompletionList> {
-    let mut list = completion_answer(host, window, request, doc, pos, trigger).await?;
+    let early = |mut items: Vec<CompletionItem>| {
+        nearest::annotate(host, window, doc, pos.line, &mut items);
+        let _ = on_early.send(CompletionList { is_incomplete: true, items });
+    };
+    let mut list = completion_answer(host, window, request, doc, pos, trigger, early).await?;
     // The relevance order ranks the list client-side; it needs where each candidate is declared,
     // which only the index knows. One lookup for the whole list, not one per candidate.
     nearest::annotate(host, window, doc, pos.line, &mut list.items);
@@ -86,6 +96,7 @@ async fn completion_answer(
     doc: DocId,
     pos: Pos,
     trigger: Option<String>,
+    early: impl Fn(Vec<CompletionItem>) + Send + Sync,
 ) -> IdeResult<CompletionList> {
     let project = host.project(window)?;
     // Typing on in a word whose list only some plugins marked incomplete: ask those plugins
@@ -127,7 +138,33 @@ async fn completion_answer(
     let lsp = project.lsp.clone();
     let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
     let resources = super::android_resources::completions(host, window, doc, pos, cancel.clone()).await;
-    let mut result = lsp.completion(target, pos, trigger.clone(), cancel).await;
+    // Ask the language server and plugin providers concurrently. A cold language server takes
+    // seconds; what the plugins already know doesn't wait for it.
+    let (mut result, answer) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion)
+    {
+        let mut server = std::pin::pin!(lsp.completion(target, pos, trigger.clone(), cancel.clone()));
+        let mut plugin = std::pin::pin!(async {
+            let ask = move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None);
+            plugin_call(ask).await.unwrap_or_default()
+        });
+        let (result, answer) = tokio::select! {
+            result = &mut server => (result, plugin.await),
+            answer = &mut plugin => match tokio::time::timeout(EARLY_COMPLETION, &mut server).await {
+                Ok(result) => (result, answer),
+                Err(_) => {
+                    if !answer.items.is_empty() && !cancel.is_cancelled() {
+                        let items = answer.items.iter().cloned();
+                        let items = items.map(|(plugin, item, data)| plugin_completion(plugin, item, data));
+                        early(resources.iter().cloned().chain(items).collect());
+                    }
+                    (server.await, answer)
+                }
+            },
+        };
+        (result, Some(answer))
+    } else {
+        (lsp.completion(target, pos, trigger, cancel).await, None)
+    };
     host.end_request(request);
     if !resources.is_empty() {
         let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
@@ -135,10 +172,7 @@ async fn completion_answer(
         result = Ok(list);
     }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else { return result };
-    let answer = plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None))
-        .await
-        .unwrap_or_default();
+    let Some(answer) = answer else { return result };
     if answer.items.is_empty() && answer.incomplete.is_empty() {
         return if answer.covered {
             Ok(result.unwrap_or(CompletionList { is_incomplete: true, items: Vec::new() }))
@@ -1322,6 +1356,25 @@ pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(crate::plugins::LineMarkers { markers, late })
 }
 
+/// Optional plugin label and tooltip. The editor shows the normal title while this runs.
+#[command(trust = trusted)]
+pub async fn plugin_editor_tab_title(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Option<ide_plugin::EditorTabPresentation>> {
+    let project = host.project(window)?;
+    let Some(plugins) = crate::plugins::editor_plugin_host() else { return Ok(None) };
+    let root = project.root.clone();
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let cancel = ide_core::CancellationToken::new();
+    Ok(plugin_call(move || plugins.provide_editor_tab_title(&root, &path, invocation, &cancel)).await.flatten())
+}
+
 /// Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25).
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
@@ -1606,7 +1659,7 @@ pub async fn lsp_implementations(
     if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Implementation) {
         let count = positions.len();
         let found = plugin_call(move || {
-            positions.into_iter().map(|pos| plugins.language_implementation(&d, pos)).collect::<Vec<_>>()
+            positions.into_iter().map(|pos| plugins.language_implementation_markers(&d, pos)).collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
@@ -2474,8 +2527,119 @@ async fn is_client_follow_up(
     !provided
 }
 
+/// A plugin can opt into rename policy for the document and anchor, including
+/// an indexed symbol whose edits are provided by the host rather than the plugin.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_policy(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    new_name: Option<String>,
+) -> IdeResult<crate::plugins::RenamePolicyCheck> {
+    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::RenamePolicy) else {
+        return Ok(Default::default());
+    };
+    let project = host.project(window)?;
+    let version = d.version;
+    let invocation = plugin_invocation(host, window, &d.path);
+    let symbol = indexed_symbol(host, window, doc, pos).await?;
+    blocking(move || {
+        let mut check = plugins.check_rename_policy(&d, pos, new_name.as_deref(), invocation.clone())?;
+        if check.reason.is_some() {
+            return Ok(check);
+        }
+
+        // A reference can be in a different language/file from its indexed
+        // declaration. The policies of the actual definition must also run;
+        // a user must not bypass a catalog policy by renaming from a usage.
+        if let Some(symbol) = symbol {
+            let mut checks = 0;
+            for file in symbol.files.iter().filter(|file| !file.definitions.is_empty()) {
+                let path = dunce::simplified(&file.path);
+                let resolved = ide_plugin::resolve_in_root(&project.root, &path.to_string_lossy())
+                    .map_err(|_| IdeError::new(ErrorKind::OutOfSync, "indexed rename target is no longer available"))?;
+                if resolved != path {
+                    return Err(IdeError::new(ErrorKind::OutOfSync, "indexed rename target changed"));
+                }
+                let (text, language, def_version, large) = if let Some(id) = project.documents.by_path(path) {
+                    let snap = project.documents.text_snapshot(id)?;
+                    (snap.text, snap.language, Some(snap.version), snap.large)
+                } else {
+                    let loaded =
+                        project.documents.load_file_bounded(path, crate::plugins::navigation::MAX_DOCUMENT_BYTES)?;
+                    let language = project.languages.detect(path, loaded.text.lines().next());
+                    (loaded.text, language, None, loaded.large || loaded.binary)
+                };
+                let target = ProviderDocument {
+                    path: path.to_path_buf(),
+                    language: language.0,
+                    version: u64::from(def_version.unwrap_or_default()),
+                    text,
+                };
+                if !plugins.has_rename_policy_for(&target) {
+                    continue;
+                }
+                if large
+                    || file.version.zip(def_version).is_some_and(|(expected, actual)| expected != actual)
+                    || crate::plugins::navigation::snapshot_hash(&target.text) != file.hash
+                {
+                    return Err(IdeError::new(
+                        ErrorKind::OutOfSync,
+                        "indexed rename target changed; wait for indexing",
+                    ));
+                }
+                let def_invocation =
+                    ide_plugin::Invocation { workspace_root: Some(project.tool_root(path)), ..invocation.clone() };
+                for definition in &file.definitions {
+                    if dunce::simplified(&target.path) == dunce::simplified(&d.path)
+                        && definition.start <= pos
+                        && pos < definition.end
+                    {
+                        // The current definition was checked already.
+                        continue;
+                    }
+                    checks += 1;
+                    if checks > 32 {
+                        return Err(IdeError::invalid("Too many indexed definitions to check rename policy safely"));
+                    }
+                    let decision = plugins.check_rename_policy(
+                        &target,
+                        definition.start,
+                        new_name.as_deref(),
+                        def_invocation.clone(),
+                    )?;
+                    check.applies |= decision.applies;
+                    if decision.reason.is_some() {
+                        return Ok(decision);
+                    }
+                }
+            }
+        }
+        if u64::from(project.documents.version(doc)?) != version {
+            return Err(IdeError::new(ErrorKind::OutOfSync, "document changed while checking rename policy"));
+        }
+        Ok(check)
+    })
+    .await
+}
+
+async fn require_rename_policy(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    new_name: Option<String>,
+) -> IdeResult<()> {
+    if let Some(reason) = lsp_rename_policy(host, window, doc, pos, new_name).await?.reason {
+        return Err(IdeError::invalid(reason));
+    }
+    Ok(())
+}
+
 #[command(trust = trusted_file)]
 pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<Option<Range>> {
+    require_rename_policy(host, window, doc, pos, None).await?;
     if let Some(symbol) = indexed_symbol(host, window, doc, pos).await? {
         let project = host.project(window)?;
         if let Some(refusal) = indexed_code_identifier(host, window, doc, symbol.range, None).await?
@@ -2819,6 +2983,10 @@ pub async fn lsp_rename(
     let version = blocking(move || documents.version(doc)).await?;
     let cancel = host.begin_request(request);
     let result = async {
+        require_rename_policy(host, window, doc, pos, Some(new_name.clone())).await?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let symbol = indexed_symbol(host, window, doc, pos).await?;
         let mut native_owned = false;
         let result = async {
@@ -3124,6 +3292,18 @@ pub async fn ruff_fix_text(
     crate::formatter::ruff_fix_text(host, window, path, text).await
 }
 
+/// The edits `go fix` makes to a Go text snapshot, without writing the file.
+#[command(trust = trusted)]
+pub async fn go_fix_text(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    text: String,
+    request: RequestId,
+) -> IdeResult<Vec<TextEdit>> {
+    crate::go_fix::go_fix_text(host, window, path, text, request).await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_source_action_text(
     host: &Host,
@@ -3332,6 +3512,12 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
     Ok(out)
 }
 
+/// URLs of the JSON schemas a JSON or YAML document is checked against.
+#[command(trust = trusted_file)]
+pub async fn lsp_document_schemas(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.document_schemas(doc).await
+}
+
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
 #[command(trust = trusted_file)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
@@ -3382,26 +3568,42 @@ pub async fn lsp_type_hierarchy(
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
+    type_hierarchy_at(host, window, request, doc, pos, direction, false).await.map(|h| h.items)
+}
+
+/// [`lsp_type_hierarchy`] with the type it is for. A command of its own: clients and servers of
+/// other builds expect the list from that one.
+#[command(trust = trusted_file)]
+pub async fn lsp_rooted_type_hierarchy(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    direction: HierarchyDirection,
+) -> IdeResult<TypeHierarchy> {
+    type_hierarchy_at(host, window, request, doc, pos, direction, true).await
+}
+
+async fn type_hierarchy_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    direction: HierarchyDirection,
+    rooted: bool,
+) -> IdeResult<TypeHierarchy> {
     let lsp = host.project(window)?.lsp.clone();
     let cancel = host.begin_request(request);
-    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
+    let result = lsp.type_hierarchy(doc, pos, direction, rooted, cancel).await;
     host.end_request(request);
     result
 }
 
-#[command(trust = trusted_file)]
-pub async fn lsp_prepare_type_hierarchy(
-    host: &Host,
-    window: &str,
-    doc: DocId,
-    pos: Pos,
-) -> IdeResult<Option<HierarchyItem>> {
-    host.project(window)?.lsp.prepare_type_hierarchy(doc, pos).await
-}
-
 #[command(trust = always)]
 pub fn lsp_servers(host: &Host, window: &str) -> IdeResult<Vec<ServerInfo>> {
-    Ok(host.project(window)?.lsp.servers())
+    Ok(host.project(window)?.lsp.used_servers())
 }
 
 #[command(trust = always)]
@@ -4951,6 +5153,7 @@ ide_command::domain!(
     lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
+    lsp_document_schemas,
     lsp_exception_class_at,
     lsp_execute_code_action,
     lsp_execute_command,
@@ -4960,6 +5163,7 @@ ide_command::domain!(
     lsp_format_text,
     ruff_fix,
     ruff_fix_text,
+    go_fix_text,
     lsp_snapshot_completion,
     lsp_snapshot_diagnostics,
     lsp_source_action_text,
@@ -4993,7 +5197,7 @@ ide_command::domain!(
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,
-    lsp_prepare_type_hierarchy,
+    lsp_rename_policy,
     lsp_references,
     lsp_rename,
     lsp_resend_diagnostics,
@@ -5006,6 +5210,7 @@ ide_command::domain!(
     lsp_restart,
     lsp_restart_named,
     lsp_restore_revision,
+    lsp_rooted_type_hierarchy,
     lsp_stop,
     lsp_semantic_tokens,
     lsp_semantic_tokens_range,
@@ -5022,6 +5227,7 @@ ide_command::domain!(
     plugin_gutter_actions,
     plugin_line_marker_languages,
     plugin_line_markers,
+    plugin_editor_tab_title,
     plugin_rendered_doc,
     prepare_workspace_edit,
     redo_workspace_edit,

@@ -1429,6 +1429,14 @@ pub struct GeneralSettings {
     /// `stable` | `nightly`; defaults to the running build's channel.
     pub update_channel: String,
     pub auto_check_updates: bool,
+    /// System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+    /// plugins. The daily marketplace read (revocations) happens either way.
+    pub auto_check_plugin_updates: bool,
+    /// Download those updates without asking; they are installed the next time OpenIDEA starts.
+    pub auto_download_plugin_updates: bool,
+    /// System Settings › Block background network requests: OpenIDEA itself connects only for what
+    /// the user opened or started. The settings of the individual checks keep their values.
+    pub block_background_requests: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
     /// The version the app last started with, so the first start after an update is recognisable.
@@ -1457,6 +1465,9 @@ impl Default for GeneralSettings {
             update_source: "auto".into(),
             update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
+            auto_check_plugin_updates: true,
+            auto_download_plugin_updates: false,
+            block_background_requests: false,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
         }
@@ -1616,6 +1627,8 @@ pub struct AppearanceSettings {
     pub tree_sticky_scroll_max_rows: u8,
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
+    /// macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance.
+    pub mouse_wheel_speed: u16,
     pub full_path_in_title: bool,
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
@@ -1804,6 +1817,7 @@ impl Default for AppearanceSettings {
             tree_sticky_scroll: false,
             tree_sticky_scroll_max_rows: 5,
             smooth_scrolling: true,
+            mouse_wheel_speed: 100,
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
@@ -2008,6 +2022,8 @@ pub struct FileSettings {
     pub local_history_max_mb: u32,
     /// File Types › Recognized File Types: the user's changes, by language id.
     pub file_types: BTreeMap<String, FileTypeAssociation>,
+    /// File types the user defined, by language id; their patterns are in `file_types`.
+    pub custom_file_types: BTreeMap<String, CustomFileType>,
     /// Override File Type: file (project-relative and `/`-separated, or absolute) → language id.
     pub file_type_overrides: BTreeMap<String, String>,
     /// File Types › Files opened in associated applications: file-name patterns
@@ -2036,6 +2052,20 @@ pub struct FileTypeAssociation {
     pub hashbangs: Vec<String>,
 }
 
+/// A user-defined file type: highlighting by words and comment delimiters, without a language server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomFileType {
+    pub name: String,
+    pub line_comment: String,
+    /// Block comments need both delimiters.
+    pub block_comment_start: String,
+    pub block_comment_end: String,
+    /// Up to four keyword groups, each with its own colour.
+    pub keywords: Vec<Vec<String>>,
+    pub ignore_case: bool,
+}
+
 impl Default for FileSettings {
     fn default() -> Self {
         Self {
@@ -2048,6 +2078,7 @@ impl Default for FileSettings {
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),
+            custom_file_types: BTreeMap::new(),
             file_type_overrides: BTreeMap::new(),
             associated_applications: vec![
                 "*.xlsx".into(),
@@ -2466,6 +2497,9 @@ pub struct RustSettings {
     pub check_command: String,
     /// Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated.
     pub rustfmt_args: String,
+    /// The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+    /// a package without an entry has its `default` feature.
+    pub cargo_features: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for RustSettings {
@@ -2477,6 +2511,7 @@ impl Default for RustSettings {
             check_on_the_fly: false,
             check_command: "check".into(),
             rustfmt_args: String::new(),
+            cargo_features: BTreeMap::new(),
         }
     }
 }

@@ -33,7 +33,13 @@ import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { installSwipe, scrolledFromTop } from "./swipe";
 import { dismissPhoneSurface } from "./phoneMotion";
-import { hasPrimaryModifier, registerKeyClaim, suspendKeyboardDispatch } from "@/platform/keymap";
+import {
+  bindingsFor,
+  hasPrimaryModifier,
+  normalizeBinding,
+  registerKeyClaim,
+  suspendKeyboardDispatch,
+} from "@/platform/keymap";
 
 /**
  * `default`: filled accent button, triggered by Enter. `cancel`: Esc / close
@@ -328,6 +334,19 @@ function MessageIcon({ kind, size = 32 }: { kind: MessageIconKind; size?: number
   );
 }
 
+/** The shortcut that closes a tab closes the dialog that has focus, not the tab behind it. */
+function claimCloseShortcut(owns: (target: EventTarget | null) => boolean, close: () => void): () => void {
+  return registerKeyClaim((e, stroke) => {
+    if (!owns(e.target)) return false;
+    const bindings = [...bindingsFor("editor.closeTab"), ...bindingsFor("toolwindow.closeContent")];
+    if (!bindings.some((b) => normalizeBinding(b) === stroke)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) close();
+    return true;
+  });
+}
+
 /**
  * Modal dialog after IntelliJ's DialogWrapper: a window with the platform's
  * title bar (macOS traffic lights / title + close), draggable by it; Enter runs
@@ -610,6 +629,7 @@ function DialogInner({
       if (!e.repeat) ref.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]")?.click();
     };
     const unclaim = registerKeyClaim(ownsPrimaryEnter);
+    const unclaimClose = claimCloseShortcut(owns, () => dismiss(onCloseRef.current));
     document.addEventListener("keydown", onPrimaryEnter, true);
     const onKey = (e: KeyboardEvent) => {
       if (!layer?.isTop() || !ref.current) return;
@@ -638,6 +658,7 @@ function DialogInner({
     document.addEventListener("keydown", onKey);
     return () => {
       unclaim();
+      unclaimClose();
       focusDefaultRef.current = null;
       document.removeEventListener("pointerdown", acted, true);
       document.removeEventListener("keydown", acted, true);
@@ -649,6 +670,13 @@ function DialogInner({
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
   }, [modeless, dismiss]);
+  useEffect(() => {
+    if (!modeless) return;
+    return claimCloseShortcut(
+      (target) => target instanceof Node && !!ref.current?.contains(target),
+      () => onCloseRef.current(),
+    );
+  }, [modeless]);
   // The default button is often disabled until an asynchronous load settles (Push resolving its target).
   const autoFocusButton = buttons?.find((b) => b.autoFocus);
   const autoFocusReady = autoFocusButton && !autoFocusButton.disabled ? autoFocusButton.label : null;

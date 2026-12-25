@@ -393,6 +393,10 @@ fn attach_jvm_inspector(host: &Host, window: &str, session: DebugSessionId, port
         tracing::debug!("jvm inspector for session {session:?}: {e}");
         return;
     }
+    let redefiner = std::sync::Arc::new(ide_lsp::JdtClassRedefiner::new(project.lsp.clone(), module.clone()));
+    if let Err(e) = host.debugger.set_class_redefiner(session, redefiner) {
+        tracing::debug!("class redefiner for session {session:?}: {e}");
+    }
     let tracer = std::sync::Arc::new(ide_lsp::JdtStreamTracer::new(project.lsp.clone(), module));
     if let Err(e) = host.debugger.set_stream_tracer(session, tracer) {
         tracing::debug!("stream tracer for session {session:?}: {e}");
@@ -548,7 +552,7 @@ fn keep_vm_argfiles_on_command_line(mut config: LaunchConfig) -> LaunchConfig {
 }
 
 /// The project's source and test roots, as the IDE detects them (no Maven / Gradle import needed).
-fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
+pub(super) fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
     use ide_workspace::roots::RootKind;
     project
         .roots()
@@ -988,6 +992,18 @@ pub async fn debug_step_in_target(
 #[command(trust = trusted)]
 pub async fn debug_restart_frame(host: &Host, session: DebugSessionId, frame_id: i64) -> IdeResult<()> {
     host.debugger.restart_frame(session, frame_id).await
+}
+
+/// Set Next Statement: `thread_id` continues from `line` (0-based) of `path`.
+#[command(trust = trusted)]
+pub async fn debug_set_next_statement(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    path: PathBuf,
+    line: u32,
+) -> IdeResult<()> {
+    host.debugger.set_next_statement(session, thread_id, path, line).await
 }
 
 /// Breakpoints of a debugged page on DOM events and on requests (js-debug).
@@ -1626,6 +1642,7 @@ ide_command::domain!(
     debug_replace_breakpoints,
     debug_resolve_variable,
     debug_restart_frame,
+    debug_set_next_statement,
     debug_resume,
     debug_run_to,
     debug_scopes,

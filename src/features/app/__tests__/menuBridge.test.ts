@@ -5,6 +5,7 @@ import { useKeymap } from "@/platform/keymap";
 import * as ipc from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
+import { usePresentationMode } from "@/workbench/presentationMode";
 import { useFullscreen } from "@/workbench/zenMode";
 import { registerMenuSlotItem, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
@@ -415,6 +416,14 @@ describe("window-scoped menu labels", () => {
     resetDistractionFree();
   });
 
+  it("flips Enter / Exit Presentation Mode with the window's mode", () => {
+    const label = () => buildMenuConfig("macos").labels["menu.view.togglePresentationMode"];
+    expect(label()).toBe("Enter Presentation Mode");
+    usePresentationMode.setState({ active: true });
+    expect(label()).toBe("Exit Presentation Mode");
+    usePresentationMode.setState({ active: false });
+  });
+
   it("flips Enter / Exit Zen Mode only while Distraction Free Mode and full screen are both on", () => {
     const label = () => buildMenuConfig("macos").labels["menu.view.toggleZenMode"];
     expect(label()).toBe("Enter Zen Mode");
@@ -484,6 +493,45 @@ describe("View › Appearance check marks", () => {
     ]);
     useProject.setState({ settings: null });
     offs.forEach((d) => d());
+  });
+
+  it("pushes a new menu config when Power Save Mode changes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc.commands, "appBuildInfo").mockRejectedValue(new Error("No build info in tests"));
+    vi.spyOn(ipc.commands, "menuModel").mockResolvedValue([]);
+    vi.spyOn(ipc.commands, "menuSetDisabled").mockResolvedValue();
+    const configure = vi.spyOn(ipc.commands, "menuConfigure").mockResolvedValue();
+    const offAction = registerAction({
+      id: "file.togglePowerSave",
+      title: "Power Save Mode",
+      toggled: () => useProject.getState().settings?.general?.powerSaveMode === true,
+      run: () => {},
+    });
+    const dispose = installMenuBridge();
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).not.toContain("file.togglePowerSave");
+      configure.mockClear();
+
+      useProject.setState({ settings: { general: { powerSaveMode: true } } as never });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).toContain("file.togglePowerSave");
+      configure.mockClear();
+
+      useProject.setState({ settings: { general: { powerSaveMode: false } } as never });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).not.toContain("file.togglePowerSave");
+    } finally {
+      dispose();
+      offAction();
+      useProject.setState({ settings: null });
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it("lists only the widgets a LightEdit window's status bar has", () => {

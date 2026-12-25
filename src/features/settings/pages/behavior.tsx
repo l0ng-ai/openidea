@@ -13,9 +13,17 @@ import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
-import { ZOOM_LIMITS } from "@/platform/zoom";
+import {
+  applyPhoneZoom,
+  isPhoneZoomClient,
+  loadPhoneZoom,
+  PHONE_ZOOM_STEPS,
+  savePhoneZoom,
+  ZOOM_LIMITS,
+} from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
@@ -34,6 +42,7 @@ import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsF
 import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
+  MOUSE_WHEEL_SPEED,
   PROJECT_COLOR_STRENGTH,
   RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
@@ -78,7 +87,7 @@ import {
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
-import { selectPage } from "../model/staging";
+import { selectPage, stagedOnly, stageInProject, useSettingsDialog } from "../model/staging";
 import {
   effectiveBackgroundImage,
   effectiveGlass,
@@ -277,7 +286,38 @@ const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300].filte
   (z) => z >= ZOOM_LIMITS.min && z <= ZOOM_LIMITS.max,
 );
 
+function PhoneZoomRow() {
+  const { pageId, scope } = usePageContext();
+  const phoneZoom = useSettingsFormFor(pageId, scope).useExternal<number>(
+    "phone.zoom",
+    loadPhoneZoom(),
+    async (value) => applyPhoneZoom(savePhoneZoom(value)),
+  );
+  const zoom = phoneZoom.value;
+  const options = (
+    PHONE_ZOOM_STEPS.includes(zoom as (typeof PHONE_ZOOM_STEPS)[number])
+      ? [...PHONE_ZOOM_STEPS]
+      : [...PHONE_ZOOM_STEPS, zoom].sort((a, b) => a - b)
+  ).map((z) => ({
+    value: String(z),
+    label: `${z}%`,
+  }));
+  return (
+    <Row label="Zoom">
+      <Select value={String(zoom)} options={options} onChange={(v) => phoneZoom.set(Number(v))} aria-label="Zoom" />
+      <span className={styles.note}>
+        <T>Applies to this device only.</T>
+      </span>
+    </Row>
+  );
+}
+
 function ZoomRow() {
+  if (isPhoneZoomClient()) return <PhoneZoomRow />;
+  return <DesktopZoomRow />;
+}
+
+function DesktopZoomRow() {
   const [zoom, setZoom] = useSetting<number>("appearance.zoom");
   const options = (ZOOMS.includes(zoom) ? ZOOMS : [...ZOOMS, zoom].sort((a, b) => a - b)).map((z) => ({
     value: String(z),
@@ -539,6 +579,32 @@ function SmoothScrollingRow() {
   );
 }
 
+/** macOS desktop only: the native side scales the wheel steps before the page sees them. */
+export function MouseWheelSpeedRow() {
+  const macos = usePlatform((s) => s.os === "macos");
+  const [speed, setSpeed] = useSetting<number>("appearance.mouseWheelSpeed");
+  const id = useId();
+  if (!isTauri() || !macos) return null;
+  return (
+    <Row
+      label="Mouse wheel scrolling speed"
+      hint="How far each wheel step scrolls. Trackpad and Magic Mouse scrolling doesn't change"
+      htmlFor={id}
+    >
+      <NumberInput
+        id={id}
+        value={speed}
+        min={MOUSE_WHEEL_SPEED.min}
+        max={MOUSE_WHEEL_SPEED.max}
+        integer
+        unit="%"
+        aria-label="Mouse wheel scrolling speed"
+        onChange={setSpeed}
+      />
+    </Row>
+  );
+}
+
 /** Desktop only: the browser build always shows Settings in the page. */
 function SettingsWindowRow() {
   if (!isTauri()) return null;
@@ -603,10 +669,62 @@ const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: str
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
 
+const BACKGROUND_IMAGE = "appearance.backgroundImage";
+
+/** Whether the project's settings file has its own background image: `null` if it can't be read, `undefined` until then. */
+function useProjectHasImage(enabled: boolean): boolean | null | undefined {
+  // Replaced when another window writes settings.
+  const base = useSettingsDialog((s) => s.base);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const know = (has: boolean | null) =>
+      live && useSettingsDialog.setState((s) => ({ projectHas: { ...s.projectHas, [BACKGROUND_IMAGE]: has } }));
+    call(commands.settingsProjectHas(BACKGROUND_IMAGE)).then(know, (e: unknown) => {
+      console.warn("cannot read the project's settings", e);
+      know(null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [enabled, base]);
+  return useSettingsDialog((s) => s.projectHas[BACKGROUND_IMAGE]);
+}
+
+/** The background image being edited: this project's own while "This project only" is on, else the global one. */
+function useBackgroundImageSetting() {
+  const { pageId } = usePageContext();
+  const [global, setGlobal] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "global");
+  const [project, setProject] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "project");
+  const staged = useSettingsDialog((s) => stagedOnly(s, "project", BACKGROUND_IMAGE));
+  const newProjects = useSettingsDialog((s) => s.newProjects);
+  const hasProject = useProject((s) => !!s.project);
+  // A remote window keeps Appearance in this computer's global settings (CLIENT_SETTINGS_KEYS).
+  const remote = useRemote((s) => s.session !== null);
+  const available = hasProject && !newProjects && !remote && isTauri();
+  const saved = useProjectHasImage(available);
+  const loading = available && saved === undefined;
+  const projectOnly = available && (staged === undefined ? saved === true : staged !== null);
+  const bg = projectOnly || loading ? project : global;
+  return {
+    bg,
+    set: (patch: Partial<BackgroundImageValid>) => {
+      // Not known yet which of the two an edit belongs to.
+      if (!loading) (projectOnly ? setProject : setGlobal)({ ...bg, ...patch });
+    },
+    projectOnly,
+    /** `undefined` where a project can't have its own image; `null` while its settings aren't known. */
+    setProjectOnly: !available
+      ? undefined
+      : saved == null
+        ? null
+        : (on: boolean) => stageInProject(pageId, BACKGROUND_IMAGE, on, saved),
+  };
+}
+
 /** Appearance › Background Image: an image shown through the project window. */
 function BackgroundImageRows() {
-  const [bg, setBg] = useSetting<BackgroundImageValid>("appearance.backgroundImage");
-  const set = (patch: Partial<BackgroundImageValid>) => setBg({ ...bg, ...patch });
+  const { bg, set, projectOnly, setProjectOnly } = useBackgroundImageSetting();
   // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
   const themeId = useStagedThemeChoice();
   const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
@@ -666,6 +784,15 @@ function BackgroundImageRows() {
         />
         {shown?.url && <img className={styles.backgroundPreview} src={shown.url} alt="" />}
       </Row>
+      {setProjectOnly !== undefined && (
+        <Toggle
+          label="This project only"
+          hint="Kept in the project's .openidea/settings.toml. Other projects show the global image."
+          checked={projectOnly}
+          disabled={setProjectOnly === null}
+          onChange={(on) => setProjectOnly?.(on)}
+        />
+      )}
       <Indented>
         <Row label="Opacity">
           <NumberInput
@@ -1371,6 +1498,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: [
               "Background image",
               "wallpaper",
+              "This project only",
               "Opacity",
               "Fill",
               "Anchor",
@@ -1445,6 +1573,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Smooth scrolling",
             keywords: ["mouse wheel", "scroll animation"],
             component: SmoothScrollingRow,
+          },
+          {
+            kind: "custom",
+            label: "Mouse wheel scrolling speed",
+            keywords: ["scroll speed", "scroll sensitivity"],
+            component: MouseWheelSpeedRow,
           },
           {
             kind: "custom",
@@ -1541,6 +1675,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
       "editor tabs",
       "hibernate",
       "memory",
+      "network",
+      "privacy",
+      "offline",
     ],
     sections: [
       {
@@ -1589,6 +1726,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Synchronization",
             keywords: ["Synchronize external changes when switching to the IDE window"],
             component: FileSynchronizationRow,
+          },
+        ],
+      },
+      {
+        title: "Network",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.blockBackgroundRequests",
+            label: "Block background network requests",
+            hint: "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
           },
         ],
       },

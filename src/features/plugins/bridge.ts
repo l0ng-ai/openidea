@@ -15,12 +15,12 @@ import { projectViewPaneId, refreshProjectView, selectInProjectView } from "@/wo
 import { languageListChanged } from "@/platform/languageList";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { downloadPluginUpdates, expireInstalledOffers, offerUntilInstalled, pluginUpdateSettings } from "./autoUpdate";
 import { pluginsBackend } from "./backend";
 import { trackIconTheme } from "./iconThemes";
 import { defineBuiltinUiPoints } from "./points";
 import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 import {
-  compareVersions,
   grantPlugin,
   isLive,
   refreshPlugins,
@@ -64,11 +64,22 @@ function trackActiveFile(): () => void {
 // --- events -----------------------------------------------------------------
 
 const UPDATES_NOTICE = "plugins.updates";
-/** The updates the last notice offered, until they are installed (here or in another window). */
-let offered: readonly PluginUpdate[] = [];
 
+/**
+ * The marketplace offers newer versions (System Settings › Updates › Plugins): announced, or,
+ * with automatic downloads on, downloaded first. Nothing at all while checking is off.
+ */
 function announceUpdates(updates: readonly PluginUpdate[]) {
-  offered = updates;
+  const { check, download } = pluginUpdateSettings();
+  if (!check) return;
+  if (!download) return notifyAvailable(updates);
+  void downloadPluginUpdates(updates).then((failed) => {
+    if (failed.length) notifyAvailable(failed);
+  });
+}
+
+function notifyAvailable(updates: readonly PluginUpdate[]) {
+  offerUntilInstalled(UPDATES_NOTICE, updates);
   const names = updates.map((u) => `${u.name} ${u.version}`).join(", ");
   notifications().notify({
     key: UPDATES_NOTICE,
@@ -83,17 +94,10 @@ function announceUpdates(updates: readonly PluginUpdate[]) {
   });
 }
 
-/** Hides the update notice once every update it offered is installed. */
+/** Hides the update notices once every update they offered is installed (here or in another window). */
 export function expireInstalledUpdates(): () => void {
   return usePlugins.subscribe((s, prev) => {
-    if (s.plugins === prev.plugins || !offered.length) return;
-    const installed = (u: PluginUpdate) => {
-      const plugin = s.plugins.find((p) => p.id === u.id);
-      return !!plugin && compareVersions(plugin.version, u.version) >= 0;
-    };
-    if (!offered.every(installed)) return;
-    offered = [];
-    notifications().expire?.(UPDATES_NOTICE);
+    if (s.plugins !== prev.plugins) expireInstalledOffers(s.plugins);
   });
 }
 

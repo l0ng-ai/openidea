@@ -100,7 +100,8 @@ export function containerName(p: Readonly<Record<string, string>>, image: string
 
 /**
  * Redeploys a container of the same name. A detached one outlives the command line: its log
- * goes to the Services tool window (`revealContainer`), not to the Run console.
+ * goes to the Services tool window (`revealContainer`), not to the Run console. With
+ * `keepExisting` (Create Container…) nothing is removed: Docker refuses a name in use.
  */
 function runContainer(name: string, image: string, p: Readonly<Record<string, string>>, windows: boolean): string {
   const remove = `${line(["docker", "rm", "-f", name], windows)} ${windows ? ">nul 2>&1 &" : ">/dev/null 2>&1;"}`;
@@ -115,7 +116,7 @@ function runContainer(name: string, image: string, p: Readonly<Record<string, st
     image,
     ...parseArgs(p.command ?? ""),
   ];
-  return `(${remove} ${line(run, windows)})`;
+  return on(p.keepExisting) ? line(run, windows) : `(${remove} ${line(run, windows)})`;
 }
 
 /** The servers the form offers: the saved connections, else the default daemon ("Docker"). */
@@ -249,7 +250,9 @@ async function revealContainer(conn: string, name: string): Promise<void> {
 }
 
 /** `exited` of the Dockerfile and Docker Image types: the detached container is up, show it. */
-function showStartedContainer(config: RunConfig): void {
+function showStartedContainer(config: RunConfig, code: number | null): void {
+  // The name may be that of another container: the console says why the run failed.
+  if (code !== 0 && on(config.params?.keepExisting)) return;
   const started = startedContainer(config);
   if (started) void revealContainer(started.conn, started.name);
 }

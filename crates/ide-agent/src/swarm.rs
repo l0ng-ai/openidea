@@ -1154,6 +1154,7 @@ impl AgentManager {
                 s.pending_model = None;
                 s.needs_handoff = !s.history.conversation.main.entries.is_empty();
                 s.task.usage = None;
+                s.invalidate_context_usage();
                 s.history.conversation.archive_session()
             } else {
                 Vec::new()

@@ -72,7 +72,16 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenamePolicy,
     RenderedDoc,
+}
+
+/// Whether an applicable policy permits the rename. A nonempty reason refuses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamePolicyCheck {
+    pub applies: bool,
+    pub reason: Option<String>,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -91,6 +100,8 @@ type Declared = (u64, String, Vec<ProviderKind>, Vec<String>);
 /// Provider declarations of enabled plugins.
 #[derive(Default)]
 pub struct Providers {
+    tab_titles: RwLock<Vec<(u64, String, Vec<globset::GlobMatcher>)>>,
+    tab_title_revision: AtomicU64,
     items: RwLock<Vec<Declared>>,
     seq: AtomicU64,
 }
@@ -118,6 +129,38 @@ impl Providers {
         if editor_plugin_host().is_some_and(|host| Arc::ptr_eq(&host.providers, self)) {
             super::injections::providers_changed();
         }
+    }
+
+    fn add_tab_titles(self: &Arc<Self>, plugin: String, globs: Vec<globset::GlobMatcher>) -> Disposable {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        self.tab_titles.write().push((seq, plugin, globs));
+        self.tab_title_revision.fetch_add(1, Ordering::Release);
+        let weak = Arc::downgrade(self);
+        Disposable::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.tab_titles.write().retain(|(s, ..)| *s != seq);
+                this.tab_title_revision.fetch_add(1, Ordering::Release);
+            }
+        })
+    }
+
+    pub(super) fn tab_title_revision(&self) -> u64 {
+        self.tab_title_revision.load(Ordering::Acquire)
+    }
+
+    pub(super) fn declares_tab_titles(&self, plugin: &str) -> bool {
+        self.tab_titles.read().iter().any(|(_, id, _)| id == plugin)
+    }
+
+    fn tab_title_plugins(&self, path: &std::path::Path) -> Vec<String> {
+        let Some(name) = path.file_name() else { return Vec::new() };
+        let mut seen = HashSet::new();
+        self.tab_titles
+            .read()
+            .iter()
+            .filter(|(_, id, globs)| globs.iter().any(|g| g.is_match(name)) && seen.insert(id.clone()))
+            .map(|(_, id, _)| id.clone())
+            .collect()
     }
 
     /// Plugins providing `kind` for `language`, in declaration order.
@@ -214,6 +257,49 @@ impl Providers {
     }
 }
 
+pub struct TabTitlesPoint {
+    store: Arc<Providers>,
+}
+
+impl TabTitlesPoint {
+    pub fn new(store: Arc<Providers>) -> Self {
+        Self { store }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TabTitlesDecl {
+    patterns: Vec<String>,
+}
+
+impl ExtensionPoint for TabTitlesPoint {
+    fn id(&self) -> &'static str {
+        "editorTabTitles"
+    }
+
+    fn placement(&self) -> Placement {
+        Placement::Workspace
+    }
+
+    fn prepare(&self, pkg: &Package, decl: toml::Value) -> Result<Prepared, String> {
+        let d: TabTitlesDecl = decode(self.id(), decl)?;
+        pkg.manifest.needs_api("contributes.editorTabTitles", 26)?;
+        if pkg.manifest.wasm.is_none() || !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::ProjectRead) {
+            return Err("contributes.editorTabTitles needs code and the project.read capability".into());
+        }
+        super::ui_points::file_patterns(&d.patterns, "contributes.editorTabTitles")?;
+        let globs = d
+            .patterns
+            .iter()
+            .map(|p| globset::Glob::new(p).map(|g| g.compile_matcher()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let (store, plugin) = (self.store.clone(), pkg.id().to_owned());
+        Ok(Prepared::new(d.patterns.join(", "), move || Ok(store.add_tab_titles(plugin, globs))))
+    }
+}
+
 pub struct ProvidersPoint {
     store: Arc<Providers>,
 }
@@ -291,6 +377,9 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
+        }
+        if d.kinds.contains(&ProviderKind::RenamePolicy) {
+            pkg.manifest.needs_api("contributes.providers: rename-policy", 27)?;
         }
         if d.kinds.contains(&ProviderKind::RenderedDoc) {
             pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
@@ -500,6 +589,16 @@ impl PluginHost {
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
     }
+    /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
+    pub(super) fn navigation_calls<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
+        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+    }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
         &self,
@@ -533,7 +632,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
+        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+    }
+    fn calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        (soft, hard): (Duration, Duration),
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let queued: Vec<_> = plugins
             .into_iter()
             .filter_map(|plugin| {
@@ -737,12 +843,53 @@ impl PluginHost {
 
     pub fn provide_definition(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<Location> {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::Definition, &doc.language, move |rt, timeout| {
-            rt.provide_definition(&d, at, timeout)
-        })
-        .into_iter()
-        .flat_map(|(_, locations)| locations)
-        .collect()
+        self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| rt.provide_definition(&d, at, timeout))
+            .into_iter()
+            .flat_map(|(_, locations)| locations)
+            .collect()
+    }
+
+    pub fn has_rename_policy_for(&self, doc: &ProviderDocument) -> bool {
+        !self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true).is_empty()
+    }
+
+    /// A declared policy is an authoritative check, not a best-effort edit provider.
+    /// A failed/late check must not quietly permit an edit it could have refused.
+    pub fn check_rename_policy(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<RenamePolicyCheck> {
+        use ide_plugin::RenamePolicyDecision;
+        let plugins = self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true);
+        let expected = plugins.len();
+        let d = Arc::new(doc.clone());
+        let name = new_name.map(str::to_owned);
+        let answers = self.edit_calls_plugins(plugins, move |rt, timeout| {
+            rt.check_rename_policy(&d, at, name.as_deref(), invocation.clone(), timeout)
+        });
+        let mut check = RenamePolicyCheck::default();
+        for (_, answer) in &answers {
+            match answer {
+                RenamePolicyDecision::NotApplicable => {}
+                RenamePolicyDecision::Allowed => check.applies = true,
+                RenamePolicyDecision::Rejected(reason) => {
+                    check.applies = true;
+                    check.reason = Some(if reason.trim().is_empty() {
+                        "The plugin refused the rename".into()
+                    } else {
+                        reason.clone()
+                    });
+                    return Ok(check);
+                }
+            }
+        }
+        if answers.len() != expected {
+            return Err(ide_core::IdeError::invalid("A rename policy could not complete. Try again before renaming."));
+        }
+        Ok(check)
     }
 
     pub fn provide_prepare_rename(
@@ -1071,6 +1218,43 @@ impl PluginHost {
         plugins.iter().zip(answers).flat_map(|(p, items)| items.into_iter().map(|s| (p.id().to_owned(), s))).collect()
     }
 
+    /// First usable, matching provider supplying a title or tooltip, in declaration order.
+    pub fn provide_editor_tab_title(
+        &self,
+        project: &std::path::Path,
+        path: &std::path::Path,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Option<ide_plugin::EditorTabPresentation> {
+        if !path.starts_with(project) || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        for p in self.providers.tab_title_plugins(path).into_iter().filter_map(|id| self.get(&id).ok()) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if !usable_provider(&p)
+                || !self.enabled_for_path(&p, path)
+                || !p.meta.lock().granted.contains(&Capability::ProjectRead)
+            {
+                continue;
+            }
+            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            if activated {
+                self.changed();
+            }
+            let (project, path, invocation) = (project.to_owned(), path.to_owned(), invocation.clone());
+            let started = Instant::now();
+            let result = actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| {
+                rt.provide_editor_tab_title(&project, &path, invocation, Duration::from_millis(500))
+            });
+            if let Some(Some(answer)) = self.finish_provider_call(&p, &actor, started, result) {
+                return Some(answer);
+            }
+        }
+        None
+    }
+
     /// Alternate HTML for one rendered doc comment: the first enabled plugin declaring
     /// `rendered-doc` for its language with the `editor.read` grant that answers.
     pub fn provide_rendered_doc(
@@ -1109,6 +1293,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tab_title_declarations_require_api_code_and_valid_file_patterns() {
+        let point = TabTitlesPoint::new(Arc::new(Providers::default()));
+        let manifest = r#"id = "fixture"
+name = "Fixture"
+version = "1.0.0"
+engines.openidea = "^1.26"
+wasm = "plugin.wasm"
+[capabilities]
+optional = ["project.read"]
+"#;
+        let check = |manifest: &str, declaration: &str| {
+            let pkg = Package::new(ide_extension::Manifest::parse(manifest).unwrap(), "/fixture".into());
+            point.prepare(&pkg, toml::from_str(declaration).unwrap()).is_ok()
+        };
+        let good = r#"patterns = ["module.yaml", "*.catalog"]"#;
+        assert!(check(manifest, good));
+        assert!(!check(&manifest.replace("^1.26", "^1.25"), good));
+        assert!(!check(&manifest.replace("optional = [\"project.read\"]", "optional = []"), good));
+        assert!(!check(manifest, r#"patterns = ["src/module.yaml"]"#));
+        assert!(!check(manifest, r#"patterns = []"#));
+    }
+
+    #[test]
+    fn tab_title_patterns_match_basename_once_in_declaration_order() {
+        let providers = Arc::new(Providers::default());
+        let matcher = |p: &str| globset::Glob::new(p).unwrap().compile_matcher();
+        let first = providers.add_tab_titles("first".into(), vec![matcher("module.yaml"), matcher("*.yaml")]);
+        let _second = providers.add_tab_titles("second".into(), vec![matcher("module.yaml")]);
+        let _more = providers.add_tab_titles("first".into(), vec![matcher("*.yaml")]);
+        let path = std::path::Path::new("/p/module.yaml");
+        assert_eq!(providers.tab_title_plugins(path), vec!["first", "second"]);
+        assert!(providers.tab_title_plugins(std::path::Path::new("/p/module.yaml/other.txt")).is_empty());
+        drop(first);
+        assert_eq!(providers.tab_title_plugins(path), vec!["second", "first"]);
+    }
+
+    #[test]
     fn provider_snapshots_preserve_order_first_generation_and_language_matching() {
         let providers = Arc::new(Providers::default());
         let declare = |plugin: &str, kind, language: &str| {
@@ -1139,6 +1360,18 @@ mod tests {
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_policy_requires_api27() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.26", false), ("^1.27", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename-policy']\nlanguages=['toml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 
     #[test]

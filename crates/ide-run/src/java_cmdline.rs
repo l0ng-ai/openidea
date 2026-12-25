@@ -154,6 +154,12 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     (cp, mp)
 }
 
+/// The classpath and module path entries of `java` arguments, as [`classpath_entries`].
+pub fn launch_paths(args: &[String], cwd: &Path, windows: bool) -> Vec<PathBuf> {
+    let (cp, mp) = path_options(args);
+    [cp, mp].into_iter().flatten().flat_map(|at| classpath_entries(&args[at], cwd, windows)).collect()
+}
+
 /// Where the VM options of `java` arguments end: the index of the main class, `-jar` or
 /// `-m` / `--module` (the arguments' length when there is none).
 pub fn vm_options_end(args: &[String]) -> usize {
@@ -302,6 +308,14 @@ pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: 
     Ok(file)
 }
 
+/// A temporary `@argfile` holding `text` (see [`argfile_text`]).
+pub fn write_argfile(text: &str, temp_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "argfile");
+    std::fs::write(&file, text)?;
+    Ok(file)
+}
+
 /// Where launches put their pathing jars / argfiles.
 pub fn default_temp_dir() -> std::io::Result<PathBuf> {
     ide_core::private_temp::dir("classpath")
@@ -384,26 +398,8 @@ pub fn file_url(path: &str, dir: bool) -> String {
 pub fn manifest(entries: &[PathBuf]) -> String {
     let urls: Vec<String> = entries.iter().map(|e| file_url(&e.to_string_lossy(), e.is_dir())).collect();
     let mut out = String::from("Manifest-Version: 1.0\r\nCreated-By: OpenIDEA\r\n");
-    out.push_str(&wrap_header(&format!("Class-Path: {}", urls.join(" "))));
+    ide_core::jar_manifest::push_header(&mut out, &format!("Class-Path: {}", urls.join(" ")));
     out.push_str("\r\n");
-    out
-}
-
-/// One manifest header in lines of at most 72 bytes; `line` is ASCII (URLs are percent-encoded).
-fn wrap_header(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    let mut width = 72;
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_at(width.min(rest.len()));
-        if width == 71 {
-            out.push(' ');
-        }
-        out.push_str(head);
-        out.push_str("\r\n");
-        rest = tail;
-        width = 71;
-    }
     out
 }
 

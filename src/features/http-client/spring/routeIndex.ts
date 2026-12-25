@@ -13,7 +13,16 @@ import {
 } from "@/workbench/contributions";
 import { constantPool, resetConstantPool } from "./constants";
 import { controllersOf, mappedInterfaces } from "./endpoints";
-import { controllerMethods, feignMethods, type HttpShape } from "./feign";
+import {
+  controllerMethods,
+  feignMethods,
+  inheritedMethods,
+  interfacesIn,
+  MAX_NAVIGATION_SOURCE,
+  type HttpShape,
+  type InterfacesNamed,
+  type MappingInterface,
+} from "./feign";
 import { parseSource, type SourceFile } from "./source";
 
 interface ControllerTarget extends HttpShape {
@@ -22,10 +31,17 @@ interface ControllerTarget extends HttpShape {
 interface ClientSource extends ControllerTarget {
   service: string | null;
 }
+/** Controllers whose mappings are declared on the interfaces they implement. */
+export interface InheritedIndex {
+  controllers: ControllerTarget[];
+  named: InterfacesNamed;
+  sources: ReadonlyMap<string, { text: string; file: SourceFile | null }>;
+}
 interface RouteIndex {
   routes: EndpointEntry[];
   controllers: ControllerTarget[];
   clients: ClientSource[];
+  inherited: InheritedIndex;
 }
 
 /** More changed files than this at once (a branch switch) rescan the project instead. */
@@ -243,12 +259,16 @@ export function controllerIndex(root: string | null): Promise<ControllerTarget[]
   return index(root).then((result) => result.controllers);
 }
 
+export function inheritedIndex(root: string): Promise<InheritedIndex> {
+  return index(root).then((result) => result.inherited);
+}
+
 export function feignClientIndex(root: string): Promise<ClientSource[]> {
   return index(root).then((result) => result.clients);
 }
 
 function index(root: string | null): Promise<RouteIndex> {
-  if (!root) return Promise.resolve({ routes: [], controllers: [], clients: [] });
+  if (!root) return Promise.resolve({ routes: [], controllers: [], clients: [], inherited: inheritedFrom(new Map()) });
   const current = useProject.getState().project;
   const project = current?.root === root ? current : null;
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
@@ -313,7 +333,8 @@ export function scanJavaRouteSources(key: string): Promise<RouteSource[]> {
   return promise;
 }
 
-function isSpringCandidate(text: string): boolean {
+/** Whether `text` may declare a mapping, or be a controller that takes its mappings from an interface. */
+export function isSpringCandidate(text: string): boolean {
   if (MAPPINGS.some((w) => text.includes(w)) && OWNERS.some((w) => text.includes(w))) return true;
   return /@(?:[\w.]+\.)?(?:Rest)?Controller\b/.test(text);
 }
@@ -333,12 +354,7 @@ async function scan(root: string, project: ProjectInfo | null, key: string): Pro
 function declaresRoutes(path: string, text: string): boolean {
   const tooLarge =
     text.length > MAX_FILE_BYTES || (text.length * 3 > MAX_FILE_BYTES && utf8.encode(text).length > MAX_FILE_BYTES);
-  return (
-    !tooLarge &&
-    !path.split("/").includes("site-packages") &&
-    MAPPINGS.some((w) => text.includes(w)) &&
-    OWNERS.some((w) => text.includes(w))
-  );
+  return !tooLarge && !path.split("/").includes("site-packages") && isSpringCandidate(text);
 }
 const utf8 = new TextEncoder();
 
@@ -403,6 +419,27 @@ function comparePaths(a: string, b: string): number {
   return x.length - y.length;
 }
 
+/** The controllers of `sources` that implement mapped interfaces, `named` finding those. */
+export function inheritedControllers(sources: InheritedIndex["sources"], named: InterfacesNamed): ControllerTarget[] {
+  return [...sources].flatMap(([path, { text, file }]) =>
+    file ? inheritedMethods(path, text, named, file).map((method) => ({ ...method, path })) : [],
+  );
+}
+
+function inheritedFrom(sources: InheritedIndex["sources"]): InheritedIndex {
+  const interfaces = new Map<string, MappingInterface[]>();
+  for (const [path, { text, file }] of sources) {
+    if (!file || text.length > MAX_NAVIGATION_SOURCE) continue;
+    for (const found of interfacesIn(path, file)) {
+      const same = interfaces.get(found.cls.name);
+      if (same) same.push(found);
+      else interfaces.set(found.cls.name, [found]);
+    }
+  }
+  const named: InterfacesNamed = (name) => interfaces.get(name) ?? [];
+  return { controllers: inheritedControllers(sources, named), named, sources };
+}
+
 /** Every route worked out from the parsed sources, as a full scan does. */
 async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   const files = [...sources.values()].flatMap((s) => (s.file ? [s.file] : []));
@@ -438,7 +475,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
       }
     }
   }
-  return { routes, controllers, clients };
+  return { routes, controllers, clients, inherited: inheritedFrom(sources) };
 }
 
 function lineStarts(text: string): number[] {

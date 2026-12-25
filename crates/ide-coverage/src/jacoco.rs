@@ -9,16 +9,25 @@
 //!
 //! Source files are found below the report's module in the conventional
 //! source roots (`src/<set>/{java,kotlin,groovy,scala}`), falling back to
-//! `src/<set>/java`.
+//! `src/<set>/java`. Kotlin's conventions leave the folders of the root package out, so a
+//! Kotlin file may also be nearer to its source root than its package.
+//!
+//! An aggregated report covers several modules: Maven's `report-aggregate` puts the packages
+//! of each into a `<group>` named by its artifact id, Gradle's `jacoco-report-aggregation`
+//! does not tell them apart.
 
 use crate::{Accumulator, MAX_LINE_BRANCHES};
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult, project_roots};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const LANGS: &[&str] = &["java", "kotlin", "groovy", "scala"];
 const MAX_DEPTH: usize = 6;
+/// Every suffix of a Kotlin file's package is tried, so an endless one in a report is not.
+const MAX_PACKAGE_FOLDERS: usize = 32;
 
 /// The module a report belongs to: `<module>/target/site/jacoco/jacoco.xml` (Maven) or
 /// `<module>/build/reports/jacoco/<task>/<task>.xml` (Gradle).
@@ -86,41 +95,256 @@ fn num(e: &BytesStart, name: &str) -> IdeResult<u32> {
     attr(e, name).map_or(Ok(0), |v| v.parse().map_err(|_| IdeError::invalid(crate::INCOMPLETE)))
 }
 
+fn source_path(package: &str, name: &str) -> PathBuf {
+    if package.is_empty() { PathBuf::from(name) } else { Path::new(package).join(name) }
+}
+
 /// Source file of `package/name` below `module`.
 fn locate(module: &Path, package: &str, name: &str) -> PathBuf {
-    let rel = if package.is_empty() { PathBuf::from(name) } else { Path::new(package).join(name) };
-    let src = module.join("src");
-    if let Ok(sets) = std::fs::read_dir(&src) {
+    find_source(module, package, name).unwrap_or_else(|| missing_source(module, package, name))
+}
+
+/// Where a source that is not in the project would be.
+fn missing_source(module: &Path, package: &str, name: &str) -> PathBuf {
+    module.join("src").join("main").join("java").join(source_path(package, name))
+}
+
+fn find_source(module: &Path, package: &str, name: &str) -> Option<PathBuf> {
+    if let Ok(sets) = std::fs::read_dir(module.join("src")) {
         let mut sets: Vec<PathBuf> = sets.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         // `main` first, so a class compiled from main sources does not resolve into tests.
         sets.sort_by_key(|p| (!p.ends_with("main"), p.clone()));
         for set in sets {
-            for lang in LANGS {
-                let candidate = set.join(lang).join(&rel);
-                if candidate.is_file() {
-                    return candidate;
-                }
+            if let Some(found) = source_in(LANGS.iter().map(|lang| set.join(lang)), package, name) {
+                return Some(found);
             }
         }
     }
-    src.join("main").join("java").join(rel)
+    None
+}
+
+/// The modules of a project, for a report that may cover several of them.
+struct Modules {
+    /// Maven modules by artifact id; `None`: several have it.
+    by_artifact: HashMap<String, Option<PathBuf>>,
+    /// The files in the modules' source roots by name.
+    sources: HashMap<String, Vec<Source>>,
+}
+
+struct Source {
+    path: PathBuf,
+    module: PathBuf,
+    test: bool,
+    /// The folders below the source root: `com/example`.
+    folders: String,
+    kotlin_package: OnceCell<String>,
+}
+
+impl Modules {
+    fn read(root: &Path) -> Self {
+        let mut modules = Self { by_artifact: HashMap::new(), sources: HashMap::new() };
+        // A linked worktree is a copy of the project.
+        let found = project_roots::discover_matching_skipping(
+            root,
+            MAX_DEPTH,
+            false,
+            &CancellationToken::new(),
+            project_roots::is_linked_worktree,
+            |dir| dir.join("src").is_dir() || dir.join("pom.xml").is_file(),
+        );
+        for module in found {
+            modules.add(module);
+        }
+        modules
+    }
+
+    fn add(&mut self, module: PathBuf) {
+        for set in std::fs::read_dir(module.join("src")).into_iter().flatten().flatten() {
+            // `test`, `androidTest`, `commonTest`, …
+            let test = set.file_name().to_string_lossy().to_lowercase().contains("test");
+            for lang in LANGS {
+                walk_files(&set.path().join(lang), |path, folders, name| {
+                    self.sources.entry(name).or_default().push(Source {
+                        path,
+                        module: module.clone(),
+                        test,
+                        folders: folders.to_owned(),
+                        kotlin_package: OnceCell::new(),
+                    });
+                });
+            }
+        }
+        if let Some(id) =
+            std::fs::read(module.join("pom.xml")).ok().and_then(|p| artifact_id(&String::from_utf8_lossy(&p)))
+        {
+            self.by_artifact.entry(id).and_modify(|m| *m = None).or_insert(Some(module));
+        }
+    }
+
+    /// The source file when only one module has it. Tests count if it is nowhere else.
+    fn find(&self, package: &str, name: &str) -> Option<&Path> {
+        let found: Vec<&Source> = self.sources.get(name)?.iter().filter(|s| s.is_in(package, name)).collect();
+        let first = found.iter().min_by_key(|s| (s.test, &s.path))?;
+        found.iter().all(|s| s.test != first.test || s.module == first.module).then_some(&first.path)
+    }
+}
+
+impl Source {
+    /// Kotlin sources may leave out the folders of the root package, see [`locate_without_root_package`].
+    fn is_in(&self, package: &str, name: &str) -> bool {
+        self.folders == package
+            || name.ends_with(".kt")
+                && Path::new(package).ends_with(&self.folders)
+                && *self.kotlin_package.get_or_init(|| read_kotlin_package(&self.path)) == package.replace('/', ".")
+    }
+}
+
+/// Calls `f` with the path, the folders below `root` (`com/example`) and the name of every file there.
+fn walk_files(root: &Path, mut f: impl FnMut(PathBuf, &str, String)) {
+    let mut dirs = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, folders)) = dirs.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push((e.path(), if folders.is_empty() { name } else { format!("{folders}/{name}") }));
+            } else {
+                f(e.path(), &folders, name);
+            }
+        }
+    }
+}
+
+/// The files the build of `module` generated: the folders each name is in.
+fn generated_files(module: &Path) -> HashMap<String, Vec<String>> {
+    let mut files: HashMap<String, Vec<String>> = HashMap::new();
+    let (build, target) = (module.join("build"), module.join("target"));
+    for dir in [build.join("generated"), build.join("generated-src"), target.join("generated-sources")] {
+        walk_files(&dir, |_, folders, name| files.entry(name).or_default().push(folders.to_owned()));
+    }
+    files
+}
+
+/// The project's own `<artifactId>` in a `pom.xml`, not its parent's or a dependency's.
+fn artifact_id(pom: &str) -> Option<String> {
+    let mut reader = Reader::from_str(pom);
+    let mut depth = 0usize;
+    let mut own = false;
+    loop {
+        match crate::report_event(&mut reader, &mut depth).ok()? {
+            Event::Start(e) => own = depth == 2 && e.name().as_ref() == "artifactId",
+            Event::Text(t) if own => return Some(t.trim().to_owned()),
+            Event::End(_) => own = false,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The file `name` of `package` in the source roots `roots`.
+pub(crate) fn source_in(roots: impl Iterator<Item = PathBuf> + Clone, package: &str, name: &str) -> Option<PathBuf> {
+    let rel = source_path(package, name);
+    roots
+        .clone()
+        .map(|root| root.join(&rel))
+        .find(|p| p.is_file())
+        .or_else(|| name.ends_with(".kt").then(|| locate_without_root_package(roots, package, name)).flatten())
+}
+
+/// `com/example/app/ui/Main.kt` kept as `ui/Main.kt` because every file is in `com.example.app`.
+/// Another package may have a file at that place, so the file has to declare `package`.
+fn locate_without_root_package(
+    roots: impl Iterator<Item = PathBuf> + Clone,
+    package: &str,
+    name: &str,
+) -> Option<PathBuf> {
+    let folders: Vec<&str> = package.split('/').collect();
+    if folders.len() > MAX_PACKAGE_FOLDERS {
+        return None;
+    }
+    let package = folders.join(".");
+    (1..=folders.len()).find_map(|omitted| {
+        let rel = folders[omitted..].iter().collect::<PathBuf>().join(name);
+        roots.clone().map(|root| root.join(&rel)).find(|p| p.is_file() && read_kotlin_package(p) == package)
+    })
+}
+
+fn read_kotlin_package(path: &Path) -> String {
+    std::fs::read(path).map(|text| kotlin_package(&String::from_utf8_lossy(&text))).unwrap_or_default()
+}
+
+/// The package a Kotlin file declares (empty: none): its first `package` line outside comments.
+fn kotlin_package(text: &str) -> String {
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    while !rest.is_empty() {
+        if let Some(name) = rest.strip_prefix("package").filter(|name| name.starts_with(char::is_whitespace)) {
+            return name.split(['\n', '/', ';']).next().unwrap_or_default().trim().replace('`', "");
+        }
+        // Comments and file annotations come before it.
+        let end = if rest.starts_with("/*") { "*/" } else { "\n" };
+        rest = rest.split_once(end).map_or("", |(_, next)| next.trim_start());
+    }
+    String::new()
 }
 
 /// Parses one report of the module at `module` into `acc`.
 pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> IdeResult<()> {
+    parse_with(xml, acc, |_, package, name| locate(module, package, name))
+}
+
+/// Parses a report at `module` that may cover other modules of the project at `root` too.
+pub(crate) fn parse_project_into(xml: &str, module: &Path, root: &Path, acc: &mut Accumulator) -> IdeResult<()> {
+    // A linked worktree is a project of its own.
+    let mut checkout = module.ancestors().take_while(|dir| dir.starts_with(root));
+    let root = checkout.find(|dir| project_roots::is_linked_worktree(dir)).unwrap_or(root);
+    let (modules, generated) = (OnceCell::new(), OnceCell::new());
+    let modules = || modules.get_or_init(|| Modules::read(root));
+    // The module's own generated class is not another module's source.
+    let is_generated = |package: &str, name: &str| {
+        let folders = generated.get_or_init(|| generated_files(module)).get(name);
+        folders.is_some_and(|all| all.iter().any(|folders| Path::new(folders).ends_with(package)))
+    };
+    parse_with(xml, acc, |group, package, name| {
+        // Maven's name for a module that is not in the project.
+        let mut unknown = false;
+        if !group.is_empty() {
+            let modules = modules();
+            match modules.by_artifact.get(group) {
+                Some(Some(module)) => return locate(module, package, name),
+                Some(None) => {}
+                None => unknown = !modules.by_artifact.is_empty(),
+            }
+        }
+        if let Some(found) = find_source(module, package, name) {
+            return found;
+        }
+        let elsewhere = !unknown && !is_generated(package, name);
+        let found = elsewhere.then(|| modules().find(package, name)).flatten();
+        found.map_or_else(|| missing_source(module, package, name), Path::to_path_buf)
+    })
+}
+
+/// `source` gives the file for a group (empty: none), a package and a file name; `None` leaves it out.
+pub(crate) fn parse_with<S: Into<Option<PathBuf>>>(
+    xml: &str,
+    acc: &mut Accumulator,
+    source: impl Fn(&str, &str, &str) -> S,
+) -> IdeResult<()> {
     let mut reader = Reader::from_str(xml);
+    let mut group = String::new();
     let mut package = String::new();
     let mut file: Option<PathBuf> = None;
     let mut depth = 0usize;
     loop {
         match crate::report_event(&mut reader, &mut depth)? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                "group" => group = attr(&e, "name").unwrap_or_default(),
                 "package" => package = attr(&e, "name").unwrap_or_default(),
                 "sourcefile" => {
                     let name = attr(&e, "name").unwrap_or_default();
-                    let path = locate(module, &package, &name);
-                    acc.declare_file(&path)?;
-                    file = Some(path);
+                    file = source(&group, &package, &name).into();
+                    if let Some(path) = &file {
+                        acc.declare_file(path)?;
+                    }
                 }
                 "line" => {
                     let Some(f) = file.as_deref() else { continue };
@@ -144,6 +368,7 @@ pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> Ide
             Event::End(e) => match e.name().as_ref() {
                 "sourcefile" => file = None,
                 "package" => package.clear(),
+                "group" => group.clear(),
                 _ => {}
             },
             Event::Eof => break,
@@ -282,6 +507,87 @@ mod tests {
         assert!(calc.lines[1].partial());
         assert_eq!(calc.lines[2].hits, 0);
         assert_eq!(suite.files[1].path.as_ref() as &Path, kt.join("Util.kt"));
+    }
+
+    #[test]
+    fn locates_kotlin_sources_without_the_root_package_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/main/kotlin/App.kt", "// package other\npackage com.example\n\nclass App\n");
+        write("src/main/kotlin/ui/App.kt", "\u{feff}package com.example.ui; // screens\r\nclass App\r\n");
+        write("src/main/kotlin/data/Repo.kt", "@file:JvmName(\"Repos\")\n\npackage com.example.`data` /* db */\n");
+        write("src/main/kotlin/Other.kt", "package org.other\n");
+        write("src/main/kotlin/Tool.java", "package com.example;\n");
+        write("src/main/kotlin/Full.kt", "package com.example\n");
+        write("src/main/kotlin/com/example/Full.kt", "package com.example\n");
+        write("src/main/kotlin/Spec.kt", "package com.example.unit\n");
+        write("src/test/kotlin/Spec.kt", "package com.example\n");
+        write("src/main/kotlin/Ext.kt", "package com.example.app\n");
+        write("src/test/kotlin/app/Ext.kt", "package com.example.app\n");
+        write("src/test/kotlin/com/example/app/Ext.kt", "package com.example.app\n");
+
+        let at = |package: &str, name: &str| locate(dir.path(), package, name);
+        let source = |path: &str| dir.path().join(path);
+        assert_eq!(at("com/example", "App.kt"), source("src/main/kotlin/App.kt"));
+        assert_eq!(at("com/example/ui", "App.kt"), source("src/main/kotlin/ui/App.kt"));
+        assert_eq!(at("com/example/data", "Repo.kt"), source("src/main/kotlin/data/Repo.kt"));
+        // The folders of the whole package win.
+        assert_eq!(at("com/example", "Full.kt"), source("src/main/kotlin/com/example/Full.kt"));
+        // `main` comes before the tests, however many folders it leaves out.
+        assert_eq!(at("com/example/app", "Ext.kt"), source("src/main/kotlin/Ext.kt"));
+        // A file of another package is not taken for the reported one.
+        assert_eq!(at("com/example", "Spec.kt"), source("src/test/kotlin/Spec.kt"));
+        assert_eq!(at("com/example", "Other.kt"), source("src/main/java/com/example/Other.kt"));
+        assert_eq!(at("com/example/data", "App.kt"), source("src/main/java/com/example/data/App.kt"));
+        // Java has no such convention.
+        assert_eq!(at("com/example", "Tool.java"), source("src/main/java/com/example/Tool.java"));
+    }
+
+    #[test]
+    fn reads_the_package_a_kotlin_file_declares() {
+        for (text, package) in [
+            ("package a.b", "a.b"),
+            ("#!/usr/bin/env kotlin\npackage a", "a"),
+            ("/*\npackage x\n*/ package a.b // c\n", "a.b"),
+            ("// package x\npackage a.b;", "a.b"),
+            ("@file:Suppress(\n  \"a)\\\"\",\n  \"b\",\n)\n@file:[JvmName(\"N\") Marker]\n\npackage a.b\r\n", "a.b"),
+            ("package a\n\nval text = \"\"\"\npackage b\n\"\"\"\n", "a"),
+            ("import a.b\n", ""),
+            ("packages()", ""),
+            ("/* open", ""),
+            ("", ""),
+        ] {
+            assert_eq!(kotlin_package(text), package, "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_the_artifact_id_of_a_pom() {
+        for (pom, id) in [
+            (
+                "<project><parent><artifactId>p</artifactId></parent><!-- x --><artifactId> a </artifactId></project>",
+                "a",
+            ),
+            ("<project><dependencies><dependency><artifactId>d</artifactId></dependency></dependencies></project>", ""),
+            ("<project><artifactId/><name>n</name></project>", ""),
+            ("<project><artifactId>", ""),
+            ("", ""),
+        ] {
+            assert_eq!(artifact_id(pom).unwrap_or_default(), id, "{pom}");
+        }
+    }
+
+    #[test]
+    fn gives_up_on_endless_kotlin_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/main/kotlin")).unwrap();
+        let package = vec!["a"; 500_000].join("/");
+        let xml = format!(r#"<report><package name="{package}"><sourcefile name="X.kt"/></package></report>"#);
+        assert_eq!(parse(&xml, dir.path()).unwrap_err(), crate::TOO_LARGE);
     }
 
     #[test]

@@ -19,8 +19,8 @@ pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
-    has_gradle_file_target, javac_step, maven_system_classpath, module_classpath, module_classpath_without_build,
-    module_classpaths, single_file_classpath, single_file_target,
+    gradle_source_set, has_gradle_file_target, javac_step, maven_system_classpath, module_classpath,
+    module_classpath_without_build, module_classpaths, single_file_classpath, single_file_target,
 };
 pub use structure::{
     StructureBuildContext, StructureJdk, StructureRoots, artifact_file, artifact_output, language_release,
@@ -28,7 +28,7 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
-pub use up_to_date::{menu_up_to_date, record_menu_build};
+pub use up_to_date::{class_files_stamp, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};
 use crate::{BuildModel, maven};
@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
@@ -424,6 +424,7 @@ pub(super) fn maven_steps(
             &subdir(root, &p.dir),
             Format::Maven,
         );
+        s.args.extend(p.pom_args().into_iter().flatten().map(str::to_owned));
         s.args.extend(p.options.iter().cloned());
         if skip_jacoco {
             s.args.push("-Djacoco.skip=true".into());
@@ -1053,17 +1054,37 @@ fn build_slot(root: &Path) -> Arc<Mutex<()>> {
     Arc::clone(map.lock().unwrap().entry(key).or_default())
 }
 
+/// The IDE's Java build and Maven write the same output folders. Builds of the former share
+/// them (locks of their own keep them apart); a Maven build has them for itself.
+static MAVEN_OUTPUTS: OnceLock<Mutex<HashMap<PathBuf, Arc<RwLock<()>>>>> = OnceLock::new();
+
+pub(crate) const WAITING: &str = "Waiting for the running build of this project";
+
+pub(crate) fn maven_outputs(root: &Path) -> Arc<RwLock<()>> {
+    let map = MAVEN_OUTPUTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
 /// Waits for the project root's build turn. A cancelled build gives the turn
 /// up without taking it; a poisoned slot (a build panicked mid-step) still
 /// hands out the lock so later builds are not wedged forever.
 fn acquire_build_turn<'a>(
     slot: &'a Mutex<()>,
-    cancel: &'a CancellationToken,
+    cancel: &CancellationToken,
     on_wait: impl FnOnce(),
 ) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    acquire_turn(|| slot.try_lock(), cancel, on_wait)
+}
+
+pub(crate) fn acquire_turn<G>(
+    try_lock: impl Fn() -> std::sync::TryLockResult<G>,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<G> {
     let mut on_wait = Some(on_wait);
     loop {
-        match slot.try_lock() {
+        match try_lock() {
             Ok(guard) => return Ok(guard),
             Err(std::sync::TryLockError::WouldBlock) => {
                 if cancel.is_cancelled() {
@@ -1100,12 +1121,32 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let outputs = maven_outputs(root);
+    // Taken before the build slot, as the IDE's Java build does.
+    let _outputs = (plan.system == BuildSystem::Maven)
+        .then(|| {
+            acquire_turn(
+                || outputs.try_write(),
+                cancel,
+                || {
+                    on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None });
+                },
+            )
+        })
+        .transpose()?;
+    run_sharing_outputs(root, plan, cancel, on_event)
+}
+
+/// [`run`] from inside the IDE's Java build, which holds the outputs already.
+pub(crate) fn run_sharing_outputs(
+    root: &Path,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+) -> IdeResult<BuildResult> {
     let slot = build_slot(root);
     let _turn = acquire_build_turn(&slot, cancel, || {
-        on_event(BuildEvent::Progress {
-            message: "Waiting for the running build of this project".into(),
-            fraction: None,
-        })
+        on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None })
     })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
@@ -1503,19 +1544,91 @@ fn maven_upstream_projects<'a>(
             {
                 continue;
             }
-            if let Some(upstream) = reactor.iter().find(|u| {
-                u.group_id == dep.group_id
-                    && u.artifact_id == dep.artifact_id
-                    && dep.version.as_ref().is_none_or(|v| *v == u.version)
-            }) {
+            if let Some(upstream) = reactor_dependency(&reactor, dep) {
                 if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
                     classes.insert(&upstream.pom);
                 }
-                pending.push(*upstream);
+                pending.push(upstream);
             }
         }
     }
     projects.into_iter().map(|p| (p, classes.contains(&p.pom))).collect()
+}
+
+fn reactor_dependency<'a>(
+    reactor: &[&'a maven::MavenProject],
+    dep: &maven::MavenDependency,
+) -> Option<&'a maven::MavenProject> {
+    reactor.iter().copied().find(|u| {
+        u.group_id == dep.group_id
+            && u.artifact_id == dep.artifact_id
+            && dep.version.as_ref().is_none_or(|v| *v == u.version)
+    })
+}
+
+/// Plugins can resolve test dependencies of any module built by -am, including upstream
+/// modules whose tests do not belong on the launch classpath (#13612).
+fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool {
+    let Some(m) = &model.maven else { return false };
+    let test_jar = |dep: &maven::MavenDependency| {
+        matches!(
+            (dep.kind.as_str(), dep.classifier.as_deref()),
+            ("test-jar", None | Some("tests")) | ("jar" | "", Some("tests"))
+        )
+    };
+    if !m.projects.iter().flat_map(|p| &p.dependencies).any(test_jar) {
+        return false;
+    }
+    let rel = rel_str(root, module);
+    let Some(top) = maven_reactor(m, &rel) else { return false };
+    let reactor = reactor_projects(m, top);
+    let mut pending: Vec<_> = reactor.iter().copied().filter(|p| top.dir == rel || p.dir == rel).collect();
+    let mut seen = HashSet::new();
+    while let Some(project) = pending.pop() {
+        if !seen.insert(&project.pom) {
+            continue;
+        }
+        for dep in &project.dependencies {
+            if !dep.resolved() || dep.scope == "system" {
+                continue;
+            }
+            let Some(upstream) = reactor_dependency(&reactor, dep) else { continue };
+            if test_jar(dep) {
+                return true;
+            }
+            pending.push(upstream);
+        }
+    }
+    false
+}
+
+const LAUNCH_TEST_JARS: &str = "-Dopenidea.launch.testJars=true";
+
+/// The same extension as the IDE's Java build, here only to extend the producers' lifecycle.
+fn add_test_jar_extension(args: &mut Vec<String>) -> IdeResult<()> {
+    use std::io::Write;
+
+    const JAR: &[u8] = include_bytes!("../../../../java/java-build/openidea-java-build.jar");
+    let dir = ide_core::private_temp::dir("maven-launch")?;
+    let jar = dir.join(format!("{}.jar", blake3::hash(JAR)));
+    if std::fs::read(&jar).as_deref().ok() != Some(JAR) {
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(JAR)?;
+        ide_core::replace::persist(file, &jar)?;
+    }
+    let mut extensions = vec![jar];
+    args.retain(|arg| {
+        if let Some(paths) = arg.strip_prefix("-Dmaven.ext.class.path=") {
+            extensions.extend(std::env::split_paths(paths));
+            false
+        } else {
+            true
+        }
+    });
+    let paths = std::env::join_paths(extensions).map_err(|e| IdeError::invalid(e.to_string()))?;
+    args.push(format!("-Dmaven.ext.class.path={}", paths.to_string_lossy()));
+    args.push(LAUNCH_TEST_JARS.into());
+    Ok(())
 }
 
 /// Whether a launch requires the external JVM compiler. Maven includes upstream
@@ -1546,6 +1659,20 @@ fn launch_plan(
             if let Some(goal) = step.args.last_mut() {
                 *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
+            if !test && has_reactor_test_jar(root, model, module) {
+                add_test_jar_extension(&mut step.args)?;
+            }
+        }
+    }
+    // An application runs without the test classes, so tests that don't compile must not block it.
+    if plan.system == BuildSystem::Gradle && !test {
+        for step in &mut plan.steps {
+            step.args.retain(|arg| arg != "testClasses" && !arg.ends_with(":testClasses"));
+        }
+    }
+    if plan.system == BuildSystem::Sbt && !test {
+        for step in &mut plan.steps {
+            step.args.retain(|arg| arg != "Test/compile" && !arg.ends_with("/Test/compile"));
         }
     }
     Ok(plan)
@@ -1581,6 +1708,9 @@ fn merged_launch_plan(
             Some(i) => selection.push(one.steps[0].args[i + 1].clone()),
             // The reactor root itself builds every module.
             None => return Ok(one),
+        }
+        if one.steps[0].args.iter().any(|arg| arg == LAUNCH_TEST_JARS) {
+            plan.steps = one.steps;
         }
     }
     selection.sort();
@@ -2194,6 +2324,37 @@ mod tests {
                 "{kind:?}: {plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn build_project_selects_each_linked_pom_in_the_same_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "pom.xml", "<project><artifactId>default</artifactId></project>");
+        write(root, "pom-xc.xml", "<project><artifactId>alternate</artifactId></project>");
+        let model = BuildModel {
+            maven: Some(maven::load_linked(
+                root,
+                &ide_core::settings::MavenSettings { linked_projects: vec!["pom-xc.xml".into()], ..Default::default() },
+            )),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].cwd, steps[1].cwd);
+        assert!(!steps[0].args.iter().any(|arg| arg == "-f"));
+        assert!(steps[1].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
+
+        modules::record_module_build(&cache, root, &model, &cancel);
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert!(steps.is_empty());
+
+        write(root, "pom-xc.xml", "<project><artifactId>changed</artifactId></project>");
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
     }
 
     #[test]
@@ -2890,6 +3051,61 @@ mod tests {
     }
 
     #[test]
+    fn maven_launch_compiles_reactor_test_jars_in_the_selected_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "unrelated"] {
+            write(root, &format!("{dir}/pom.xml"), "<project/>");
+        }
+        let mut model = reactor_model();
+        let cancel = CancellationToken::new();
+        let launch = |model: &BuildModel, dirs: &[&str]| {
+            let modules = dirs.iter().map(|d| root.join(d)).collect::<Vec<_>>();
+            let plan = merged_launch_plan(root, model, &modules, false, BuildKind::Rebuild, &cancel).unwrap();
+            let args = &plan.steps[0].args;
+            assert!(args.windows(2).any(|a| a == ["clean", "process-classes"]), "{args:?}");
+            args.iter().any(|arg| arg == LAUNCH_TEST_JARS)
+        };
+        let projects = &mut model.maven.as_mut().unwrap().projects;
+        projects[3].dependencies.clear();
+        projects[3].version = "3.1.0-local".into();
+        let dep = &mut projects[2].dependencies[0];
+        dep.version = Some("3.1.0-local".into());
+        dep.kind = "test-jar".into();
+        dep.scope = "test".into();
+        assert!(!launch(&model, &["unrelated"]));
+        assert!(launch(&model, &["unrelated", "app"]));
+        let dep = &mut model.maven.as_mut().unwrap().projects[2].dependencies[0];
+        dep.kind = "jar".into();
+        dep.scope = "compile".into();
+        dep.classifier = Some("tests".into());
+        assert!(launch(&model, &["app"]));
+        model.maven.as_mut().unwrap().projects[2].dependencies[0].version = Some("3.1.0".into());
+        assert!(!launch(&model, &["app"]));
+    }
+
+    #[test]
+    fn sbt_launch_compiles_tests_only_for_a_test_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.sbt", "lazy val root = project in file(\".\")\nlazy val core = project\n");
+        write(root, "core/src/main/scala/Main.scala", "object Main");
+        let model = BuildModel { sbt: crate::sbt::load(root), ..BuildModel::default() };
+        let cancel = CancellationToken::new();
+        for (module, test, kind, tasks) in [
+            ("core", false, BuildKind::Build, vec!["core/compile"]),
+            ("core", false, BuildKind::Rebuild, vec!["core/clean", "core/compile"]),
+            ("core", true, BuildKind::Build, vec!["core/compile", "core/Test/compile"]),
+            ("", false, BuildKind::Build, vec!["compile"]),
+            ("", true, BuildKind::Rebuild, vec!["clean", "compile", "Test/compile"]),
+        ] {
+            let plan = launch_plan(root, &model, &subdir(root, module), test, kind, &cancel).unwrap();
+            assert_eq!(plan.system, BuildSystem::Sbt);
+            assert_eq!(&plan.steps[0].args[2..], tasks);
+        }
+    }
+
+    #[test]
     fn launches_of_one_reactor_merge_into_one_module_selection() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2927,6 +3143,25 @@ mod tests {
             merged_launch_plan(root, &model, &modules(&["app", "unrelated"]), false, BuildKind::Build, &cancel)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn gradle_launch_compiles_tests_only_for_a_test_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("g");
+        write(&root, "settings.gradle", "include 'app'");
+        write(&root, "build.gradle", "apply plugin: 'java'");
+        write(&root, "app/build.gradle", "apply plugin: 'java'");
+        let model = crate::load(&root, &tmp.path().join("cache"), None);
+        let args = |module: &Path, test, kind| {
+            launch_plan(&root, &model, module, test, kind, &CancellationToken::new()).unwrap().steps[0].args.clone()
+        };
+        let app = root.join("app");
+        assert_eq!(args(&app, false, BuildKind::Build), ["--console=plain", ":app:classes"]);
+        assert_eq!(args(&app, false, BuildKind::Rebuild), ["--console=plain", ":app:clean", ":app:classes"]);
+        assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
+        assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
+        assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
     }
 
     #[test]

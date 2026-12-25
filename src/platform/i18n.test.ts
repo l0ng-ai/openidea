@@ -322,6 +322,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     // The product name (Open In › OpenIDEA).
     "OpenIDEA",
+    // The Emmet abbreviation engine, whose name its settings page keeps.
+    "Emmet",
     // The feature name, as the agents call it.
     "Swarm",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.
@@ -330,8 +332,10 @@ describe("catalogs", () => {
     "camelCase",
     // Microsoft's product name, the .NET project menu's EF Core submenu.
     "Entity Framework Core",
-    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    // PostgreSQL storage parameters and MySQL table options, the placeholders of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
+    "key_block_size=8, stats_persistent=1",
+    "pctfree=10, initrans=2",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
@@ -347,12 +351,15 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "EditorConfig",
     "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
+    // The framework's name, as a live template group.
+    "Django",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -388,6 +395,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    // The Python import styles (from <module> import <name> / import <module>.<name>), syntax kept as written.
+    "from <module> import <name>",
+    "import <module>.<name>",
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
@@ -415,6 +425,8 @@ describe("catalogs", () => {
     "INSERT",
     "pg_restore",
     "psql",
+    "JavaDoc",
+    "Markdown",
     "JavaScript",
     "TypeScript",
     "Vue Router",
@@ -422,8 +434,9 @@ describe("catalogs", () => {
     "cProfile",
     "py-spy",
     "yappi",
-    // Python unittest: the runner's name and a dotted module placeholder.
+    // Python test frameworks: the runners' names and a dotted module placeholder.
     "unittest",
+    "pytest",
     "tests.test_models",
     "calc.py",
     "Pinia",
@@ -432,6 +445,8 @@ describe("catalogs", () => {
     "HTML",
     "CSS",
     "JSON",
+    "JSON Schema",
+    "JSON Schema URL",
     "YAML",
     "XML",
     "Maven",
@@ -470,6 +485,20 @@ describe("catalogs", () => {
     "MCP",
     // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
     "https://relay.example:3340",
+    // Live template context names kept as written: language, format and template names.
+    "TypeScript JSX",
+    "JavaScript JSX",
+    "C",
+    "C++",
+    "TOML",
+    "Dockerfile",
+    "Vue",
+    "Svelte",
+    "Zig",
+    "HTTP",
+    "Django HTML",
+    "Jinja HTML",
+    "JSX",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

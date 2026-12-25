@@ -88,6 +88,7 @@ pub fn register_builtin_points(
     registry.register(Arc::new(super::devices::DevicesPoint::new(devices.clone())))?;
     registry.register(Arc::new(super::project_generators::ProjectGeneratorsPoint))?;
     registry.register(Arc::new(super::navigation::IndexersPoint))?;
+    registry.register(Arc::new(super::providers::TabTitlesPoint::new(providers.clone())))?;
     registry.register(Arc::new(super::providers::ProvidersPoint::new(providers.clone())))?;
     registry.register(Arc::new(UiPoint::new(super::providers::SECRETS_POINT, ui.clone(), super::providers::secret)))?;
     registry.register(Arc::new(UiPoint::new(
@@ -129,6 +130,7 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(p::COMMIT_CHECKS, ui.clone(), p::commit_check)))?;
     registry.register(Arc::new(UiPoint::new(p::SERVER_COMMANDS, ui.clone(), p::server_command)))?;
     registry.register(Arc::new(UiPoint::new(p::MERGE_EDITOR, ui.clone(), p::merge_editor)))?;
+    registry.register(Arc::new(UiPoint::new(p::URL_HANDLERS, ui.clone(), p::url_handler)))?;
     registry.register(Arc::new(UiPoint::new(ide_extension::LOCALES_POINT, ui.clone(), p::locales)))?;
     Ok(())
 }

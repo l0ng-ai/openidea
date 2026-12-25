@@ -79,6 +79,7 @@ import {
   type TreeOptions,
 } from "./model";
 import { projectFs } from "./fs";
+import { isFlattened, packageRoots, withFlatPackages, type PackageRoots } from "./flattenPackages";
 import { useFileNesting, withFileNesting, type FileNestingConfig } from "./fileNesting";
 import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
@@ -319,8 +320,15 @@ let memo: {
   facets: unknown;
   attached: unknown;
   nesting: FileNestingConfig;
+  flat: PackageRoots | null;
   model: TreeModel;
 } | null = null;
+
+/** The source roots whose packages the pane flattens, if it does. */
+const flatRootsOf = (s: ProjectTreeState) =>
+  s.root && s.mode === "project" && s.options.flattenPackages ? packageRoots(s.root) : null;
+
+let flatOptions: { base: TreeOptions; flat: PackageRoots; options: TreeOptions } | undefined;
 
 const EMPTY_MODEL: TreeModel = { roots: [], children: new Map(), byKey: new Map(), keyOfPath: new Map() };
 
@@ -423,6 +431,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   const facets = useProject.getState().settings?.projectStructure?.facets;
   const attached = useProjectRoots.getState().attached;
   const nesting = useFileNesting.getState().config;
+  const flat = flatRootsOf(s);
   if (
     memo &&
     memo.unity === s.unity &&
@@ -441,6 +450,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.facets === facets &&
     memo.attached === attached &&
     memo.nesting === nesting &&
+    memo.flat === flat &&
     memo.extras === useProjectViewRoots.getState().roots
   )
     return memo.model;
@@ -453,6 +463,12 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
+  if (flat) {
+    // The same object while nothing changes: file rows are reused by their options.
+    if (flatOptions?.base !== options || flatOptions.flat !== flat)
+      flatOptions = { base: options, flat, options: { ...options, flatRoots: flat.packages } };
+    options = flatOptions.options;
+  }
   const all = projectViewRoots(extras);
   const contributed = paneViewRoots(s, all);
   const unityRoot = s.mode === "unity" && s.unity && s.root ? s.root : null;
@@ -555,6 +571,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
       !isPluginProjectViewPane(s.mode)
     )
       model = withFileNesting(model, nesting.rules);
+    if (flat) model = withFlatPackages(model, flat, options);
   }
   memo = {
     unity: s.unity,
@@ -573,6 +590,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     facets,
     attached,
     nesting,
+    flat,
     extras,
     model,
   };
@@ -1335,6 +1353,9 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const reload = listings.has(path);
   const request: InflightRead = { promise: Promise.resolve(), batch, expansion, started: false, reread: false };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
+  const flat = flatRootsOf(s);
+  // Expanding a source root reads every package below it, not only what the user opened.
+  const packageRead = batch === "visible" && !!flat && isFlattened(path, flat);
   const timer = reload
     ? undefined
     : setTimeout(() => {
@@ -1347,7 +1368,7 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         request.started = true;
         return projectFs(root).readDir(path);
       };
-      const entries = await (batch === "reload" || expansion ? withReadSlot(read) : read());
+      const entries = await (batch === "reload" || expansion || packageRead ? withReadSlot(read) : read());
       if (!entries || !isCurrent()) return;
       const recovered = get().unavailableRoots.has(path);
       if (recovered) clearRootUnavailable(path);
@@ -1383,6 +1404,13 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         if (isPathUnavailable(path, s.unavailableRoots)) return;
         const listings = new Map(s.listings);
         dropListings(listings, [path]);
+        // Flattened packages are read as soon as a listing names them: this one would be read again at once.
+        const parent = flat && isFlattened(path, flat) ? listings.get(parentOf(path)) : undefined;
+        if (parent)
+          listings.set(
+            parentOf(path),
+            parent.filter((entry) => entry.path !== path),
+          );
         const expanded = new Set([...s.expanded].filter((k) => !isSameOrInside(pathOfKey(k), path) || k === s.root));
         set({ listings, expanded });
         if (path === s.root) set({ listings: new Map(listings).set(path, []) });
@@ -2187,7 +2215,11 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
   // An archive's root folder (`<archive>!`) below the root shows as the archive file's row.
   const rowOf = (folder: string) =>
     folder !== root && folder.endsWith("!") && isArchiveFilePath(folder.slice(0, -1)) ? folder.slice(0, -1) : folder;
-  const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, rowOf(a)))];
+  // A flattened package is no child of the packages around it: only the row holding `path` opens, once read.
+  const flat = flatRootsOf(get());
+  const flatRoot = flat ? folders.findIndex((a) => flat.packages.has(a)) : -1;
+  const opened = flatRoot < 0 ? folders : folders.filter((a, i) => i <= flatRoot || (expand && a === path));
+  const ancestors = [...groupAncestors(model, rootKey), ...opened.map((a) => keyLike(rootKey, rowOf(a)))];
   const next = new Set(expanded);
   let changed = false;
   for (const a of ancestors)
@@ -2209,13 +2241,13 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
     focus,
     seq: ++revealSeq,
     ...(explain ? { explain } : {}),
-    ...(pluginPane ? { projectionPending: "listings" as const } : {}),
+    ...(pluginPane || flatRoot >= 0 ? { projectionPending: "listings" as const } : {}),
   };
   set({ revealRequest: request });
-  if (pluginPane) {
+  if (request.projectionPending) {
     void Promise.all(folders.map((a) => loadDir(a))).then(() => {
       if (get().revealRequest?.seq === request.seq)
-        set({ revealRequest: { ...request, projectionPending: "providers" } });
+        set({ revealRequest: { ...request, projectionPending: pluginPane ? "providers" : undefined } });
     });
   } else for (const a of folders) void loadDir(a);
   return true;
@@ -2380,6 +2412,9 @@ export async function expandAll(from?: string, limit = 400) {
   const queue = [from ?? model.roots[0]?.key ?? root];
   if (isPluginProjectViewPane(mode)) return expandProjectedFolders(queue, limit);
   const toExpand = new Set(get().expanded);
+  const flat = flatRootsOf(get());
+  // The packages inside a flattened one are rows beside it.
+  const onePackage = !!flat && !!from && isFlattened(pathOfKey(from), flat);
   let count = 0;
   const gen = generation;
   while (queue.length && count < limit) {
@@ -2396,7 +2431,8 @@ export async function expandAll(from?: string, limit = 400) {
     if (gen !== generation) return;
     const s = get();
     for (const e of visibleEntries(s.listings.get(path) ?? [], treeOptions(s)))
-      if (isDirEntry(e) && !e.ignored && e.kind !== "symlink") queue.push(keyLike(dir, e.path));
+      if (isDirEntry(e) && !e.ignored && e.kind !== "symlink" && !(onePackage && isFlattened(e.path, flat)))
+        queue.push(keyLike(dir, e.path));
   }
   setExpanded(toExpand);
 }
@@ -2428,21 +2464,23 @@ export function expandSelected(): Promise<void> {
   return new Promise((resolve) => {
     const expansion: Expansion = { paths: new Set(), opened: new Map(), cancel: resolve };
     activeExpansion = expansion;
-    const queue: string[] = [];
-    const visited = new Set<string>();
+    const flat = flatRootsOf(get());
+    const queue: { key: string; onePackage: boolean }[] = [];
+    // Selected on its own, a flattened package opens without the packages inside it: they are rows beside it.
+    const visited = new Map<string, boolean>();
     let cursor = 0;
     let running = 0;
 
-    const enqueue = (key: string) => {
-      if (visited.has(key)) return;
-      visited.add(key);
-      queue.push(key);
+    const enqueue = (key: string, onePackage: boolean) => {
+      if (visited.get(key) === false || visited.get(key) === onePackage) return;
+      visited.set(key, onePackage);
+      queue.push({ key, onePackage });
       if (!isGroupKey(key)) expansion.paths.add(pathOfKey(key));
     };
 
-    const visit = async (key: string) => {
+    const visit = async ({ key, onePackage }: { key: string; onePackage: boolean }) => {
       if (isGroupKey(key)) {
-        for (const child of model.children.get(key) ?? []) if (isExpandableFolder(child)) enqueue(child.key);
+        for (const child of model.children.get(key) ?? []) if (isExpandableFolder(child)) enqueue(child.key, false);
         expansion.opened.set(key, null);
       } else {
         const path = pathOfKey(key);
@@ -2452,7 +2490,8 @@ export function expandSelected(): Promise<void> {
         const entries = pending.get(path)?.entries ?? state.listings.get(path);
         if (!entries) return;
         for (const child of visibleEntries(entries, treeOptions(state)))
-          if (isRecursiveFolder(child)) enqueue(keyLike(key, child.path));
+          if (isRecursiveFolder(child) && !(onePackage && flat && isFlattened(child.path, flat)))
+            enqueue(keyLike(key, child.path), onePackage);
         expansion.opened.set(key, path);
       }
       scheduleVisibleListings();
@@ -2473,7 +2512,7 @@ export function expandSelected(): Promise<void> {
       resolve();
     };
 
-    for (const key of roots) enqueue(key);
+    for (const key of roots) enqueue(key, !!flat && isFlattened(pathOfKey(key), flat));
     pump();
   });
 }

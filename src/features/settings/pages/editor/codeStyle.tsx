@@ -14,7 +14,7 @@ import { choosePath } from "@/platform/choosePath";
 import {
   ENCODING_CHOICES,
   lineCommentDefaults,
-  sqlCaseOf,
+  sqlStyleOf,
   type LanguageCodeStyle,
   type SqlWordCase,
 } from "@/platform/editorSettings";
@@ -156,6 +156,17 @@ const COMMENTS = {
   label: "Comment Code",
   keywords: ["Line comment at first column", "Add a space at line comment start"],
 };
+const SQL_WRAPPING = {
+  ...WRAPPING,
+  keywords: [
+    ...WRAPPING.keywords,
+    "Keep existing line breaks",
+    "Wrap columns",
+    "Wrap VALUES",
+    "Maximum line length",
+    "Align columns",
+  ],
+};
 const CASE = { id: "case", label: "Case", keywords: ["Keywords", "Identifiers", "To upper", "To lower"] };
 const IMPORTS = {
   id: "imports",
@@ -239,6 +250,8 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
   const [spaces] = useSetting<boolean>("editor.insertSpaces");
   const [wrap] = useSetting<number>("editor.codeStyle.hardWrapAt");
   const own = all?.[lang.id] ?? {};
+  const sql = lang.id === "sql" ? sqlStyleOf(own, wrap) : null;
+  const marginLabel = sql ? "Maximum line length" : "Hard wrap at";
   const base = { useTab: !(lang.indent?.insertSpaces ?? spaces), tabSize: lang.indent?.tabSize ?? tabSize };
   const eff = {
     useTab: own.useTab ?? base.useTab,
@@ -287,19 +300,45 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
       ),
     },
     {
-      ...WRAPPING,
+      ...(sql ? SQL_WRAPPING : WRAPPING),
       content: (
-        <Row label="Hard wrap at" hint="Shown as the right margin guide in the editor.">
-          <NumberInput
-            value={eff.hardWrapAt}
-            onChange={(n) => set({ hardWrapAt: n })}
-            min={1}
-            max={999}
-            integer
-            aria-label="Hard wrap at"
-            unit="columns"
-          />
-        </Row>
+        <>
+          <Row
+            label={marginLabel}
+            hint={
+              sql
+                ? "Wrap INSERT lists at this margin where possible. Also sets the editor guide."
+                : "Shown as the right margin guide in the editor."
+            }
+          >
+            <NumberInput
+              value={sql?.hardWrapAt ?? eff.hardWrapAt}
+              onChange={(n) => set({ hardWrapAt: n })}
+              min={1}
+              max={999}
+              integer
+              aria-label={marginLabel}
+              unit="columns"
+            />
+          </Row>
+          {sql && (
+            <>
+              <Toggle
+                label="Keep existing line breaks"
+                checked={sql.keepExistingLineBreaks}
+                onChange={(keepExistingLineBreaks) => set({ keepExistingLineBreaks })}
+              />
+              <Toggle label="Wrap columns" checked={sql.wrapColumns} onChange={(wrapColumns) => set({ wrapColumns })} />
+              <Toggle label="Wrap VALUES" checked={sql.wrapValues} onChange={(wrapValues) => set({ wrapValues })} />
+              <Toggle
+                label="Align columns"
+                hint="Align wrapped items with the first item in each list."
+                checked={sql.alignColumns}
+                onChange={(alignColumns) => set({ alignColumns })}
+              />
+            </>
+          )}
+        </>
       ),
     },
   ];
@@ -446,15 +485,14 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
       },
     );
   }
-  if (lang.id === "sql") {
-    const wordCase = sqlCaseOf(own);
+  if (sql) {
     tabs.push({
       ...CASE,
       content: (
         <FormGroup>
           <Row label="Keywords">
             <Select
-              value={wordCase.keywords}
+              value={sql.keywords}
               options={WORD_CASES}
               onChange={(keywordCase) => set({ keywordCase })}
               aria-label="Keywords"
@@ -462,7 +500,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
           </Row>
           <Row label="Identifiers" hint="Unquoted table, column and alias names; ClickHouse names keep their case.">
             <Select
-              value={wordCase.identifiers}
+              value={sql.identifiers}
               options={WORD_CASES}
               onChange={(identifierCase) => set({ identifierCase })}
               aria-label="Identifiers"
@@ -602,10 +640,9 @@ export async function codeStyleLanguagePages(): Promise<PageSpec[]> {
       ...SCHEME_SCOPE,
       keywords: [
         "Scheme",
-        ...[INDENTS, WRAPPING, ...(lang.lineComment ? [COMMENTS] : [])].flatMap(({ label, keywords }) => [
-          label,
-          ...keywords,
-        ]),
+        ...[INDENTS, lang.id === "sql" ? SQL_WRAPPING : WRAPPING, ...(lang.lineComment ? [COMMENTS] : [])].flatMap(
+          ({ label, keywords }) => [label, ...keywords],
+        ),
         ...(lang.id === "java"
           ? [
               "Formatting profile",

@@ -38,8 +38,13 @@ import {
   assignMnemonic,
   bookmarkAt,
   bookmarkLabel,
+  checkBookmarkFiles,
   createList,
   describeBookmark,
+  isBookmarkMissing,
+  isSameMark,
+  openBookmark,
+  targetKey,
   renameList,
   updateBookmarkData,
   validateListName,
@@ -49,6 +54,7 @@ import {
   useBookmarks,
   type Bookmark,
   type BookmarkList,
+  type BookmarkTarget,
   type PathBookmark,
 } from "./store";
 import styles from "./BookmarkPopups.module.css";
@@ -77,7 +83,7 @@ const LETTERS = MNEMONICS.filter((m) => /[A-Z]/.test(m));
 function MnemonicChooser() {
   const target = useBookmarkPopups((s) => s.chooser)!;
   const items = useBookmarks((s) => s.items);
-  const current = bookmarkAt(items, target.path, target.line);
+  const current = bookmarkAt(items, target);
   const assigned = useMemo(
     () => new Set(items.filter((b) => b.mnemonic && b !== current).map((b) => b.mnemonic!)),
     [items, current],
@@ -97,7 +103,7 @@ function MnemonicChooser() {
       e.preventDefault();
       if (current?.mnemonic) choose(current.mnemonic);
       else if (current) {
-        updateBookmarks((list) => describeBookmark(list, target.path, target.line, description));
+        updateBookmarks((list) => describeBookmark(list, target, description));
         close();
       }
       return;
@@ -193,7 +199,7 @@ export function bookmarkRows(
           ? { kind: "path", key: `p:${k}:${path}`, path, dir: false }
           : { kind: "file", key: `f:${k}:${path}`, path },
       );
-      for (const b of f.marks) rows.push({ kind: "mark", key: `b:${b.path}:${b.line}`, bookmark: b });
+      for (const b of f.marks) rows.push({ kind: "mark", key: `b:${b.path}:${b.line}:${b.created}`, bookmark: b });
     }
   };
   if (!lists.length) group(null, items, paths);
@@ -219,6 +225,9 @@ function BookmarksPopup() {
   const items = useBookmarks((s) => s.items);
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
+  const missing = useBookmarks((s) => s.missing);
+  // Files outside the project's folders change without an event.
+  useEffect(() => void checkBookmarkFiles(), []);
   const root = useProject((s) => s.project?.root ?? null);
   const rows = useMemo(() => bookmarkRows(items, paths, lists), [items, paths, lists]);
   const layout = useRef<HTMLDivElement>(null);
@@ -263,42 +272,51 @@ function BookmarksPopup() {
   );
   const jump = (r: Row | undefined) => {
     if (r?.kind !== "mark" && r?.kind !== "path") return;
-    close();
-    setTimeout(() => {
-      if (r.kind === "mark") void openLocation(r.bookmark.path, { line: r.bookmark.line, col: 0 });
-      else if (r.dir) void executeAction("navigate.selectInProjectView", r.path);
-      else void openLocation(r.path);
-    }, 0);
+    openBookmark(r.kind === "mark" ? r.bookmark : r, () => {
+      close();
+      setTimeout(() => {
+        if (r.kind === "mark") void openLocation(r.bookmark.path, { line: r.bookmark.line, col: 0 });
+        else if (r.dir) void executeAction("navigate.selectInProjectView", r.path);
+        else void openLocation(r.path);
+      }, 0);
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (selectedPath && (e.key === "Delete" || e.key === "Backspace")) {
       e.preventDefault();
-      updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => p.path !== selectedPath.path) }));
+      updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => targetKey(p) !== targetKey(selectedPath)) }));
       return;
     }
     if (e.key === "F2" && (selectedList || selected)) {
       e.preventDefault();
       e.stopPropagation();
       if (selectedList) useBookmarkPopups.setState({ naming: { listId: selectedList.listId } });
-      else if (selected) useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
+      else if (selected) useBookmarkPopups.setState({ editing: selected });
       return;
     }
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      updateBookmarks((list) => removeBookmarks(list, (b) => b.path === selected.path && b.line === selected.line));
+      updateBookmarks((list) => removeBookmarks(list, (b) => isSameMark(b, selected)));
     }
   };
 
-  const fileLabel = (path: string, dir: boolean) => (
-    <span className={styles.fileRow}>
+  const unavailable = <span className={styles.srOnly}>{tx("unavailable")}</span>;
+  const fileLabel = (path: string, dir: boolean, gone = isBookmarkMissing(missing, { path, dir })) => (
+    <span
+      className={clsx(styles.fileRow, gone && styles.missing)}
+      title={gone ? `${path} · ${tx("unavailable")}` : undefined}
+    >
       <Icon name={dir ? "folder" : fileIconName(basename(path), path)} size={14} />
       <span className={styles.fileName}>{basename(path)}</span>
+      {gone && unavailable}
       <span className={styles.dim}>{root ? relPath(path) : path}</span>
     </span>
   );
-  const previewPath = selected?.path ?? (selectedPath && !selectedPath.dir ? selectedPath.path : null);
+  const isGone = (b: BookmarkTarget) => !!b.lost || isBookmarkMissing(missing, b);
+  const target = selected ?? (selectedPath && !selectedPath.dir ? selectedPath : null);
+  const previewPath = target && !isGone(target) ? target.path : null;
 
   return (
     <Dialog
@@ -348,13 +366,17 @@ function BookmarksPopup() {
               ) : r.kind === "path" ? (
                 fileLabel(r.path, r.dir)
               ) : r.kind === "mark" ? (
-                <span className={styles.markRow}>
+                <span
+                  className={clsx(styles.markRow, isGone(r.bookmark) && styles.missing)}
+                  title={isGone(r.bookmark) ? `${r.bookmark.path} · ${tx("unavailable")}` : undefined}
+                >
                   {r.bookmark.mnemonic ? (
                     <span className={styles.mnemonic}>{r.bookmark.mnemonic}</span>
                   ) : (
                     <Icon name="bookmark" size={14} />
                   )}
                   <span className={styles.markText}>{bookmarkLabel(r.bookmark) || <T>(empty line)</T>}</span>
+                  {isGone(r.bookmark) && unavailable}
                   <span className={styles.lineNumber}>{r.bookmark.line + 1}</span>
                 </span>
               ) : null
@@ -374,12 +396,12 @@ function BookmarksPopup() {
 
 function EditDescriptionDialog() {
   const editing = useBookmarkPopups((s) => s.editing)!;
-  const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing.path, editing.line));
+  const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing));
   const fieldId = useId();
   const [text, setText] = useState(bookmark?.description ?? bookmark?.text ?? "");
   const close = () => useBookmarkPopups.setState({ editing: null });
   const save = () => {
-    updateBookmarks((list) => describeBookmark(list, editing.path, editing.line, text));
+    updateBookmarks((list) => describeBookmark(list, editing, text));
     close();
   };
   const buttons: DialogButton[] = [

@@ -22,7 +22,7 @@ import { call, commands, type DbPlanNode, type DbQueryResult } from "@/platform/
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { EmptyState, Icon, IconButton, Select, Spinner, Tabs, Tree, showContextMenu, T, Toolbar } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
@@ -37,6 +37,7 @@ import {
   type DataPanel,
 } from "./DataView";
 import { queryTable, type ExportData, type ExportFormat } from "./export";
+import { quoteIdent } from "./sql/complete";
 import {
   buildRowEdits,
   emptyEdits,
@@ -56,7 +57,7 @@ import {
   resolveTarget,
   type EditBlockReason,
 } from "./resultEditing";
-import { formatElapsed, pageWindow } from "./resultView";
+import { ALL_ROWS, formatElapsed, pageWindow, supportsAllRows } from "./resultView";
 import { literalKind } from "./sqlLiteral";
 import { resultTabMenu } from "./resultTabActions";
 import { nameMatcher } from "./sql/dialect";
@@ -64,12 +65,14 @@ import {
   OUTPUT_TAB,
   activeResultFor,
   cancelConsole,
+  cancelResultLoad,
   resultsFor,
   selectResult,
   clearOutput,
   closeResult,
   countResult,
   countable,
+  sourceById,
   detailsKey,
   loadDetails,
   loadResultPage,
@@ -152,13 +155,14 @@ function readonlyNotice(reason: EditBlockReason): string {
 
 /** IDEA's pager at the bottom of a result: |< < 1-500 of 501+ > >| and the page size; paging runs the query again. */
 /** The result tab's page position and the page moves it allows, shared by the pager and the `db.*Page` actions. */
-function pagerOf(tab: ResultTab) {
+function pagerOf(tab: ResultTab, disabled = !!tab.busy) {
   const r = tab.outcome.result!;
   const page = tab.page ?? 0;
   const pageSize = tab.pageSize ?? Math.max(r.rows.length, 1);
+  const all = pageSize === ALL_ROWS;
   const state = { page, pageSize, rows: r.rows.length, hasMore: r.hasMore, total: tab.total ?? null };
   const w = pageWindow(state);
-  const canPage = pageable(tab) && !tab.busy;
+  const canPage = pageable(tab) && !disabled;
   const go = (p: number, size = pageSize) =>
     discardingEdits(keptEdits.get(r), () => void loadResultPage(tab.id, p, size));
   const goLast = async () => {
@@ -173,40 +177,60 @@ function pagerOf(tab: ResultTab) {
   return {
     page,
     pageSize,
+    all,
+    partial: all && r.hasMore && w.total === null,
     w,
     canPage,
     go,
     goLast,
-    canPrevious: canPage && page > 0,
-    canNext: canPage && r.hasMore,
-    canLast: canPage && !((!r.hasMore && w.total !== null) || (w.total === null && !countable(tab))),
+    canPrevious: canPage && !all && page > 0,
+    canNext: canPage && !all && r.hasMore,
+    canLast: canPage && !all && !((!r.hasMore && w.total !== null) || (w.total === null && !countable(tab))),
   };
 }
 
-function Pager({ tab }: { tab: ResultTab }) {
-  const { page, pageSize, w, canPage, go, goLast, canPrevious, canNext, canLast } = pagerOf(tab);
+function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: boolean }) {
+  const { page, pageSize, all, partial, w, canPage, go, goLast, canPrevious, canNext, canLast } = pagerOf(
+    tab,
+    disabled,
+  );
   const { first, last } = w;
   const total = w.total === null ? `${w.last + 1}+` : String(w.total);
-  const sizes = PAGE_SIZES.includes(pageSize) ? PAGE_SIZES : [...PAGE_SIZES, pageSize].sort((a, b) => a - b);
+  const canAll = supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite");
+  const sizes = [
+    ...new Set([
+      ...(PAGE_SIZES.includes(pageSize) || pageSize === ALL_ROWS
+        ? PAGE_SIZES
+        : [...PAGE_SIZES, pageSize].sort((a, b) => a - b)),
+      ALL_ROWS,
+    ]),
+  ];
   const sizeSelect = (label?: string) => (
     <Select
       variant="ghost"
       aria-label="Page size"
       value={String(pageSize)}
-      options={sizes.map((v) => ({ value: String(v), label: String(v) }))}
+      options={sizes.map((v) => ({
+        value: String(v),
+        label: v === ALL_ROWS ? tx`All` : String(v),
+        disabled: v === ALL_ROWS && !canAll,
+      }))}
       renderValue={label ? () => label : undefined}
       onChange={(v) => go(0, Number(v))}
       disabled={!canPage}
     />
   );
   // Everything fits on one page: only the row count, which still sets the page size.
+  // All always shows its range and "All" selection.
   const count = w.total;
-  if (!canPrevious && !canNext && count !== null)
+  if (!all && !canPrevious && !canNext && count !== null)
     return (
       <Toolbar className={styles.resultPager} aria-label="Result pages" title={outcomeSummary(tab.outcome)}>
         {sizeSelect(tx`${count} rows`)}
       </Toolbar>
     );
+  // Only an actual All load shows its loading state; submitting edits disables paging but is not loading rows.
+  const allLoading = all && !!tab.busy;
   return (
     <Toolbar className={styles.resultPager} aria-label="Result pages" title={outcomeSummary(tab.outcome)}>
       <IconButton
@@ -228,11 +252,13 @@ function Pager({ tab }: { tab: ResultTab }) {
       <button
         type="button"
         className={clsx(styles.resultPagerRange, styles.resultPagerCount)}
-        disabled={w.total !== null || !canPage || !countable(tab)}
-        title={w.total === null ? tx("Count rows") : undefined}
+        disabled={all || w.total !== null || !canPage || !countable(tab)}
+        title={
+          all ? (allLoading ? tx("Loading all rows") : undefined) : w.total === null ? tx("Count rows") : undefined
+        }
         onClick={() => void countResult(tab.id)}
       >
-        {tx`${first}-${last} of ${total}`}
+        {all && (allLoading || partial) ? tx`1-${last} loaded` : tx`${first}-${last} of ${total}`}
       </button>
       <IconButton
         icon="chevron-right"
@@ -302,6 +328,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
     [editability, model, tab.schema],
   );
+  const queryExport = useMemo(() => {
+    const exported = queryTable(text, driver, tab.schema, model);
+    return { ...exported, target: exported.target ?? quoteIdent(exported.table, driver) };
+  }, [text, driver, tab.schema, model]);
   const detailsId = target ? detailsKey(tab.sourceId, target.schema ?? "", target.table) : null;
   const details = useDatabase((s) => (detailsId ? s.details[detailsId] : undefined));
   const detailsValue = details?.status === "ok" ? details.value : null;
@@ -324,6 +354,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
         : [],
     [editability, resultNames, detailsValue, eq],
   );
+  const pasteInsertColumns = useMemo(() => resultNames.filter((_, i) => sources[i] !== null), [resultNames, sources]);
   const pk = useMemo(() => {
     if (!detailsValue) return null;
     return pkResultColumns(
@@ -436,7 +467,6 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
 
-  const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = (rows: number[]) => {
@@ -444,6 +474,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     if (!rows.length) return;
     setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
     setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
+  // The new row goes to the end of the page: it is selected and scrolled to.
+  const addRow = () => {
+    setRevealCell({ row: loaded + edits.inserts.length, col: 0 });
+    setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
   };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
@@ -509,7 +544,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
       rows: rowsOf(r),
       driver,
-      ...queryTable(text, driver, tab.schema, model),
+      ...queryExport,
     };
   };
   const showExport = async (at: { x: number; y: number }) => {
@@ -597,6 +632,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
 
   if (!r) return null;
   const tableLabel = target ? `${target.schema ? `${target.schema}.` : ""}${target.table}` : "";
+  // Edits name their columns, so a name that is there twice can't be edited.
+  const duplicateNames = resultNames.some((name, i) => resultNames.slice(0, i).some((other) => eq(name, other)));
   const tablePkCount = detailsValue?.columns.filter((c) => c.primaryKey).length ?? 0;
   let notice: string | null = null;
   if (!editable) {
@@ -605,6 +642,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
+    else if (detailsValue && tablePkCount > 0 && duplicateNames)
+      notice = tx("Read-only: the result has several columns with the same name.");
     else if (details?.status === "error" || (detailsValue && tablePkCount > 0))
       // The result exists but doesn't carry every key column (or the keys are unknown).
       notice = tx`Read-only: the result has no primary key of ${tableLabel}.`;
@@ -668,6 +707,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           </>
         )}
         {tab.busy && <Spinner size={12} />}
+        {tab.busy && tab.pageSize === ALL_ROWS && (
+          <IconButton icon="stop" title="Cancel Loading" onClick={() => cancelResultLoad(tab.id)} />
+        )}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
         <IconButton
@@ -698,6 +740,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               rowCount={rowCount}
               fixedRows={loaded}
               driver={driver}
+              pasteInsertTarget={editable ? queryExport.target : undefined}
+              pasteInsertColumns={editable ? pasteInsertColumns : undefined}
               value={value}
               truncated={truncated}
               loadFull={loadFull}
@@ -709,7 +753,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
               firstRowNumber={(tab.page ?? 0) * (tab.pageSize ?? 0) + 1}
-              pager={<Pager tab={busy ? { ...tab, busy: true } : tab} />}
+              pager={<Pager tab={tab} disabled={busy} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[col]!)}
@@ -885,13 +929,15 @@ function useLatestExecution(path?: string): [string, ConsoleExecution] | undefin
 }
 
 function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExecution }) {
+  const shown = usePaneShown();
   const startedAt = execution.active?.startedAt ?? execution.startedAt;
   const canStop = useDatabase((s) => path in s.running);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!shown) return;
     const timer = setInterval(() => setNow(Date.now()), 100);
     return () => clearInterval(timer);
-  }, [startedAt]);
+  }, [startedAt, shown]);
   const name = basename(path);
   const count = execution.statements;
   const index = execution.active ? execution.active.index + 1 : null;

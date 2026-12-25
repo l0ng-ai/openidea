@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 interface workspace {
     use types.{error, location};
@@ -170,6 +170,10 @@ interface editor {
     /// Available from commands and background events. Returns invalid without a
     /// `rendered-doc` provider declaration.
     refresh-rendered-docs: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
+    /// Recompute this plugin's cached tab titles in a trusted project (API 1.26).
+    /// A project-relative path targets one file; none targets all open matching tabs.
+    refresh-tab-titles: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
     /// A file open in an editor.
     resource text-editor {

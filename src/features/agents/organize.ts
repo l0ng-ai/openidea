@@ -13,6 +13,7 @@ import {
   taskGroupStatus,
   type TaskGroup,
 } from "./model";
+import type { TaskSortBy } from "./taskListOptions";
 
 /** Section key of the pinned group, above every other group. */
 export const PINNED_SECTION = "pinned";
@@ -76,6 +77,29 @@ export function compactOrder(order: Record<string, string[]> | undefined): Recor
     if (list.length) out[section] = list;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Drops saved manual task orders for sections governed by `sortBy` (active status groups and
+ * custom groups), preserving `pinned`, `g:archived`, and `g:automated`. Returns `organize`
+ * unchanged when no governed section has a manual order.
+ */
+export function clearSortAffectedOrder(organize: TaskOrganize): TaskOrganize {
+  if (!organize.order) return organize;
+  const kept: Record<string, string[]> = {};
+  let changed = false;
+  for (const [section, list] of Object.entries(organize.order)) {
+    if (section === PINNED_SECTION || section === statusSection("archived") || section === statusSection("automated")) {
+      kept[section] = list;
+    } else {
+      changed = true;
+    }
+  }
+  if (!changed) return organize;
+  const order = compactOrder(kept);
+  return order
+    ? { groups: organize.groups, groupOf: organize.groupOf, pinned: organize.pinned, order }
+    : { groups: organize.groups, groupOf: organize.groupOf, pinned: organize.pinned };
 }
 
 /** Removes `removed` task ids from the listed `sections` of `order`. */
@@ -216,15 +240,21 @@ export function applyOrder(defaultSorted: AgentTask[], manual: readonly string[]
   return [...fresh, ...ordered];
 }
 
-/** The tasks of `group`, what waits for the user first, then creation order for active tasks (or manual order). */
-export function groupMembers(tasks: Iterable<AgentTask>, organize: TaskOrganize, group: string): AgentTask[] {
+/** The tasks of `group`, what waits for the user first, then `sortBy` order for active tasks (or manual order). */
+export function groupMembers(
+  tasks: Iterable<AgentTask>,
+  organize: TaskOrganize,
+  group: string,
+  sortBy: TaskSortBy = "created",
+): AgentTask[] {
   const pinned = new Set(organize.pinned);
+  const compareActive = sortBy === "updated" ? compareTaskUpdated : compareTaskCreated;
   const sorted = [...tasks]
     .filter((t) => organize.groupOf[t.id] === group && !pinned.has(t.id))
     .sort(
       (a, b) =>
         taskAttentionRank(a) - taskAttentionRank(b) ||
-        (taskGroupStatus(a) === "archived" ? compareTaskUpdated(a, b) : compareTaskCreated(a, b)),
+        (taskGroupStatus(a) === "archived" ? compareTaskUpdated(a, b) : compareActive(a, b)),
     );
   return applyOrder(sorted, organize.order?.[customSection(group)]);
 }
@@ -241,8 +271,12 @@ export function ungroupedMembers(tasks: Iterable<AgentTask>, organize: TaskOrgan
 }
 
 /** Status groups of the ungrouped tasks, with each group's saved manual order applied. */
-export function statusGroups(tasks: Iterable<AgentTask>, organize: TaskOrganize): TaskGroup[] {
-  return groupTasks(ungroupedMembers(tasks, organize)).map((group) => ({
+export function statusGroups(
+  tasks: Iterable<AgentTask>,
+  organize: TaskOrganize,
+  sortBy: TaskSortBy = "created",
+): TaskGroup[] {
+  return groupTasks(ungroupedMembers(tasks, organize), sortBy).map((group) => ({
     ...group,
     tasks: applyOrder(group.tasks, organize.order?.[statusSection(group.status)]),
   }));
@@ -294,6 +328,7 @@ export function reorderTaskInOrganize(
   sourceId: string,
   targetId: string,
   position: "before" | "after",
+  sortBy: TaskSortBy = "created",
 ): TaskOrganize {
   const all = [...tasks];
   const byId = new Map(all.map((t) => [t.id, t]));
@@ -308,11 +343,11 @@ export function reorderTaskInOrganize(
   if (targetSection === PINNED_SECTION) {
     visibleIds = pinnedMembers(all, organize).map((t) => t.id);
   } else if (targetSection.startsWith("ug:")) {
-    visibleIds = groupMembers(all, organize, targetSection.slice(3)).map((t) => t.id);
+    visibleIds = groupMembers(all, organize, targetSection.slice(3), sortBy).map((t) => t.id);
   } else {
     const status = targetSection.slice(2) as TaskGroup["status"];
     visibleIds =
-      statusGroups(all, organize)
+      statusGroups(all, organize, sortBy)
         .find((g) => g.status === status)
         ?.tasks.map((t) => t.id) ?? [];
   }

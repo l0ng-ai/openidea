@@ -91,7 +91,7 @@ OpenIDEA checks for a new version at startup and every 4 hours while it runs, an
 Configure updates in **Settings › Appearance & Behavior › System Settings › Updates**:
 
 - **Check for updates automatically**: turn off the background checks. **Check Now** still works.
-- **Update source**: **GitHub**, **CNB (China mirror)**, or **Automatic**, which uses CNB when the IDE language is Chinese and GitHub otherwise. When the chosen source can't be reached, the other one is tried.
+- **Update source**: **GitHub**, **CNB (China mirror)**, or **Automatic**, which uses CNB when the IDE language is Chinese and GitHub otherwise. When the chosen source can't be reached, the other one is tried. GitHub manifests and packages also go through the prefixes in **Settings › Tools › Download Mirrors › Mirror prefix for GitHub downloads**, before github.com itself. When every source fails, the notification names each one and why (for example `cnb.cool: HTTP 429`).
 
 To update a portable Windows copy, download the newer zip and replace `openidea.exe`.
 

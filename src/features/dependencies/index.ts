@@ -12,11 +12,14 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId, type DependencyVersions } from "@/platform/ipc";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
 import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { isGradleVersionCatalog } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
+import { registerCargoFeatures } from "./cargoFeatures";
+import { cargoSpecificationIntentions } from "./cargoSpecification";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
 import { isPythonManifest, pythonRequirements, registerPythonRequirements } from "./python";
 
@@ -77,7 +80,8 @@ function makeCheck(source: string): ManifestCheck<DependencyVersions[]> {
   return {
     inspection: DEPENDENCY_INSPECTION,
     producer: DEPENDENCY_PRODUCER,
-    fetch: (doc, id) => call(commands.dependencyVersions(doc.doc, null, id)),
+    fetch: async (doc, id) => (backgroundRequestsBlocked() ? [] : call(commands.dependencyVersions(doc.doc, null, id))),
+    watch: onBackgroundRequestsChange,
     apply(view, items, text) {
       view.dispatch({ effects: [setVersions.of(items), intentionsChanged.of(null)] });
       return items.flatMap(({ dependency, update }) => {
@@ -122,7 +126,7 @@ function gradleCatalogExtension(doc: EditorDocContext): Extension {
 
 function versionCompletion(doc: EditorDocContext): Extension {
   const completion = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    if (!isTauri()) return null;
+    if (!isTauri() || (!ctx.explicit && backgroundRequestsBlocked())) return null;
     const id = nextRequestId();
     const text = ctx.state.doc;
     const root = useProject.getState().project?.root;
@@ -146,11 +150,13 @@ function versionCompletion(doc: EditorDocContext): Extension {
 
 export function activate(): () => void {
   const offPython = registerPythonRequirements();
+  const offCargoFeatures = registerCargoFeatures();
   const offEditor = registerEditorContribution({
     id: "dependency-versions",
     extensions: (doc) => {
       if (doc.virtual || doc.readOnly) return [];
-      if (/(?:^|\/)Cargo\.toml$/.test(doc.path)) return extension(doc);
+      if (/(?:^|\/)Cargo\.toml$/.test(doc.path))
+        return [extension(doc), intentionProviders.of(cargoSpecificationIntentions)];
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return pythonRequirements(doc);
       return gradleCatalogExtension(doc);
@@ -160,5 +166,6 @@ export function activate(): () => void {
   return () => {
     offEditor();
     offPython();
+    offCargoFeatures();
   };
 }

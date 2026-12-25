@@ -3,7 +3,7 @@
 //! Indexing never blocks the UI: queries answer from whatever is indexed so far
 //! and `IdeEvent::IndexState` tells the UI when it is complete ("dumb mode").
 
-use ide_core::{IdeResult, MatchIndices, Range, SharedSink, SymbolKind};
+use ide_core::{IdeResult, MatchIndices, Range, SharedSink, Subtrees, SymbolKind};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -262,8 +262,11 @@ impl ProjectIndex {
     pub fn file_extensions(&self) -> Vec<ExtensionCount> {
         let d = self.shared.data.read();
         let mut counts: HashMap<String, u32> = HashMap::new();
-        for file in d.files.iter().flatten() {
-            let name = &file.rel[file.name_start as usize..];
+        for (slot, file) in d.files.iter().enumerate() {
+            if file.is_none() {
+                continue;
+            }
+            let name = d.name_of(slot as u32);
             if let Some((stem, extension)) = name.rsplit_once('.')
                 && !stem.is_empty()
                 && !extension.is_empty()
@@ -286,8 +289,9 @@ impl ProjectIndex {
         if &file.hash != hash.as_bytes() {
             return None;
         }
+        let slot = data.slot(path).expect("get found the slot");
         Some(
-            data.symbols_of(file)
+            data.symbols_of(slot)
                 .map(|s| ide_language::SymbolTag {
                     name: s.name.to_string(),
                     kind: s.kind,
@@ -305,28 +309,7 @@ impl ProjectIndex {
     /// base names written in its source, in path order. The UI builds an inheritance
     /// graph from it, so it needs no language server's type hierarchy.
     pub fn inheritance(&self) -> Vec<ClassDecl> {
-        let data = self.shared.data.read();
-        let classes: usize = data
-            .files
-            .iter()
-            .flatten()
-            .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
-            .sum();
-        let mut out = Vec::with_capacity(classes);
-        for entry in data.files.iter().flatten() {
-            for i in entry.sym_start..entry.sym_start + entry.sym_len {
-                if data.syms.kind(i) != SymbolKind::Class {
-                    continue;
-                }
-                out.push(ClassDecl {
-                    path: entry.path.to_path_buf(),
-                    name: data.syms.name(i).to_owned(),
-                    range: data.syms.range(i),
-                    bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
-                });
-            }
-        }
-        out
+        matching::class_decls(&self.shared.data.read())
     }
 
     /// Bounded file inventory for background plugin indexers; honors the same
@@ -344,12 +327,10 @@ impl ProjectIndex {
         self.shared
             .data
             .read()
-            .files
-            .iter()
-            .flatten()
-            .filter(|f| !f.ignored && matches(&f.path))
+            .live()
+            .filter(|(_, f, row)| !row.ignored && matches(&f.path))
             .take(limit)
-            .map(|f| f.path.to_path_buf())
+            .map(|(_, f, _)| f.path.to_path_buf())
             .collect()
     }
 
@@ -365,10 +346,12 @@ impl ProjectIndex {
     /// Unlike interactive fuzzy search, this must not truncate candidates before package matching.
     pub fn files_named(&self, name: &str) -> Vec<PathBuf> {
         let data = self.shared.data.read();
-        let mut files: Vec<_> =
-            data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
-        files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
-        files.into_iter().map(|file| file.path.to_path_buf()).collect()
+        let mut slots: Vec<u32> = data.slots_named(name).to_vec();
+        slots.sort_by(|a, b| {
+            let (a, b) = (data.rel_of(*a), data.rel_of(*b));
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        });
+        slots.into_iter().filter_map(|slot| data.files[slot as usize].as_ref().map(|f| f.path.to_path_buf())).collect()
     }
 
     /// Exact source candidates for a bounded lookup. Refuse a crowded basename
@@ -382,8 +365,8 @@ impl ProjectIndex {
         Some(
             slots
                 .iter()
+                .filter(|&&slot| !data.ignored_of(slot))
                 .filter_map(|&slot| data.files[slot as usize].as_ref())
-                .filter(|file| !file.ignored)
                 .map(|file| file.path.to_path_buf())
                 .collect(),
         )
@@ -399,16 +382,14 @@ impl ProjectIndex {
         for &name in names {
             let Some(name_str) = name.to_str() else {
                 return data
-                    .files
-                    .iter()
-                    .flatten()
-                    .filter(|file| !file.ignored && file.path.file_name().is_some_and(|n| names.contains(n)))
-                    .map(|file| file.path.to_path_buf())
+                    .live()
+                    .filter(|(_, file, row)| !row.ignored && file.path.file_name().is_some_and(|n| names.contains(n)))
+                    .map(|(_, file, _)| file.path.to_path_buf())
                     .collect();
             };
             for &slot in data.slots_named(name_str) {
                 if let Some(file) = data.files[slot as usize].as_ref()
-                    && !file.ignored
+                    && !data.ignored_of(slot)
                 {
                     out.push(file.path.to_path_buf());
                 }
@@ -474,7 +455,6 @@ impl ProjectIndex {
                 continue;
             }
             let Some(file) = &d.files[slot] else { continue };
-            debug_assert_eq!(file.ignored, row.ignored);
             if !name_matched && file.path.file_name().and_then(OsStr::to_str).is_some() {
                 continue;
             }
@@ -597,19 +577,21 @@ impl ProjectIndex {
                 }
                 match data.get(&f.path) {
                     None => out.created.push(f.path),
-                    Some(entry) if entry.stale_for(&f) => out.modified.push(f.path),
-                    Some(_) => {}
+                    Some(entry) => {
+                        let slot = data.slot(&f.path).expect("get found the slot");
+                        if entry.stale_for(&f, data.ignored_of(slot)) {
+                            out.modified.push(f.path);
+                        }
+                    }
                 }
             }
             // After an unreadable entry, a file missing from the walk may still be on disk.
             if complete {
                 out.removed.extend(
-                    data.files
-                        .iter()
-                        .flatten()
-                        .filter(|e| !e.ignored && e.path.starts_with(&path) && !seen.contains(&*e.path))
-                        .filter(|e| std::fs::symlink_metadata(&e.path).is_err())
-                        .map(|e| e.path.to_path_buf()),
+                    data.live()
+                        .filter(|(_, e, row)| !row.ignored && e.path.starts_with(&path) && !seen.contains(&*e.path))
+                        .filter(|(_, e, _)| std::fs::symlink_metadata(&e.path).is_err())
+                        .map(|(_, e, _)| e.path.to_path_buf()),
                 );
             }
         }
@@ -618,6 +600,24 @@ impl ProjectIndex {
             list.dedup();
         }
         out
+    }
+
+    /// The indexed files below any of `folders`, VCS-ignored ones left out. `None` past
+    /// `limit`, or when the index is busy: a file watcher waits for this.
+    pub fn files_below(&self, folders: &[PathBuf], limit: usize) -> Option<Vec<PathBuf>> {
+        let filter = self.shared.filter();
+        let data = self.shared.data.try_read_for(Duration::from_millis(100))?;
+        let known = |path: &Path| {
+            filter.rel(path).is_some_and(|rel| data.dirs.contains_key(format!("{rel}/").as_str()))
+                || filter.roots().any(|root| root.starts_with(path))
+        };
+        let folders = Subtrees::new(folders.iter().map(PathBuf::as_path).filter(|path| known(path)));
+        if folders.is_empty() {
+            return Some(Vec::new());
+        }
+        let files = data.live().filter(|(_, e, row)| !row.ignored && folders.contains(&e.path));
+        let files: Vec<PathBuf> = files.take(limit + 1).map(|(_, e, _)| e.path.to_path_buf()).collect();
+        (files.len() <= limit).then_some(files)
     }
 
     /// Refreshes ignore matchers and indexed entries in the affected subtrees.
@@ -694,7 +694,7 @@ impl ProjectIndex {
     /// Releases spare memory and compacts the on-disk cache ("Clear caches").
     /// Blocking; call off the UI thread.
     pub fn compact(&self) {
-        self.shared.data.write().shrink();
+        self.shared.shrink_data();
         if let Some(store) = &self.shared.store {
             if let Err(e) = store.compact() {
                 tracing::debug!("index compact: {e}");
@@ -753,7 +753,8 @@ impl FileList {
     pub fn new(files: impl IntoIterator<Item = (PathBuf, String)>) -> Self {
         let mut data = data::IndexData::default();
         for (path, rel) in files {
-            data.insert(data::FileEntry::new(path, rel, data::FileRecord::default()).0, Vec::new());
+            let (f, symbols) = data::NewFile::new(path, rel, data::FileRecord::default());
+            data.insert(f, symbols);
         }
         Self { data }
     }
@@ -779,7 +780,7 @@ mod tests;
 #[cfg(any(test, feature = "bench-support"))]
 pub mod bench_support {
     use super::*;
-    use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
+    use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol};
 
     pub struct SyntheticIndex {
         data: IndexData,
@@ -793,6 +794,43 @@ pub mod bench_support {
         "query", "parser", "token", "render", "layout", "widget", "store", "action", "service",
     ];
     const SUFFIX: &[&str] = &["Controller", "Service", "Repository", "Factory", "Handler", "View", "Model", "Util"];
+
+    /// Parsed files that have yet to be inserted.
+    pub struct ClassFiles(Vec<(NewFile, Vec<StoredSymbol>)>);
+
+    /// `files` files, each with `classes` classes of `methods` methods; the first class of a file
+    /// has a base.
+    pub fn class_files(files: usize, classes: usize, methods: usize) -> ClassFiles {
+        let file = |i: usize| {
+            let w = WORDS[i % WORDS.len()];
+            let rel = format!("{}/{w}{i}.java", DIRS[i % DIRS.len()]);
+            let mut symbols = Vec::new();
+            for c in 0..classes {
+                let class = format!("{w}{}{c}", SUFFIX[(i + c) % SUFFIX.len()]);
+                let symbol = |name: String, kind, container: Option<&str>| StoredSymbol {
+                    name,
+                    kind,
+                    container: container.map(str::to_owned),
+                    range: Range::default(),
+                    definition: true,
+                    bases: Vec::new(),
+                    flavor: None,
+                };
+                let mut head = symbol(class.clone(), SymbolKind::Class, None);
+                if c == 0 {
+                    head.bases = vec![format!("Base{}", SUFFIX[i % SUFFIX.len()])];
+                }
+                symbols.push(head);
+                for m in 0..methods {
+                    let name = format!("{}By{}{m}", WORDS[(i + m) % WORDS.len()], SUFFIX[m % SUFFIX.len()]);
+                    symbols.push(symbol(name, SymbolKind::Method, Some(&class)));
+                }
+            }
+            let record = FileRecord { symbols, ..Default::default() };
+            NewFile::new(PathBuf::from(ROOT).join(&rel), rel, record)
+        };
+        ClassFiles((0..files).map(file).collect())
+    }
 
     impl SyntheticIndex {
         /// `files` files spread over nested directories, each with `symbols_per_file` symbols.
@@ -827,11 +865,42 @@ pub mod bench_support {
                     })
                     .collect();
                 let record = FileRecord { symbols, ..Default::default() };
-                let (entry, symbols) = FileEntry::new(PathBuf::from(ROOT).join(&rel), rel, record);
+                let (entry, symbols) = NewFile::new(PathBuf::from(ROOT).join(&rel), rel, record);
                 data.insert(entry, symbols);
             }
             let recent = data.paths().take(MAX_RECENT).map(Path::to_path_buf).collect();
             Self { data, recent }
+        }
+
+        /// [`class_files`] inserted and shrunk.
+        pub fn with_classes(files: usize, classes: usize, methods: usize) -> Self {
+            let mut index = Self::insert_all(class_files(files, classes, methods));
+            index.data.shrink();
+            index
+        }
+
+        /// An index of `files`, inserted one by one.
+        pub fn insert_all(files: ClassFiles) -> Self {
+            let mut index = Self { data: IndexData::default(), recent: Vec::new() };
+            index.insert(files);
+            index
+        }
+
+        /// Adds or replaces `files`, one by one.
+        pub fn insert(&mut self, files: ClassFiles) {
+            for (entry, symbols) in files.0 {
+                self.data.insert(entry, symbols);
+            }
+        }
+
+        /// Rewrites the symbol table, as after replacing many files.
+        pub fn compact_symbols(&mut self) {
+            self.data.compact_symbols();
+        }
+
+        /// Heap bytes of each symbol column and of the symbol text arena.
+        pub fn symbol_column_bytes(&self) -> [(&'static str, usize); 7] {
+            self.data.syms.column_bytes()
         }
 
         pub fn file_count(&self) -> u32 {
@@ -852,6 +921,24 @@ pub mod bench_support {
 
         pub fn find_symbols(&self, query: &str, filter: SymbolFilter, limit: usize) -> Vec<SymbolMatch> {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
+        }
+
+        pub fn symbols_named_within(
+            &self,
+            name: &str,
+            kind: Option<SymbolKind>,
+            roots: &[PathBuf],
+            limit: usize,
+        ) -> Vec<SymbolMatch> {
+            matching::symbols_named_within(&self.data, name, kind, roots, limit)
+        }
+
+        pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
+            matching::symbols_named_any(&self.data, names, root, limit)
+        }
+
+        pub fn inheritance(&self) -> Vec<ClassDecl> {
+            matching::class_decls(&self.data)
         }
 
         /// Writes the warm-start snapshot of this index into `cache`.

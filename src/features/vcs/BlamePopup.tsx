@@ -5,12 +5,11 @@ import type { EditorView } from "@codemirror/view";
 import type { BlameLine, Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Popup, selectableText } from "@/ui";
 import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
 import { IssueText } from "./issueLinks";
 import { formatTime } from "./model";
-import { repoOf, vcsKindOf } from "./store";
+import { logOf, repoOf, vcsKindOf } from "./store";
 import { showCommitInLogLabel } from "./vcsKind";
 import styles from "./BlamePopup.module.css";
 
@@ -33,16 +32,7 @@ function loadCommit(repo: string | null, commitId: string): Promise<Commit | nul
   const key = `${repo ?? ""}\0${commitId}`;
   let entry = commitCache.get(key);
   if (!entry) {
-    entry = call(
-      commands.vcsLog(repo, {
-        branch: commitId,
-        path: null,
-        author: null,
-        text: null,
-        skip: 0,
-        limit: 1,
-      }),
-    ).then(
+    entry = logOf(commitId, 1, null, repo).then(
       (commits) => commits.find((commit) => commit.id === commitId) ?? null,
       () => null,
     );

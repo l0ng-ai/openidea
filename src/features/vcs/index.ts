@@ -28,6 +28,7 @@ import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
+import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
 import { registerLogPaneActions } from "./logPaneActions";
@@ -38,6 +39,7 @@ import {
   type BranchComparisonData,
 } from "./CompareBranches";
 import { registerPerforce } from "./perforce";
+import { useStagingArea } from "./staging";
 import {
   controlLabel,
   controlOperation,
@@ -105,6 +107,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { openOnRemoteActions, registerOpenOnRemote } from "./openOnRemote";
 import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
@@ -190,8 +193,9 @@ export function trackCommitWindow(): () => void {
         headerContent: lazyComponent(() => import("./CommitView").then((m) => m.CommitTabs)),
         tabsReplaceTitle: true,
         useBadge: () => {
-          const n = useVcs((s) => s.status.length);
-          return n || null;
+          const staging = useStagingArea();
+          // A file added to the index, then deleted from disk is no change to list, except as staged.
+          return useVcs((s) => s.status.filter((f) => listedGroup(f, staging)).length || null);
         },
       });
       // The Git window's Local Changes / Shelf / Stash tabs are gone: back to its Log.
@@ -396,6 +400,7 @@ export function activate(): () => void {
     const repo = selected && roots.includes(selected) ? selected : (roots[0] ?? null);
     const op = repo && inProgress(operations[repo] ?? null);
     resolvedNoticeRepo = op ? repo : null;
+    const session = projectSession();
     if (op && repo)
       notifications().notify({
         group: "vcs",
@@ -406,7 +411,14 @@ export function activate(): () => void {
         actions: [
           ...(resolvedConflicts.size ? [{ label: "Review Resolved Conflicts…", run: showConflictsDialog }] : []),
           op === "merge"
-            ? { label: "Commit…", run: () => void selectRepo(repo).then(() => executeAction("vcs.commit")) }
+            ? {
+                label: "Commit…",
+                run: async () => {
+                  if (session !== projectSession()) return;
+                  await selectRepo(repo);
+                  if (session === projectSession()) await executeAction("vcs.commit");
+                },
+              }
             : { label: controlLabel(op, "continue"), run: () => void controlOperation("continue", op, repo) },
           { label: controlLabel(op, "abort"), run: () => void controlOperation("abort", op, repo) },
         ],

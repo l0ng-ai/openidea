@@ -162,9 +162,19 @@ const VALUE_OPTIONS = new Set([
   "--uses",
 ]);
 
-/** Number of leading runner arguments (`vendor/bin/phpunit` under `php`); PHPUnit's own options follow. */
-function runnerLength(args: readonly string[]): number {
-  return args[0] && /(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$/.test(args[0]) ? 1 : 0;
+const RUNNER = /(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$/;
+const PHP = /(^|[/\\])php[\d.]*(\.exe)?$/i;
+
+/**
+ * Number of arguments up to and including the runner (`-d memory_limit=1G vendor/bin/phpunit` under `php`);
+ * PHPUnit's own options follow. Keep in sync with phpunit_runner_len in mcp/run/targets.rs.
+ */
+function runnerLength(command: string, args: readonly string[]): number {
+  if (RUNNER.test(command)) return 0;
+  let i = 0;
+  // PHP's `-d` and `-c` take a value, which may be attached (`-dmemory_limit=1G`).
+  if (PHP.test(command)) while (args[i]?.startsWith("-")) i += args[i] === "-d" || args[i] === "-c" ? 2 : 1;
+  return RUNNER.test(args[i] ?? "") ? i + 1 : 0;
 }
 
 /** Splits the arguments after the runner into options and positional targets. */
@@ -186,8 +196,12 @@ function splitArgs(rest: readonly string[], dropFilter: boolean): { options: str
  * `args` running `target` (a file or directory) and/or a `--filter` pattern in place of the command's own.
  * PHPUnit stops parsing options at the first path, so everything is placed before it.
  */
-export function phpunitArgs(args: readonly string[], run: { target?: string; filter?: string }): string[] {
-  const n = runnerLength(args);
+export function phpunitArgs(
+  command: string,
+  args: readonly string[],
+  run: { target?: string; filter?: string },
+): string[] {
+  const n = runnerLength(command, args);
   const { options, targets } = splitArgs(args.slice(n), run.filter !== undefined);
   return [
     ...args.slice(0, n),
@@ -197,10 +211,19 @@ export function phpunitArgs(args: readonly string[], run: { target?: string; fil
   ];
 }
 
+/** Options that choose what PHPUnit prints; the ones writing a report to a file go along with `--teamcity`. */
+const OUTPUT_OPTIONS = new Set(["--teamcity", "--testdox", "--no-output"]);
+
+/** `--log-teamcity` to a stream (`php://stdout`, `/dev/stderr`) already prints the service messages. */
+const TEAMCITY_TO_STREAM = /^--log-teamcity[= ](php:\/\/|\/dev\/)/;
+
 /** `--teamcity` ahead of any path, unless the run already picked a result format. */
-export function withTeamcity(args: readonly string[]): string[] {
-  if (args.some((a) => a === "--teamcity" || /^--(testdox|log-|no-output)/.test(a))) return [...args];
-  const n = runnerLength(args);
+export function withTeamcity(command: string, args: readonly string[]): string[] {
+  const chosen = args.some(
+    (a, i) => OUTPUT_OPTIONS.has(a) || TEAMCITY_TO_STREAM.test(a) || TEAMCITY_TO_STREAM.test(`${a} ${args[i + 1]}`),
+  );
+  if (chosen) return [...args];
+  const n = runnerLength(command, args);
   return [...args.slice(0, n), "--teamcity", ...args.slice(n)];
 }
 

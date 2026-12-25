@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useScopeContext, type NamedScope } from "@/platform/scopes";
-import { useOccurrenceNavigator } from "@/workbench/contributions";
+import { maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   IconButton,
@@ -21,9 +21,12 @@ import {
   type TreeRowState,
   T,
 } from "@/ui";
-import { openLocation } from "./ipc";
+import { isUnplaced } from "@/editor/navigation/structureNav";
+import { AtResult, currentRange, resultAt } from "@/editor/resultPositions";
 import {
   closeHierarchyTab,
+  collapseAllHierarchy,
+  expandAllHierarchy,
   pinHierarchyTab,
   ROOT_ID,
   selectHierarchyTab,
@@ -32,9 +35,12 @@ import {
   hierarchyTitle,
   hierarchyTarget,
   loadChildren,
+  placedItem,
   prefetchLevel,
   refreshHierarchy,
+  rootPlace,
   noneFoundLabel,
+  openedPath,
   setDirection,
   useHierarchy,
   type HierarchyNode,
@@ -155,10 +161,18 @@ function HierarchyToolbar({
   projectRoot,
   scope,
   customScopes,
+  hasNodes,
+  expanding,
+  onExpandAll,
+  onCollapseAll,
 }: {
   projectRoot: string;
   scope: HierarchyScope;
   customScopes: readonly NamedScope[];
+  hasNodes: boolean;
+  expanding: boolean;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
 }) {
   const mode = useHierarchy((s) => s.mode);
   const direction = useHierarchy((s) => s.direction);
@@ -212,6 +226,22 @@ function HierarchyToolbar({
         onClick={() => useHierarchyOptions.setState({ sortAlphabetically: !sortAlphabetically })}
       />
       <IconButton icon="refresh" size="small" iconSize={16} title="Refresh" onClick={refreshHierarchy} />
+      <IconButton
+        icon="expand-all"
+        size="small"
+        iconSize={16}
+        title="Expand All"
+        disabled={!hasNodes || expanding}
+        onClick={onExpandAll}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        iconSize={16}
+        title="Collapse All"
+        disabled={!hasNodes}
+        onClick={onCollapseAll}
+      />
       <div className={styles.toolbarGroup}>
         <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" iconSize={16} />
         <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" iconSize={16} />
@@ -250,7 +280,8 @@ function PrefetchLevel({ node }: { node: HierarchyNode }) {
 }
 
 export function HierarchyView() {
-  const { mode, direction, root, children, failed, notes, presence, loading, expanded, generation } = useHierarchy();
+  const { mode, direction, root, children, failed, notes, presence, loading, expanded, expandingAll, generation } =
+    useHierarchy();
   const projectRoot = useProject((s) => s.project?.root ?? "");
   const scopeCtx = useScopeContext();
   // Subscribe to attached project roots so scope filtering updates if they finish loading later.
@@ -267,14 +298,15 @@ export function HierarchyView() {
   }, [scope, t]);
 
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
+  const currentFile = root && openedPath(root);
   const filterLevel = useCallback(
     (list: readonly HierarchyNode[] | undefined): readonly HierarchyNode[] | undefined => {
       if (!list || scope === "all") return list;
-      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, root?.path));
+      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, currentFile));
     },
     // `attachedRoots` updates attached-project root matching inside `matchesHierarchyScope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scope, scopeCtx, root?.path, attachedRoots],
+    [scope, scopeCtx, currentFile, attachedRoots],
   );
   const getChildren = useCallback(
     (n: Node): Node[] | undefined => {
@@ -291,13 +323,30 @@ export function HierarchyView() {
     },
     [children, filterLevel],
   );
+  const isVisible = useCallback((node: HierarchyNode) => (filterLevel([node])?.length ?? 0) > 0, [filterLevel]);
+  const expandedSet = useMemo(() => new Set(expanded), [expanded]);
   const tree = useRef<TreeHandle>(null);
   const targetOf = (n: Node) => {
     if (n.kind === "item") return hierarchyTarget(mode, direction, n.node.item);
-    return root ? { path: root.path, line: root.line, col: root.col } : null;
+    if (!root) return null;
+    const { line, col } = currentRange(rootPlace(root));
+    return { path: root.path, line, col };
   };
-  const show = (n: Node, focus: boolean) => {
-    const t = targetOf(n);
+  /**
+   * A row the server gave no place takes a request to open: the last one asked for wins, unless
+   * another file than the row before's was opened meanwhile.
+   */
+  const lastShown = useRef<{ turn: number; path?: string }>({ turn: 0 });
+  const show = async (n: Node, focus: boolean) => {
+    const shown = lastShown.current;
+    const turn = ++shown.turn;
+    const activePath = () => maybeEditorService()?.activePath();
+    const from = activePath();
+    const item = n.kind === "root" ? root?.unplaced : n.node.item;
+    const placed = item && isUnplaced(item) ? await placedItem(item) : null;
+    if (turn !== shown.turn || ![from, shown.path].includes(activePath())) return;
+    const t = placed ? hierarchyTarget(mode, direction, placed) : targetOf(n);
+    shown.path = t?.path;
     if (t) void openCodeLocation(t.path, { line: t.line, col: t.col }, { focus });
   };
 
@@ -305,7 +354,7 @@ export function HierarchyView() {
   useOccurrenceNavigator("hierarchy", (dir, focus) => {
     const step = tree.current?.selectOccurrence(dir);
     if (!step) return null;
-    show(step.node as Node, focus);
+    void show(step.node as Node, focus);
     return step;
   });
 
@@ -318,73 +367,87 @@ export function HierarchyView() {
 
   const rawRootChildren = children.get(ROOT_ID);
   const visibleRootChildren = filterLevel(rawRootChildren);
+  const hasNodes = (visibleRootChildren?.length ?? 0) > 0;
   const renderNode = (n: Node, _state: TreeRowState) => {
     if (n.kind === "root") {
       return (
-        <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${root.line + 1}`}>
-          <SymbolBadge kind={mode === "call" ? "function" : "class"} />
-          <span className={styles.name}>{root.name}</span>
-          {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
-          {loading && <Spinner size={12} />}
-          {failed.has(ROOT_ID) && (
-            <span className={styles.error}>
-              <T>failed to load</T>
+        <AtResult path={root.path} result={rootPlace(root)}>
+          {({ line }) => (
+            <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${line + 1}`}>
+              <SymbolBadge kind={mode === "call" ? "function" : "class"} />
+              <span className={styles.name}>{root.name}</span>
+              {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
+              {loading && <Spinner size={12} />}
+              {failed.has(ROOT_ID) && (
+                <span className={styles.error}>
+                  <T>failed to load</T>
+                </span>
+              )}
+              {!loading && !failed.has(ROOT_ID) && visibleRootChildren?.length === 0 && (
+                <span className={styles.muted}>
+                  {rawRootChildren && rawRootChildren.length > 0
+                    ? t`— none in ${scopeLabel}`
+                    : noneFoundLabel(mode, direction)}
+                </span>
+              )}
+              {root.detail && <span className={styles.muted}>{root.detail}</span>}
+              <span className={styles.muted}>
+                {basename(root.path)}:{line + 1}
+              </span>
             </span>
           )}
-          {!loading && !failed.has(ROOT_ID) && visibleRootChildren?.length === 0 && (
-            <span className={styles.muted}>
-              {rawRootChildren && rawRootChildren.length > 0
-                ? t`— none in ${scopeLabel}`
-                : noneFoundLabel(mode, direction)}
-            </span>
-          )}
-          {root.detail && <span className={styles.muted}>{root.detail}</span>}
-          <span className={styles.muted}>
-            {basename(root.path)}:{root.line + 1}
-          </span>
-        </span>
+        </AtResult>
       );
     }
     const { item } = n.node;
     const calls = item.fromRanges.length;
     return (
-      <span
-        className={styles.row}
-        title={`${item.name}\n${relativePath(projectRoot, item.path)}:${item.selectionRange.start.line + 1}`}
-      >
-        <PrefetchLevel node={n.node} />
-        <SymbolBadge kind={badgeKind(item.kind, item.path)} />
-        <span className={styles.name}>{item.name}</span>
-        {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
-        {mode === "method" && root.method && presence.has(n.id) && (
-          <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
-        )}
-        {n.node.recursion && (
-          <span className={styles.muted}>
-            <T>recursive</T>
+      <AtResult path={item.path} result={resultAt(item.selectionRange)}>
+        {({ line }) => (
+          <span className={styles.row} title={`${item.name}\n${relativePath(projectRoot, item.path)}:${line + 1}`}>
+            <PrefetchLevel node={n.node} />
+            <SymbolBadge kind={badgeKind(item.kind, item.path)} />
+            <span className={styles.name}>{item.name}</span>
+            {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
+            {mode === "method" && root.method && presence.has(n.id) && (
+              <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
+            )}
+            {n.node.recursion && (
+              <span className={styles.muted}>
+                <T>recursive</T>
+              </span>
+            )}
+            {failed.has(n.id) && (
+              <span className={styles.error}>
+                <T>failed to load</T>
+              </span>
+            )}
+            {item.detail && <span className={styles.muted}>{item.detail}</span>}
+            <span className={styles.muted}>
+              {basename(item.path)}:{line + 1}
+            </span>
+            {notes.has(n.id) && (
+              <span className={styles.muted} title={notes.get(n.id)}>
+                {notes.get(n.id)}
+              </span>
+            )}
           </span>
         )}
-        {failed.has(n.id) && (
-          <span className={styles.error}>
-            <T>failed to load</T>
-          </span>
-        )}
-        {item.detail && <span className={styles.muted}>{item.detail}</span>}
-        <span className={styles.muted}>
-          {basename(item.path)}:{item.selectionRange.start.line + 1}
-        </span>
-        {notes.has(n.id) && (
-          <span className={styles.muted} title={notes.get(n.id)}>
-            {notes.get(n.id)}
-          </span>
-        )}
-      </span>
+      </AtResult>
     );
   };
 
   return (
     <div className={styles.view}>
-      <HierarchyToolbar projectRoot={projectRoot} scope={scope} customScopes={customScopes} />
+      <HierarchyToolbar
+        projectRoot={projectRoot}
+        scope={scope}
+        customScopes={customScopes}
+        hasNodes={hasNodes}
+        expanding={expandingAll}
+        onExpandAll={() => void expandAllHierarchy({ visible: isVisible })}
+        onCollapseAll={collapseAllHierarchy}
+      />
       {notes.has(ROOT_ID) && (
         <div className={styles.note} role="note">
           {notes.get(ROOT_ID)}
@@ -402,19 +465,16 @@ export function HierarchyView() {
           isExpandable={isExpandable}
           loadChildren={(n) => (n.kind === "item" ? loadChildren(n.node) : undefined)}
           onExpandedChange={(opened) => useHierarchy.setState({ expanded: [...opened] })}
-          defaultExpanded={expanded}
+          expanded={expandedSet}
           handleRef={tree}
           isOccurrence={() => true}
           onSelectionChange={(_sel, n) => {
-            if (n && useHierarchyOptions.getState().autoscroll) show(n, false);
+            if (n && useHierarchyOptions.getState().autoscroll) void show(n, false);
           }}
           renderNode={renderNode}
           activateExpandable
           multiSelect={false}
-          onActivate={(n) => {
-            const target = n.kind === "root" ? root : hierarchyTarget(mode, direction, n.node.item);
-            void openLocation(target.path, target.line, target.col);
-          }}
+          onActivate={(n) => void show(n, true)}
         />
       </div>
     </div>

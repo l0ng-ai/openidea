@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,6 +29,9 @@ const entries: AgentEntry[] = [
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: entries }),
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({
@@ -128,6 +132,45 @@ it("confirms before rerunning a later turn when confirmRewind is requested", asy
 });
 
 describe("rolling back to a message", () => {
+  const waiting = { ...task, status: "needsInput" as const };
+  const ended = { ...waiting, turnEnded: true };
+
+  it.each([
+    ["rollback", 0],
+    ["rollback", 1],
+    ["rerun", 1],
+  ] as const)("does not cancel an ended turn before %s at turn %i", async (action, turn) => {
+    useAgents.setState({ tasks: new Map([[task.id, ended]]) });
+    const running = action === "rollback" ? rollBackTo(task.id, turn, "Original") : rerunFrom(task.id, turn, "Edited");
+    try {
+      await waitFor(() => expect(ipc.cancel.mock.calls.length + ipc.rollback.mock.calls.length).toBeGreaterThan(0));
+      expect(ipc.cancel).not.toHaveBeenCalled();
+      expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, turn, true);
+      if (action === "rerun") {
+        await running;
+        expect(ipc.prompt).toHaveBeenCalledExactlyOnceWith(task.id, { text: "Edited", files: [], images: [] }, false);
+        expect(ipc.rollback).toHaveBeenCalledBefore(ipc.prompt);
+      }
+    } finally {
+      useAgents.setState({ tasks: new Map([[task.id, task]]) });
+      await running;
+    }
+  });
+
+  it("continues rollback when a waiting turn ends after cancellation", async () => {
+    useAgents.setState({ tasks: new Map([[task.id, waiting]]) });
+    const running = rollBackTo(task.id, 1, "Original");
+    try {
+      await waitFor(() => expect(ipc.cancel).toHaveBeenCalledExactlyOnceWith(task.id, null));
+      expect(ipc.rollback).not.toHaveBeenCalled();
+      useAgents.setState({ tasks: new Map([[task.id, ended]]) });
+      await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 1, true));
+    } finally {
+      useAgents.setState({ tasks: new Map([[task.id, task]]) });
+      await running;
+    }
+  });
+
   it("requires the original image before removing its source turn on a phone", async () => {
     const image = { mimeType: "image/png", data: "", name: "shot.png" };
     bindMobileImages(

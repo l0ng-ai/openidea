@@ -39,6 +39,7 @@ import { EDITOR_WHEN } from "@/editor/lsp/actions";
 import { registerEditorContribution, setShownLine } from "@/editor/api";
 import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
 const ipc = vi.hoisted(() => ({
@@ -152,6 +153,50 @@ describe("restoring an editor session", () => {
     expect(openFilePaths(useTabs.getState())).toEqual([existing, unavailable]);
     expect(editor.activeInput()?.path).toBe(unavailable);
     expect(useTabErrors.getState()).toEqual({ [selected]: message });
+  });
+
+  it("waits for deferred features before restoring or saving tabs of their kinds", async () => {
+    const custom = { kind: "testTable", key: "table-1", data: { name: "orders" } };
+    storeSession(root, {
+      version: 1,
+      layout: {
+        kind: "pane",
+        tabs: [{ path: existing }, { input: custom }],
+        active: 1,
+      },
+      activePane: 0,
+      files: {},
+    });
+    beginFeaturesReady();
+    try {
+      controller = new EditorController(createMemoryBackend({ [existing]: text }));
+      controller.start();
+      const restoring = controller.restoreSession(root);
+      expect(openFilePaths(useTabs.getState())).toEqual([]);
+      expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+      // A save before the kinds register must not overwrite the saved session without their tabs.
+      controller.saveSession();
+      expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+
+      const dispose = registerEditorKind({
+        kind: "testTable",
+        component: () => null,
+        title: () => "Orders",
+        restorable: true,
+      });
+      try {
+        finishFeaturesReady();
+        await restoring;
+        const tabs = useTabs.getState().panes[Object.keys(useTabs.getState().panes)[0]!]!.tabs;
+        expect(tabs.map((t) => t.input)).toEqual([expect.objectContaining({ kind: "file", path: existing }), custom]);
+        controller.saveSession();
+        expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+      } finally {
+        dispose();
+      }
+    } finally {
+      finishFeaturesReady();
+    }
   });
 });
 
@@ -286,6 +331,42 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("reports the paths of the custom documents its save wrote, like notebooks", async () => {
+    const dirty = new Set(["notebook:/p/n.ipynb"]);
+    const lifecycle = {
+      isDirty: (input: { key: string }) => dirty.has(input.key),
+      flush: async () => {},
+      save: async (input: { key: string }) => {
+        dirty.delete(input.key);
+      },
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "save-report-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({}));
+      ctrl.start();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/n.ipynb", path: "/p/n.ipynb" });
+      const written = new Set<string>();
+      await ctrl.saveAll({ written });
+      expect(written).toEqual(new Set(["/p/n.ipynb"]));
+      // A clean custom document writes nothing and reports nothing.
+      written.clear();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/clean.ipynb", path: "/p/clean.ipynb" });
+      await ctrl.saveAll({ written });
+      expect(written.size).toBe(0);
+    } finally {
+      stopKind();
+    }
+  });
+
   it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
     const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
     const handed = await backend.open("/p/n.ipynb");

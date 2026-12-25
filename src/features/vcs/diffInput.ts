@@ -11,6 +11,7 @@ import { baseName, effectiveKind } from "./model";
 import { readWorkingText } from "./ops";
 import {
   changeFileNodes,
+  changeGroupPaths,
   groupFileNodes,
   renamedFromPath,
   stagingSide,
@@ -335,7 +336,11 @@ export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
     stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
       ? node.group
       : stagingSide(node.group, file);
-  return workingDiffData(node.path!, line, side, file);
+  const data = workingDiffData(node.path!, line, side, file);
+  // The staged and the unstaged diff of a file keep the titles that tell them apart.
+  if (side || !workflowSettings().vcs.commit.nonModal) return data;
+  const name = baseName(data.path);
+  return { ...data, title: tx`Commit: ${name}` };
 }
 
 export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
@@ -360,6 +365,29 @@ export function changeNodeDiffData(roots: readonly ChangeNode[], node: ChangeNod
     nodes.map((n) => taggedDiff(roots, n)),
     Math.max(0, nodes.indexOf(node)),
   );
+}
+
+/** A changed file's working diff, with the other files of its group (in tree order) as the F7 chain. */
+export function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
+  const siblings = changeGroupPaths(tree, path);
+  return withChain(
+    siblings.map((p) => workingDiffData(p)),
+    Math.max(0, siblings.indexOf(path)),
+  );
+}
+
+/**
+ * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
+ * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
+ */
+export function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
+  const [first] = targets;
+  if (targets.length > 1)
+    return withChain(
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
+      0,
+    );
+  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
 }
 
 /**

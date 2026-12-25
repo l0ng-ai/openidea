@@ -4,9 +4,11 @@ import type { BuildModel, ProjectInfo, RunConfig } from "@/platform/ipc";
 import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
+import { registerBuildNodeMenuProvider, registerMenuSlotItem, type BuildNodeContext } from "@/workbench/contributions";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
 import {
+  buildNodeContext,
   type BuildNode,
   expandableKeys,
   gradleChildren,
@@ -168,6 +170,7 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
     members[1],
     expect.anything(),
     false,
+    false,
   );
   const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
@@ -327,6 +330,7 @@ it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh
     members[1],
     expect.anything(),
     false,
+    false,
   );
 });
 
@@ -375,5 +379,85 @@ it("generates sources in each project, then reloads so generated folders become 
     expect(mocks.sync).not.toHaveBeenCalled();
   } finally {
     off();
+  }
+});
+
+it("describes the nodes of a project to contributed menus with absolute paths", () => {
+  const root = "/projects/first";
+  const maven = {
+    ...model.maven!.projects[0]!,
+    projectRoot: null,
+    pom: "core/pom.xml",
+    dir: "core",
+    artifactId: "core",
+  };
+  const describe = (node: BuildNode) => buildNodeContext(node, root, [maven]);
+  const expected = {
+    tool: "maven",
+    projectDir: `${root}/core`,
+    projectFile: `${root}/core/pom.xml`,
+    projectPath: null,
+  };
+  expect(describe({ kind: "mavenProject", key: "p", project: maven })).toEqual({
+    ...expected,
+    kind: "project",
+    name: "core",
+  });
+  expect(describe({ kind: "phase", key: "i", project: maven, phase: "install" })).toEqual({
+    ...expected,
+    kind: "phase",
+    name: "install",
+  });
+  // Another workspace member's paths are absolute already.
+  expect(describe({ kind: "lifecycle", key: "l", project: model.maven!.projects[1]! })).toMatchObject({
+    name: "lifecycle",
+    projectDir: "/projects/second",
+    projectFile: "/projects/second/pom.xml",
+  });
+  expect(describe({ kind: "profiles", key: "x" })).toBeNull();
+
+  const build = model.gradle![0]!;
+  const app = { ...build.projects[0]!, path: ":app", name: "app", dir: "app", buildFile: null, tasks: [] };
+  expect(describe({ kind: "gradleProject", key: "g", build, project: app })).toEqual({
+    tool: "gradle",
+    kind: "project",
+    name: "app",
+    projectDir: `${root}/app`,
+    projectFile: null,
+    projectPath: ":app",
+  });
+});
+
+it("offers contributed entries in the Maven context menu and toolbar with the selected node", async () => {
+  useProject.setState({ project: { root: members[0] } as ProjectInfo });
+  useBuild.setState({ model, loading: false, error: null });
+  const seen: BuildNodeContext[][] = [];
+  const run = vi.fn();
+  const offs = [
+    registerBuildNodeMenuProvider((_, nodes) => {
+      seen.push([...nodes]);
+      return [{ label: "Check Project", run: () => {} }];
+    }),
+    registerAction({ id: "test.check", title: "Check", run: ({ arg }) => run(arg) }),
+    registerMenuSlotItem("maven.toolbar", {
+      action: "test.check",
+      label: "Check",
+      when: "buildNodeKind == 'project' && buildSelectionCount == 1",
+    }),
+  ];
+  try {
+    render(<MavenView />);
+    expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+    const row = screen.getByRole("treeitem", { name: "second" });
+    fireEvent.contextMenu(row);
+    expect(seen.at(-1)).toMatchObject([{ tool: "maven", kind: "project", projectDir: "/projects/second" }]);
+    act(() => row.focus());
+    fireEvent.mouseDown(row);
+    fireEvent.click(row);
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await vi.waitFor(() => expect(run).toHaveBeenCalled());
+    expect(JSON.parse(run.mock.calls[0]![0] as string).nodes).toMatchObject([{ projectDir: "/projects/second" }]);
+  } finally {
+    act(() => offs.forEach((off) => off()));
   }
 });

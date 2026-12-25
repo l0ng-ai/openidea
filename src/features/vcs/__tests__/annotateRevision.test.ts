@@ -89,7 +89,7 @@ describe("annotate previous revision", () => {
 
   it("opens that diff, asking the viewer to annotate the previous side", async () => {
     await annotatePreviousRevision("/repo/a.py", sha);
-    expect(mocks.log).toHaveBeenCalledWith("/repo", expect.objectContaining({ branch: sha, limit: 1 }));
+    expect(mocks.log).toHaveBeenCalledWith("/repo", expect.objectContaining({ branch: sha, limit: 1, listOnly: true }));
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({
         path: "/repo/a.py",
@@ -287,7 +287,10 @@ describe("show diff from the annotate gutter", () => {
     });
     await showRevisionDiff("/repo/old.py", sha, 3, { pathAtCommit: true });
     expect(mocks.log).toHaveBeenCalledTimes(1);
-    expect(mocks.log).toHaveBeenCalledWith("/repo", expect.objectContaining({ branch: sha, path: null, limit: 1 }));
+    expect(mocks.log).toHaveBeenCalledWith(
+      "/repo",
+      expect.objectContaining({ branch: sha, path: null, limit: 1, listOnly: true }),
+    );
     expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, "old.py");
     expect(mocks.openDiff).toHaveBeenCalledWith(
       {

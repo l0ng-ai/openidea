@@ -26,6 +26,7 @@
 //! activated at start-up, as before.
 
 use crate::capability::Capability;
+use crate::plugin_api::{ExportDecl, validate_calls};
 use crate::plugin_point::PointDecl;
 use crate::resolve::Dependency;
 use serde::Deserialize;
@@ -34,7 +35,11 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.26.0";
+pub const ENGINE_VERSION: &str = "1.27.0";
+/// The most `[[screenshots]]` a plugin may have.
+pub const MAX_SCREENSHOTS: usize = 5;
+/// The longest `alt` of a screenshot, in characters.
+pub const MAX_SCREENSHOT_ALT: usize = 300;
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -66,6 +71,8 @@ pub struct Manifest {
     pub icon: Option<PathBuf>,
     /// Its variant for dark themes.
     pub icon_dark: Option<PathBuf>,
+    /// `[[screenshots]]` (API 1.26): pictures for the Overview, in order.
+    pub screenshots: Vec<Screenshot>,
     /// `engines.openidea` (a semver requirement), or the legacy `openidea-api`.
     pub engine: String,
     /// Written in the 0.1 format.
@@ -78,8 +85,20 @@ pub struct Manifest {
     pub depends: Vec<Dependency>,
     /// `[[extension-points]]`: what other plugins may contribute to this one (API 1.5).
     pub extension_points: Vec<PointDecl>,
+    /// `[[exports]]`: APIs other plugins may call (API 1.26).
+    pub exports: Vec<ExportDecl>,
     /// `contributes.<point>` → its declarations, validated by the extension points.
     pub contributes: toml::Table,
+}
+
+/// A picture of the plugin at work, shipped in its package.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screenshot {
+    /// PNG, JPEG or WebP file.
+    pub path: PathBuf,
+    /// What it shows, for people who can't see it.
+    pub alt: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,6 +206,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "vcs-changed",
     "problems-changed",
     "problems-changed-paths",
+    "window-focused",
     "project-closed",
     "watched-files-changed",
     "project-tree-expanded",
@@ -238,6 +258,8 @@ struct Raw {
     #[serde(default)]
     icon_dark: Option<PathBuf>,
     #[serde(default)]
+    screenshots: Vec<Screenshot>,
+    #[serde(default)]
     engines: Option<Engines>,
     /// 0.1 format.
     #[serde(default)]
@@ -255,6 +277,8 @@ struct Raw {
     depends: Vec<Dependency>,
     #[serde(default)]
     extension_points: Vec<PointDecl>,
+    #[serde(default)]
+    exports: Vec<ExportDecl>,
     #[serde(default)]
     contributes: toml::Table,
 }
@@ -336,6 +360,7 @@ impl Manifest {
             declared_categories: raw.categories,
             icon: raw.icon,
             icon_dark: raw.icon_dark,
+            screenshots: raw.screenshots,
             engine,
             legacy,
             wasm: raw.wasm,
@@ -343,6 +368,7 @@ impl Manifest {
             capabilities,
             depends: raw.depends,
             extension_points: raw.extension_points,
+            exports: raw.exports,
             contributes: raw.contributes,
         };
         m.validate()?;
@@ -465,12 +491,36 @@ impl Manifest {
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
                 );
             }
+            if matches!(cap, Capability::UrlHandle(_)) {
+                return Err(
+                    "`url.handle:<host>` comes from `[[contributes.urlHandlers]]`: remove it from [capabilities]"
+                        .into(),
+                );
+            }
         }
         if let Some(dark) = &self.icon_dark {
             if self.icon.is_none() {
                 return Err("`icon-dark` needs `icon`".into());
             }
             check_relative(dark, "icon-dark")?;
+        }
+        if !self.screenshots.is_empty() {
+            self.needs_api("`screenshots`", 26)?;
+        }
+        if self.screenshots.len() > MAX_SCREENSHOTS {
+            return Err(format!("`screenshots`: at most {MAX_SCREENSHOTS}"));
+        }
+        for (i, shot) in self.screenshots.iter().enumerate() {
+            check_relative(&shot.path, "screenshots: `path`")?;
+            if self.screenshots[..i].iter().any(|s| s.path == shot.path) {
+                return Err(format!("screenshots: {:?} is listed twice", shot.path.display()));
+            }
+            if shot.alt.trim().is_empty() || shot.alt.chars().count() > MAX_SCREENSHOT_ALT {
+                return Err(format!(
+                    "screenshots: the `alt` of {:?} must be 1 to {MAX_SCREENSHOT_ALT} characters",
+                    shot.path.display()
+                ));
+            }
         }
         if self.wasm.is_none() && !self.activation.is_empty() {
             return Err("`activation` needs `wasm`: there is no code to activate".into());
@@ -504,7 +554,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths") {
+            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths" || kind == "window-focused")
+            {
                 self.needs_api(&format!("`{event}`"), 26)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "input-method-changed" | "http-environment-changed"))
@@ -536,7 +587,7 @@ impl Manifest {
         Ok(())
     }
 
-    /// `[[depends]]` and `[[extension-points]]`.
+    /// `[[depends]]`, `[[extension-points]]` and `[[exports]]`.
     fn validate_relations(&self) -> Result<(), String> {
         if !self.depends.is_empty() {
             self.needs_api("`[[depends]]`", 5)?;
@@ -561,6 +612,13 @@ impl Manifest {
             if !required.insert(&dep.id) {
                 return Err(format!("`depends`: {} is listed twice", dep.id));
             }
+            if !dep.apis.is_empty() {
+                self.needs_api("`apis` in `[[depends]]`", 26)?;
+                if self.wasm.is_none() {
+                    return Err("`apis` in `[[depends]]` needs `wasm`: there is no code to call them".into());
+                }
+                validate_calls(&dep.id, &dep.apis)?;
+            }
         }
         let mut declared = BTreeSet::new();
         for point in &self.extension_points {
@@ -569,18 +627,53 @@ impl Manifest {
                 return Err(format!("extension point {} is declared twice", point.id));
             }
         }
+        if !self.exports.is_empty() {
+            self.needs_api("`[[exports]]`", 26)?;
+            if self.wasm.is_none() {
+                return Err("`[[exports]]` needs `wasm`: there is no code to answer calls".into());
+            }
+        }
+        let derived = self.derived_capabilities();
+        let mut exported = BTreeSet::new();
+        for export in &self.exports {
+            export.validate(&self.id)?;
+            if !exported.insert(&export.id) {
+                return Err(format!("export {} is declared twice", export.id));
+            }
+            if let Some(cap) = export.uses.iter().find(|cap| !self.declares(cap) && !derived.contains(cap)) {
+                return Err(format!(
+                    "export {}: `uses` lists `{cap}`, which the plugin doesn't ask for under [capabilities]",
+                    export.id
+                ));
+            }
+        }
         Ok(())
     }
 
     /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
     /// `java.agent` from `[[contributes.javaAgents]]`, `project.read` from
-    /// `[[contributes.documentIndexers]]` (the extension points in `ide-host` add them to the grant).
+    /// `[[contributes.documentIndexers]]`, and `url.handle:<host>` from
+    /// `[[contributes.urlHandlers]]` (the extension points in `ide-host` add them to the grant).
     pub fn derived_capabilities(&self) -> Vec<Capability> {
-        [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
-            .into_iter()
-            .filter(|(point, _)| self.contributes.contains_key(*point))
-            .map(|(_, cap)| cap)
-            .collect()
+        let mut out: Vec<Capability> =
+            [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
+                .into_iter()
+                .filter(|(point, _)| self.contributes.contains_key(*point))
+                .map(|(_, cap)| cap)
+                .collect();
+        for decl in self.declarations("urlHandlers") {
+            if let Some(hosts) = decl.get("hosts").and_then(toml::Value::as_array) {
+                for raw in hosts.iter().filter_map(toml::Value::as_str) {
+                    if let Ok(host) = crate::capability::valid_url_handler_host(raw) {
+                        let cap = Capability::UrlHandle(host);
+                        if !out.contains(&cap) {
+                            out.push(cap);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Declared capabilities and any additional ones from validated contributions,
@@ -923,13 +1016,28 @@ required = [\"lsp:phoxite\"]
 
     #[test]
     fn capability_reasons_explain_capabilities_that_contributions_bring() {
-        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.19"));
+        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.26"));
         let reason = "[capabilities.reasons]\n\"java.agent\" = \"Captures the SQL MyBatis runs.\"\n";
         let agent = "[[contributes.javaAgents]]\npath = \"agent.jar\"\n";
         let m = Manifest::parse(&src(&format!("{reason}{agent}"))).unwrap();
         assert_eq!(m.derived_capabilities(), [Capability::JavaAgent]);
         assert_eq!(m.capabilities.reason(&Capability::JavaAgent), Some("Captures the SQL MyBatis runs."));
         assert!(err(&src(reason)).contains("nor comes from a contribution"), "no javaAgents declaration");
+
+        let url_reason = "[capabilities.reasons]\n\"url.handle:*.slack.com\" = \"Opens Slack links in tabs.\"\n";
+        let handler = "[[contributes.urlHandlers]]\nhosts = [\"*.Slack.com\", \"app.slack.com\"]\ncommand = \"open\"\n";
+        let m = Manifest::parse(&src(&format!("{url_reason}{handler}"))).unwrap();
+        assert_eq!(
+            m.derived_capabilities(),
+            [Capability::UrlHandle("*.slack.com".into()), Capability::UrlHandle("app.slack.com".into())]
+        );
+        assert_eq!(
+            m.capabilities.reason(&Capability::UrlHandle("*.slack.com".into())),
+            Some("Opens Slack links in tabs.")
+        );
+        assert!(err(&src(url_reason)).contains("nor comes from a contribution"), "no urlHandlers declaration");
+        let direct = "[capabilities]\noptional = [\"url.handle:*.slack.com\"]\n";
+        assert!(err(&src(direct)).contains("contributes.urlHandlers"));
     }
 
     #[test]
@@ -968,6 +1076,21 @@ required = [\"lsp:phoxite\"]
         assert_eq!(m.icon.as_deref(), Some(Path::new("icon.svg")));
         assert_eq!(m.icon_dark.as_deref(), Some(Path::new("icon_dark.svg")));
         assert_eq!(Manifest::parse(BASE).unwrap().icon, None);
+    }
+
+    #[test]
+    fn screenshots_need_alt_text_and_a_path_in_the_package() {
+        let base = BASE.replace("^1.2", "^1.26");
+        let shot = |path: &str, alt: &str| format!("\n[[screenshots]]\npath = \"{path}\"\nalt = \"{alt}\"\n");
+        let m = Manifest::parse(&format!("{base}{}{}", shot("a.png", "Endpoints"), shot("b.png", "Settings"))).unwrap();
+        assert_eq!(m.screenshots.iter().map(|s| s.alt.as_str()).collect::<Vec<_>>(), ["Endpoints", "Settings"]);
+        assert!(err(&format!("{base}{}", shot("a.png", " "))).contains("must be 1 to"));
+        assert!(err(&format!("{base}{}", shot("../a.png", "A"))).contains("relative path"));
+        assert!(err(&format!("{base}{}{}", shot("a.png", "A"), shot("a.png", "B"))).contains("listed twice"));
+        let six: String = (0..6).map(|i| shot(&format!("{i}.png"), "A")).collect();
+        assert!(err(&format!("{base}{six}")).contains("at most 5"));
+        let old = base.replace("^1.26", "^1.25");
+        assert!(err(&format!("{old}{}", shot("a.png", "A"))).contains("new in plugin API 1.26"));
     }
 
     #[test]
@@ -1110,6 +1233,125 @@ mod relations_tests {
 }
 
 #[cfg(test)]
+mod exports_tests {
+    use super::*;
+    use crate::capability::Risk;
+
+    const HEAD: &str = r#"
+        id = "acme.orm"
+        name = "ORM"
+        version = "1.0.0"
+        engines.openidea = "^1.26"
+        wasm = "p.wasm"
+        capabilities.required = ["project.read"]
+        capabilities.optional = ["process:mvn", "net:*.example.com"]
+    "#;
+    const EXPORT: &str = r#"
+        [[exports]]
+        id = "acme.orm.entities"
+        version = "1.0"
+        description = "Entities of the project"
+        methods = ["list", "describe"]
+        uses = ["project.read"]
+    "#;
+    const CALL: &str = r#"
+        [[depends]]
+        id = "acme.base"
+        optional = true
+        apis = { "acme.base.things" = "^1.2" }
+    "#;
+
+    fn parse(rest: &str) -> Result<Manifest, String> {
+        Manifest::parse(&format!("{HEAD}{rest}"))
+    }
+
+    /// The error of [`EXPORT`] with `from` replaced.
+    fn export_err(from: &str, to: &str) -> String {
+        assert!(EXPORT.contains(from), "{from}");
+        parse(&EXPORT.replace(from, to)).unwrap_err()
+    }
+
+    #[test]
+    fn parses_exports_and_the_apis_a_plugin_calls() {
+        let m = parse(&format!("{EXPORT}{CALL}")).unwrap();
+        let export = &m.exports[0];
+        assert_eq!(export.id, "acme.orm.entities");
+        assert_eq!(export.api_version(), Some(semver::Version::new(1, 0, 0)));
+        assert_eq!(export.methods, ["list", "describe"]);
+        assert_eq!(export.uses, [Capability::ProjectRead]);
+        assert_eq!(m.depends[0].apis["acme.base.things"], "^1.2");
+        let full = parse(&EXPORT.replace("\"1.0\"", "\"2.1.3\"")).unwrap();
+        assert_eq!(full.exports[0].api_version(), Some(semver::Version::new(2, 1, 3)));
+    }
+
+    #[test]
+    fn the_risk_comes_from_uses_and_can_only_be_raised() {
+        let risk = |uses: &str, risk: &str| {
+            parse(&EXPORT.replace("[\"project.read\"]", &format!("{uses}\n{risk}"))).map(|m| m.exports[0].risk())
+        };
+        assert_eq!(risk("[]", ""), Ok(Risk::Low));
+        assert_eq!(risk("['project.read']", ""), Ok(Risk::Low));
+        assert_eq!(risk("['project.read', 'process:mvn']", ""), Ok(Risk::High));
+        assert_eq!(risk("['project.read']", "risk = 'medium'"), Ok(Risk::Medium));
+        assert_eq!(risk("['process:mvn']", "risk = 'high'"), Ok(Risk::High));
+        let err = risk("['process:mvn']", "risk = 'low'").unwrap_err();
+        assert!(err.contains("can only be raised") && err.contains("high"), "{err}");
+    }
+
+    #[test]
+    fn uses_only_capabilities_the_plugin_has() {
+        let err = export_err("project.read", "vcs.read");
+        assert!(err.contains("`vcs.read`") && err.contains("[capabilities]"), "{err}");
+        parse(&EXPORT.replace("project.read", "net:api.example.com")).expect("covered by net:*.example.com");
+        let derived = "[[contributes.documentIndexers]]\nextensions = ['java']\n";
+        let head = HEAD.replace("[\"project.read\"]", "[]");
+        Manifest::parse(&format!("{head}{EXPORT}{derived}")).expect("project.read comes from the indexer");
+    }
+
+    #[test]
+    fn refuses_bad_exports() {
+        for (from, to, expected) in [
+            ("acme.orm.entities", "other.entities", "acme.orm.<name>"),
+            ("acme.orm.entities", "acme.orm", "acme.orm.<name>"),
+            ("acme.orm.entities", "acme.ormx.entities", "acme.orm.<name>"),
+            ("acme.orm.entities", "acme.orm.Entities", "acme.orm.<name>"),
+            ("\"1.0\"", "\"one\"", "`version`"),
+            ("\"1.0\"", "\"^1.0\"", "`version`"),
+            ("Entities of the project", " ", "`description`"),
+            ("[\"list\", \"describe\"]", "[]", "`methods`"),
+            ("\"describe\"", "\"list\"", "listed twice"),
+            ("\"describe\"", "\"Describe it\"", "invalid method"),
+            ("project.read", "no.such.thing", "no.such.thing"),
+        ] {
+            let err = export_err(from, to);
+            assert!(err.contains(expected), "{to}: {err}");
+        }
+        assert!(parse(&format!("{EXPORT}{EXPORT}")).unwrap_err().contains("declared twice"));
+        assert!(parse(&format!("{EXPORT}\nunknown = 1\n")).is_err());
+    }
+
+    #[test]
+    fn refuses_calls_to_apis_the_dependency_cannot_expose() {
+        let err = parse(&CALL.replace("acme.base.things", "acme.other.things")).unwrap_err();
+        assert!(err.contains("acme.base.<name>"), "{err}");
+        let err = parse(&CALL.replace("^1.2", "one")).unwrap_err();
+        assert!(err.contains("version requirement") && err.contains("acme.base.things"), "{err}");
+    }
+
+    #[test]
+    fn both_need_api_1_26_and_code() {
+        for declaration in [EXPORT, CALL] {
+            let older = HEAD.replace("^1.26", "^1.25");
+            let err = Manifest::parse(&format!("{older}{declaration}")).unwrap_err();
+            assert!(err.contains("new in plugin API 1.26"), "{err}");
+            let no_code = HEAD.replace("wasm = \"p.wasm\"", "");
+            let err = Manifest::parse(&format!("{no_code}{declaration}")).unwrap_err();
+            assert!(err.contains("needs `wasm`"), "{err}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod commands_api_tests {
     use super::*;
     #[test]
@@ -1209,16 +1451,18 @@ mod net_ask_api_tests {
     }
 
     #[test]
-    fn problems_changed_paths_requires_api_1_26() {
-        for engine in ["^1.25", "^1.26"] {
-            let manifest = format!(
-                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:problems-changed-paths\"]\n"
-            );
-            let parsed = Manifest::parse(&manifest);
-            if engine == "^1.26" {
-                parsed.unwrap();
-            } else {
-                assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{engine}");
+    fn problems_changed_paths_and_window_focused_require_api_1_26() {
+        for event in ["problems-changed-paths", "window-focused"] {
+            for engine in ["^1.25", "^1.26"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:{event}\"]\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.26" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{event} {engine}");
+                }
             }
         }
     }

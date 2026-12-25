@@ -1,18 +1,21 @@
+import { conversationOf } from "@/test/conversation";
 import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
@@ -20,6 +23,7 @@ import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
   loadEarlierEntries,
+  readEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -93,6 +97,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentEntriesMobile: vi.fn(),
+    agentEntryImage: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
@@ -114,6 +119,9 @@ vi.mock("@/platform/ipc", async (original) => ({
         ],
       },
     })),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async (id: string, sub: string | null) => {
       const key = sub ? `${id}/${sub}` : id;
       backend.fetched.push(key);
@@ -1644,6 +1652,24 @@ describe("an asynchronous Codex question", () => {
     );
   });
 
+  it("keeps line breaks and Markdown in a typed answer", async () => {
+    const answerKey = freeQuestion();
+    const card = await screen.findByRole("form", { name: "What deadline?" });
+    const field = within(card).getByPlaceholderText("Type your answer");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "**Friday**\n- after review" } });
+    // Shift+Enter and an input method's Enter are left to the field: nothing is sent.
+    expect(fireEvent.keyDown(field, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(true);
+    expect(backend.questionAnswers).toEqual([]);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    await waitFor(() =>
+      expect(backend.questionAnswers).toEqual([
+        ["A", "free", JSON.stringify({ [answerKey]: ["**Friday**\n- after review"] })],
+      ]),
+    );
+  });
+
   it("waits above the composer at its width, while a blocking question sits in the conversation", async () => {
     freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });
@@ -2402,6 +2428,58 @@ describe("conversation loading", () => {
     expect(screen.getByText("Answer A")).toBe(answer);
     expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
     expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
+
+  it("opens a remote conversation at its latest page, then reads the rest once", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const history = backend.entries.get("A")!;
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    let finish!: () => void;
+    const rest = new Promise<void>((resolve) => (finish = resolve));
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request.mockResolvedValueOnce(page(1, history)).mockImplementationOnce(async () => {
+      await rest;
+      return page(0, older);
+    });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    const answer = await screen.findByText("Answer A");
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    await act(async () => finish());
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1, 0],
+    ]);
+    expect(backend.fetched).toEqual([]);
+  });
+
+  it("reads the images a long conversation leaves out when they are needed", async () => {
+    const image = { data: "", mimeType: "image/png", name: "shot.png" };
+    const entries: AgentEntry[] = [
+      { type: "agent", text: "Earlier answer" },
+      { type: "user", text: "Look", attachments: [], images: [image] },
+    ];
+    const ref = { entry: 1, index: 0, hash: "h1", width: 960, height: 480 };
+    const conversation: typeof commands.agentConversation = async () => ({
+      status: "ok",
+      data: { entries, images: [ref] },
+    });
+    vi.spyOn(commands as { agentConversation: unknown }, "agentConversation", "get").mockReturnValue(conversation);
+    const read = vi.mocked(commands.agentEntryImage).mockResolvedValue({ status: "ok", data: "cG5n" });
+    const loaded = await readEntries("A", null);
+    expect(read).not.toHaveBeenCalled();
+    const [, prompt] = loaded;
+    expect(prompt?.type === "user" && (await originalImages(prompt.images!))).toEqual([{ ...image, data: "cG5n" }]);
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", null, ref, false);
   });
 
   it.each(["Remote host disconnected", ""])(
@@ -3524,6 +3602,7 @@ describe("batch import", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    worktree: null,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -3660,6 +3739,7 @@ describe("import sessions dialog", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    worktree: null,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
@@ -4015,6 +4095,82 @@ describe("import sessions dialog", () => {
     // A session of the open project keeps the folder it always had.
     expect(within(row(/Login fix/)).queryByText("app")).toBeNull();
     expect(useAgents.getState().externalScope).toBe("all");
+  });
+
+  describe("in a Git repository", () => {
+    const inWorktree = (id: string, title: string, path: string, branch: string | null, missing = false) => ({
+      ...third,
+      sessionId: id,
+      title,
+      cwd: path,
+      worktree: { path, branch, missing },
+    });
+    const openRepository = async () => {
+      useProject.setState({ project: { root: "/work/app", isGit: true } as never });
+      open();
+      fireEvent.click(await screen.findByRole("radio", { name: "This repository" }));
+      await waitFor(() => expect(backend.externalScopes.at(-1)).toBe("repository"));
+    };
+
+    it("lists the sessions of every worktree with its folder and branch", async () => {
+      backend.external = [
+        inWorktree("w1", "Main work", "/work/app", "main"),
+        { ...inWorktree("w2", "Login form", "/work/app-login", "feature/login"), cwd: "/work/app-login/web" },
+        inWorktree("w3", "Bisect", "/work/app-bisect", null),
+        { ...inWorktree("w4", "Windows", "C:/work/app-win", "win"), cwd: "C:\\work\\app-win\\web" },
+      ];
+      await openRepository();
+      await listed("Login form");
+      expect(within(row(/Main work/)).getByText("main")).toBeInTheDocument();
+      expect(within(row(/Main work/)).queryByText("app")).toBeNull();
+      expect(within(row(/Login form/)).getByText("feature/login")).toBeInTheDocument();
+      expect(within(row(/Login form/)).getByText("app-login/web")).toBeInTheDocument();
+      expect(within(row(/Bisect/)).getByText("app-bisect")).toBeInTheDocument();
+      expect(within(row(/Windows/)).getByText("app-win/web")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "FEATURE/" } });
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Import" }));
+      });
+      expect(backend.imported).toEqual([["claude", "w2"]]);
+    });
+
+    it("neither imports nor forks a session whose worktree folder is missing", async () => {
+      backend.external = [
+        inWorktree("w1", "Deleted tree", "/work/app-old", "old", true),
+        inWorktree("w2", "Login form", "/work/app-login", "feature/login"),
+        inWorktree("w3", "Signup form", "/work/app-login", "feature/login"),
+      ];
+      await openRepository();
+      await listed("Deleted tree");
+      fireEvent.click(row(/Deleted tree/));
+      expect(within(row(/Deleted tree/)).getByText("Missing")).toBeInTheDocument();
+      expect(screen.getByText(/folder this session ran in is missing/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Fork" })).toBeDisabled();
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+      });
+      expect(backend.imported).toEqual([]);
+
+      // Select All takes the ones that can continue.
+      fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+      expect(screen.queryByText(/folder this session ran in is missing/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    });
+
+    it("falls back to the project where there is no repository, and keeps the choice", async () => {
+      act(() => useSessionListOptions.setState({ scope: "repository" }));
+      useProject.setState({ project: { root: "/work/notes", isGit: false } as never });
+      backend.external = sessions;
+      open();
+      await listed("Login fix");
+      expect(backend.externalScopes).toEqual(["project"]);
+      expect(screen.queryByRole("radio", { name: "This repository" })).toBeNull();
+      expect(screen.getByRole("radio", { name: "This project" })).toBeChecked();
+      expect(useSessionListOptions.getState().scope).toBe("repository");
+    });
   });
 
   it("orders the sessions by the chosen sort", async () => {

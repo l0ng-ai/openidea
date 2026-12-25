@@ -106,6 +106,20 @@ describe("reply turns", () => {
     const noRollback = { ...running, capabilities: { ...task.capabilities!, rollback: false } };
     expect(replyOperations(noRollback, { turn: 0, prompt, steered: false }, 2).fork).toBe(false);
   });
+
+  it("keeps regenerate and fork enabled on external linked worktree tasks", () => {
+    const extWt = {
+      ...task,
+      isolation: "local" as const,
+      cwd: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50",
+      branch: "worktree-agent-ae25bd8706bde6c50",
+      projectRoot: "/repo",
+    };
+    expect(replyOperations(extWt, { turn: 0, prompt, steered: false }, 1)).toEqual({
+      regenerate: true,
+      fork: true,
+    });
+  });
 });
 
 it("quotes raw Markdown without sending a prompt", async () => {

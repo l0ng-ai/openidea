@@ -23,7 +23,15 @@ import {
   type InheritedDeps,
   type InheritedMember,
 } from "./inherited";
-import { allKeys, applyViewFilter, keyOutline, onlyWidgets, sortOutline, withInherited } from "./outline";
+import {
+  allKeys,
+  applyViewFilter,
+  groupByDefiningType,
+  keyOutline,
+  onlyWidgets,
+  sortOutline,
+  withInherited,
+} from "./outline";
 
 interface OutlineState {
   path: string | null;
@@ -292,6 +300,8 @@ interface StructureOptions {
   sortByVisibility: boolean;
   showInherited: boolean;
   showPythonInherited: boolean;
+  /** Group inherited members under the supertype that declares them. */
+  methodsByDefiningType: boolean;
   /** Flutter outline: hide declarations without widgets (Flutter plugin: off). */
   showOnlyWidgets: boolean;
 }
@@ -308,6 +318,7 @@ export const useStructureOptions = create<StructureOptions>(() => ({
   sortByVisibility: false,
   showInherited: false,
   showPythonInherited: savedOptions.showInherited ?? true,
+  methodsByDefiningType: false,
   showOnlyWidgets: false,
   ...savedOptions,
 }));
@@ -323,6 +334,7 @@ useStructureOptions.subscribe((s) =>
     sortByVisibility: s.sortByVisibility,
     showInherited: s.showInherited,
     showPythonInherited: s.showPythonInherited,
+    methodsByDefiningType: s.methodsByDefiningType,
     showOnlyWidgets: s.showOnlyWidgets,
   }),
 );
@@ -360,6 +372,7 @@ const outlinePreferences = (s: StructureOptions, language: OutlineState["languag
   showFields: s.showFields,
   showNonPublic: s.showNonPublic,
   showInherited: s[inheritedOption(language)],
+  methodsByDefiningType: s.methodsByDefiningType,
   showOnlyWidgets: s.showOnlyWidgets,
 });
 
@@ -374,11 +387,15 @@ function outlineNodes(
 ) {
   const markdown = isMarkdownOutline({ language });
   const python = language === "python";
-  const nodes = sortOutline(
-    applyViewFilter(withInherited(keyOutline(flutter ?? items ?? []), options.showInherited ? inherited : null), {
+  const filtered = applyViewFilter(
+    withInherited(keyOutline(flutter ?? items ?? []), options.showInherited ? inherited : null),
+    {
       fields: options.showFields,
       nonPublic: python || options.showNonPublic,
-    }),
+    },
+  );
+  const nodes = sortOutline(
+    options.methodsByDefiningType ? groupByDefiningType(filtered) : filtered,
     !markdown && options.alphabetical,
     !markdown && !python && options.sortByVisibility,
   );

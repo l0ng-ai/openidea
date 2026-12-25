@@ -39,6 +39,7 @@ import {
   deleteSelection,
   findFileUsages,
   folderOf,
+  jumpFile,
   openCopyDialog,
   openFile,
   openMoveDialog,
@@ -169,7 +170,7 @@ function delegated(
   id: string,
   arg: unknown,
   label: string,
-  extra: { icon?: string; shortcut?: string } = {},
+  extra: { icon?: string; shortcut?: string; shortcutAction?: string } = {},
 ): MenuItem | null {
   if (!getAction(id)) return null;
   return { id, label, ...extra, shortcut: extra.shortcut ?? shortcutLabel(id), run: () => void delegate(id, arg) };
@@ -276,6 +277,9 @@ export function contextMenuItems(
   const nonRoot = nodes.filter((n) => !n.root);
   const folder = folderOf(lead);
   const files = nodes.filter((n) => !n.dir);
+  // Files Jump to Source opens: selected files, and the project / solution file of a generated
+  // project or solution node (or of a project reference).
+  const jump = nodes.map(jumpFile).filter((p): p is string => !!p);
   const singleFile = single && !single.dir ? single : null;
   const project = useProject.getState().project;
   // Scratches and other contributed roots live outside the project: no VCS, roots or LSP usages.
@@ -298,6 +302,7 @@ export function contextMenuItems(
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
+    ...menuGroupItems("projectView", contributionContext, "top"),
   );
 
   // Clipboard and opening files.
@@ -327,12 +332,12 @@ export function contextMenuItems(
       disabled: !canPaste(),
       run: () => void paste(folder),
     },
-    files.length > 0 && {
+    jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",
       icon: "edit",
       shortcut: shortcutLabel("project.open", "F4"),
-      run: () => files.forEach((f) => void openFile(f.path)),
+      run: () => jump.forEach((f) => void openFile(f)),
     },
     { kind: "separator" },
   );
@@ -410,7 +415,7 @@ export function contextMenuItems(
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", contributionContext));
+  push(...menuGroupItems("projectView", contributionContext, "rest"));
 
   // Open in Right Split / Open In ›
   push(
@@ -491,7 +496,7 @@ export function contextMenuItems(
     push(
       delegated(compare.action, compare.arg, compare.label, {
         icon: "diff",
-        shortcut: keyLabel("project.compareWith"),
+        shortcutAction: "project.compareWith",
       }),
     );
   const editorPath = getContext().editorPath;

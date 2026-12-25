@@ -95,6 +95,7 @@ export type ContextMenuId =
   | "projectView"
   | "editorTab"
   | "changes"
+  | "gitLogChanges"
   | "problems"
   | "searchResults"
   | "editorGutter"
@@ -184,6 +185,8 @@ export interface MenuGroupContribution {
   menus: ContextMenuId[];
   /** Lower first. */
   order?: number;
+  /** Near the top of the `editor` and `projectView` menus instead of among the contributed groups. */
+  top?: boolean;
   /** Accepts project-view selections containing virtual folders without a filesystem target. */
   virtualProjectFolders?: boolean;
   /** Items for this menu (empty for none); called synchronously while the menu is built. */
@@ -208,10 +211,14 @@ function groupsFor(menu: ContextMenuId, ctx: MenuGroupContext): MenuGroupContrib
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
-/** Contributed items for `menu`, each non-empty group followed by a separator. */
-export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[] {
+/**
+ * Contributed items for `menu`, each non-empty group followed by a separator. A menu with a place
+ * for the `top` groups asks for them and the `rest` separately.
+ */
+export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext, part?: "top" | "rest"): MenuItem[] {
   const out: MenuItem[] = [];
   for (const g of groupsFor(menu, ctx)) {
+    if (part && !!g.top !== (part === "top")) continue;
     let items: MenuItem[] = [];
     try {
       items = g.items(menu, ctx);
@@ -366,16 +373,21 @@ export function provideVcsScope(fn: typeof vcsScope): () => void {
 // Project view selection, for actions run outside the project view (Find Action,
 // main menu) right after it had focus. Provided by features/project-tree.
 let projectSelection: (() => string[]) | undefined;
+let projectFolders: (() => string[]) | undefined;
 
-export function provideProjectViewSelection(get: () => string[]): () => void {
+export function provideProjectViewSelection(get: () => string[], folders?: () => string[]): () => void {
   projectSelection = get;
+  projectFolders = folders;
   return () => {
-    if (projectSelection === get) projectSelection = undefined;
+    if (projectSelection === get) projectSelection = projectFolders = undefined;
   };
 }
 
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
+
+/** The folders among them. */
+export const projectViewFolders = (): string[] => projectFolders?.() ?? [];
 
 // Project view folders whose contents are shown, for plugins that decorate the tree as it
 // opens (the `project-tree-expanded` event). Provided by features/project-tree.

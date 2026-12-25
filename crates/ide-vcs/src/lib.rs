@@ -267,9 +267,9 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
-    /// Local and remote branches whose tip reaches this commit, computed without the visible
-    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-    /// branches share takes the colour of the branch that outranks the other.
+    /// The branch the graph colours this commit by, computed without the visible filters: of the
+    /// branches whose first-parent line reaches it, the one that outranks the others. At most one
+    /// name; [`LogDetails::containing_branches`] lists them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containing_branches: Vec<String>,
     pub author: String,
@@ -381,6 +381,11 @@ pub struct LogQuery {
     pub request: Option<ide_core::RequestId>,
     #[serde(default)]
     pub summary_only: bool,
+    /// For lists that draw no graph: leaves out the graph parents, the current-branch mark and
+    /// the containing branches, which take a walk of the whole history. Pages by `skip` and
+    /// `limit` only.
+    #[serde(default)]
+    pub list_only: bool,
     /// Inclusive refresh boundary. Clients join only verified linear prefixes.
     #[serde(default)]
     pub stop_at: Option<String>,
@@ -1118,11 +1123,17 @@ pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
-fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {
+fn clone_args(
+    no_hooks: String,
+    url: &str,
+    dest: &str,
+    depth: Option<u32>,
+    recurse_submodules: bool,
+) -> IdeResult<Vec<String>> {
     if depth == Some(0) {
         return Err(IdeError::invalid("clone depth must be greater than zero"));
     }
-    let mut args = vec!["-c".into(), "core.hooksPath=".into(), "clone".into(), "--progress".into()];
+    let mut args = vec!["-c".into(), no_hooks, "clone".into(), "--progress".into()];
     if recurse_submodules {
         args.push("--recurse-submodules".into());
     }
@@ -1148,7 +1159,7 @@ pub fn clone(
     let dest = if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) };
     #[cfg(windows)]
     if let Some(target) = wsl_clone_target(&dest) {
-        let args = clone_args(url, &target.dest, depth, recurse_submodules)?;
+        let args = clone_args(cli::no_hooks_wsl(), url, &target.dest, depth, recurse_submodules)?;
         let mut cmd = cli::wsl_git_command(&target.distro, &target.cwd);
         cmd.args(&args);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1159,7 +1170,7 @@ pub fn clone(
     let cwd = tempfile::tempdir()?;
     // No repository's config applies in that empty folder, so the user's git runs as it is.
     let _scope = ExecutionScope::enter(true);
-    let args = clone_args(url, &dest, depth, recurse_submodules)?;
+    let args = clone_args(cli::no_hooks(), url, &dest, depth, recurse_submodules)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     cli::run_streaming(cwd.path(), &args, cancel, on_output)
 }
@@ -1215,14 +1226,16 @@ mod clone_tests {
     #[test]
     fn builds_full_and_shallow_clone_commands() {
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", None, false).unwrap(),
-            ["-c", "core.hooksPath=", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", None, false)
+                .unwrap(),
+            ["-c", "core.hooksPath=/none", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
         );
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", Some(3), true).unwrap(),
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(3), true)
+                .unwrap(),
             [
                 "-c",
-                "core.hooksPath=",
+                "core.hooksPath=/none",
                 "clone",
                 "--progress",
                 "--recurse-submodules",
@@ -1233,15 +1246,18 @@ mod clone_tests {
                 "/tmp/repo",
             ]
         );
-        assert!(clone_args("https://example.test/repo.git", "/tmp/repo", Some(0), true).is_err());
+        assert!(
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(0), true)
+                .is_err()
+        );
     }
 }
 
 /// Creates an empty repository in `dir` (`git init`).
 pub fn init(dir: &Path) -> IdeResult<()> {
-    // `git init` runs nothing a repository config names, so the configured git runs as it is.
     let _scope = ExecutionScope::enter_with(true, opening_git_executable());
-    cli::run(dir, &["init", "-q"], None).map(|_| ())
+    // Writing the first `HEAD` runs the `reference-transaction` hook of a `.git` that was already there.
+    cli::run(dir, &["-c", &cli::no_hooks(), "init", "-q"], None).map(|_| ())
 }
 
 /// Checks a complete reference name using Git's reference naming rules.
@@ -1687,7 +1703,13 @@ impl Repo {
     }
     /// Enables the disposable, content-addressed log cache outside the worktree.
     pub fn enable_log_index(&self, cache_dir: &Path) {
-        let key = blake3::hash(self.git_dir.to_string_lossy().as_bytes()).to_hex().to_string();
+        // All worktrees of one repository share the commit database, so the cache is keyed by
+        // the common directory: for a linked worktree `git_dir` is `<main>/.git/worktrees/<name>`.
+        // Git writes its resolved path into a linked worktree, the main one is opened as given.
+        let dir =
+            self.gix().and_then(|repo| repo::absolute(repo.common_dir())).unwrap_or_else(|_| self.git_dir.clone());
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
+        let key = blake3::hash(dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
     /// Reference names and peeled commit ids, including tags and detached HEAD.
@@ -1965,6 +1987,9 @@ impl Repo {
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<()> {
         let _scope = self.execution_scope();
+        for file in patch::parse_patch(patch) {
+            write::require_unfiltered(self, &file.path)?;
+        }
         write::stage_patch(self, patch, &|path| encoding(path).map(Into::into))
     }
     /// Stages a formatter's edits against the index text it started from.

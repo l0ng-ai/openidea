@@ -7,7 +7,15 @@
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands, isErrorKind } from "@/platform/ipc";
-import { activeEditor, useEditorRegistry } from "@/editor/api";
+import {
+  activeEditor,
+  asyncIntentionProviders,
+  intentionProviders,
+  registerAnchorProvider,
+  registerEditorContribution,
+  useEditorRegistry,
+} from "@/editor/api";
+import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -45,15 +53,26 @@ import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./Im
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
+import { markdownAnchorLine } from "./markdown/anchors";
+import { markdownGenerateEntries } from "./markdown/generate";
+import { headerSpaceInspection } from "./markdown/headerSpace";
+import { linkDefinitionInspections } from "./markdown/linkDefinitionInspections";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
-import type { LayoutMode } from "./layoutModes";
+import { omitHeadingIntentions } from "./markdown/omitHeading";
+import { outdatedTableInspection } from "./markdown/outdatedTable";
+import { reformatTableIntentions } from "./markdown/reformatTable";
+import { tableEditIntentions } from "./markdown/tableEdits";
+import { tableNavigationKeys } from "./markdown/tableNavigation";
+import { tableNewRow } from "./markdown/tableNewRow";
+import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
 import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
 import { SvgLayoutActions, svgModes } from "./svg/SvgEditor";
 import { MarkdownLayoutActions } from "./markdown/MarkdownLayoutActions";
 import { markdownPreviewFontActions } from "./markdown/previewFontActions";
+import { canExportMarkdown } from "./markdown/canExport";
 import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE } from "./markdown/extractImages";
 
 const titleOf = (input: EditorInput) => basename(input.path ?? input.key);
@@ -207,11 +226,23 @@ function markdownActions(): Action[] {
       enabled: () => canExtractImages(),
       run: extractImages,
     },
+    {
+      id: "markdown.exportHtml",
+      title: "Export Markdown File to HTML…",
+      category: "Markdown",
+      icon: "export",
+      keywords: ["html", "convert", "save", "print"],
+      when: "textEditorActive",
+      enabled: () => canExportMarkdown(),
+      run: () => import("./markdown/exportHtml").then((m) => m.exportMarkdown()),
+    },
   ];
 }
 
 export function activate(): () => void {
+  registerLanguageSemantics("markdown", { generate: markdownGenerateEntries });
   const disposers = [
+    registerAnchorProvider(markdownAnchorLine),
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>
       useTextEditorWrappers.setState((w) => ({
@@ -229,18 +260,21 @@ export function activate(): () => void {
     }),
     registerEditorKind({
       kind: IMAGE_KIND,
+      restorable: true,
       component: ImageViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: BINARY_KIND,
+      restorable: true,
       component: HexViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: MEDIA_KIND,
+      restorable: true,
       component: MediaViewer,
       title: titleOf,
       icon: iconOf,
@@ -289,6 +323,43 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    registerEditorContribution({
+      id: "markdown.reformatTable",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(reformatTableIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.tableEdits",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(tableEditIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.omitHeading",
+      extensions: ({ language }) => (language === "markdown" ? asyncIntentionProviders.of(omitHeadingIntentions) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.outdatedTableOfContents",
+      extensions: (doc) => (doc.language === "markdown" ? outdatedTableInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.headerSpace",
+      extensions: (doc) => (doc.language === "markdown" ? headerSpaceInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.linkDefinitions",
+      extensions: (doc) => (doc.language === "markdown" ? linkDefinitionInspections(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.tableNavigation",
+      // After live templates, which Tab expands in a cell too.
+      order: 110,
+      extensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNavigationKeys : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.tableNewRow",
+      extensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNewRow : []),
+      diffEditExtensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNewRow : []),
+    }),
     provideMarkdownDraftEditor(
       lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
     ),

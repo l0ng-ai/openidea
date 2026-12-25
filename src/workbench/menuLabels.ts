@@ -5,6 +5,7 @@ import { basename } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { maybeEditorService } from "./contributions";
 import { isDistractionFree } from "./distractionFree";
+import { isPresentationMode } from "./presentationMode";
 import { toolWindowsRestorable } from "./toolwindows/store";
 import { isZenMode } from "./zenMode";
 
@@ -18,6 +19,7 @@ export function menuLabelParams(os: string) {
   return {
     os,
     distractionFree: isDistractionFree() ? "on" : "off",
+    presentationMode: isPresentationMode() ? "on" : "off",
     zenMode: isZenMode() ? "on" : "off",
     toolWindows: toolWindowsRestorable() ? "hidden" : "shown",
     compileFile: compileFileName ? "yes" : "no",

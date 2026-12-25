@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView } from "@codemirror/view";
 import { highlightingFor, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { openideaHighlightStyle, parameter, shellCommand } from "./highlight";
 import { findLanguageDescription, loadSupport } from "./languages";
+import { previewHighlights, renderLineContent } from "./renderLineContent";
 import { setSyntaxHighlights, syntaxHighlightField } from "./syntaxHighlight";
 
 const views: EditorView[] = [];
@@ -44,6 +45,28 @@ describe("syntaxHighlightField", () => {
 
     state = state.update({ changes: { from: 0, insert: "  " } }).state;
     expect(marks(state).map((m) => m.text)).toEqual(["def", "hi", ":ok"]);
+  });
+
+  it("colours line previews, with semantic marks inside", () => {
+    const semantic = Decoration.set([Decoration.mark({ class: "tok-semantic" }).range(4, 6)]);
+    const state = EditorState.create({
+      doc: "def hi, do: :ok",
+      extensions: [
+        syntaxHighlightField,
+        syntaxHighlighting(openideaHighlightStyle),
+        previewHighlights.of(() => semantic),
+      ],
+    }).update({
+      effects: setSyntaxHighlights.of({ kinds: ["keyword", "functionCall"], data: [0, 3, 0, 4, 6, 1] }),
+    }).state;
+    const line = document.createElement("span");
+    renderLineContent(state, 1, line);
+    expect(line.textContent).toBe("def hi, do: :ok");
+    expect(line.firstElementChild!.textContent).toBe("def");
+    expect(line.firstElementChild!.className).toBe(highlightingFor(state, [t.keyword]));
+    const name = line.querySelector(".tok-semantic")!;
+    expect(name.textContent).toBe("hi");
+    expect(name.parentElement!.className).toBe(highlightingFor(state, [t.function(t.variableName)]));
   });
 
   it("gives shell command names their own class, apart from function calls", () => {
