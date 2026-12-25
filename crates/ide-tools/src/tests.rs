@@ -49,10 +49,6 @@ fn find<'a>(list: &'a [ToolInfo], name: &str) -> &'a ToolInfo {
     list.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} not listed"))
 }
 
-fn find_catalog<'a>(list: &'a [ToolCatalogEntry], name: &str) -> &'a ToolCatalogEntry {
-    list.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} not listed"))
-}
-
 #[test]
 fn unity_adapter_download_is_pinned_and_checksum_verified() {
     let env = Env::new();
@@ -189,26 +185,6 @@ fn everything_missing_on_an_empty_system() {
     assert_eq!(sass.install_method.as_deref(), Some("npm"));
     assert_eq!(sass.languages, ["Sass"]);
     assert!(find(&list, "delve").kind == ToolKind::Debugger);
-}
-
-#[test]
-fn catalog_lists_tool_identity_without_installation_probing() {
-    let list = catalog(&langs());
-    let ra = find_catalog(&list, "rust-analyzer");
-    assert_eq!(ra.display_name, "rust-analyzer");
-    assert_eq!(ra.kind, ToolKind::LanguageServer);
-    assert_eq!(ra.command, "rust-analyzer");
-    assert_eq!(ra.languages, ["Rust"]);
-    let vtsls = find_catalog(&list, "vtsls");
-    assert_eq!(vtsls.display_name, "vtsls (TypeScript)");
-    assert_eq!(vtsls.alternatives, ["vtsls", "typescript-language-server"]);
-    assert!(vtsls.languages.iter().any(|l| l == "TypeScript"));
-    let angular = find_catalog(&list, "angular-language-server");
-    assert_eq!(angular.command, "ngserver");
-    assert_eq!(angular.languages, ["HTML", "TypeScript"]);
-    let ty = find_catalog(&list, "ty");
-    assert_eq!(ty.command, "ty");
-    assert!(ty.languages.iter().any(|l| l == "Python"));
 }
 
 #[test]

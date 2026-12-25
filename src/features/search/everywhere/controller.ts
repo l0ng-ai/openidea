@@ -72,8 +72,6 @@ export interface SeDeps {
   cancel(request: RequestId): void;
   nextRequestId(): RequestId;
   actions(): readonly Action[];
-  /** Actions registered for an exact, case-sensitive abbreviation (Keymap › Add Abbreviation). */
-  abbreviations?(abbreviation: string): readonly string[] | undefined;
   isEnabled(a: Action): boolean;
   recentFiles(): Promise<string[]>;
   recentActions(): readonly string[];
@@ -177,8 +175,7 @@ export class SeController {
     // `File.kt:42` is a location only where a result opens at it; text, actions,
     // endpoints and plugin categories match the query as typed (`localhost:8080`).
     const raw = req.query.trim();
-    const directoriesOnly =
-      (req.tab === "all" || req.tab === "files") && parsed.line === null && text.length > 1 && text.endsWith("/");
+    const directoriesOnly = (req.tab === "all" || req.tab === "files") && raw.endsWith("/") && text.length > 1;
     const queryOf = (id: SectionId) => (LITERAL_SECTIONS.has(id) || isCustomTab(id) ? raw : text);
     const wanted =
       isCustomTab(req.tab) && !this.deps.categories?.().some((c) => c.id === req.tab)
@@ -456,7 +453,6 @@ export class SeController {
             isEnabled: (a) => this.deps.isEnabled(a),
             recent: this.deps.recentActions(),
             includeDisabled: req.includeDisabled,
-            abbreviations: this.deps.abbreviations,
           });
           if (!this.deps.settings || !text) {
             this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);

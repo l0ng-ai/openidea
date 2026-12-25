@@ -3,7 +3,6 @@ import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
-import { indexKey } from "../jaxrs/routeIndex";
 import { endpointRow, type EndpointRow } from "./model";
 
 interface EndpointsState {
@@ -21,8 +20,7 @@ export const useEndpoints = create<EndpointsState>(() => ({
   error: null,
 }));
 
-/** The refresh under way; `again` when something changed since it last asked the providers. */
-let refresh: { key: string; root: string; again: boolean; done: Promise<void> } | null = null;
+let refreshSeq = 0;
 
 /** Give startup work a head start even when a small project's index is ready immediately. */
 const PRELOAD_DELAY = 1_000;
@@ -98,80 +96,51 @@ function installEndpointPreload(): () => void {
   };
 }
 
-/**
- * Reads every registered endpoint provider again. One pass runs at a time: a build changes the project many
- * times in a row, and a pass for each would look the same classes up side by side.
- */
+/** Reads every registered endpoint provider again. */
 export async function refreshEndpoints(): Promise<void> {
+  const seq = ++refreshSeq;
   const project = useProject.getState().project;
   const root = project?.root ?? null;
   if (!root) {
-    refresh = null;
     useEndpoints.setState({ endpoints: [], loading: false, loaded: true, error: null });
     return;
   }
-  // With other workspace members, what is being read no longer fits: start over at once.
-  const key = indexKey(root, project);
-  if (refresh?.key === key) {
-    refresh.again = true;
-    return refresh.done;
-  }
-  const current = { key, root, again: false, done: Promise.resolve() };
-  refresh = current;
-  current.done = readEndpoints(current);
-  return current.done;
-}
-
-async function readEndpoints(current: NonNullable<typeof refresh>): Promise<void> {
-  const { root } = current;
-  const replaced = () => refresh !== current || root !== (useProject.getState().project?.root ?? null);
+  useEndpoints.setState({ loading: true, error: null });
   try {
-    do {
-      current.again = false;
-      useEndpoints.setState({ loading: true, error: null });
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- the next pass starts once this one is shown
-        const found = await searchEndpoints(root);
-        if (replaced()) break;
-        useEndpoints.setState({
-          endpoints: found.map((e, index) => endpointRow(e, index, useProject.getState().project)),
-          loading: current.again,
-          loaded: true,
-          error: null,
-        });
-      } catch (error) {
-        if (replaced()) break;
-        useEndpoints.setState({
-          loading: current.again,
-          loaded: true,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } while (current.again);
-  } finally {
-    if (refresh === current) refresh = null;
+    const found = await searchEndpoints(root);
+    if (seq !== refreshSeq || root !== (useProject.getState().project?.root ?? null)) return;
+    useEndpoints.setState({
+      endpoints: found.map((e, index) => endpointRow(e, index, useProject.getState().project)),
+      loading: false,
+      loaded: true,
+      error: null,
+    });
+  } catch (error) {
+    if (seq !== refreshSeq || root !== (useProject.getState().project?.root ?? null)) return;
+    useEndpoints.setState({
+      loading: false,
+      loaded: true,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
 /** Keeps an opened window in step with endpoint providers and the open project. */
 export function installEndpointsStore(onProjectChange?: () => void): () => void {
   const stopPreload = installEndpointPreload();
-  const unsubscribe = onEndpointsChanged((providersChanged) => {
+  const unsubscribe = onEndpointsChanged(() => {
     const s = useEndpoints.getState();
-    if (!s.loaded && !s.loading) return;
-    // What is being read lacks a new provider's endpoints or has a removed one's: start over at once.
-    if (providersChanged) refresh = null;
-    void refreshEndpoints();
+    if (s.loaded || s.loading) void refreshEndpoints();
   });
   const projectUnsubscribe = useProject.subscribe((state, previous) => {
     if (state.project?.root !== previous.project?.root) {
-      refresh = null;
+      refreshSeq++;
       useEndpoints.setState({ endpoints: [], loading: false, loaded: false, error: null });
       onProjectChange?.();
     }
   });
   return () => {
-    refresh = null;
+    refreshSeq++;
     stopPreload();
     unsubscribe();
     projectUnsubscribe();

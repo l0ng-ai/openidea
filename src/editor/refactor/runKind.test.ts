@@ -34,22 +34,21 @@ const action = (title: string, disabledReason: string | null = null): CodeAction
   server: 1,
 });
 
-const views: EditorView[] = [];
+let view: EditorView | null = null;
 afterEach(() => {
-  views.splice(0).forEach((v) => v.destroy());
+  view?.destroy();
   showHint.mockClear();
   lspResolveCodeAction.mockClear();
   lspExecuteCodeAction.mockClear();
 });
 
 function run(fallback: (reason: "notReady" | "error" | "empty") => Promise<boolean>) {
-  const view = new EditorView({
+  view = new EditorView({
     state: EditorState.create({
       doc: "const a = 1;",
       extensions: [lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false })],
     }),
   });
-  views.push(view);
   return runKindAction(view, "refactor.extract", {
     title: /constant/i,
     none: "Nothing",

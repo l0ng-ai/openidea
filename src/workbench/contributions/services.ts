@@ -447,16 +447,16 @@ export interface EndpointProvider {
 }
 
 const endpointProviders = new Map<string, EndpointProvider>();
-const endpointListeners = new Set<(providersChanged: boolean) => void>();
-export function onEndpointsChanged(listener: (providersChanged: boolean) => void): () => void {
+const endpointListeners = new Set<() => void>();
+export function onEndpointsChanged(listener: () => void): () => void {
   endpointListeners.add(listener);
   return () => {
     endpointListeners.delete(listener);
   };
 }
-/** Endpoints a provider reports, or the providers themselves, may have changed: `onEndpointsChanged` listeners ask again. */
-export function endpointsChanged(providersChanged = false) {
-  notifyEach(endpointListeners, (listener) => listener(providersChanged), "endpoints changed");
+/** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
+export function endpointsChanged() {
+  notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
 }
 
 const runConfigurationsListeners = new Set<() => void>();
@@ -473,11 +473,11 @@ export function runConfigurationsChanged() {
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {
   endpointProviders.set(p.id, p);
-  endpointsChanged(true);
+  endpointsChanged();
   return () => {
     if (endpointProviders.get(p.id) === p) {
       endpointProviders.delete(p.id);
-      endpointsChanged(true);
+      endpointsChanged();
     }
   };
 }

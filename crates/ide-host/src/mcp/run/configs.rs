@@ -1033,20 +1033,17 @@ one by one",
             if let Some(reason) = before_launch(&call, &config, &configs, &mut Vec::new(), &mut errors).await? {
                 return Err(execution_failed(&[errors.text(), Some(reason)]));
             }
-            let resolved = match resolve_jvm_application(&call, config.clone(), &mut errors).await? {
-                Ok(resolved) => resolved,
+            let config = match resolve_jvm_application(&call, config, &mut errors).await? {
+                Ok(config) => config,
                 Err(reason) => return Err(execution_failed(&[errors.text(), Some(reason)])),
             };
             let collector = Arc::new(Mutex::new(OutputCollector::create(&config.name)?));
             let output_path = collector.lock().path.clone();
             let started = if call.has_window() {
-                // The window prepares a JVM launch itself, as for the user's Run, and again when its tab reruns:
-                // `resolved` only told the caller what stops it.
-                config.extras.module = resolved.extras.module;
                 start_in_run_window(&call, config, collector.clone()).await
             } else {
                 // A project loaded for MCP alone has no Run tool window to show it in.
-                let mut config = resolved;
+                let mut config = config;
                 let sink = collector.clone();
                 let _capture = attach_process_capture(&mut config, move |text| sink.lock().append(text));
                 let emit = crate::ops::Channel::new(|_| {});

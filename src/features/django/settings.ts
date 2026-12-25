@@ -87,14 +87,6 @@ async function pythonFiles(dir: string): Promise<string[]> {
   return (await Promise.all(found)).flat();
 }
 
-/** The project's settings.py files and the files of its settings packages. */
-export async function settingsFiles(): Promise<string[]> {
-  const [single, inits] = await Promise.all([named("settings.py"), named("__init__.py")]);
-  const packages = inits.map(folder).filter((dir) => dir.endsWith("/settings"));
-  const packageFiles = (await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat();
-  return [...new Set([...single, ...packageFiles])];
-}
-
 let cache: Promise<SettingDeclaration[]> | null = null;
 /** Whether declarations were read since they were last forgotten: navigation answered from them. */
 let used = false;
@@ -107,7 +99,10 @@ const byPath = (a: SettingDeclaration, b: SettingDeclaration) =>
 export function projectSettings(): Promise<SettingDeclaration[]> {
   used = true;
   const read = (cache ??= (async () => {
-    const files = await settingsFiles();
+    const [single, inits] = await Promise.all([named("settings.py"), named("__init__.py")]);
+    const packages = inits.map(folder).filter((dir) => dir.endsWith("/settings"));
+    const packageFiles = (await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat();
+    const files = [...new Set([...single, ...packageFiles])];
     const parsed = await Promise.all(
       files.map(async (path) => parseSettings(path, await call(commands.fsReadText(path)).catch(() => ""))),
     );

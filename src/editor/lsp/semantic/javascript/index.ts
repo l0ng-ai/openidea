@@ -11,11 +11,8 @@ import { conditionalIntentions } from "./conditional";
 import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
-import { nullishCoalescingIntentions } from "./nullishCoalescing";
-import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
-import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
 import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
@@ -215,11 +212,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...splitIfIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),
-    ...nullishCoalescingIntentions(view),
-    ...splitDeclarationIntentions(view),
-    ...shorthandPropertyIntentions(view),
   ],
-  quickFixes: shorthandPropertyFixes,
 };
 
 registerLanguageSemantics(

@@ -118,16 +118,15 @@ function cut(text: string, needle: string, comments?: { line: string | null; blo
   return r && text.slice(0, r.from) + text.slice(r.to);
 }
 
-const views: EditorView[] = [];
+let view: EditorView | null = null;
 function editor(text: string, caretNeedle: string, language = "rust", path = "/p/a.rs") {
-  const view = new EditorView({
+  view = new EditorView({
     state: EditorState.create({
       doc: text,
       selection: { anchor: text.indexOf(caretNeedle) + 1 },
       extensions: [history(), lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false })],
     }),
   });
-  views.push(view);
   return view;
 }
 
@@ -157,7 +156,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  views.splice(0).forEach((v) => v.destroy());
+  view?.destroy();
+  view = null;
   closePopup();
   vi.clearAllMocks();
 });

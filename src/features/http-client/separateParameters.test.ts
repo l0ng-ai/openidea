@@ -14,8 +14,7 @@ const FORM = "Put form-urlencoded parameters on separate lines";
 const FORM_REQUEST = "POST https://example.com/post\nContent-Type: application/x-www-form-urlencoded\n\n";
 
 let view: EditorView;
-const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((v) => v.destroy()));
+afterEach(() => view.destroy());
 
 const block = (over: Partial<HttpRequestBlock>): HttpRequestBlock => ({
   index: 0,
@@ -45,7 +44,6 @@ function open(text: string, over: Partial<HttpRequestBlock> = {}, extensions: Ex
       extensions: [indentUnit.of("    "), history(), extensions],
     }),
   });
-  views.push(view);
 }
 
 const offered = () => separateParametersIntentions(view, new AbortController().signal);

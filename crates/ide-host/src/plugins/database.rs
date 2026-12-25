@@ -265,7 +265,6 @@ fn driver_name(driver: DbDriver) -> &'static str {
         DbDriver::Clickhouse => "clickhouse",
         DbDriver::Oracle => "oracle",
         DbDriver::Snowflake => "snowflake",
-        DbDriver::Mongodb => "mongodb",
         DbDriver::Jdbc => "jdbc",
     }
 }

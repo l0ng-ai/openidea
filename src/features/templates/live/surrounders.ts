@@ -229,31 +229,6 @@ const php = set("php", [
   notParens,
 ]);
 
-/** Django and Jinja2 template tags (`django-html`, `jinja-html`, `jinja`). */
-const templateTags = set("template", [
-  {
-    description: "if",
-    body: "{% if $COND$ %}\n\t$SELECTION$\n{% endif %}$END$",
-    variables: [v("COND", '"condition"')],
-  },
-  {
-    description: "for",
-    body: "{% for $ITEM$ in $ITEMS$ %}\n\t$SELECTION$\n{% endfor %}$END$",
-    variables: [v("ITEM", '"item"'), v("ITEMS", '"items"')],
-  },
-  {
-    description: "with",
-    body: "{% with $NAME$=$VALUE$ %}\n\t$SELECTION$\n{% endwith %}$END$",
-    variables: [v("NAME", '"name"'), v("VALUE", '"value"')],
-  },
-  {
-    description: "block",
-    body: "{% block $NAME$ %}\n\t$SELECTION$\n{% endblock %}$END$",
-    variables: [v("NAME", '"block"')],
-  },
-  { description: "{{ }}", body: "{{ $SELECTION$ }}$END$", kind: "expression" },
-]);
-
 const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   java,
   kotlin,
@@ -266,7 +241,6 @@ const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   php,
   ...Object.fromEntries(TS_LANGS.map((l) => [l, js])),
   ...Object.fromEntries(["c", "cpp", "csharp", "scala", "dart", "objective-c"].map((l) => [l, cLike])),
-  ...Object.fromEntries(["django-html", "jinja-html", "jinja"].map((l) => [l, templateTags])),
 };
 
 export interface SurroundSelection {

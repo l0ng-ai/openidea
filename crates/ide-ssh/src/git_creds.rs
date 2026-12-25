@@ -91,12 +91,7 @@ fn git_https_prompt_key(prompt: &str) -> Option<String> {
     if !matches!(scheme, "http" | "https") {
         return None;
     }
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    // Some Git versions print a `/` in the user name as is. The host is then ambiguous, so the prompt
-    // gets no saved password.
-    if path.contains('@') {
-        return None;
-    }
+    let authority = rest.split('/').next()?;
     // `user@host` (possibly with a password): keep the host part only.
     let host = authority.rsplit('@').next()?;
     if host.is_empty() {
@@ -322,8 +317,6 @@ mod tests {
             "Notice 'https://example.test'",
             "Password for 'https://example.test': extra",
             "Password for 'https://example.test",
-            "Password for 'https://github.com/@example.test': ",
-            "Username for 'https://github.com/x/@example.test/repo.git': ",
         ] {
             assert_eq!(prompt_key(prompt), None);
         }

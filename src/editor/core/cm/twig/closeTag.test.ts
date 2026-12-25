@@ -6,8 +6,8 @@ import { completedSyntaxState } from "@/test/syntax";
 import { findLanguageDescription, loadSupport } from "../languages";
 import { baseExtensions, type SetupOptions } from "../setup";
 
-const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((v) => v.destroy()));
+let open: EditorView | undefined;
+afterEach(() => open?.destroy());
 
 /** An editor on `marked`, its caret at `|`, with the extensions of an editor tab. */
 async function editor(marked: string, extra: Extension = []): Promise<EditorView> {
@@ -31,9 +31,7 @@ async function editor(marked: string, extra: Extension = []): Promise<EditorView
       ],
     }),
   );
-  const view = new EditorView({ state });
-  views.push(view);
-  return view;
+  return (open = new EditorView({ state }));
 }
 
 /** The document with `|` at the caret. */
@@ -43,7 +41,8 @@ function shown(v: EditorView): string {
 }
 
 /** Types `text` key by key, `\n` as Enter, through the keymap and the input handlers. */
-function type(v: EditorView, text: string): string {
+async function typed(marked: string, text: string, extra?: Extension): Promise<string> {
+  const v = await editor(marked, extra);
   for (const key of text) {
     if (key == "\n") {
       runScopeHandlers(v, new KeyboardEvent("keydown", { key: "Enter" }), "editor");
@@ -55,8 +54,6 @@ function type(v: EditorView, text: string): string {
   }
   return shown(v);
 }
-
-const typed = async (marked: string, text: string, extra?: Extension) => type(await editor(marked, extra), text);
 
 describe("the end tag of a Twig block tag", () => {
   it.each([
@@ -83,9 +80,8 @@ describe("the end tag of a Twig block tag", () => {
     "{% nav item in items %}",
     "{% endif %}",
   ])("is not added to %s", async (tag) => {
-    const v = await editor("|");
-    expect(type(v, tag).split("|")[0]).toBe(tag);
-    expect(v.state.doc.toString().slice(tag.length)).toBe("");
+    expect((await typed("|", tag)).split("|")[0]).toBe(tag);
+    expect(open!.state.doc.toString().slice(tag.length)).toBe("");
   });
 
   it("is not added in a comment", async () => {
@@ -143,10 +139,9 @@ describe("the end tag of a Twig block tag", () => {
   });
 
   it("goes in with the brace in one edit, which undo takes back", async () => {
-    const v = await editor("{% if a %|");
-    type(v, "}");
-    undo(v);
-    expect(shown(v)).toBe("{% if a %|");
+    await typed("{% if a %|", "}");
+    undo(open!);
+    expect(shown(open!)).toBe("{% if a %|");
   });
 
   it("leaves read-only text and several carets alone", async () => {

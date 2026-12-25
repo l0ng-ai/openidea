@@ -157,59 +157,19 @@ fn process_exists(pid: i32) -> bool {
     if !rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok()) {
         return false;
     }
-    !zombie(pid)
-}
-
-/// Whether `pid` is a zombie: it has exited but its parent hasn't reaped it yet. Linux reads
-/// `/proc`; other Unixes ask `ps` (its `stat=` starts with the state).
-#[cfg(target_os = "linux")]
-fn zombie(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        // `comm` may contain spaces, so anchor on the closing parenthesis; the next field is the state.
-        stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn zombie(pid: i32) -> bool {
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
+        .map_or(true, |out| !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
 }
 
 /// Processes started as `openidea-server --daemon <socket> <build>`.
 fn daemon_pids(socket: &Path) -> Result<Vec<i32>, String> {
-    let lines = process_lines().map_err(|e| format!("cannot list processes: {e}"))?;
-    Ok(daemon_pids_in(&lines, &socket.to_string_lossy()))
-}
-
-/// `pid args` lines for every process: Linux reads `/proc`, which exists even without `ps`
-/// (NixOS keeps it out of the default `PATH`, slim containers don't ship it at all).
-#[cfg(target_os = "linux")]
-fn process_lines() -> io::Result<String> {
-    let mut lines = String::new();
-    for entry in std::fs::read_dir("/proc")? {
-        let Ok(entry) = entry else { continue };
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
-            continue;
-        };
-        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-        let args = cmdline
-            .split(|&byte| byte == 0)
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        lines.push_str(&format!("{pid} {args}\n"));
-    }
-    Ok(lines)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn process_lines() -> io::Result<String> {
-    let out = Command::new("ps").args(["-axww", "-o", "pid=", "-o", "args="]).output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "pid=", "-o", "args="])
+        .output()
+        .map_err(|e| format!("cannot list processes: {e}"))?;
+    Ok(daemon_pids_in(&String::from_utf8_lossy(&out.stdout), &socket.to_string_lossy()))
 }
 
 fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
@@ -336,7 +296,7 @@ impl Listener {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::daemon_pids_in;
 
     #[test]
     fn finds_the_daemon_of_a_socket_in_the_process_list() {
@@ -347,27 +307,5 @@ mod tests {
                   590000 grep --daemon /root/.openidea/run/s-de2d.sock.bak\n";
         assert_eq!(daemon_pids_in(ps, "/root/.openidea/run/s-de2d.sock"), [581660]);
         assert!(daemon_pids_in(ps, "/root/.openidea/run/s-none.sock").is_empty());
-    }
-
-    #[test]
-    fn an_exited_process_nobody_reaped_does_not_exist() {
-        assert!(process_exists(std::process::id() as i32));
-        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
-        let pid = child.id() as i32;
-        assert!(process_exists(pid));
-        child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while process_exists(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!process_exists(pid));
-        child.wait().unwrap();
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn lists_processes_from_proc() {
-        let own = std::process::id().to_string();
-        assert!(process_lines().unwrap().lines().any(|line| line.split(' ').next() == Some(&*own)));
     }
 }

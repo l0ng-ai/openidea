@@ -43,14 +43,6 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   IDE doesn't build the project's tests (their tests jar stays installed). The reader is Maven's
   `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
   dependencies, imported BOMs) sees the linked projects too.
-  The reactor's own projects that aren't installed resolve to their output folders as well, for a
-  goal that makes Maven resolve dependencies before the compile phase (the Apache parent POM's
-  `maven-remote-resources-plugin:process`). The prepare run compiles nothing, so those folders are
-  empty or old: they are used only when no goal of the run uses the classes
-  (`BuildModel.resolvingProjects`). Otherwise the prepare run fails, and Maven builds the launch.
-  It also fails when the IDE would leave the build to Maven anyway (`BuildModel.leavesToMaven`):
-  `-Dopenidea.build.target=<kind>:<folder>` (`main`, `test`, `module` or `project`) says what is
-  built, and `-Dopenidea.build.ignored=<goals>` which compile goals the user lets the IDE skip.
 
 OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's

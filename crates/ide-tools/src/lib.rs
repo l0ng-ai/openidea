@@ -112,19 +112,6 @@ pub struct ToolInfo {
     pub companion: bool,
 }
 
-/// Identity of one tool for the Language Servers page list, without installation probing.
-#[derive(Clone, Debug, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCatalogEntry {
-    pub name: String,
-    pub display_name: String,
-    pub kind: ToolKind,
-    pub command: String,
-    pub languages: Vec<String>,
-    pub alternatives: Vec<String>,
-    pub companion: bool,
-}
-
 /// Streamed install progress.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -472,49 +459,6 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
         }
     }
     map
-}
-
-/// Lists each tool's identity and languages without probing installed executables.
-pub fn catalog(langs: &[LanguageConfig]) -> Vec<ToolCatalogEntry> {
-    let usage = usages(langs);
-    let mut names: Vec<String> = TOOLS.iter().map(|t| t.name.to_string()).collect();
-    for name in usage.keys() {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    let mut out: Vec<ToolCatalogEntry> = names
-        .into_iter()
-        .filter_map(|name| {
-            let used = usage.get(&name);
-            match registry::find(&name) {
-                Some(spec) => Some(ToolCatalogEntry {
-                    name: spec.name.to_string(),
-                    display_name: spec.display.to_string(),
-                    kind: spec.kind,
-                    command: used.and_then(|u| u.command.clone()).unwrap_or_else(|| spec.commands[0].to_string()),
-                    languages: used.map(|u| u.languages.clone()).unwrap_or_default(),
-                    alternatives: used.map(|u| u.alternatives.clone()).unwrap_or_default(),
-                    companion: used.is_some_and(|u| u.companion),
-                }),
-                None => {
-                    let u = used?;
-                    let command = u.command.clone()?;
-                    Some(ToolCatalogEntry {
-                        name: name.clone(),
-                        display_name: name,
-                        kind: u.kind.unwrap_or(ToolKind::LanguageServer),
-                        command,
-                        languages: u.languages.clone(),
-                        alternatives: u.alternatives.clone(),
-                        companion: u.companion,
-                    })
-                }
-            }
-        })
-        .collect();
-    out.sort_by_key(|a| a.display_name.to_lowercase());
-    out
 }
 
 /// Extracts the first version-looking token (`1.2.3`, `v0.16.1`, `2024-12-18`) from tool output.

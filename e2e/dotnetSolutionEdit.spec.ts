@@ -24,7 +24,6 @@ async function stubHost(page: Page, listed: string[]) {
         setTimeout(() => {
           const text = config.args[2] === "list" ? `Project(s)\n----------\n${listed.join("\n")}\n` : "ok\n";
           window.__ipc.send(args.onOutput, { kind: "stdout", text });
-          window.__ipc.send(args.onOutput, { kind: "system", text: "\nProcess finished with exit code 0\n" });
           window.__ipc.emit({ type: "runExited", run, code: 0 });
         }, 20);
         return { id: run, configId: "x", name: "dotnet", pid: 1, running: true, pty: false };

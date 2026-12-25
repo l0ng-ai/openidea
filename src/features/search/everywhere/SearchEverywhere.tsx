@@ -1147,11 +1147,6 @@ function ResultRow({
                 {shortcut}
               </kbd>
             )}
-            {row.abbreviation && (
-              <kbd className={styles.shortcut} title={tx("Abbreviation")}>
-                {row.abbreviation}
-              </kbd>
-            )}
           </span>
           {toggled !== undefined ? (
             <span

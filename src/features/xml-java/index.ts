@@ -14,6 +14,7 @@ import {
   type ContributedDefinition,
 } from "@/editor/api";
 import { inJavaPackage, symbols } from "@/editor/lsp/docLinks/symbols";
+import { showHint } from "@/editor/lsp/hint";
 import { projectSourceRoots } from "@/editor/lsp/javaPackageNavigation";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
@@ -134,9 +135,8 @@ export function activate(): () => void {
           }
           // oxlint-enable no-await-in-loop
         }
-        // Decline the position: plugins, LSP and links after this provider may resolve it; the
-        // gesture's final hint still appears when nobody does.
-        return false;
+        showHint(view, tx`Cannot find declaration to go to`);
+        return true;
       };
       definition.referenceAt = (state, pos) => javaSegmentAt(state, pos);
       definition.canHandle = (state, pos) => javaSegmentAt(state, pos) !== null;

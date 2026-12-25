@@ -907,7 +907,7 @@ describe("counting the rows of a result", () => {
     });
   });
 
-  // SQL Server (Azure SQL Edge) gave these errors for the plain wrapper.
+  // Each count query was run on SQL Server (Azure SQL Edge), which gave these errors for the plain wrapper.
   const orderBy =
     "[1033] The ORDER BY clause is invalid in views, inline functions, derived tables, subqueries, and common table expressions, unless TOP, OFFSET or FOR XML is also specified.";
   it.each([
@@ -926,11 +926,6 @@ describe("counting the rows of a result", () => {
       "SELECT a FROM t ORDER BY a OPTION (MAXDOP 1)",
       "select count(*) from (\nSELECT a FROM t\n) q OPTION (MAXDOP 1)",
       "[156] Incorrect syntax near the keyword 'OPTION'.",
-    ],
-    [
-      "  -- SELECT before the CTE\r\n/* outer /* inner */ comment */\nWITH x AS (SELECT a FROM t)\n-- main query\nSELECT a FROM x -- rows to count\nORDER BY a OPTION (MAXDOP 1) -- hint",
-      "-- SELECT before the CTE\r\n/* outer /* inner */ comment */\nWITH x AS (SELECT a FROM t)\n-- main query\nselect count(*) from (\nSELECT a FROM x -- rows to count\n) q OPTION (MAXDOP 1) -- hint",
-      null,
     ],
     // TOP and OFFSET … FETCH keep the ORDER BY that picks their rows; one in parentheses is a subquery's.
     [
@@ -967,84 +962,6 @@ describe("counting the rows of a result", () => {
       expect(backend.execute.mock.lastCall?.[2]?.[0]?.text).toBe(`select count(*) from (\n${text}\n) q`);
     },
   );
-
-  it.each([
-    ["sqlite", "-- export\r\nSELECT a FROM t -- final comment"],
-    ["mysql", "/* report */\n# export\nSELECT a FROM t -- final comment"],
-    ["postgres", "/* outer /* inner */ comment */\n-- export\nWITH x AS (SELECT a FROM t) SELECT a FROM x"],
-    ["postgres", "/* report */\n-- export\n(SELECT a FROM t)"],
-    ["postgres", "/* report */ VALUES (1), (2)"],
-    ["postgres", "/* report */ TABLE t"],
-  ] as const)("preserves comments when counting %s's %s", async (driver, text) => {
-    backend.driver = driver;
-    const tab = show(text, [{ name: "a" }], [["1"]]);
-    expect(await countResult(tab.id)).toBe(1600);
-    expect(backend.execute.mock.lastCall?.[2]?.[0]?.text).toBe(`select count(*) from (\n${text}\n) q`);
-  });
-
-  it.each([
-    ["sqlite", "INSERT INTO t VALUES (1)"],
-    ["sqlite", "UPDATE t SET a = 1"],
-    ["sqlite", "EXPLAIN SELECT a FROM t"],
-    ["mysql", "SHOW TABLES"],
-    ["sqlite", "PRAGMA table_info(t)"],
-    ["mysql", "--not a MySQL comment\nSELECT a FROM t"],
-    ["mysql", "/*! SELECT a FROM t */ SELECT a FROM t"],
-  ] as const)("does not count %s's %s", async (driver, text) => {
-    backend.driver = driver;
-    const columns = [{ name: "a" }];
-    expect(await countResult(show(text, columns, [["1"]]).id)).toBeNull();
-    expect(await countResult(show(`/* report */\n-- export\n${text}`, columns, [["1"]]).id)).toBeNull();
-    expect(backend.execute).not.toHaveBeenCalled();
-  });
-
-  it("enables Count rows and Last Page for a commented query and fetches the last page", async () => {
-    backend.driver = "sqlite";
-    const columns = [{ name: "n" }];
-    const text = "-- Recent rows for export\nSELECT n FROM audit_numbers ORDER BY n";
-    const tab = show(
-      text,
-      columns,
-      Array.from({ length: 10 }, (_, i) => [String(i + 1)]),
-    );
-    tab.pageSize = 10;
-    tab.outcome.result!.hasMore = true;
-    const countText = `select count(*) from (\n${text}\n) q`;
-    backend.execute
-      .mockResolvedValueOnce({
-        status: "ok",
-        data: [
-          {
-            statement: { from: 0, to: countText.length, text: countText },
-            result: result([{ name: "" }], [["25"]]),
-            error: null,
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        status: "ok",
-        data: [
-          {
-            statement: tab.outcome.statement,
-            result: result(columns, [["21"], ["22"], ["23"], ["24"], ["25"]]),
-            error: null,
-          },
-        ],
-      });
-
-    await act(async () => render(<ResultsView />));
-    expect(screen.getByTitle("Count rows")).toBeEnabled();
-    const lastPage = screen.getByRole("button", { name: "Last Page" });
-    expect(lastPage).toBeEnabled();
-    await act(async () => fireEvent.click(lastPage));
-
-    expect(backend.execute.mock.calls.map((call) => call.slice(2, 5))).toEqual([
-      [[{ from: 0, to: countText.length, text: countText }], 0, 1],
-      [[tab.outcome.statement], 20, 10],
-    ]);
-    expect(useDatabase.getState().results[0]).toMatchObject({ page: 2, total: 25 });
-    expect(screen.getByRole("gridcell", { name: "25" })).toBeVisible();
-  });
 });
 
 describe("read-only results with a reason", () => {

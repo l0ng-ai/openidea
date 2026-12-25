@@ -3,7 +3,7 @@ title: "Refactoring"
 description: "Rename, introduce and extract, inline, move, change signature, safe delete and invert boolean, and which ones depend on the language server."
 ---
 
-The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcuts. Most of them are carried out by the file's language server, so what is available depends on the language: Rename works almost everywhere, while Extract Method, Inline or Change Signature appear only where the server offers them, except Inline Variable and Invert Boolean for Python, which run in the editor from the syntax tree. When a refactoring cannot run at the caret, a hint says why (for example "Cannot perform refactoring. Select the code to extract").
+The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcuts. Most of them are carried out by the file's language server, so what is available depends on the language: Rename works almost everywhere, while Extract Method, Inline or Change Signature appear only where the server offers them; Invert Boolean for Python runs in the editor from the syntax tree. When a refactoring cannot run at the caret, a hint says why (for example "Cannot perform refactoring. Select the code to extract").
 
 ## Refactor This
 
@@ -21,12 +21,12 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 | **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java, Python and Go (dialog); others: language server |
 | **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one        |
 | **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one        |
-| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server; Python: constructor mode (syntax)    |
+| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                       |
 | **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                       |
 | **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                       |
 | **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server            |
 | **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server  |
-| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server; Python variables also without one    |
+| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                       |
 | **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)  |
 | **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                |
 | **Invert Boolean…**      | —     | —               | Python, from the syntax tree (no server)              |
@@ -62,8 +62,6 @@ Without a running language server, only local variables are renamed, from the sy
 
 When the language server cannot help, Introduce Variable and Introduce Constant still work from the syntax tree in clear-cut cases, and refuse with a hint otherwise.
 
-In Python, **Introduce Field** also runs in the editor from the syntax tree, in constructor mode. Select an expression in a method body (or put the caret on one): `self.name = expression` is added at the start of `__init__`, after its docstring and before its existing statements, unless the expression is already in `__init__`, where the assignment goes immediately before the statement containing it. The expression, and optionally the other equal occurrences in the same method, becomes `self.name`; a bare expression statement is replaced too, even when that leaves a bare `self.name`. If the class has no `__init__`, one is created before the first method (and its decorators) when the class is a plain top-level class with only an `object` base (or none), no `metaclass` and no generated constructor (dataclass, attrs, enum, named tuple, typed dict, pydantic or struct); otherwise, and for classes with a `metaclass` or defining `__slots__`, static/class or async methods, nested functions, lambdas, comprehensions, assignment targets, expressions evaluated conditionally or repeatedly (loops, `try`, `with`, `match`, short-circuit operands), `await` or `yield` expressions, named expressions, in other methods expressions depending on the method's locals or parameters or on receiver attributes it assigns, syntax errors, one-line `__init__` and receiver mismatches, it refuses with a hint. Only constructor placement is implemented: there is no "Initialize in" panel for another method or class-level initialization, local variables are not converted to fields, and creating `__init__` does not synthesize a `super().__init__()` call.
-
 ## Move, copy and rename files
 
 In the Project view, **Rename…** (`⇧F6` / `Shift+F6`), **Move…** (`F6`, drag and drop, or cut and paste) and **Copy…** (`F5`, copy and paste, or `⌥`-drag / `Alt`-drag) open a dialog. With **Search for references** on, references to the file are updated through the language servers that support it (for example imports in TypeScript); Python imports are updated by the IDE itself; **Search in comments and strings** also looks there. The changes are shown in a preview first.
@@ -95,14 +93,6 @@ Put the caret on a boolean's declaration or use, or select a declaration or expr
 
 Invert Boolean refuses with a hint when there is no boolean target at the caret or selection, when the evidence is unknown or mixed, or when a rewrite would not be safe — for example tuple unpacking, augmented or chained assignments, `del`, comments inside a rewritten expression, a property with a setter, a function referenced without a call, a function that can end without a `return`, a value that is `None`, an annotated field of a dataclass or of another class whose constructor is generated, an unawaited async call, names imported from other files, a call or access through an unresolved receiver or subclass, `super()`, or a dotted decorator target such as `@checker.is_valid`. It only looks at the current file's syntax tree, not at a type checker or other modules. When other files of the project mention the name, it asks first, because their uses are not updated.
 
-## Inline Variable
-
-In Python, **Inline…** (`⌥⌘N` / `Ctrl+Alt+N`) also works on a local or module-level variable without a language server. Put the caret on the variable's definition or on a reference, or select the variable name. A simple same-scope assignment `name = expr` is resolved from the syntax tree: every read after the definition is replaced with the initializer in one undoable step, with parentheses added where operator precedence requires them, and the definition line is removed. A trailing end-of-line comment on the definition moves above it.
-
-Inline Variable refuses with a hint when the variable is never used, reassigned, defined more than once or in a branch, used before its definition or in its own initializer, captured by a nested function, lambda or comprehension, used in a class body, used in an unsupported context, or used in an f-string that cannot be rewritten safely. Class attributes, parameters, imports, `global`/`nonlocal`, tuple, chained, augmented or valueless assignments, multi-line definitions, comments inside the initializer, and definitions sharing a line with another statement are not inlined. When a project is open, a module-level variable is checked against the project's other Python files first: if another file mentions the name, or the search cannot run, it refuses rather than leave other files out of date.
-
-Inlining functions, methods and parameters still runs through the language server (**pylsp-rope (Python refactorings)**) when it is available, and falls back to the install prompt when it is not.
-
 ## Pull Members Up and Push Members Down
 
 These move fields and methods between a class and its superclasses or subclasses, in Java and, with Phoxite as the PHP server, in PHP (methods, properties and constants). A dialog lets you pick the members and the destination; problems the move would cause are listed in **Problems Detected** before you continue. For Java they are provided by the extension bundled with OpenIDEA, for PHP by Phoxite; they are not available for other languages or other PHP servers.
@@ -127,9 +117,7 @@ A refactoring is one undo step, even when it changed several files. After a mult
 
 ## Limits
 
-- Refactorings other than Rename, Safe Delete, Invert Boolean, Python Introduce Field and the other syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
+- Refactorings other than Rename, Safe Delete, Invert Boolean and the other syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
 - Outside Java, Python and Go, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
 - **Invert Boolean…** is Python-only and works from the syntax tree of the current file. It relies on annotations, boolean literals and call sites in that file; it does not follow imports or external types, and refuses a target when its type or a use cannot be proven safe, including subclass calls and `super()` uses.
-- **Inline Variable…** for Python works from the syntax tree of the current file and handles simple `name = expr` assignments in functions and at module level. It refuses reassigned or multiply-defined variables, nested captures and class bodies, and checks other project files for module-level mentions before rewriting. Inlining functions, methods and parameters still needs **pylsp-rope (Python refactorings)**.
-- Python **Introduce Field…** is constructor-only and syntax-based. It has no `SAME_METHOD` (same-method) placement or **Initialize in** panel, does not convert local variables to fields or introduce class attributes, does not place assignments in `setUp`, and creating `__init__` does not call an inherited `super().__init__()`, so classes with bases other than `object` are refused.
 - There is no structural search-and-replace refactoring in this menu; see **Edit › Find › Replace Structurally…** in [Inspections](/en/guide/inspections).

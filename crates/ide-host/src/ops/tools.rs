@@ -8,7 +8,7 @@ use ide_core::{IdeError, IdeResult, RequestId, ServerId};
 use ide_lsp::LspManager;
 use ide_sdk::Sdk;
 use ide_tools::jdk::{JdkReleases, JdkVendor};
-use ide_tools::{InstallEvent, ToolCatalogEntry, ToolInfo, ToolUpdate, Tools};
+use ide_tools::{InstallEvent, ToolInfo, ToolUpdate, Tools};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -132,16 +132,6 @@ pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
     let tools = tools(host, window)?;
     let langs = languages(host, window);
     blocking_value(move || tools.list(&langs)).await
-}
-
-/// Static language and tool list for the Language Servers page, without executable probing.
-#[command(trust = outside_project)]
-pub fn tools_catalog(host: &Host, window: &str) -> IdeResult<Vec<ToolCatalogEntry>> {
-    if let Some(project) = host.project(window).ok().filter(|p| !p.light) {
-        project.require_trust()?;
-    }
-    let langs = languages(host, window);
-    Ok(ide_tools::catalog(&langs))
 }
 
 /// A language server stopped for a tool install, in the project manager that runs it.
@@ -375,7 +365,6 @@ ide_command::domain!(
     jdk_download_releases,
     jdk_download_vendors,
     jdtls_required_java,
-    tools_catalog,
     tools_download_update,
     tools_install,
     tools_install_downloaded_updates,

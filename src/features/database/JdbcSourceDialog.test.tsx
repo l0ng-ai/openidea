@@ -604,9 +604,9 @@ describe("custom JDBC data sources", () => {
     render(<SourceDialog initial={null} preset={{ driver: "jdbc", host: "" }} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
     select("JDBC driver profile", profile.name);
-    expect(screen.getByLabelText("Host:")).toHaveValue("localhost");
-    expect(screen.getByLabelText("Port:")).toHaveValue("5432");
-    expect(screen.getByLabelText("Database:")).toHaveValue("app");
+    expect(screen.getByLabelText("Host:")).toHaveValue("");
+    expect(screen.getByLabelText("Port:")).toHaveValue("");
+    expect(screen.getByLabelText("Database:")).toHaveValue("");
     expect(screen.getByLabelText("URL:")).toHaveAttribute("placeholder", profile.urlTemplate);
     expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://localhost:5432/app");
     const test = screen.getByRole("button", { name: "Test Connection" });
@@ -629,45 +629,6 @@ describe("custom JDBC data sources", () => {
     expect(profile.urlTemplate).toBe("jdbc:example://{host::localhost}:{port::5432}/{database::app}");
   });
 
-  it("prefills host and port form fields from template defaults", async () => {
-    const profile = { ...driver, urlTemplate: "jdbc:example://{host::dmhost}:{port::5236}/{database::app}" };
-    backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
-    render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
-    select("JDBC driver profile", profile.name);
-    expect(screen.getByLabelText("Host:")).toHaveValue("dmhost");
-    expect(screen.getByLabelText("Port:")).toHaveValue("5236");
-    expect(screen.getByLabelText("Database:")).toHaveValue("app");
-    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://dmhost:5236/app");
-  });
-
-  it("replaces previous profile defaults when switching profiles but keeps manually edited fields", async () => {
-    const first = { ...driver, urlTemplate: "jdbc:example://{host::dmhost}:{port::5236}/{database::app}" };
-    const second = {
-      ...driver,
-      id: "second",
-      name: "Second",
-      urlTemplate: "jdbc:second://{host::pghost}:{port::5432}/{database::warehouse}",
-    };
-    backend.call.mockImplementation(async ([op]) => (op === "list" ? [first, second] : "OK"));
-    render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
-    select("JDBC driver profile", first.name);
-    expect(screen.getByLabelText("Host:")).toHaveValue("dmhost");
-    expect(screen.getByLabelText("Port:")).toHaveValue("5236");
-    select("JDBC driver profile", second.name);
-    expect(screen.getByLabelText("Host:")).toHaveValue("pghost");
-    expect(screen.getByLabelText("Port:")).toHaveValue("5432");
-    expect(screen.getByLabelText("Database:")).toHaveValue("warehouse");
-    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:second://pghost:5432/warehouse");
-
-    fireEvent.change(screen.getByLabelText("Host:"), { target: { value: "custom.example" } });
-    select("JDBC driver profile", first.name);
-    expect(screen.getByLabelText("Host:")).toHaveValue("custom.example");
-    expect(screen.getByLabelText("Port:")).toHaveValue("5236");
-    expect(screen.getByLabelText("Database:")).toHaveValue("app");
-  });
-
   it("prefers connection fields to URL template defaults and restores defaults when cleared", async () => {
     const profile = {
       ...driver,
@@ -677,7 +638,7 @@ describe("custom JDBC data sources", () => {
     render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
     select("JDBC driver profile", profile.name);
-    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://server:5432/app?file=./local.db");
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://localhost:5432/app?file=./local.db");
     for (const [label, value] of [
       ["Host:", "db.example"],
       ["Port:", "15432"],

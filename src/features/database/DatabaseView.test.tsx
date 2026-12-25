@@ -258,7 +258,7 @@ describe("table comments", () => {
 });
 
 describe("column details", () => {
-  it("keeps defaults inline and shows column comments after the type only when comments are enabled", async () => {
+  it("keeps defaults inline and shows column tooltips only when comments are enabled", async () => {
     useDatabase.setState({
       tables: {
         [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
@@ -294,8 +294,9 @@ describe("column details", () => {
     });
     render(<DatabaseView />);
     const status = screen.getByText("status").closest('[role="treeitem"]')!;
-    expect(status).toHaveTextContent("varchar(16) = 'new' · Status code");
-    expect(status).toHaveAttribute("title", "varchar(16) = 'new' · Status code");
+    expect(status).toHaveTextContent("varchar(16) = 'new'");
+    expect(status).toHaveAttribute("title", "Status code");
+    expect(status).not.toHaveTextContent("Status code");
     const note = screen.getByText("note").closest('[role="treeitem"]')!;
     expect(note).toHaveTextContent("text");
     expect(note).not.toHaveTextContent("=");
@@ -304,49 +305,7 @@ describe("column details", () => {
     await act(() => executeAction("db.showTableComments"));
     const updated = screen.getByText("status").closest('[role="treeitem"]')!;
     expect(updated).not.toHaveAttribute("title");
-    expect(updated).toHaveTextContent(/^statusvarchar\(16\) = 'new'$/);
-    expect(updated).not.toHaveTextContent("Status code");
-  });
-
-  it("clips long column comments inline and puts the full text in the tooltip", () => {
-    const longComment = `${"Long comment ".repeat(8)}tail`;
-    useDatabase.setState({
-      tables: {
-        [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
-      },
-      details: {
-        [detailsKey("pg", "public", "orders")]: {
-          status: "ok",
-          value: {
-            columns: [
-              {
-                name: "note",
-                dataType: "text",
-                nullable: true,
-                default: null,
-                comment: longComment,
-                primaryKey: false,
-              },
-            ],
-            indexes: [],
-            foreignKeys: [],
-            triggers: [],
-          },
-        },
-      },
-      treeExpanded: new Set([
-        "pg",
-        "pg/public",
-        "pg/public/tables",
-        "pg/public/tables/orders",
-        "pg/public/tables/orders/columns",
-      ]),
-    });
-    render(<DatabaseView />);
-    const note = screen.getByText("note").closest('[role="treeitem"]')!;
-    expect(note).toHaveTextContent(/text · Long comment .*…$/);
-    expect(note).not.toHaveTextContent("tail");
-    expect(note).toHaveAttribute("title", `text · ${longComment}`);
+    expect(updated).toHaveTextContent("varchar(16) = 'new'");
   });
 });
 

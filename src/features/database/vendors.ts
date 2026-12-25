@@ -111,17 +111,7 @@ export const VENDORS: readonly DbVendor[] = [
   { id: "yugabytedb", label: "YugabyteDB", driver: "postgres", port: 5433, icon: "db-yugabyte", scheme: "postgresql" },
 ];
 
-/** Shown when a data source file has one; not offered by New ▸ Data Source yet. */
-const MONGODB: DbVendor = {
-  id: "mongodb",
-  label: "MongoDB",
-  driver: "mongodb",
-  port: 27017,
-  icon: "toolwindow-database",
-  scheme: "mongodb",
-};
-
-const BY_ID = new Map([...VENDORS, MONGODB].map((v) => [v.id, v]));
+const BY_ID = new Map(VENDORS.map((v) => [v.id, v]));
 
 /** The type of a data source: its preset, else its driver's own entry. */
 export function vendorOf(s: Pick<DataSource, "vendor" | "driver">): DbVendor {

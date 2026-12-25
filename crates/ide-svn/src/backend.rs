@@ -26,9 +26,6 @@ use std::path::{Path, PathBuf};
 /// Windows allows a command line of 32767 characters.
 const MAX_TARGET_ARGUMENTS: usize = 20_000;
 
-/// Above this many paths, svn is asked about the whole working copy instead of each of them.
-const MANY_TARGETS: usize = 50;
-
 /// Revisions read to answer a filtered log page, at most.
 const LOG_SCAN: u32 = 5000;
 
@@ -86,8 +83,7 @@ pub(crate) fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.dedup();
     let mut out: Vec<PathBuf> = Vec::new();
     for path in paths {
-        // Sorted by components, what is below a folder follows it: the last kept is enough.
-        if !out.last().is_some_and(|kept| path.starts_with(kept)) {
+        if !out.iter().any(|kept| path.starts_with(kept)) {
             out.push(path);
         }
     }
@@ -659,42 +655,6 @@ impl WorkingCopy {
         }
     }
 
-    /// `svn diff` of `paths` against their base, cut into each path's part: a process per
-    /// file takes minutes for thousands of them. Keys are the paths' bytes as svn writes them.
-    fn diffs_of(&self, paths: &[PathBuf]) -> IdeResult<HashMap<Vec<u8>, Vec<u8>>> {
-        let mut parts: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-        if paths.is_empty() {
-            return Ok(parts);
-        }
-        let mut wanted = HashSet::new();
-        for path in paths {
-            wanted.insert(crate::cli::native_bytes(&self.rel(path))?);
-        }
-        // Many targets are slow (and may not fit on a command line): the whole working copy
-        // is compared once instead.
-        let out = self.diff(if paths.len() > MANY_TARGETS { &[] } else { paths }, &Rev::Base, None)?;
-        let mut seen = HashSet::new();
-        let mut owner: Option<Vec<u8>> = None;
-        for line in out.split_inclusive(|b| *b == b'\n') {
-            if let Some(name) = line.strip_prefix(b"Index: ") {
-                let name = name.trim_ascii_end();
-                // What is in a deleted folder is listed under the folder's own row; a file
-                // named along with its folder is listed twice.
-                let mut key = name;
-                while !wanted.contains(key)
-                    && let Some(slash) = key.iter().rposition(|b| *b == b'/')
-                {
-                    key = &key[..slash];
-                }
-                owner = (wanted.contains(key) && seen.insert(name.to_vec())).then(|| key.to_vec());
-            }
-            if let Some(owner) = &owner {
-                parts.entry(owner.clone()).or_default().extend_from_slice(line);
-            }
-        }
-        Ok(parts)
-    }
-
     /// The unified diff of one file's working change; an unversioned file is all new.
     fn working_patch(&self, entry: Option<&StatusEntry>, path: &Path, encoding: TextEncoding) -> IdeResult<String> {
         if entry.is_some_and(|e| e.item == "unversioned") {
@@ -881,17 +841,11 @@ impl WorkingCopy {
         }
         let excluded: Vec<&PathBuf> = options.exclude.iter().map(|p| &p.0).collect();
         // Chosen paths as `stage` sees them (a file in an unversioned folder included).
-        let named: HashSet<&Path> = wanted.iter().map(PathBuf::as_path).collect();
-        // Thousands of targets take seconds to ask about: the whole working copy is read once,
-        // and only what it does not list (a file in an unversioned folder) asked by name.
-        let mut entries = if wanted.len() > MANY_TARGETS { self.entries(&[])? } else { Vec::new() };
-        let listed: HashSet<&Path> = entries.iter().map(|e| Path::new(&e.path)).collect();
-        let unlisted: Vec<PathBuf> = wanted.iter().filter(|w| !listed.contains(w.as_path())).cloned().collect();
-        entries.extend(self.entries_selected(&unlisted)?);
-        Ok(entries
+        Ok(self
+            .entries_selected(&wanted)?
             .into_iter()
             // A chosen folder is its own change (properties, a new folder), not everything below it.
-            .filter(|e| change_kind(e).is_some() && named.contains(Path::new(&e.path)))
+            .filter(|e| change_kind(e).is_some() && wanted.iter().any(|w| w == Path::new(&e.path)))
             .filter(|e| !excluded.iter().any(|x| Path::new(&e.path).starts_with(x)))
             .collect())
     }
@@ -2126,15 +2080,7 @@ impl Backend for WorkingCopy {
     ) -> IdeResult<Vec<PendingChange>> {
         let mut budget = max_bytes;
         let mut changes = Vec::new();
-        let selection = self.commit_selection(options)?;
-        let versioned: Vec<PathBuf> = selection
-            .iter()
-            .filter(|e| e.item != "unversioned")
-            .map(|e| PathBuf::from(&e.path))
-            .filter(|p| !p.is_dir())
-            .collect();
-        let mut parts = self.diffs_of(&versioned)?;
-        for entry in selection {
+        for entry in self.commit_selection(options)? {
             let path = PathBuf::from(&entry.path);
             let status = match change_kind(&entry) {
                 Some(ChangeKind::Added | ChangeKind::Untracked) => "added",
@@ -2142,14 +2088,8 @@ impl Backend for WorkingCopy {
                 Some(ChangeKind::Renamed) => "renamed",
                 _ => "modified",
             };
-            let patch = if path.is_dir() {
-                String::new()
-            } else if entry.item == "unversioned" {
-                self.working_patch(Some(&entry), &path, encoding(&path)?)?
-            } else {
-                let part = parts.remove(&crate::cli::native_bytes(&self.rel(&path))?).unwrap_or_default();
-                git_form(&decode(&part, encoding(&path)?))
-            };
+            let patch =
+                if path.is_dir() { String::new() } else { self.working_patch(Some(&entry), &path, encoding(&path)?)? };
             let binary = patch.lines().any(|l| l.starts_with("Binary files "));
             let mut truncated = false;
             let diff = (!binary).then(|| {

@@ -6,7 +6,6 @@ export const CLIENT_SETTINGS_KEYS = [
   "keymap",
   "keymapOverrides",
   "customKeymaps",
-  "actionAbbreviations",
   "quickLists",
   "appearance",
   "notifications",

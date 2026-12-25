@@ -8,8 +8,8 @@ import { applySnippet, nextLiveSnippetField } from "../linkedSnippet";
 import { baseExtensions, type SetupOptions } from "../setup";
 import { svelte } from "./index";
 
-const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((v) => v.destroy()));
+let open: EditorView | undefined;
+afterEach(() => open?.destroy());
 
 /** An editor on `marked`, its caret at `|`, with the extensions of an editor tab. */
 function editor(marked: string, { readOnly = false, extra = [] as Extension } = {}): EditorView {
@@ -32,9 +32,7 @@ function editor(marked: string, { readOnly = false, extra = [] as Extension } = 
       ],
     }),
   );
-  const view = new EditorView({ state });
-  views.push(view);
-  return view;
+  return (open = new EditorView({ state }));
 }
 
 /** The document with `|` at the caret. */

@@ -33,7 +33,7 @@ pub use syntax::{
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PropertyKey, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind,
-    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
+    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression,
     bundler_additional_data, bundler_aliases, resolve_fixture, visible_fixtures,
 };
 

@@ -26,8 +26,7 @@ const rewrite: SyntaxRewrite = {
 const source = "def m\n  return if !valid\nend\n";
 
 let view: EditorView | undefined;
-const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((v) => v.destroy()));
+afterEach(() => view?.destroy());
 beforeEach(() => ipc.syntaxRewriteAt.mockReset().mockImplementation(() => ok(rewrite)));
 
 async function intentions(over: { readOnly?: boolean; anchor?: number; head?: number; signal?: AbortSignal } = {}) {
@@ -40,7 +39,6 @@ async function intentions(over: { readOnly?: boolean; anchor?: number; head?: nu
       extensions: [lspDoc.of(doc as never)],
     }),
   });
-  views.push(view);
   await ensureLanguageSemantics("ruby");
   return languageSemantics("ruby")!.asyncIntentions!(view, over.signal ?? new AbortController().signal);
 }

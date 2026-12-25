@@ -935,9 +935,6 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
-      // Doubao sends VK_NONAME before revising its transcript. Keep xterm from committing
-      // the draft until xtermjs/xterm.js#6398 is fixed in the bundled version.
-      if (os === "windows" && e.isComposing && e.keyCode === 252) return e.stopPropagation();
       // A voice shortcut's Meta would make xterm send the unconverted text.
       if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();

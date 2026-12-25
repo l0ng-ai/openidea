@@ -16,6 +16,7 @@ import {
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
+  SPELLING_OPTIONS,
   newProfileKey,
   validateInspections,
   type CustomProfiles,
@@ -54,12 +55,7 @@ const LEVELS: Record<string, InspectionLevel> = {
   "TEXT ATTRIBUTES": "none",
 };
 
-/** The options each built-in inspection declares, so their `<option>` values are carried over. */
-const OPTION_KEYS = new Map(
-  BUILTIN_INSPECTIONS.filter((b) => b.options?.length).map(
-    (b) => [b.id, new Set(b.options!.map((o) => o.key))] as const,
-  ),
-);
+const SPELLING_KEYS = new Set<string>(Object.values(SPELLING_OPTIONS));
 
 export interface JetBrainsInspectionsImport {
   /** Writes to the global layer: `inspections.default` and/or `inspections.ideProfiles`. */
@@ -115,9 +111,8 @@ function parseTool(tool: Element, out: Record<string, InspectionOverride>, unmap
   const entry: InspectionOverride = {};
   if (enabled !== undefined) entry.enabled = enabled;
   if (severity) entry.severity = severity;
-  const optionKeys = OPTION_KEYS.get(id);
-  if (optionKeys) {
-    const flags = options.filter((o) => optionKeys.has(attr(o, "name") ?? "") && attr(o, "value") !== undefined);
+  if (id === SPELLING_INSPECTION) {
+    const flags = options.filter((o) => SPELLING_KEYS.has(attr(o, "name") ?? "") && attr(o, "value") !== undefined);
     if (flags.length)
       entry.options = Object.fromEntries(flags.map((o) => [attr(o, "name"), attr(o, "value") === "true"]));
   }

@@ -253,7 +253,6 @@ const UNTRANSLATED = new Set<string>([
   "IDE",
   "localhost",
   "mod tests",
-  "MongoDB",
   "Windows (\\r\\n)",
   // Terms, keywords and acronyms kept in English
   "DDL",

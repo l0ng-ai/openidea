@@ -2,7 +2,7 @@
 //! the SSH host reaching the database host and port, with no database login.
 
 use ide_core::error::ErrorKind;
-use ide_db::{DataSource, DbDriver, DbManager, DbSsh, DbSshAuth, DbSslMode};
+use ide_db::{DataSource, DbDriver, DbManager, DbSsh, DbSshAuth};
 use ide_ssh::{SshFiles, SshManager};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -93,35 +93,4 @@ async fn a_source_without_a_tunnel_has_nothing_to_test() {
     source.ssh.as_mut().unwrap().enabled = false;
     let err = env.db.test_tunnel(&source, None).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput, "{err:?}");
-}
-
-#[tokio::test]
-async fn a_mongodb_cluster_url_is_refused_before_the_tunnel_opens() {
-    let env = env().await;
-    for url in ["mongodb+srv://cluster.example/", "mongodb://a:27017,b:27017/?replicaSet=rs0"] {
-        let source = DataSource { driver: DbDriver::Mongodb, url_only: true, url: url.into(), ..env.source(27017) };
-        let err = env.db.test(&source, None, Some("secret".into())).await.unwrap_err();
-        assert!(err.message.contains("one MongoDB host"), "{}", err.message);
-    }
-}
-
-/// A replica set member announces its own address; through a tunnel only the local end counts.
-/// Setup: see `mongodb.rs`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires MONGODB_TEST_URL"]
-async fn mongodb_connects_through_the_tunnel() {
-    let env = env().await;
-    let url = std::env::var("MONGODB_TEST_URL").expect("set MONGODB_TEST_URL");
-    let source = DataSource {
-        driver: DbDriver::Mongodb,
-        url_only: true,
-        url,
-        user: String::new(),
-        ssl: DbSslMode::Disable,
-        ..env.source(0)
-    };
-    let _ = env.db.test(&source, None, Some("secret".into())).await;
-    env.db.trust_ssh_host("pg").await.unwrap();
-    let version = env.db.test(&source, None, Some("secret".into())).await.unwrap();
-    assert!(version.starts_with("MongoDB "), "{version}");
 }

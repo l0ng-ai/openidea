@@ -19,7 +19,6 @@ export interface SqlParam {
 /** Parameters of `text`; bare `?` are numbered from `numbered + 1` (earlier statements' count). */
 export function findParams(text: string, driver: DbDriver, numbered = 0): SqlParam[] {
   const toks = lex(text, driver).tokens;
-  const trigger = driver === "oracle" && toks.some((t) => /^trigger$/i.test(t.text));
   const out: SqlParam[] = [];
   let positional = numbered;
   let typedEnd = -1;
@@ -45,8 +44,6 @@ export function findParams(text: string, driver: DbDriver, numbered = 0): SqlPar
       // PostgreSQL's only `@` is the absolute-value operator; Oracle's `@` names a
       // database link. Neither dialect has `@name` parameters.
       if ((driver === "postgres" || driver === "oracle") && t.text.startsWith("@")) return;
-      // In an Oracle trigger, `:new` / `:old` are the row's own values, not parameters to fill in.
-      if (trigger && /^:(new|old)$/i.test(t.text)) return;
       if (toks[i - 1]?.text === "@") return;
       out.push({ name: t.text, from: t.from, to: t.to });
     } else if (t.kind === "punct" && t.text === "?" && driver !== "postgres") {

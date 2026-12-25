@@ -1,6 +1,5 @@
 import { customFileTypes, withCustomFileTypes } from "@/platform/customFileTypes";
 import { libraryRootPaths } from "@/editor/api";
-import { actionsForAbbreviation } from "@/platform/actionAbbreviations";
 import { allActions, isActionEnabled } from "@/platform/actions";
 import type { ContextKeys } from "@/platform/context";
 import { call, commands, nextRequestId, type LanguageInfo } from "@/platform/ipc";
@@ -46,7 +45,6 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     cancel: cancelRequest,
     nextRequestId,
     actions: () => allActions(),
-    abbreviations: actionsForAbbreviation,
     isEnabled: (a) => {
       try {
         return isActionEnabled(a, ctx);

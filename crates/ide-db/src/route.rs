@@ -94,9 +94,6 @@ impl DbManager {
         if external.is_none() && ssh.is_none() {
             return Ok((source.clone(), None));
         }
-        if source.driver == DbDriver::Mongodb {
-            mongo::options::check_tunnel(source)?;
-        }
         if external.is_some() {
             match purpose {
                 RouteUse::Connect => self.check_external_approval(source).await?,

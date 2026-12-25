@@ -97,7 +97,8 @@ describe("DDL prefetch cache", () => {
   });
 
   it("writes the generated file on the project host in a remote window", async () => {
-    const onHost: [string, string][] = [];
+    const deleted: string[] = [];
+    const created: [string, string][] = [];
     setInvokeRoute((cmd, args) => {
       const a = args as Record<string, string>;
       if (cmd === "db_ddl") return Promise.resolve("CREATE TABLE goods (id INTEGER, note TEXT);");
@@ -106,8 +107,12 @@ describe("DDL prefetch cache", () => {
         written.push([a.path!, a.text!]);
         return Promise.resolve(null);
       }
-      if (cmd === "vcs_write_patch") {
-        onHost.push([a.path!, a.patch!]);
+      if (cmd === "fs_delete") {
+        deleted.push(a.path!);
+        return Promise.resolve(null);
+      }
+      if (cmd === "fs_create_file_bytes") {
+        created.push([a.path!, a.data!]);
         return Promise.resolve(null);
       }
       return Promise.resolve(null);
@@ -115,33 +120,14 @@ describe("DDL prefetch cache", () => {
     useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
     try {
       await openDdl("s1", "main", "goods");
-      expect(onHost).toEqual([[file, expect.stringContaining("CREATE TABLE goods")]]);
+      expect(deleted).toEqual([file]);
+      expect(created.map(([p]) => p)).toEqual([file]);
+      expect(atob(created[0]![1])).toContain("CREATE TABLE goods");
       expect(written).toEqual([]);
       expect(opened).toEqual([file]);
     } finally {
       useRemote.setState({ session: null });
       useDatabase.setState({ dialog: null });
-    }
-  });
-
-  it("keeps the generated file on the project host when replacing it fails", async () => {
-    const host = new Map([[file, "OLD DDL"]]);
-    setInvokeRoute((cmd, args) => {
-      if (cmd === "db_ddl") return Promise.resolve("CREATE TABLE goods (id INTEGER, note TEXT);");
-      if (cmd === "db_console_path") return Promise.resolve("/data/consoles/db/s1/console.sql");
-      if (cmd === "fs_delete") host.delete((args as { path: string }).path);
-      // The connection drops before the new text is written.
-      if (cmd === "fs_create_file_bytes" || cmd === "vcs_write_patch")
-        return Promise.reject({ kind: "unavailable", message: "disconnected" });
-      return Promise.resolve(null);
-    });
-    useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
-    try {
-      await openDdl("s1", "main", "goods");
-      expect(host.get(file)).toBe("OLD DDL");
-      expect(opened).toEqual([]);
-    } finally {
-      useRemote.setState({ session: null });
     }
   });
 

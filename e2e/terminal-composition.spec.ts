@@ -50,26 +50,9 @@ test("text composed while another key is pressed reaches the shell once", async 
   await expect.poll(written).toContain("完");
   expect(await written()).toBe("你好世界再说一次完");
 
-  // Doubao emits VK_NONAME before it revises the transcript. The final text need not share a prefix.
-  await input.send("Input.imeSetComposition", { text: "Openai.", selectionStart: 7, selectionEnd: 7 });
-  await page.evaluate(() => {
-    const textarea = document.querySelector(".openidea-terminal-host")!.shadowRoot!.querySelector("textarea")!;
-    textarea.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        bubbles: true,
-        composed: true,
-        key: "Unidentified",
-        keyCode: 252,
-        isComposing: true,
-      }),
-    );
-  });
-  await input.send("Input.insertText", { text: "OpenAI" });
-  await expect.poll(written).toBe("你好世界再说一次完OpenAI");
-
   // No polling between commits: Enter may beat xterm's deferred selection update.
   await compose("再说一次", "Meta");
   await compose("完");
   await page.keyboard.press("Enter");
-  await expect.poll(written).toBe("你好世界再说一次完OpenAI再说一次完\r");
+  await expect.poll(written).toBe("你好世界再说一次完再说一次完\r");
 });

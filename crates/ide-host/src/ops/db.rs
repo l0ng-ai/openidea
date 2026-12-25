@@ -114,12 +114,6 @@ pub fn db_sources(host: &Host, window: &str) -> IdeResult<Vec<DataSource>> {
 }
 
 #[command(trust = trusted)]
-pub fn db_skipped_sources(host: &Host, window: &str) -> IdeResult<Vec<ide_db::source::DbSkippedSource>> {
-    // Data sources in the files that this version has no driver for (`db_sources` leaves them out).
-    Ok(host.project(window)?.db.skipped_sources())
-}
-
-#[command(trust = trusted)]
 pub async fn db_save_sources(host: &Host, window: &str, sources: Vec<DataSource>) -> IdeResult<()> {
     // Replaces the project's data sources with `sources`.
     let db = host.project(window)?.db.clone();
@@ -1170,7 +1164,6 @@ ide_command::domain!(
     db_set_password,
     db_set_ssh_secret,
     db_source_folders,
-    db_skipped_sources,
     db_sources,
     db_statements,
     db_table_details,

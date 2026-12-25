@@ -108,27 +108,3 @@ it("removes the spacer with the editor", () => {
   views.splice(views.indexOf(view), 1);
   expect(scroller.querySelector(".cm-openidea-scrollHold")).toBeNull();
 });
-
-it("lets go when a rewrite leaves no text in view, but not while typing (#13794)", async () => {
-  const view = mount();
-  const scroller = view.scrollDOM;
-  const spacer = scroller.querySelector<HTMLElement>(":scope > .cm-openidea-scrollHold")!;
-  setMetrics(scroller, 500, 2000);
-  scroller.scrollLeft = 1500;
-  scroller.dispatchEvent(new Event("scroll"));
-  expect(spacer.style.left).toBe("1999px");
-  const measured = () =>
-    new Promise<void>((resolve) => view.requestMeasure({ read: () => {}, write: () => resolve() }));
-
-  Object.defineProperty(scroller, "scrollWidth", {
-    configurable: true,
-    get: () => (spacer.style.display === "none" ? 600 : 2000),
-  });
-  view.dispatch({ changes: { from: 0, insert: "y" }, userEvent: "input.type" });
-  await measured();
-  expect(spacer.style.left).toBe("1999px");
-
-  view.dispatch({ changes: { from: 0, to: 100, insert: "short\n" }, userEvent: "format.reformat" });
-  await measured();
-  expect(spacer.style.left).toBe("0px");
-});

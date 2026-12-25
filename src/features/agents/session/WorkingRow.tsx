@@ -127,8 +127,6 @@ export function WorkingRow({
         <Retrying retry={task.retry} />
       ) : task.status === "starting" ? (
         <T>Starting the agent…</T>
-      ) : task.turnEnded ? (
-        <T>Running a subagent…</T>
       ) : (
         <WorkingLabel turn={entries?.slice(userAt + 1) ?? []} />
       )}

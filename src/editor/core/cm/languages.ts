@@ -1003,9 +1003,6 @@ export function loadedSupport(desc: LanguageDescription | null): LanguageSupport
 }
 
 const COLON_INDENT_LANGS = new Set(["gdscript", "python"]);
-
-/** Whether indentation alone ends the language's blocks, so it can't be computed for a line that starts one. */
-export const indentationBased = (language: string | undefined) => COLON_INDENT_LANGS.has(language ?? "");
 const DEDENT_STATEMENT = /^\s*(?:pass|break|continue|return|raise)\b/;
 const KEYWORD_OPEN_LANGS = new Set(["elixir", "ruby", "lua"]);
 const KEYWORD_OPEN =
@@ -1204,10 +1201,6 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     if (info!.blockComment) tokens.block = { open: info!.blockComment[0], close: info!.blockComment[1] };
     data.commentTokens = tokens;
     if (lang && FLAT_BLOCK_COMMENT_LANGS.has(lang)) data.flatBlockComments = true;
-  }
-  if (needsIndent && !findLanguageDescription(info?.uiMode ?? null, path ?? "")) {
-    // No CodeMirror mode: indentation comes from `fallbackIndent` (see prefs.ts).
-    data.indentFromFallback = true;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
   const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];

@@ -39,12 +39,6 @@ export interface SqlWrapping {
   wrapColumns: boolean;
   wrapValues: boolean;
   alignColumns: boolean;
-  subqueryIndentation: "align" | "indent";
-  cteIndentation: "align" | "indent";
-  closingParenthesis: "auto" | "parent";
-  joinIndentation: "indent" | "from";
-  selectColumnsWrapping: "always" | "ifLong";
-  blankLinesAroundUnion: "remove" | "preserve";
 }
 
 export interface LanguageCodeStyle extends Partial<SqlWrapping> {
@@ -94,29 +88,21 @@ export interface SqlCaseStyle {
 export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const pick = (v: unknown, def: SqlWordCase): SqlWordCase =>
     v === "upper" || v === "lower" || v === "keep" ? v : def;
-  const inRange = (n: number | undefined, max: number): n is number =>
-    n !== undefined && Number.isInteger(n) && n >= 1 && n <= max;
-  const indent = own?.indent ?? own?.tabSize;
+  const validMargin = (n: number | undefined): n is number =>
+    n !== undefined && Number.isInteger(n) && n >= 1 && n <= 999;
   return {
     keywords: pick(own?.keywordCase, "upper"),
     identifiers: pick(own?.identifierCase, "keep"),
-    hardWrapAt: inRange(own?.hardWrapAt, 999)
+    hardWrapAt: validMargin(own?.hardWrapAt)
       ? own.hardWrapAt
-      : inRange(margin, 999)
+      : validMargin(margin)
         ? margin
         : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
     keepExistingLineBreaks: own?.keepExistingLineBreaks === true,
     wrapColumns: own?.wrapColumns === true,
     wrapValues: own?.wrapValues === true,
     alignColumns: own?.alignColumns !== false,
-    indent: inRange(indent, 16) ? indent : 4,
-    subqueryIndentation: own?.subqueryIndentation === "indent" ? "indent" : "align",
-    cteIndentation: own?.cteIndentation === "indent" ? "indent" : "align",
-    closingParenthesis: own?.closingParenthesis === "parent" ? "parent" : "auto",
-    joinIndentation: own?.joinIndentation === "from" ? "from" : "indent",
-    selectColumnsWrapping: own?.selectColumnsWrapping === "ifLong" ? "ifLong" : "always",
-    blankLinesAroundUnion: own?.blankLinesAroundUnion === "preserve" ? "preserve" : "remove",
-  } satisfies SqlCaseStyle & SqlWrapping & { indent: number; hardWrapAt: number };
+  };
 }
 
 /**

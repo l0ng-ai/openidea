@@ -27,7 +27,6 @@ pub enum DbDriver {
     /// Oracle Database (pure-Rust thin driver, no client library).
     Oracle,
     Snowflake,
-    Mongodb,
     Jdbc,
 }
 
@@ -42,7 +41,6 @@ impl DbDriver {
             DbDriver::Clickhouse => "ClickHouse",
             DbDriver::Oracle => "Oracle",
             DbDriver::Snowflake => "Snowflake",
-            DbDriver::Mongodb => "MongoDB",
             DbDriver::Jdbc => "JDBC",
         }
     }
@@ -56,7 +54,6 @@ impl DbDriver {
             DbDriver::Clickhouse => Some(8123),
             DbDriver::Oracle => Some(1521),
             DbDriver::Snowflake => Some(443),
-            DbDriver::Mongodb => Some(27017),
         }
     }
 }
@@ -508,7 +505,6 @@ pub fn scheme_driver(scheme: &str) -> Option<DbDriver> {
         "clickhouse" | "http" | "https" => Some(DbDriver::Clickhouse),
         "oracle" | "oracledb" => Some(DbDriver::Oracle),
         "snowflake" => Some(DbDriver::Snowflake),
-        "mongodb" | "mongodb+srv" => Some(DbDriver::Mongodb),
         _ => None,
     }
 }
@@ -696,10 +692,6 @@ impl DataSource {
         if !u.user.is_empty() {
             s.user = u.user;
         }
-        if s.driver == DbDriver::Mongodb {
-            // The driver reads the URL itself: every host, its options and what an SRV record adds.
-            return Ok(s);
-        }
         let jdbc = self.url.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("jdbc:"));
         let explicit_ssl =
             u.params.iter().any(|(k, _)| k.eq_ignore_ascii_case("sslmode") || k.eq_ignore_ascii_case("ssl-mode"));
@@ -881,7 +873,6 @@ pub fn import_global(dir: &Path, imported: Vec<DataSource>) -> IdeResult<u32> {
     };
     let mut known: HashSet<_> = sources.iter().map(key).collect();
     let mut ids: HashSet<_> = sources.iter().map(|source| source.id.clone()).collect();
-    ids.extend(skipped_global(dir).into_iter().map(|source| source.id));
     for mut source in imported {
         if source.plugin_owner.is_some()
             || source.plugin_source_id.is_some()
@@ -916,70 +907,11 @@ fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let invalid = |e: toml::de::Error| IdeError::invalid(format!("{}: {e}", path.display()));
-    let error = match toml::from_str::<SourcesFile>(&text) {
-        Ok(file) => return Ok(file.sources),
-        Err(e) => e,
-    };
-    let entries = entries(&text);
-    if !entries.iter().any(is_skipped) {
-        return Err(invalid(error));
-    }
-    entries.into_iter().filter(|e| !is_skipped(e)).map(|e| e.try_into().map_err(invalid)).collect()
-}
-
-/// A data source left out because this version has no driver for it: a newer one wrote it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DbSkippedSource {
-    pub id: String,
-    pub name: String,
-    pub driver: String,
-}
-
-/// Whether this version has a driver called `name` in the data source files.
-pub(crate) fn is_known_driver(name: &str) -> bool {
-    DbDriver::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).is_ok()
-}
-
-fn is_skipped(entry: &toml::Value) -> bool {
-    entry.get("driver").and_then(toml::Value::as_str).is_some_and(|driver| !is_known_driver(driver))
-}
-
-/// The entries of a data source file as written; none when it is no TOML.
-fn entries(text: &str) -> Vec<toml::Value> {
-    match toml::from_str::<toml::Table>(text).ok().and_then(|mut file| file.remove("data-source")) {
-        Some(toml::Value::Array(entries)) => entries,
-        _ => Vec::new(),
-    }
-}
-
-fn skipped_in(path: &Path) -> Vec<DbSkippedSource> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let field = |e: &toml::Value, name: &str| e.get(name).and_then(toml::Value::as_str).unwrap_or_default().to_owned();
-    entries(&text)
-        .iter()
-        .filter(|e| is_skipped(e))
-        .map(|e| DbSkippedSource { id: field(e, "id"), name: field(e, "name"), driver: field(e, "driver") })
-        .collect()
-}
-
-/// The entries [`load`] left out of the project's data sources.
-pub fn skipped(root: &Path) -> Vec<DbSkippedSource> {
-    skipped_in(&project_dir::path(root, FILE))
-}
-
-/// The entries [`load_global`] left out of the global data sources in `dir`.
-pub fn skipped_global(dir: &Path) -> Vec<DbSkippedSource> {
-    skipped_in(&dir.join(FILE))
+    let file: SourcesFile = toml::from_str(&text).map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
+    Ok(file.sources)
 }
 
 fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
-    let current = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
     let mut ids = HashSet::new();
     for s in sources {
         if s.id.is_empty() || s.name.trim().is_empty() {
@@ -999,10 +931,6 @@ fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
     if let Some(list) = value.get_mut("data-source").and_then(toml::Value::as_array_mut) {
         for table in list.iter_mut().filter_map(toml::Value::as_table_mut) {
             table.remove("global");
-        }
-        // What this version can't read stays in the file, in its place.
-        for (i, entry) in entries(&current).into_iter().enumerate().filter(|(_, e)| is_skipped(e)) {
-            list.insert(i.min(list.len()), entry);
         }
     }
     crate::local_settings::persist_local(path, toml::to_string_pretty(&value).map_err(|e| internal(&e))?.as_bytes())
@@ -1209,43 +1137,6 @@ mod tests {
         assert_eq!(s.ssl, DbSslMode::Require);
         assert!(s.introspection.all_databases && s.introspection.all_schemas);
         assert_eq!((s.color, s.url_only, s.options.transaction), (None, false, DbTxMode::Auto));
-    }
-
-    #[test]
-    fn a_source_of_a_newer_version_is_skipped_and_kept() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(".openidea");
-        std::fs::create_dir_all(&dir).unwrap();
-        let newer = "[[data-source]]\nid = \"n\"\nname = \"New\"\ndriver = \"futuredb\"\nmode = \"x\"\n\n\
-                     [data-source.futuredb]\nshards = [1, 2]\n";
-        let known = |id: &str| format!("[[data-source]]\nid = \"{id}\"\nname = \"{id}\"\ndriver = \"postgres\"\n\n");
-        std::fs::write(dir.join(FILE), format!("{}{newer}\n{}", known("a"), known("b"))).unwrap();
-
-        let mut sources = load(tmp.path()).unwrap();
-        assert_eq!(sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-        let skipped_entry = DbSkippedSource { id: "n".into(), name: "New".into(), driver: "futuredb".into() };
-        assert_eq!(skipped(tmp.path()), std::slice::from_ref(&skipped_entry));
-
-        sources[1].name = "renamed".into();
-        save(tmp.path(), &sources).unwrap();
-        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        let original: toml::Table = toml::from_str(newer).unwrap();
-        assert_eq!(entries(&text)[1], original["data-source"][0]);
-        assert_eq!(load(tmp.path()).unwrap()[1].name, "renamed");
-        // Removing every source it can read leaves the one it can't.
-        save(tmp.path(), &[]).unwrap();
-        assert_eq!((load(tmp.path()).unwrap().len(), skipped(tmp.path())), (0, vec![skipped_entry]));
-    }
-
-    #[test]
-    fn a_broken_entry_still_fails_next_to_a_skipped_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(".openidea");
-        std::fs::create_dir_all(&dir).unwrap();
-        let text = "[[data-source]]\nid = \"n\"\nname = \"n\"\ndriver = \"futuredb\"\n\
-                    [[data-source]]\nid = \"a\"\nname = \"a\"\nport = \"x\"\n";
-        std::fs::write(dir.join(FILE), text).unwrap();
-        assert!(load(tmp.path()).unwrap_err().message.contains(FILE));
     }
 
     #[test]
@@ -1486,19 +1377,6 @@ mod tests {
         assert_eq!(s.url_password().as_deref(), Some("pw"));
         assert!(DataSource { url: "mysql://h/db".into(), ..s.clone() }.resolved().is_err());
         assert_eq!(DataSource { url_only: false, ..s }.resolved().unwrap().host, "localhost");
-    }
-
-    #[test]
-    fn mongodb_urls_stay_whole_for_the_driver() {
-        let url = "mongodb://ann:p%40ss@a:27018,b:27019/shop?replicaSet=rs0&tls=true";
-        let source = DataSource { driver: DbDriver::Mongodb, url_only: true, url: url.into(), ..Default::default() };
-        let resolved = source.resolved().unwrap();
-        // The first host is what the tree shows and a tunnel would reach.
-        assert_eq!((resolved.host.as_str(), resolved.port), ("a", Some(27018)));
-        assert_eq!((resolved.database.as_str(), resolved.user.as_str()), ("shop", "ann"));
-        assert_eq!((resolved.url.as_str(), resolved.properties.len()), (url, 0));
-        assert_eq!(source.url_password().as_deref(), Some("p@ss"));
-        assert_eq!(scheme_driver("mongodb+srv"), Some(DbDriver::Mongodb));
     }
 
     #[test]

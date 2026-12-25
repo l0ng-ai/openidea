@@ -868,7 +868,6 @@ export const commands = {
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
-	dbSkippedSources: () => typedError<DbSkippedSource[], IdeError>(__TAURI_INVOKE("db_skipped_sources")),
 	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
@@ -3605,8 +3604,6 @@ export const commands = {
 	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
 	/**  Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows). */
 	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
-	/**  Static language and tool list for the Language Servers page, without executable probing. */
-	toolsCatalog: () => typedError<ToolCatalogEntry[], IdeError>(__TAURI_INVOKE("tools_catalog")),
 	/**
 	 *  Downloads the newer version of the tool `name`, without installing it: it is installed the
 	 *  next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
@@ -6924,7 +6921,7 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
-	/**  The task's own turn has ended; only its subagents work or wait for input. */
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
 	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
@@ -7010,7 +7007,7 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
-	/**  The task's own turn has ended; only its subagents work or wait for input. */
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
 	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
@@ -10243,7 +10240,7 @@ export type DbDriver = "sqlite" | "postgres" |
 /**  Microsoft SQL Server. */
 "sqlServer" | "clickhouse" | 
 /**  Oracle Database (pure-Rust thin driver, no client library). */
-"oracle" | "snowflake" | "mongodb" | "jdbc";
+"oracle" | "snowflake" | "jdbc";
 
 /**  How to open an existing DuckLake catalog read-only through DuckDB. */
 export type DbDuckLake = DbDuckLake_Serialize | DbDuckLake_Deserialize;
@@ -10613,13 +10610,6 @@ export type DbSessionContext = {
 	role: string,
 	warehouses: string[],
 	roles: string[],
-};
-
-/**  A data source left out because this version has no driver for it: a newer one wrote it. */
-export type DbSkippedSource = {
-	id: string,
-	name: string,
-	driver: string,
 };
 
 /**
@@ -16092,13 +16082,6 @@ export type LanguageCodeStyle_Deserialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
-	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
-	subqueryIndentation?: string | null,
-	cteIndentation?: string | null,
-	closingParenthesis?: string | null,
-	joinIndentation?: string | null,
-	selectColumnsWrapping?: string | null,
-	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -16157,13 +16140,6 @@ export type LanguageCodeStyle_Serialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
-	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
-	subqueryIndentation?: string | null,
-	cteIndentation?: string | null,
-	closingParenthesis?: string | null,
-	joinIndentation?: string | null,
-	selectColumnsWrapping?: string | null,
-	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -20343,8 +20319,6 @@ export type PythonFacts = {
 	classes: PythonClassFacts[],
 	/**  `# noinspection` comments, in source order. */
 	suppressions: PythonSuppression[],
-	/**  Names that shadow a binding from an outer scope, in source order. */
-	shadowings: PythonShadowing[],
 };
 
 /**  An import that binds a name: `from module import name`, or `import module` without `name`. */
@@ -20451,15 +20425,6 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
-};
-
-/**  A name that shadows a binding from an enclosing scope. */
-export type PythonShadowing = {
-	name: string,
-	/**  The shadowing identifier (selection range). */
-	selection: Range,
-	/**  The statement or definition the warning belongs to, for `# noinspection`. */
-	statement: Range,
 };
 
 export type PythonStubLinks = {
@@ -22387,11 +22352,6 @@ export type Settings_Deserialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps?: { [key in string]: CustomKeymap },
-	/**
-	 *  Keymap › action abbreviations (global only): action id → short codes that
-	 *  find the action in Search Everywhere and Find Action.
-	 */
-	actionAbbreviations?: { [key in string]: string[] },
 	notifications?: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy?: ProxySettings,
@@ -22481,11 +22441,6 @@ export type Settings_Serialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps: { [key in string]: CustomKeymap },
-	/**
-	 *  Keymap › action abbreviations (global only): action id → short codes that
-	 *  find the action in Search Everywhere and Find Action.
-	 */
-	actionAbbreviations: { [key in string]: string[] },
 	notifications: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy: ProxySettings,
@@ -24324,17 +24279,6 @@ export type ToolCallDisplay =
 "grouped" | 
 /**  Each call on its own line. */
 "each";
-
-/**  Identity of one tool for the Language Servers page list, without installation probing. */
-export type ToolCatalogEntry = {
-	name: string,
-	displayName: string,
-	kind: ToolKind,
-	command: string,
-	languages: string[],
-	alternatives: string[],
-	companion: boolean,
-};
 
 /**
  *  One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the

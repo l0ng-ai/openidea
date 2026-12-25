@@ -10,12 +10,7 @@ import java.util.List;
 import java.util.Map;
 import javax.inject.Named;
 import javax.inject.Singleton;
-import org.apache.maven.execution.MavenSession;
-import org.apache.maven.project.MavenProject;
-import org.eclipse.aether.RepositorySystemSession;
 import org.eclipse.aether.artifact.Artifact;
-import org.eclipse.aether.repository.LocalArtifactRequest;
-import org.eclipse.aether.repository.LocalRepositoryManager;
 import org.eclipse.aether.repository.WorkspaceReader;
 import org.eclipse.aether.repository.WorkspaceRepository;
 
@@ -25,54 +20,19 @@ import org.eclipse.aether.repository.WorkspaceRepository;
  * With {@code -Dopenidea.build.workspace=<file>} (lines {@code groupId:artifactId:version}, the
  * project's POM, its classes and its test classes folder, tab-separated, the last empty when the
  * IDE doesn't build its tests), those projects resolve from that POM and those folders.
- *
- * <p>The reactor's own projects that aren't installed can resolve to their folders too. Maven gives
- * those only after their compile phase, which the prepare run doesn't reach. {@link BuildModel}
- * opens them while Maven resolves for goals that don't use the classes.
  */
 @Named("ide")
 @Singleton
 public final class LinkedWorkspace implements WorkspaceReader {
     private final WorkspaceRepository repository = new WorkspaceRepository("openidea-linked");
     private Map<String, File[]> linked;
-    private Map<String, File[]> reactor = Collections.emptyMap();
-    private RepositorySystemSession session;
-    /** Read on the threads of Maven's resolvers too. */
-    private volatile boolean open;
 
     @Override public WorkspaceRepository getRepository() {
         return repository;
     }
 
     @Override public File findArtifact(Artifact artifact) {
-        File file = find(linked(), artifact);
-        return file == null && open && isMissing(artifact) ? find(reactor, artifact) : file;
-    }
-
-    void open(boolean open) {
-        this.open = open;
-    }
-
-    /** The projects of the session, with the folders this run gave them. */
-    void reactor(MavenSession session, Map<String, MavenProject> projects) {
-        Map<String, File[]> folders = new HashMap<>();
-        projects.forEach((key, p) -> folders.put(key, new File[] {p.getFile(),
-            new File(p.getBuild().getOutputDirectory()), new File(p.getBuild().getTestOutputDirectory())}));
-        this.session = session.getRepositorySession();
-        reactor = folders;
-    }
-
-    /** Whether it is of the reactor and not installed. Maven always finds the POMs of its reactor. */
-    boolean isMissing(Artifact artifact) {
-        return reactor.containsKey(key(artifact)) && !"pom".equals(artifact.getExtension())
-            && !isInstalled(artifact);
-    }
-
-    /** Or downloaded: Maven decides whether it takes that file. */
-    private boolean isInstalled(Artifact artifact) {
-        LocalRepositoryManager local = session.getLocalRepositoryManager();
-        return new File(local.getRepository().getBasedir(), local.getPathForLocalArtifact(artifact)).isFile()
-            || local.find(session, new LocalArtifactRequest(artifact, null, null)).getFile() != null; // maven.repo.local.tail
+        return find(linked(), artifact);
     }
 
     @Override public List<String> findVersions(Artifact artifact) {

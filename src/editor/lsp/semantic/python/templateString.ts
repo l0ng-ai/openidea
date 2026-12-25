@@ -231,10 +231,13 @@ function caretInComment(tree: Tree, pos: number): boolean {
   return false;
 }
 
+/** How far back an open bracket is looked for: every character is checked against the tree. */
+const BRACKET_LOOKBACK = 10_000;
+
 /** Whether `pos` is inside brackets still open before it. */
 function insideBrackets(state: EditorState, tree: Tree, before: number): boolean {
   let depth = 0;
-  for (let i = before - 1; i >= 0; i--) {
+  for (let i = before - 1; i >= Math.max(0, before - BRACKET_LOOKBACK); i--) {
     const literal = enclosingLiteralOrComment(tree, i);
     if (literal) {
       i = literal.from;

@@ -9,7 +9,6 @@
  * through `settingsChanged`, which re-reads the effective settings.
  */
 import { LOCALES } from "@/platform/i18n";
-import { applyActionAbbreviations } from "@/platform/actionAbbreviations";
 import { registerActions } from "@/platform/actions";
 import { installMonoStack } from "@/platform/fonts";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
@@ -37,7 +36,6 @@ export function applyRuntimeSettings(
 ): void {
   const s = validateSettings(raw);
   applyKeymapSettings(s.keymap, s.keymapOverrides, s.customKeymaps);
-  applyActionAbbreviations(s.actionAbbreviations);
   // The keymap just took effect: probe it once for OS-grabbed shortcuts.
   if (opts.probeSystemHotkeys) void maybeWarnSystemHotkeys();
 

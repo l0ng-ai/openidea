@@ -582,19 +582,19 @@ fn empty_edges_do_not_consume_graph_slots_and_batch_isolates_invalid_documents()
 
 #[test]
 fn edge_capped_graph_skips_uncovered_batch_files_without_running_wasm() {
-    // Non-exact remainder: 250 files × 3,999 edges = 999,750 (< MAX_GRAPH_EDGES = 1,000,000).
-    // In one batch of 273 snapshots (`MAX_ACTOR_CHUNK = 16`):
-    // - chunks 0..=15 (indices 0..256): 16 actor calls; file #250 overflows inside chunk 15 and sets `edge_capped`.
-    // - chunk 16 (indices 256..272): 16 uncovered files, skipped entirely (0 actor calls).
-    // - chunk 17 (index 272): already-covered `files[0]` update, still runs (1 actor call → 17 total).
+    // Non-exact remainder: 50 files × 3,999 edges = 199,950 (< MAX_GRAPH_EDGES = 200,000).
+    // In one batch of 81 snapshots (`MAX_ACTOR_CHUNK = 16`):
+    // - chunks 0..=3 (indices 0..64): 4 actor calls; file #50 overflows inside chunk 3 and sets `edge_capped`.
+    // - chunk 4 (indices 64..80): 16 uncovered files, skipped entirely (0 actor calls).
+    // - chunk 5 (index 80): already-covered `files[0]` update, still runs (1 actor call → 5 total).
     let f = Fixture::new();
     let mut big_lines = String::new();
     for j in 0..3_999 {
         big_lines.push_str(&format!("def e:{j}\n"));
     }
-    let mut files = Vec::with_capacity(272);
-    for i in 0..272 {
-        let p = f.root.join(format!("cap/f{i:03}.idx"));
+    let mut files = Vec::with_capacity(80);
+    for i in 0..80 {
+        let p = f.root.join(format!("cap/f{i:02}.idx"));
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let text = big_lines.replace("def e:", &format!("def f{i}:"));
         std::fs::write(&p, &text).unwrap();
@@ -617,10 +617,10 @@ fn edge_capped_graph_skips_uncovered_batch_files_without_running_wasm() {
     assert_eq!(summary.skipped_invalid, 0, "uncovered edge-cap skips must not count as invalid");
     assert_eq!(
         f.host.info_of("test.indexer").unwrap().stats.calls,
-        calls_before + 17,
-        "chunk 16 of uncovered files must be skipped without invoking WASM while chunk 17 updates covered file"
+        calls_before + 5,
+        "chunk 4 of uncovered files must be skipped without invoking WASM while chunk 5 updates covered file"
     );
-    assert!(f.host.indexed_symbol_at(&f.root, &files[256].0, Pos::new(0, 4), None).is_none());
+    assert!(f.host.indexed_symbol_at(&f.root, &files[64].0, Pos::new(0, 4), None).is_none());
 
     // Updating covered `files[0]` with equal edges must keep `edge_capped` set so a follow-up
     // batch still skips uncovered files before invoking WASM.

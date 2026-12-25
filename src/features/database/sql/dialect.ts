@@ -287,7 +287,6 @@ export function predicateKeywords(driver: SqlDriver): string[] {
 }
 
 export const DATA_TYPES: Record<SqlDriver, string[]> = {
-  mongodb: [],
   duckdb: [
     "TINYINT",
     "SMALLINT",
@@ -498,7 +497,6 @@ const COMMON: SqlFunction[] = [
 ];
 
 const FUNCTIONS: Record<SqlDriver, SqlFunction[]> = {
-  mongodb: [],
   jdbc: COMMON,
   duckdb: [
     ...COMMON,

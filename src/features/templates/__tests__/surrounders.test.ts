@@ -90,45 +90,6 @@ describe("surround with entries", () => {
     ]);
   });
 
-  it.each(["django-html", "jinja-html", "jinja"])("offers template tag surrounders for %s", (language) => {
-    const statements = surroundersFor(language, { lines: true, inline: false });
-    expect(statements.map((s) => [s.description, s.body])).toEqual([
-      ["if", "{% if $COND$ %}\n\t$SELECTION$\n{% endif %}$END$"],
-      ["for", "{% for $ITEM$ in $ITEMS$ %}\n\t$SELECTION$\n{% endfor %}$END$"],
-      ["with", "{% with $NAME$=$VALUE$ %}\n\t$SELECTION$\n{% endwith %}$END$"],
-      ["block", "{% block $NAME$ %}\n\t$SELECTION$\n{% endblock %}$END$"],
-    ]);
-    expect(statements.map((s) => s.variables)).toEqual([
-      [{ name: "COND", defaultValue: '"condition"' }],
-      [
-        { name: "ITEM", defaultValue: '"item"' },
-        { name: "ITEMS", defaultValue: '"items"' },
-      ],
-      [
-        { name: "NAME", defaultValue: '"name"' },
-        { name: "VALUE", defaultValue: '"value"' },
-      ],
-      [{ name: "NAME", defaultValue: '"block"' }],
-    ]);
-    expect(surroundersFor(language, { lines: false, inline: true }).map((s) => [s.description, s.body])).toEqual([
-      ["{{ }}", "{{ $SELECTION$ }}$END$"],
-    ]);
-    expect(surroundersFor(language, { lines: true, inline: true }).map((s) => s.kind)).toEqual([
-      "statement",
-      "statement",
-      "statement",
-      "statement",
-      "expression",
-    ]);
-  });
-
-  it("leaves plain HTML and text without template tag surrounders", () => {
-    for (const language of ["html", "plaintext", "text"]) {
-      expect(surroundersFor(language, { lines: true, inline: false })).toEqual([]);
-      expect(surroundersFor(language, { lines: false, inline: true })).toEqual([]);
-    }
-  });
-
   it("filters statement and expression surrounders by the selection", () => {
     const kinds = (lines: boolean, inline: boolean) =>
       new Set(surroundersFor("typescript", { lines, inline }).map((s) => s.kind));

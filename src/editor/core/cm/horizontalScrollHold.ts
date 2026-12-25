@@ -6,8 +6,7 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
  * come back a moment later. While they are away the scroll range shrinks and the browser pulls a
  * horizontally scrolled view back to the left: the text jumps sideways as the user types.
  * A 1px spacer at the visible right edge keeps the range from shrinking under the view; it moves
- * with the view and never adds scroll room of its own. An edit that isn't typing (Reformat Code
- * splitting one long line) can leave no text at all in view: the range shrinks then.
+ * with the view and never adds scroll room of its own.
  */
 export const horizontalScrollHold = [
   ViewPlugin.fromClass(
@@ -26,19 +25,7 @@ export const horizontalScrollHold = [
       }
 
       update(u: ViewUpdate) {
-        const rewritten =
-          u.docChanged && !u.transactions.some((tr) => tr.isUserEvent("input.type") || tr.isUserEvent("delete"));
-        if (rewritten && this.lastX > 0) {
-          this.view.requestMeasure({
-            read: () => {
-              this.spacer.style.display = "none";
-              const { scrollLeft, scrollWidth } = this.view.scrollDOM;
-              this.spacer.style.display = "";
-              return { scrollLeft, scrollWidth };
-            },
-            write: ({ scrollLeft, scrollWidth }) => this.put(scrollWidth <= scrollLeft ? 0 : this.edge()),
-          });
-        } else if (u.geometryChanged) this.view.requestMeasure({ read: () => this.edge(), write: (x) => this.put(x) });
+        if (u.geometryChanged) this.view.requestMeasure({ read: () => this.edge(), write: (x) => this.put(x) });
       }
 
       private edge(): number {

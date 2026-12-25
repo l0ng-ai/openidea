@@ -171,8 +171,6 @@ export interface ActionItem {
   enabled: boolean;
   indices: number[];
   score: number;
-  /** Exact abbreviation that found this action, shown on the row. */
-  abbreviation?: string;
 }
 
 export interface TextItem {
@@ -415,19 +413,10 @@ export function mergeSymbols(
   return { items: sorted.slice(0, opts.limit), hasMore: sorted.length > opts.limit };
 }
 
-/** Weight of an action found by an exact abbreviation: above every title or path match. */
-export const TOP_HIT_WEIGHT = 15000;
-
 export function matchActions(
   actions: readonly Action[],
   query: string,
-  opts: {
-    isEnabled: (a: Action) => boolean;
-    recent: readonly string[];
-    includeDisabled?: boolean;
-    /** Actions registered for an exact (case-sensitive) abbreviation. */
-    abbreviations?: (abbreviation: string) => readonly string[] | undefined;
-  },
+  opts: { isEnabled: (a: Action) => boolean; recent: readonly string[]; includeDisabled?: boolean },
 ): ActionItem[] {
   const q = query.trim();
   if (!q) return [];
@@ -435,21 +424,16 @@ export function matchActions(
   const out: ActionItem[] = [];
   const recentRank = new Map(opts.recent.map((id, i) => [id, i]));
   const qLower = q.toLowerCase();
-  const abbreviated = new Set(opts.abbreviations?.(q) ?? []);
   for (const a of actions) {
     if (a.hidden) continue;
     let score: number;
     let indices: number[] = [];
-    let abbreviation: string | undefined;
     const translated = shown(a, a.title);
     const category = a.category && tx(a.category);
     const title = match(translated);
     // The English title still matches; its indices don't apply to the translated text.
     const english = title || translated === a.title ? undefined : match(a.title);
-    if (abbreviated.has(a.id)) {
-      score = TOP_HIT_WEIGHT;
-      abbreviation = q;
-    } else if (title) {
+    if (title) {
       score = title.score;
       indices = title.indices;
     } else if (english) {
@@ -484,7 +468,6 @@ export function matchActions(
       enabled,
       indices,
       score,
-      ...(abbreviation ? { abbreviation } : {}),
     });
   }
   return byScore(out);

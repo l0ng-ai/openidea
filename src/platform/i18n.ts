@@ -176,11 +176,6 @@ export function t(key: string, params?: MessageParams): string {
   return translateWith(s, key, params);
 }
 
-/** English messages for diagnostics shared outside the UI. */
-export function tEnglish(key: string, params?: MessageParams): string {
-  return translateWith({ locale: DEFAULT_LOCALE, messages: fallback() }, key, params);
-}
-
 function translateWith(s: Pick<I18nState, "locale" | "messages">, key: string, params?: MessageParams): string {
   const message = lookup(key, s);
   if (message === undefined) return key;

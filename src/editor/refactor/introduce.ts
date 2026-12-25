@@ -24,7 +24,6 @@ import { isIdentifier, isKeyword, suggestNames, uniqueNames } from "./names";
 import { cIsC23, javaLanguageLevel } from "./projectLevel";
 import {
   constantDeclaration,
-  fieldDeclaration,
   isLiteral,
   isTsJs,
   javaConstructedType,
@@ -39,12 +38,11 @@ import {
 } from "./templates";
 import { tx } from "@/platform/i18n";
 import { showExpressionChooser } from "./expressionChooser";
-import { pythonFieldPlan } from "./pythonField";
 
 /** Why the language server could not do it (see `withFallback`). */
 /** `otherKind`: the server offers another extraction there (gopls: only Extract constant), not this one. */
 export type FallbackReason = "notReady" | "error" | "empty" | "otherKind";
-export type IntroduceKind = "variable" | "constant" | "field";
+export type IntroduceKind = "variable" | "constant";
 
 const NOTES: Record<FallbackReason, string> = {
   notReady: "Based on syntax (language server not ready)",
@@ -182,7 +180,7 @@ async function introduce(view: EditorView, kind: IntroduceKind, reason: Fallback
   if (!ctx) return false;
   const support = await structure.support(ctx.language).catch(() => null);
   if (!support?.tree) return false;
-  if (ctx.readOnly || (kind === "field" && view.state.readOnly)) {
+  if (ctx.readOnly) {
     showHint(view, "The file is read-only");
     return true;
   }
@@ -191,8 +189,7 @@ async function introduce(view: EditorView, kind: IntroduceKind, reason: Fallback
   const sel = view.state.selection.main;
   const at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, sel.from, sel.to));
   // A server that is up and answered nothing is respected unless the code there is broken.
-  // Introduce Field is client-side for Python even when a server answered nothing.
-  if (reason === "empty" && kind !== "field" && !(await brokenAround(ctx, doc, sel.from, sel.to, at))) return false;
+  if (reason === "empty" && !(await brokenAround(ctx, doc, sel.from, sel.to, at))) return false;
   if (view.state.doc !== doc) return true;
 
   const p: Prepared = { view, ctx, kind, reason, doc, at };
@@ -259,8 +256,7 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
     return;
   }
   if (p.kind === "variable") await introduceVariable(p, expr, at.chain, at.self);
-  else if (p.kind === "constant") await introduceConstant(p, expr, at.chain, at.self);
-  else await introduceField(p, expr, at.chain, at.self);
+  else await introduceConstant(p, expr, at.chain, at.self);
 }
 
 /** `text` with string literals and comments blanked out, so their contents aren't read as code. */
@@ -413,52 +409,6 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
     return { changes: state.changes(specs), decl, declAt: stmtFrom, refs };
   };
   await chooseOccurrences(p, { from: exprFrom, to: exprTo }, others, (all) => applyAndName(p, plan(all), names));
-}
-
-async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
-  const { view, doc, at } = p;
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
-  const exprRange = rangeToOffsets(doc, expr.range);
-  const outcome = pythonFieldPlan(view.state, exprRange.from, exprRange.to);
-  if (!outcome.ok) return void refuse(p, outcome.reason);
-  const plan = outcome.plan;
-  if (plan.exprFrom !== exprRange.from || plan.exprTo !== exprRange.to) {
-    return void refuse(p, "the expression could not be located");
-  }
-  if (plan.mode === "init") {
-    if (!at.statement || !at.block) return void refuse(p, "no statement to put the declaration before");
-    const blocked = hoistBlocker(doc, chain, self, at.statement);
-    if (blocked) return void refuse(p, blocked);
-    if (runsEarlier(doc, plan.statementFrom, plan.exprFrom, plan.exprTo)) {
-      return void refuse(p, "code before the expression in its statement may run first or change its value");
-    }
-  }
-  const text = plan.exprText;
-  const resolution = resolutionOf(p);
-  const selfRange = { from: plan.exprFrom, to: plan.exprTo };
-  const others = await verifiedOccurrences(p, expr, text, plan.scopeFrom, plan.scopeTo, async (o) => {
-    if (!plan.occurrenceAt(o.from, o.to)) return false;
-    return sameResolution(p, resolution, selfRange, o);
-  });
-  const names = await nameSuggestions(p, expr, text, (name) => plan.taken.has(name));
-  const planField = (all: boolean) => (name: string, state: EditorState) => {
-    const decl = fieldDeclaration(plan.receiver, name, text);
-    const specs: ChangeSpec[] = [
-      { from: plan.insertAt, insert: plan.prefix + decl.text + plan.suffix },
-      { from: plan.exprFrom, to: plan.exprTo, insert: decl.reference },
-    ];
-    const refs = [plan.exprFrom];
-    if (all) {
-      for (const o of others) {
-        specs.push({ from: o.from, to: o.to, insert: decl.reference });
-        refs.push(o.from);
-      }
-    }
-    return { changes: state.changes(specs), decl, declAt: plan.insertAt, declIndent: plan.prefix.length, refs };
-  };
-  await chooseOccurrences(p, selfRange, others, (all) => applyAndName(p, planField(all), names));
 }
 
 async function variableContext(
@@ -727,19 +677,9 @@ async function chooseOccurrences(p: Prepared, self: Occurrence, others: Occurren
   });
 }
 
-async function nameSuggestions(
-  p: Prepared,
-  expr: SyntaxNode,
-  text: string,
-  extraTaken?: (name: string) => boolean,
-): Promise<string[]> {
-  const raw = suggestNames({
-    kind: expr.kind,
-    text,
-    language: p.kind === "field" ? "python" : p.ctx.language,
-    constant: p.kind === "constant",
-  });
-  return uniqueNames(raw, async (name) => extraTaken?.(name) || nameTaken(p, name));
+async function nameSuggestions(p: Prepared, expr: SyntaxNode, text: string): Promise<string[]> {
+  const raw = suggestNames({ kind: expr.kind, text, language: p.ctx.language, constant: p.kind === "constant" });
+  return uniqueNames(raw, (name) => nameTaken(p, name));
 }
 
 async function nameTaken(p: Prepared, name: string): Promise<boolean> {
@@ -793,15 +733,10 @@ function applyAndName(p: Prepared, plan: Plan, names: string[]) {
   openPopup({
     kind: "rename",
     anchor: caretAnchor(view, ranges[0]!.from),
-    title:
-      p.kind === "variable"
-        ? "Name for the new variable"
-        : p.kind === "constant"
-          ? "Name for the new constant"
-          : "Name for the new field",
+    title: p.kind === "variable" ? "Name for the new variable" : "Name for the new constant",
     initial: name,
     suggestions: names,
-    note: p.kind === "field" && p.reason === "empty" ? NOTES.otherKind : NOTES[p.reason],
+    note: NOTES[p.reason],
     hint: tx`↵ Apply · Esc Keep '${name}'`,
     onSubmit: (chosen) => void rename(p, chosen, name, { original, applied, plan, ranges }),
   });
@@ -816,7 +751,7 @@ async function rename(
   const { view } = p;
   const name = chosen.replace(/^\$/, "");
   if (!name || name === current) return;
-  if (!isIdentifier(name) || isKeyword(name, p.kind === "field" ? "python" : p.ctx.language)) {
+  if (!isIdentifier(name) || isKeyword(name, p.ctx.language)) {
     showHint(view, `'${chosen}' is not a valid name; kept '${current}'`, { tone: "warning" });
     return;
   }
@@ -842,7 +777,6 @@ async function rename(
     });
   }
   await whenSynced(view);
-  const found = await structure.identifiers(p.ctx.doc, name).catch(() => []);
-  const uses = p.kind === "field" ? found.length : found.filter((o) => !o.qualified).length;
+  const uses = (await structure.identifiers(p.ctx.doc, name).catch(() => [])).filter((o) => !o.qualified).length;
   if (uses > st.ranges.length) showHint(view, `'${name}' is also used elsewhere in this file`, { tone: "warning" });
 }

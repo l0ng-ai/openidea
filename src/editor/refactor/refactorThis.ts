@@ -46,8 +46,6 @@ import {
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
 import { canInvertBoolean, invertBoolean } from "./invertBoolean";
-import { canInlinePythonVariable, pythonInlineFallback } from "./pythonInline";
-import { canIntroducePythonField } from "./pythonField";
 import { startHierarchyRefactoring } from "./hierarchy";
 import { SIGNATURE_LANGUAGES, startChangeSignature } from "./signature";
 import { EXTRACT_INTERFACE_LANGUAGES, startExtractInterface } from "./extractInterface";
@@ -159,7 +157,6 @@ function runActions(
 const INTRODUCE: Partial<Record<RefactoringId, IntroduceKind>> = {
   extractVariable: "variable",
   extractConstant: "constant",
-  extractField: "field",
 };
 
 /** First error diagnostic on the selected lines (servers offer nothing over broken code). */
@@ -209,7 +206,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   // Consume the postfix `.var` marker up front, before any await, so it can't leak into a later run.
   const postfixCaret = consumePostfixIntroduce(view);
   if (!ctx) return;
-  if (ctx.readOnly || (id === "extractField" && view.state.readOnly)) {
+  if (ctx.readOnly) {
     showHint(view, cannotPerform("The file is read-only"));
     return;
   }
@@ -279,7 +276,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     return;
   }
   const introduce = INTRODUCE[id];
-  if (introduce && (introduce !== "field" || ctx.language === "python" || ctx.uiMode === "Python")) {
+  if (introduce) {
     // A server offering another extraction there (gopls has only Extract constant for `1 + 2`)
     // takes the selection for an expression: build the variable from the syntax.
     const otherExtraction = [...groupActions(all).mapped.keys()].some((k) => INTRODUCE[k] && k !== id);
@@ -292,9 +289,6 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
           ? "notReady"
           : "error";
     if (await introduceFallback(view, introduce, reason)) return;
-  }
-  if (id === "inline" && (ctx.language === "python" || ctx.uiMode === "Python")) {
-    if (await pythonInlineFallback(view)) return;
   }
   const companion = REFACTORING_SERVERS[ctx.language];
   if (companion?.ids.has(id)) {
@@ -377,8 +371,6 @@ export function refactorThisItems(
     signature?: boolean;
     extractInterface?: boolean;
     invertBoolean?: boolean;
-    inline?: boolean;
-    field?: boolean;
   },
   run: {
     rename: (view: EditorView) => unknown;
@@ -387,8 +379,6 @@ export function refactorThisItems(
     signature?: (view: EditorView) => unknown;
     extractInterface?: (view: EditorView) => unknown;
     invertBoolean?: (view: EditorView) => unknown;
-    inline?: (view: EditorView) => unknown;
-    field?: (view: EditorView) => unknown;
   },
 ): ListPopupItem[] {
   const { mapped, other } = groupActions(answer.status === "ok" ? answer.query.actions : []);
@@ -400,13 +390,7 @@ export function refactorThisItems(
     const expression = EXPRESSION_REFACTORINGS.has(r.id);
     let go: (() => unknown) | null = null;
     // With only a caret the expression is chosen first, then the server asked for it.
-    if (
-      expression &&
-      caretOnly &&
-      serverUsable &&
-      (actions.length || facts.expression) &&
-      !(r.id === "extractField" && facts.field)
-    )
+    if (expression && caretOnly && serverUsable && (actions.length || facts.expression))
       go = () => runRefactoring(view, r.id);
     else if (r.id === "changeSignature" && facts.signature && serverUsable && run.signature)
       go = () => run.signature!(view);
@@ -415,14 +399,11 @@ export function refactorThisItems(
     else if (r.id === "invertBoolean" && facts.invertBoolean && !docOf(view)?.readOnly && run.invertBoolean)
       go = () => run.invertBoolean!(view);
     else if (actions.length) go = () => runActions(view, r.label.replace(/…$/, ""), actions, r.id);
-    else if (r.id === "inline" && facts.inline && run.inline) go = () => run.inline!(view);
-    else if (r.id === "extractField" && facts.field && !view.state.readOnly && !docOf(view)?.readOnly && run.field)
-      go = () => run.field!(view);
     else if (r.id === "rename" && facts.symbol) go = () => run.rename(view);
     else if (r.id === "safeDelete" && facts.symbol && !docOf(view)?.readOnly) go = () => run.safeDelete(view);
     else if (HIERARCHY_REFACTORINGS.has(r.id) && facts.hierarchy && serverUsable && run.hierarchy)
       go = () => run.hierarchy!(view, r.id === "pullMembersUp" ? "pullUp" : "pushDown");
-    else if (r.id !== "extractField" && INTRODUCE[r.id] && facts.expression && !serverUsable)
+    else if (INTRODUCE[r.id] && facts.expression && !serverUsable)
       go = () => introduceFallback(view, INTRODUCE[r.id]!, answer.status === "notReady" ? "notReady" : "error");
     if (!go) continue;
     const exec = go;
@@ -468,12 +449,10 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
     const signature = SIGNATURE_LANGUAGES.has(ctx.language) && !ctx.readOnly && symbol;
     const extractInterface = EXTRACT_INTERFACE_LANGUAGES.has(ctx.language) && !ctx.readOnly;
     const invertible = canInvertBoolean(view);
-    const inline = canInlinePythonVariable(view);
-    const field = ctx.language === "python" && canIntroducePythonField(view);
     items = refactorThisItems(
       view,
       answer,
-      { symbol, expression, hierarchy, signature, extractInterface, invertBoolean: invertible, inline, field },
+      { symbol, expression, hierarchy, signature, extractInterface, invertBoolean: invertible },
       {
         rename,
         safeDelete,
@@ -481,8 +460,6 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
         signature: startChangeSignature,
         extractInterface: startExtractInterface,
         invertBoolean,
-        inline: pythonInlineFallback,
-        field: (target) => runRefactoring(target, "extractField"),
       },
     );
   } catch (e) {

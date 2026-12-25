@@ -557,14 +557,6 @@ describe("queued message actions", () => {
     });
   });
 
-  it("sends rather than queues while only subagents work, with Stop still offered", () => {
-    useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "running", turnEnded: true }]]) });
-    updateComposer("A", { text: "follow up" });
-    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
-    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
-  });
-
   it("labels an attachment-only message as queued", () => {
     const queued = {
       id: "image-only",
@@ -684,10 +676,7 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
   });
 
-  it.each([
-    ["is idle", { status: "ready" as const }],
-    ["waits for its subagents", { status: "running" as const, turnEnded: true }],
-  ])("re-queues a prior edited item and avoids executing on cancel once the task %s", async (_, ended) => {
+  it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {
     const queue = showQueue();
     backend.unqueue.mockResolvedValueOnce(ok(item("first")));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
@@ -700,11 +689,11 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe("second"));
     expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
 
-    // If the turn ends while editing, Cancel must NOT start a new turn.
+    // If the task finishes (becomes ready/idle) while editing, Cancel must NOT start a new turn.
     backend.prompt.mockClear();
     act(() => {
       useAgents.setState({
-        tasks: new Map([["A", { ...task("A"), ...ended, queue: [] }]]),
+        tasks: new Map([["A", { ...task("A"), status: "ready", queue: [] }]]),
       });
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

@@ -1603,27 +1603,15 @@ async function startRunIn(
       : (typeForConfig(launch)?.prepareLaunch ??
         (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
-      // Stop while the type prepares (a Tomcat artifact build) gives up the launch: no process exists yet.
-      const request = { id: nextRequestId(), controller: new AbortController() };
-      rt.resolveRequest = request;
-      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
-      try {
-        launch = await prepare(launch, {
-          mode: "run",
-          signal: request.controller.signal,
-          report: (text, kind = "system") => {
-            enqueue(sessionId, { kind, text });
-            flush(sessionId);
-          },
-        });
-      } catch (e) {
-        if (replaced()) return getSession(sessionId) ?? null;
-        throw e;
-      } finally {
-        if (rt.resolveRequest === request) delete rt.resolveRequest;
-      }
-      if (replaced()) return getSession(sessionId) ?? null;
+      launch = await prepare(launch, {
+        mode: "run",
+        report: (text, kind = "system") => {
+          enqueue(sessionId, { kind, text });
+          flush(sessionId);
+        },
+      });
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
+      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
     // On the device chosen in the title bar: after `prepareLaunch`, which rebuilds the arguments.
     const ownDevice = options.noDevice || (options.launch && !options.prepareDevice);
