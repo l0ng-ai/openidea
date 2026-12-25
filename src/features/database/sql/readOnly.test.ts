@@ -136,4 +136,20 @@ describe("isReadOnlyQuery", () => {
     expect(isReadOnlyQuery("from orders select total", "postgres")).toBe(false);
     expect(isReadOnlyQuery("from orders select total", "jdbc")).toBe(false);
   });
+
+  it("accepts DuckDB's SUMMARIZE as a read and still refuses writes", () => {
+    for (const text of [
+      "summarize orders",
+      "SUMMARIZE orders",
+      "summarize select * from orders",
+      "summarize orders limit 3",
+    ])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(true);
+    for (const text of ["summarize orders; delete from orders", "summarize orders select nextval('s')"])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(false);
+    // SUMMARIZE is DuckDB's alone: other drivers and a jdbc source whose dialect is
+    // not resolved to DuckDB keep the conservative answer.
+    expect(isReadOnlyQuery("summarize orders", "postgres")).toBe(false);
+    expect(isReadOnlyQuery("summarize orders", "jdbc")).toBe(false);
+  });
 });

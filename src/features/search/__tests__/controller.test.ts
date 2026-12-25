@@ -316,20 +316,52 @@ describe("SeController", () => {
     ).toEqual(["d:/p/src/commission"]);
   });
 
-  it.each([
-    ["all", "commission"],
-    ["files", "src/commission"],
-  ] as const)("preserves the %s directory lookup for %s/", async (tab, needle) => {
-    const findDirs = vi.fn(async () => [{ ...fm("src/commission"), relPath: "src/commission/" }]);
-    const outsideFiles = vi.fn(async () => []);
-    const { c, deps, last } = setup({ findDirs, outsideFiles });
-    c.run({ query: `${needle}/`, tab, includeNonProject: false, extra: {} });
-    await flush();
-    expect(findDirs).toHaveBeenLastCalledWith(needle, expect.any(Number));
-    expect([...last().sections.keys()]).toEqual(["files"]);
-    expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "commission" }]);
-    expect(deps.findFiles).not.toHaveBeenCalled();
-    expect(outsideFiles).not.toHaveBeenCalled();
+  describe.each(["all", "files"] as const)("path queries in %s", (tab) => {
+    const req = { tab, includeNonProject: false, extra: {} };
+
+    it.each(["src/orders/", "src\\orders\\", "src\\orders/", "src/orders\\"])(
+      "only asks for directories for %s",
+      async (query) => {
+        const findDirs = vi.fn(async () => [{ ...fm("src/orders"), relPath: "src/orders/" }]);
+        const outsideFiles = vi.fn(async () => []);
+        const { c, deps, last } = setup({ findDirs, outsideFiles });
+        c.run({ ...req, query });
+        await flush();
+        expect(findDirs).toHaveBeenCalledWith("src/orders", expect.any(Number));
+        expect([...last().sections.keys()]).toEqual(["files"]);
+        expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "orders" }]);
+        expect(deps.findFiles).not.toHaveBeenCalled();
+        expect(outsideFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["/", "/"],
+      ["\\", "/"],
+      ["src\\orders", "src/orders"],
+    ])("still searches for files for %s", async (query, text) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const { c, last } = setup({ findFiles });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts" }]);
+    });
+
+    it.each([
+      ["src\\orders\\File.ts:12", "src/orders/File.ts", null],
+      ["src\\orders\\File.ts:12:3", "src/orders/File.ts", 2],
+      ["src\\orders\\:12:3", "src/orders/", 2],
+    ])("keeps file locations for %s", async (query, text, col) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const findDirs = vi.fn(async () => []);
+      const { c, last } = setup({ findFiles, findDirs });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(findDirs).not.toHaveBeenCalled();
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts", line: 11, col }]);
+    });
   });
 
   it("withdraws mixed rows while directory matches are pending", async () => {

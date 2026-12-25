@@ -3604,6 +3604,8 @@ export const commands = {
 	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
 	/**  Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows). */
 	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
+	/**  Static language and tool list for the Language Servers page, without executable probing. */
+	toolsCatalog: () => typedError<ToolCatalogEntry[], IdeError>(__TAURI_INVOKE("tools_catalog")),
 	/**
 	 *  Downloads the newer version of the tool `name`, without installing it: it is installed the
 	 *  next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
@@ -16082,6 +16084,13 @@ export type LanguageCodeStyle_Deserialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -16140,6 +16149,13 @@ export type LanguageCodeStyle_Serialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -24289,6 +24305,17 @@ export type ToolCallDisplay =
 "grouped" | 
 /**  Each call on its own line. */
 "each";
+
+/**  Identity of one tool for the Language Servers page list, without installation probing. */
+export type ToolCatalogEntry = {
+	name: string,
+	displayName: string,
+	kind: ToolKind,
+	command: string,
+	languages: string[],
+	alternatives: string[],
+	companion: boolean,
+};
 
 /**
  *  One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
