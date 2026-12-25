@@ -98,13 +98,14 @@ pub(super) fn narrowed_maven_steps(
     cache: &Path,
     root: &Path,
     m: &maven::MavenModel,
-    step: &impl Fn(&maven::MavenProject, &[String]) -> BuildStep,
+    step: &impl Fn(&maven::MavenProject, &[String]) -> IdeResult<BuildStep>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<Vec<BuildStep>>> {
     let mut steps = Vec::new();
     for top in m.projects.iter().filter(|p| !p.aggregated) {
-        let Some(record) = load_record(cache, &top.reactor_cache_key()) else {
-            steps.push(step(top, &[]));
+        let record = load_record(cache, &top.reactor_cache_key());
+        let Some(record) = record.filter(|_| !super::reactor_used_open_parent(m, top)) else {
+            steps.push(step(top, &[])?);
             continue;
         };
         let reactor = reactor_projects(m, top);
@@ -132,13 +133,13 @@ pub(super) fn narrowed_maven_steps(
         let affected = affected_projects(&reactor, &changed);
         restamp(root, &lying);
         if affected.len() >= reactor.len() || affected.contains(&top.dir) {
-            steps.push(step(top, &[]));
+            steps.push(step(top, &[])?);
         } else {
             let pl = selection(root, top, &reactor, &affected);
             if pl.is_empty() {
-                steps.push(step(top, &[]));
+                steps.push(step(top, &[])?);
             } else {
-                steps.push(step(top, &["-pl".into(), pl, "-am".into()]));
+                steps.push(step(top, &["-pl".into(), pl, "-am".into()])?);
             }
         }
     }
@@ -150,7 +151,7 @@ pub(super) fn narrowed_maven_steps(
 /// unscoped Maven run. Called after a successful project build.
 pub fn record_module_build(cache: &Path, root: &Path, model: &BuildModel, cancel: &CancellationToken) {
     let Some(m) = &model.maven else { return };
-    for top in m.projects.iter().filter(|p| !p.aggregated) {
+    for top in m.projects.iter().filter(|p| !p.aggregated && !super::reactor_used_open_parent(m, p)) {
         let mut modules = BTreeMap::new();
         for project in reactor_projects(m, top) {
             let Ok(Some(fingerprint)) = fingerprint::module_fingerprint(root, project, cancel) else { continue };
@@ -226,7 +227,7 @@ mod tests {
                 let mut s = BuildStep::new(&p.command, &["-B"], &subdir(root, &p.dir), Format::Maven);
                 s.args.extend(extra.iter().cloned());
                 s.args.push("test-compile".into());
-                s
+                Ok(s)
             },
             &CancellationToken::new(),
         )
