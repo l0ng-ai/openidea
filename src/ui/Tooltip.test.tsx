@@ -75,15 +75,15 @@ describe("TooltipHost", () => {
       </>,
     );
     const button = screen.getByRole("button");
-    for (const dismiss of [
+    for (const [i, dismiss] of [
       () => fireEvent.pointerOut(button),
       () => fireEvent.pointerDown(button),
       () => fireEvent.keyDown(button, { key: "Escape" }),
       () => fireEvent.scroll(document),
       () => fireEvent.wheel(document),
       () => fireEvent.blur(window),
-    ]) {
-      fireEvent.pointerOver(button);
+    ].entries()) {
+      fireEvent.pointerOver(button, { clientX: i + 1, clientY: i + 1 });
       act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.classList.contains(styles.stripe!)).toBe(stripe === "left" || stripe === "right");
@@ -476,5 +476,32 @@ describe("tooltip fully delayed targets", () => {
     unmount();
     act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("ignores hover changes caused by scrolling under a stationary pointer", () => {
+    render(
+      <>
+        <TooltipHost />
+        <button type="button" {...tooltipAttrs("Stage")}>
+          Stage
+        </button>
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "Stage" });
+    fireEvent.pointerOver(button, { clientX: 10, clientY: 10 });
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+
+    fireEvent.scroll(document);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // Content moved under the pointer: no pointermove happened, so the same position is not a hover.
+    fireEvent.pointerOver(button, { clientX: 10, clientY: 10 });
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.pointerMove(document, { clientX: 20, clientY: 20 });
+    fireEvent.pointerOver(button, { clientX: 20, clientY: 20 });
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
   });
 });

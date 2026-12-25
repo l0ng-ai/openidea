@@ -113,6 +113,13 @@ export function TooltipHost() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastHidden = -Infinity;
     let visible = false;
+    // A scroll can move new content under a stationary pointer, which fires `pointerover` without
+    // `pointermove`. Remember that a scroll happened and where the pointer was so those events do not
+    // rescan truncated text and arm a tooltip while the page did not move under the pointer by hand.
+    let scrolled = false;
+    let hasPointer = false;
+    let pointerX = 0;
+    let pointerY = 0;
 
     const cancelTimer = () => {
       if (timer === undefined) return;
@@ -150,8 +157,26 @@ export function TooltipHost() {
       });
     };
 
+    const onPointerMove = (e: PointerEvent) => {
+      hasPointer = true;
+      pointerX = e.clientX;
+      pointerY = e.clientY;
+      scrolled = false;
+    };
+
+    const onScroll = () => {
+      scrolled = true;
+      hide();
+    };
+
     const onOver = (e: PointerEvent) => {
       const target = e.target as Element | null;
+      const samePointer = hasPointer && pointerX === e.clientX && pointerY === e.clientY;
+      hasPointer = true;
+      pointerX = e.clientX;
+      pointerY = e.clientY;
+      if (scrolled && samePointer) return;
+      scrolled = false;
       const owner = target?.closest?.<HTMLElement>("[data-tooltip]") ?? null;
       // Cut-off text inside an element with a tooltip shows in that tooltip.
       const cut = truncatedText(target, owner);
@@ -190,21 +215,23 @@ export function TooltipHost() {
       hide();
     };
 
+    document.addEventListener("pointermove", onPointerMove, { passive: true });
     document.addEventListener("pointerover", onOver);
     document.addEventListener("pointerout", onOut);
     document.addEventListener("pointerdown", hide, true);
     document.addEventListener("keydown", hide, true);
-    document.addEventListener("scroll", hide, true);
-    document.addEventListener("wheel", hide, { capture: true, passive: true });
+    document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("wheel", onScroll, { capture: true, passive: true });
     window.addEventListener("blur", hide);
     return () => {
       cancelTimer();
+      document.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerout", onOut);
       document.removeEventListener("pointerdown", hide, true);
       document.removeEventListener("keydown", hide, true);
-      document.removeEventListener("scroll", hide, true);
-      document.removeEventListener("wheel", hide, true);
+      document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("wheel", onScroll, true);
       window.removeEventListener("blur", hide);
     };
   }, [document, window]);
