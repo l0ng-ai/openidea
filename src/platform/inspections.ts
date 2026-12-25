@@ -376,6 +376,9 @@ export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment
 /** WebStorm's arrow function braces inspection (`editor/lsp/semantic/javascript/arrowFunctionBraces.ts`). */
 export const JS_ARROW_FUNCTION_BRACES_PRODUCER = "js-arrow-function-braces";
 export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-braces";
+/** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
+export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
+export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -872,6 +875,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "JavaScript and TypeScript",
     description:
       "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.",
+    defaultLevel: "none",
+  },
+  {
+    id: JS_STRING_CONCATENATION_INSPECTION,
+    suppressId: "JSStringConcatenationToES6Template",
+    producer: JS_STRING_CONCATENATION_PRODUCER,
+    name: "String concatenation is used instead of template literal",
+    group: "JavaScript and TypeScript",
+    description:
+      'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
+    // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
     defaultLevel: "none",
   },
   {
