@@ -362,6 +362,9 @@ export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-pro
 /** WebStorm's operator assignment inspection (`editor/lsp/semantic/javascript/operatorAssignment.ts`). */
 export const JS_OPERATOR_ASSIGNMENT_PRODUCER = "js-operator-assignment";
 export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment";
+/** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
+export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
+export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -849,6 +852,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.",
     defaultLevel: "warning",
     defaultEnabled: false,
+  },
+  {
+    id: JS_STRING_CONCATENATION_INSPECTION,
+    suppressId: "JSStringConcatenationToES6Template",
+    producer: JS_STRING_CONCATENATION_PRODUCER,
+    name: "String concatenation is used instead of template literal",
+    group: "JavaScript and TypeScript",
+    description:
+      'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
+    // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
+    defaultLevel: "none",
   },
   {
     id: DJANGO_CLOSE_TAG_INSPECTION,

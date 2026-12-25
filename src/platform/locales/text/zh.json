@@ -16270,5 +16270,8 @@
   "Closing tag without an opening tag": "只有结束标签，没有起始标签",
   "No opening tag for '{name}'": "'{name}' 没有起始标签",
   "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
-  "End comment #} without starting {#": "结束注释 #} 没有起始 {#"
+  "End comment #} without starting {#": "结束注释 #} 没有起始 {#",
+  "String concatenation is used instead of template literal": "使用了字符串拼接而不是模板字面量",
+  "Replace with template string": "替换为模板字符串",
+  "Reports a + chain that joins string literals and expressions, such as \"result: \" + a + \".\", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.": "报告用 + 链连接字符串字面量和表达式的情况，例如 \"result: \" + a + \".\"，并提供将其替换为模板字面量 `result: ${a}.` 的修复。该链必须以字符串字面量开头且至少包含一个表达式；只含常量的链和包含注释的链不报告。"
 }

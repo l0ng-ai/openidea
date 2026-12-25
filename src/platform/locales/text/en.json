@@ -9525,5 +9525,8 @@
   "Closing tag without an opening tag": "Closing tag without an opening tag",
   "No opening tag for '{name}'": "No opening tag for '{name}'",
   "Start comment {# without ending #}": "Start comment {# without ending #}",
-  "End comment #} without starting {#": "End comment #} without starting {#"
+  "End comment #} without starting {#": "End comment #} without starting {#",
+  "String concatenation is used instead of template literal": "String concatenation is used instead of template literal",
+  "Replace with template string": "Replace with template string",
+  "Reports a + chain that joins string literals and expressions, such as \"result: \" + a + \".\", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.": "Reports a + chain that joins string literals and expressions, such as \"result: \" + a + \".\", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone."
 }

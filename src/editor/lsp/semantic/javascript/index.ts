@@ -19,6 +19,7 @@ import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
 import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
 
@@ -224,12 +225,14 @@ const javascriptSemantics: LanguageSemantics = {
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
     ...stringQuotesIntentions(view),
+    ...stringConcatenationIntentions(view),
     ...quotePropertyNamesIntentions(view),
     ...operatorAssignmentIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
     ...operatorAssignmentFixes(view, from, to),
+    ...stringConcatenationFixes(view, from, to),
   ],
 };
 
