@@ -23,6 +23,7 @@ import { installProblemDecorations } from "./decorations";
 import { ProblemsTabs, ProblemsView, useProblemsHeaderMenu } from "./ProblemsView";
 import { UsagesTabs, UsagesView, canExportUsages, exportUsagesToTextFile, useUsagesHeaderMenu } from "./UsagesView";
 import { UsagesPopup } from "./UsagesPopup";
+import { FindUsagesSettingsOverlay, openFindUsagesSettings } from "./FindUsagesDialog";
 import {
   findUsages,
   recentUsageSearches,
@@ -154,6 +155,7 @@ export function activate(): () => void {
       title: "Language Services",
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
+    registerOverlay({ id: "code-insight.findUsagesSettings", component: FindUsagesSettingsOverlay }),
     registerActions([
       alsoInDiff(
         {
@@ -183,6 +185,18 @@ export function activate(): () => void {
         enabled: () => recentUsageSearches().length > 0,
         run: showRecentUsages,
       },
+      alsoInDiff(
+        {
+          id: "find.usagesSettings",
+          title: "Find Usages Settings…",
+          category: "Find",
+          icon: "settings",
+          keywords: ["find usages", "options", "skip one usage", "scope", "text occurrences"],
+          when: EDITOR_WHEN,
+          run: () => openFindUsagesSettings(),
+        },
+        (view) => openFindUsagesSettings(viewContext(view)),
+      ),
       {
         // ⌘R in the Find Usages tool window, as in IDEA.
         id: "usages.rerun",

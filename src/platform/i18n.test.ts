@@ -395,6 +395,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    // The Python import styles (from <module> import <name> / import <module>.<name>), syntax kept as written.
+    "from <module> import <name>",
+    "import <module>.<name>",
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
@@ -482,6 +485,20 @@ describe("catalogs", () => {
     "MCP",
     // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
     "https://relay.example:3340",
+    // Live template context names kept as written: language, format and template names.
+    "TypeScript JSX",
+    "JavaScript JSX",
+    "C",
+    "C++",
+    "TOML",
+    "Dockerfile",
+    "Vue",
+    "Svelte",
+    "Zig",
+    "HTTP",
+    "Django HTML",
+    "Jinja HTML",
+    "JSX",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 
