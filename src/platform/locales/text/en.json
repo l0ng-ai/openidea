@@ -9392,5 +9392,9 @@
   "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.": "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
   "Ignore comparison to zero": "Ignore comparison to zero",
   "Expression can be simplified": "Expression can be simplified",
-  "Replace boolean expression with '{replacement}'": "Replace boolean expression with '{replacement}'"
+  "Replace boolean expression with '{replacement}'": "Replace boolean expression with '{replacement}'",
+  "Unresolved Django partial name": "Unresolved Django partial name",
+  "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.": "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.",
+  "Partial '{name}' not found": "Partial '{name}' not found",
+  "Create partial '{name}'": "Create partial '{name}'"
 }

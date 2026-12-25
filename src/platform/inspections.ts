@@ -315,6 +315,10 @@ export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-templa
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
 
+/** Django template partial names in `{% partial %}` that the template does not define (`features/django/templatePartials.ts`). */
+export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
+export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -428,6 +432,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_PARTIAL_INSPECTION,
+    producer: DJANGO_UNRESOLVED_PARTIAL_PRODUCER,
+    name: "Unresolved Django partial name",
+    group: "Django",
+    description:
+      "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.",
     defaultLevel: "warning",
   },
   {
