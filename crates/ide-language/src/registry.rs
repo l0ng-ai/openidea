@@ -1856,6 +1856,8 @@ mod tests {
             ("x.h", "c"),
             ("x.hpp", "cpp"),
             ("x.cc", "cpp"),
+            ("kernel.cu", "cpp"),
+            ("kernel.cuh", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
             ("Views/Home/Index.cshtml", "razor"),

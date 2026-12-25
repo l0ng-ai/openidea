@@ -101,7 +101,7 @@ function extensionOf(path: string): string {
 const FAMILIES: readonly string[][] = [
   ["java", "kt", "kts", "scala", "groovy"],
   ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte"],
-  ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "m", "mm"],
+  ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "cu", "cuh", "m", "mm"],
   ["py", "pyi"],
   ["rb", "rake"],
   ["ex", "exs"],

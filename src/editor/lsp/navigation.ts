@@ -162,7 +162,7 @@ export async function navigateTo(loc: Location) {
 const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
 const NAME_MATCH_NOTE = "Matched by name only";
-const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i;
 
 /** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
 function fileStem(path: string): string {
