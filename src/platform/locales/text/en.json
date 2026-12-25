@@ -5634,6 +5634,7 @@
   "Retry Connection": "Retry Connection",
   "Retry Fetch": "Retry Fetch",
   "Retry Loading Conversation": "Retry Loading Conversation",
+  "Retry loading {name}": "Retry loading {name}",
   "Retry after a Cursor error": "Retry after a Cursor error",
   "Retry {attempt}": "Retry {attempt}",
   "Return to New Worktree": "Return to New Worktree",
