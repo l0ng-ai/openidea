@@ -251,8 +251,9 @@ export const openideaTheme = EditorView.theme({
   // No horizontal bounce: it pulls the gutter away from the edge.
   ".cm-scroller": { overscrollBehavior: "none contain", backgroundColor: "inherit" },
   ".cm-content": {
-    // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
-    padding: "0 0 8px 0",
+    // No top padding: the first line starts at the top edge, as in IDEA, and so does its selection.
+    // Reserve two lines of breathing room below the last line (overridden when scrollPastEnd is on).
+    padding: "0 0 calc(2 * var(--openidea-editor-line-height, var(--lh-code))) 0",
     caretColor: "var(--caret, var(--fg-strong))",
     cursor: "text",
   },
