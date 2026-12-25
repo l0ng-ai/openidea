@@ -879,6 +879,14 @@ fn parse_partial_locations(mut val: Value, conv: &convert::Conv<'_>, server_name
     out
 }
 
+/// Time between two updates of a streamed usage list. Every update carries the whole list, so the
+/// time grows with it: a search with tens of thousands of usages doesn't keep resending them.
+fn partial_interval(shown: usize) -> Duration {
+    const BASE: Duration = Duration::from_millis(60);
+    const LOCATIONS_PER_STEP: usize = 1000;
+    BASE * u32::try_from(shown / LOCATIONS_PER_STEP).unwrap_or(u32::MAX).clamp(1, 50)
+}
+
 fn goto_method(kind: GotoKind) -> (&'static str, &'static str, &'static str) {
     match kind {
         GotoKind::Definition => ("textDocument/definition", "definitionProvider", "go to definition"),
@@ -3931,7 +3939,6 @@ impl LspManager {
                         };
                         let conv = self.conv(t.enc());
                         if let Some(on_partial) = stream_partial {
-                            const PARTIAL_COALESCE: Duration = Duration::from_millis(60);
                             let mut stream = t.server.begin_partial_results();
                             params["partialResultToken"] = json!(stream.token());
                             let baseline = streamed_baseline.lock().clone();
@@ -3994,7 +4001,7 @@ impl LspManager {
                             futures::pin_mut!(call);
                             let final_locs = loop {
                                 let can_emit = dirty && !cancel.is_cancelled() && !(indexing_at_start && !has_workspace_loc);
-                                let flush_at = last_emit + PARTIAL_COALESCE;
+                                let flush_at = last_emit + partial_interval(ui_locs.len());
                                 let wait_flush = can_emit && emitted_once;
                                 tokio::select! {
                                     biased;
@@ -4025,7 +4032,7 @@ impl LspManager {
                                                 let ready_to_emit = dirty
                                                     && !cancel.is_cancelled()
                                                     && !(indexing_at_start && !has_workspace_loc)
-                                                    && (!emitted_once || last_emit.elapsed() >= PARTIAL_COALESCE);
+                                                    && (!emitted_once || last_emit.elapsed() >= partial_interval(ui_locs.len()));
                                                 if ready_to_emit {
                                                     on_partial(References {
                                                         locations: ui_locs.clone(),
@@ -7598,6 +7605,19 @@ mod timeout_tests {
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Protocol("bad".into()))));
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Cancelled)));
         assert!(!is_timeout(&IdeError::new(ErrorKind::Protocol, "jdtls: NoSuchMethodError")));
+    }
+}
+
+#[cfg(test)]
+mod partial_interval_tests {
+    use super::*;
+
+    #[test]
+    fn long_usage_lists_are_resent_less_often() {
+        assert_eq!(partial_interval(0), Duration::from_millis(60));
+        assert_eq!(partial_interval(1999), Duration::from_millis(60));
+        assert_eq!(partial_interval(10_000), Duration::from_millis(600));
+        assert_eq!(partial_interval(usize::MAX), Duration::from_secs(3));
     }
 }
 
