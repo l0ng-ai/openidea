@@ -13,12 +13,17 @@ const mocks = vi.hoisted(() => ({
   openDialog: vi.fn(),
   invokeLocal: vi.fn(),
   agentStageAttachment: vi.fn(),
+  clipboardFileList: vi.fn(),
+  dragDrop: null as ((event: unknown) => void) | null,
   notify: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
-    onDragDropEvent: () => Promise.resolve(() => {}),
+    onDragDropEvent: (handler: (event: unknown) => void) => {
+      mocks.dragDrop = handler;
+      return Promise.resolve(() => {});
+    },
   }),
 }));
 
@@ -31,6 +36,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       fsProbe: async () => ({ status: "ok", data: null }),
       agentStageAttachment: (...args: unknown[]) => mocks.agentStageAttachment(...args),
+      clipboardFileList: () => mocks.clipboardFileList(),
     },
   };
 });
@@ -88,6 +94,8 @@ beforeEach(() => {
   mocks.openDialog.mockReset().mockResolvedValue(null);
   mocks.invokeLocal.mockReset().mockResolvedValue(null);
   mocks.agentStageAttachment.mockReset();
+  mocks.clipboardFileList.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  mocks.dragDrop = null;
   mocks.notify.mockReset();
   useProject.setState({ project: { root: "/workspace", trusted: true } as ProjectInfo, settings: null });
   useAgents.setState({
@@ -220,6 +228,84 @@ describe("Composer Attach File…", () => {
     expect(chip?.getAttribute("title")).toContain("12 B");
     expect(chip?.getAttribute("title")).toContain("Staged read-only copy");
     expect(chip?.getAttribute("title")).toContain("PDF is sent as a file reference");
+  });
+
+  describe("files of this computer in a remote window", () => {
+    // The first is a path the remote project also has: still this computer's file.
+    const paths = ["/workspace/notes.md", "/Users/me/spec.pdf"];
+
+    beforeEach(() => {
+      mocks.remote = true;
+      mocks.invokeLocal.mockImplementation((cmd: string, args: { path?: string }) => {
+        if (cmd !== "fs_read_range") return Promise.resolve(null);
+        if (args.path === "/Users/me/folder") return Promise.reject(new Error("Is a directory"));
+        const total = args.path === "/Users/me/huge.bin" ? 26 * 1024 * 1024 : 5;
+        return Promise.resolve({ offset: 0, data: btoa("bytes"), total });
+      });
+      mocks.agentStageAttachment.mockImplementation((_task: unknown, name: string) =>
+        Promise.resolve({ status: "ok", data: { path: `/remote/store/${name}`, name, size: 5, mimeType: null } }),
+      );
+    });
+
+    const renderComposer = () =>
+      render(
+        <Composer
+          id={ID}
+          placeholder="Ask"
+          root="/workspace"
+          projectRoot="/workspace"
+          commands={[]}
+          history={[]}
+          config={[]}
+          onSubmit={vi.fn()}
+        />,
+      ).container;
+
+    const paste = (container: HTMLElement) =>
+      fireEvent.paste(container.querySelector(".cm-content")!, {
+        clipboardData: {
+          files: [new File([], "spec.pdf", { type: "application/pdf" })],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+
+    const expectStaged = () =>
+      waitFor(() => {
+        expect(composerDraft(ID).files.map((f) => [f.path, f.staged])).toEqual([
+          ["/remote/store/notes.md", true],
+          ["/remote/store/spec.pdf", true],
+        ]);
+        expect(composerDraft(ID).text).toBe("");
+      });
+
+    it("uploads pasted files", async () => {
+      mocks.clipboardFileList.mockResolvedValue({ status: "ok", data: paths });
+      paste(renderComposer());
+      await expectStaged();
+      expect(mocks.agentStageAttachment).toHaveBeenCalledWith(null, "spec.pdf", btoa("bytes"));
+      expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it("uploads dropped files", async () => {
+      renderComposer();
+      await waitFor(() => expect(mocks.dragDrop).not.toBeNull());
+      mocks.dragDrop!({ payload: { type: "drop", paths, position: { x: 0, y: 0 } } });
+      await expectStaged();
+    });
+
+    it("reports a folder and a file over the limit, and uploads the rest", async () => {
+      mocks.clipboardFileList.mockResolvedValue({
+        status: "ok",
+        data: ["/Users/me/folder", "/Users/me/huge.bin", "/Users/me/spec.pdf"],
+      });
+      paste(renderComposer());
+      await waitFor(() => expect(composerDraft(ID).files.map((f) => f.rel)).toEqual(["spec.pdf"]));
+      expect(mocks.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
+        ["Cannot attach file", "folder"],
+        ["File too large", "huge.bin is over 25 MB."],
+      ]);
+    });
   });
 
   it("opens the local file input instead of the desktop/host dialog on paired mobile clients", async () => {

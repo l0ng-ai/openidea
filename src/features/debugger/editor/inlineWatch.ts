@@ -2,13 +2,12 @@
 import type { Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { showHint } from "@/editor/lsp/hint";
 import { tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui/icons";
 import { debugDocPath, inlineWatchesOf, removeInlineWatch, useInlineWatches, type InlineWatch } from "../inlineWatches";
 import { activeSession, useExecutionPoint } from "../state";
 import { inlineValue, oneLine, shownValue } from "../values";
-import { valueHint } from "./valueTooltip";
+import { showQuickValue } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 const MAX_VALUE = 40;
@@ -44,10 +43,7 @@ class InlineWatchWidget extends WidgetType {
       const variable = useInlineWatches.getState().results[id]?.variable;
       if (session?.status !== "paused" || !variable) return;
       const pos = view.posAtDOM(span);
-      showHint(view, () => valueHint(view, expression, variable, session.id, null, { pos }), {
-        pos,
-        timeout: 60_000,
-      });
+      showQuickValue(view, pos, expression, variable, session.id, null);
     });
     const remove = document.createElement("button");
     remove.type = "button";
