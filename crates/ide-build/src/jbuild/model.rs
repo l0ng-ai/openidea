@@ -2,6 +2,7 @@
 //! recorded by the prepare run (`java/java-build` `BuildModel`, `gradle-build.init.gradle`), and when that run is due.
 use super::*;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
@@ -197,8 +198,10 @@ pub(super) fn prepare_fingerprint(
     linked: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
-    let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
+    let local_repo = fingerprint::named_repository(step).or(local_repo);
+    let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo.clone()) else { return Ok(None) };
     inputs.extend(linked);
+    inputs.extend(fingerprint::named_settings(step));
     for project in reactor {
         // Decides whether the project compiles into Maven's own output folders.
         inputs.push(subdir(root, &project.dir).join(".project"));
@@ -231,8 +234,13 @@ pub(super) fn prepare_fingerprint(
     }
     inputs.sort();
     inputs.dedup();
-    let parameters = serde_json::to_string(&(MODEL_VERSION, jar_version, &step.program, &step.args, &step.env))
-        .map_err(|e| IdeError::internal(e.to_string()))?;
+    // Hashed: the variables can hold credentials.
+    let mut options = std::hash::DefaultHasher::new();
+    (local_repo, fingerprint::option_vars(step)).hash(&mut options);
+    let options = options.finish();
+    let parameters =
+        serde_json::to_string(&(MODEL_VERSION, jar_version, &step.program, &step.args, &step.env, options))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint::new(parameters, fingerprint::scan_all(root, inputs, cancel)?)))
 }
 

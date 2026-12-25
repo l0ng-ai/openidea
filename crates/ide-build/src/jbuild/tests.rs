@@ -72,6 +72,83 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
 }
 
 #[test]
+fn a_model_is_reused_with_the_repository_maven_is_told_to_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The opened folder is a module: `.mvn` is above it.
+    let (build, root) = (tmp.path().join("build"), tmp.path().join("build/app"));
+    let parent = "<groupId>corp</groupId><artifactId>parent</artifactId><version>1</version>";
+    write(
+        &root,
+        "pom.xml",
+        &format!("<project><parent>{parent}<relativePath/></parent><artifactId>app</artifactId></project>"),
+    );
+    let repo = tmp.path().join("repo");
+    write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}</project>"));
+    fs::create_dir_all(tmp.path().join("empty")).unwrap();
+    let env = |vars: [Option<String>; 2]| {
+        let [opts, args] = vars.map(|value| value.map(Into::into));
+        ide_core::project_env::set(&build, vec![("MAVEN_OPTS".into(), opts), ("MAVEN_ARGS".into(), args)]);
+    };
+    let config = |name: &str, text: &str| write(&build, &format!(".mvn/{name}"), text);
+    let model = BuildModel { maven: Some(maven::load(&root)), ..Default::default() };
+    let project = &model.maven.as_ref().unwrap().projects[0];
+    let fingerprint = |args: &[&str]| {
+        let (step, cancel) = (maven_build_step("mvn", args, &root), CancellationToken::new());
+        model::prepare_fingerprint(&root, &[project], &step, None, "test", Vec::new(), &cancel).unwrap()
+    };
+    let option = |name: &str| format!("-Dmaven.repo.local={}", tmp.path().join(name).display());
+
+    env([None, None]);
+    config("maven.config", "");
+    assert!(fingerprint(&[]).is_none(), "the parent isn't in the default repository");
+    config("jvm.config", &format!("-Xmx1g {}\n", option("repo")));
+    assert!(fingerprint(&[]).is_some(), "jvm.config");
+    config("jvm.config", &format!("# {}\n-Xmx1g\n", option("repo")));
+    assert!(fingerprint(&[]).is_none(), "a comment");
+    config("jvm.config", &option("repo"));
+    env([Some(option("empty")), None]);
+    assert!(fingerprint(&[]).is_none(), "Maven versions differ in which of the two wins");
+    config("jvm.config", "");
+    env([Some(option("repo")), None]);
+    assert!(fingerprint(&[]).is_some(), "MAVEN_OPTS");
+    env([Some(option("empty")), None]);
+    config("maven.config", &format!("{}\n", option("repo")));
+    assert!(fingerprint(&[]).is_some(), "maven.config wins over MAVEN_OPTS");
+    config("maven.config", "-Dmaven.repo.local=../../repo\n");
+    assert!(fingerprint(&[]).is_some(), "from the folder Maven runs in");
+    env([None, Some(option("empty"))]);
+    assert!(fingerprint(&[]).is_none(), "MAVEN_ARGS wins over maven.config");
+    env([None, None]);
+    let explicit = option("empty");
+    assert!(fingerprint(&[&explicit]).is_none(), "the option of the step wins");
+    let launch =
+        || crate::compile::launch_fingerprint(&root, &model, &root, false, None, &CancellationToken::new()).unwrap();
+    assert!(launch().is_some(), "a launch Maven builds");
+
+    // What Maven reads still makes both stale.
+    config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n");
+    write(tmp.path(), "settings.xml", "<settings/>");
+    let mut before = (fingerprint(&[]).unwrap(), launch().unwrap());
+    assert!(before == (fingerprint(&[]).unwrap(), launch().unwrap()));
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("parent", &|| {
+            write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}<name>n</name></project>"))
+        }),
+        ("settings", &|| write(tmp.path(), "settings.xml", "<settings><offline/></settings>")),
+        ("options", &|| config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n-Pdev\n")),
+        ("environment", &|| env([None, Some("-Pdev".into())])),
+    ];
+    for (what, change) in changes {
+        change();
+        let after = (fingerprint(&[]).unwrap(), launch().unwrap());
+        assert!(before.0 != after.0, "the model after {what}");
+        assert!(before.1 != after.1, "the launch after {what}");
+        before = after;
+    }
+    ide_core::project_env::remove(&build);
+}
+
+#[test]
 fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     // Maven reports absolute basedirs whose spelling can differ from the opened folder on Windows
     // (`D:/worktree/jxc/organ` against `d:\\worktree\\jxc`); coordinates always name a reactor project.
