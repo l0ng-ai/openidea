@@ -9468,5 +9468,8 @@
   "Line height unit": "Line height unit",
   "Line spacing": "Line spacing",
   "px": "px",
-  "× font": "× font"
+  "× font": "× font",
+  "Reassigning the first argument of a method": "Reassigning the first argument of a method",
+  "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.": "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+  "Method's parameter '{name}' reassigned": "Method's parameter '{name}' reassigned"
 }

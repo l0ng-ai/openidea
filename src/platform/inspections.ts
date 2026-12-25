@@ -351,6 +351,8 @@ export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-doc
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
 export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
 export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-arg-assignment";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -750,6 +752,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION,
+    suppressId: "PyMethodFirstArgAssignment",
+    producer: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER,
+    name: "Reassigning the first argument of a method",
+    group: "Python",
+    description:
+      "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
     defaultLevel: "warning",
   },
 ];

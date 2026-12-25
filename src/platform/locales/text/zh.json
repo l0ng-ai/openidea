@@ -16213,5 +16213,8 @@
   "Line height unit": "行高单位",
   "Line spacing": "行间距",
   "px": "px",
-  "× font": "× 字高"
+  "× font": "× 字高",
+  "Reassigning the first argument of a method": "重新赋值方法的第一个参数",
+  "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.": "报告方法体中对方法第一个参数（例如 self 或 cls）的重新赋值，包括在嵌套函数中以及作为嵌套函数或类名的情况。不检查静态方法、类体、模块级代码以及声明为 *args 或 **kwargs 的第一个参数。这是仅基于语法的检查，不提供快速修复。",
+  "Method's parameter '{name}' reassigned": "方法的参数 '{name}' 被重新赋值"
 }
