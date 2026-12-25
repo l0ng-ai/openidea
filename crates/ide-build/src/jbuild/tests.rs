@@ -2465,6 +2465,20 @@ fn builds_gradle_projects_that_enable_isolated_projects() {
     assert!(f.out("t.app/classes/a/A.class").is_file());
 }
 
+/// The prepare script uses nothing deprecated: Gradle would fail these builds for it.
+#[test]
+fn builds_gradle_projects_that_fail_on_deprecated_features() {
+    let Some(f) = Fixture::gradle(&[
+        ("gradle.properties", "org.gradle.daemon=false\norg.gradle.warning.mode=fail\n"),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}\n{}", built.messages, build_output_tail(&f.events.lock().unwrap()));
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+}
+
 #[test]
 fn leaves_gradle_projects_with_other_compilers_to_gradle() {
     let Some(f) = Fixture::gradle(&[
