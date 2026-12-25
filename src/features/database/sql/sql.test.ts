@@ -465,6 +465,28 @@ describe("analysis", () => {
     expect(at("create table |").context.kind).not.toBe("table");
   });
 
+  it("does not take a function's FROM for the query's FROM", () => {
+    expect(at("select extract(year from created_at|) y from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select trim(leading 'x' from name|) t from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select * from (select id from orders|) x").context).toEqual({ kind: "table", join: false });
+    expect(at("select id from users where id is not distinct from |id", "postgres").context.kind).toBe("column");
+  });
+
+  it("keeps tables in parenthesized joins and data-modifying CTEs", () => {
+    expect(at("select * from (users u join |orders o on o.user_id = u.id)").context).toEqual({
+      kind: "table",
+      join: true,
+    });
+    for (const sql of ["delete from |", "insert into |", "update |"])
+      expect(at(`with x as (${sql}) select 1`, "postgres").context).toEqual({ kind: "table", join: false });
+  });
+
   it("resolves aliases, CTEs, derived tables and enclosing queries", () => {
     const a = at(
       "with recent as (select id, total as amount from orders) select r.| from recent r join users u on u.id = r.id",
@@ -1055,6 +1077,18 @@ describe("resolve", () => {
     expect(problems("insert into users (emial) values (1);")).toEqual(["emial: Unable to resolve column 'emial'"]);
     expect(problems("update users set nme = 1;")).toEqual(["nme: Unable to resolve column 'nme'"]);
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
+  });
+
+  it("keeps a function's argument list out of table positions", () => {
+    expect(problems("select extract(year from created_at) y from users order by y;", "postgres")).toEqual([]);
+    expect(problems("select trim(leading 'x' from name) t from users;", "postgres")).toEqual([]);
+    expect(problems("select extract(month from created_at) from users;", "mysql")).toEqual([]);
+    expect(new SqlResolver("from users select extract(year from created_at);", "duckdb", model).problems()).toEqual([]);
+    // A real FROM keeps checking its table, inside and outside function calls.
+    expect(problems("select extract(year from created_at) y from nope;", "postgres")).toEqual([
+      "nope: Unable to resolve table 'nope'",
+    ]);
+    expect(problems("select (select count(*) from users) c from orders;")).toEqual([]);
   });
 
   it("accepts output aliases defined without AS", () => {
