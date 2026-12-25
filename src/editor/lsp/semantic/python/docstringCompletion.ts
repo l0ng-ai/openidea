@@ -148,7 +148,6 @@ function dispatchCompletion(view: EditorView, from: number, to: number, text: st
 export function pythonDocstringCompletion(ctx: CompletionContext): CompletionResult | null {
   const format = editorPrefs().docstringFormat;
   if (format === "plain") return null;
-  if (!inDocstring(ctx.state, ctx.pos)) return null;
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
 
@@ -158,7 +157,7 @@ export function pythonDocstringCompletion(ctx: CompletionContext): CompletionRes
     if (!match || !match[2]!.startsWith(marker)) return null;
     const typed = match[2]!;
     const tags = (format === "rest" ? REST_TAGS : EPYTEXT_TAGS).filter((tag) => tag.startsWith(typed));
-    if (!tags.length) return null;
+    if (!tags.length || !inDocstring(ctx.state, ctx.pos)) return null;
     const from = line.from + match[1]!.length;
     return {
       from,
@@ -180,7 +179,7 @@ export function pythonDocstringCompletion(ctx: CompletionContext): CompletionRes
   if (!typed && !ctx.explicit) return null;
   const lower = typed.toLowerCase();
   const matching = sections.filter((section) => !lower || section.toLowerCase().startsWith(lower));
-  if (!matching.length) return null;
+  if (!matching.length || !inDocstring(ctx.state, ctx.pos)) return null;
   const from = line.from + indent.length;
   return {
     from,
