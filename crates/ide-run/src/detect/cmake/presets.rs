@@ -49,7 +49,13 @@ pub fn profiles(root: &Path, settings: &CMakeSettings, toolchains: &[Toolchain])
     if settings.profiles.is_none() && enabled.is_empty() {
         return None;
     }
-    if let Some(at) = enabled.iter().position(|p| p.name == settings.active_profile) {
+    let active = &settings.active_profile;
+    // A selection saved when its configure preset had a single build preset names the configure preset.
+    if let Some(at) = enabled
+        .iter()
+        .position(|p| p.name == *active)
+        .or_else(|| enabled.iter().position(|p| p.preset.as_ref().is_some_and(|r| r.configure == *active)))
+    {
         let active = enabled.remove(at);
         enabled.insert(0, active);
     }
@@ -196,7 +202,8 @@ fn warn_once(root: &Path, problem: String) {
 }
 
 /// One profile per visible configure preset whose condition holds, in file order (the user
-/// file's own presets after the project's). Empty without a presets file.
+/// file's own presets after the project's); with several usable build presets, one per build
+/// preset, called `<configure> - <build>` as in CLion. Empty without a presets file.
 pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
     let mut raw = Raw::default();
     let user = root.join(USER);
@@ -233,7 +240,8 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
                 dir
             }
         };
-        let companion = |resolver: &Resolver| -> Result<Option<(String, Value)>, String> {
+        let companions = |resolver: &Resolver| -> Result<Vec<(String, Value)>, String> {
+            let mut found = Vec::new();
             for other in &resolver.order {
                 let candidate = resolver.resolve(other)?;
                 let context = Context::new(root, other, generator.as_deref(), &candidate);
@@ -241,28 +249,17 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
                     && candidate.value["configurePreset"] == name.as_str()
                     && condition(&candidate.value["condition"], &context)
                 {
-                    return Ok(Some((other.clone(), candidate.value)));
+                    found.push((other.clone(), candidate.value));
                 }
             }
-            Ok(None)
+            Ok(found)
         };
-        let build_preset = companion(&build)?;
-        // Multi-config generators take the configuration from the build preset; single-config
-        // ones from CMAKE_BUILD_TYPE. Targets and run configurations follow the same one.
-        let build_type = match &preset.value["cacheVariables"]["CMAKE_BUILD_TYPE"] {
-            Value::String(s) => Some(s.clone()),
-            Value::Object(o) => o.get("value").and_then(Value::as_str).map(String::from),
+        let build_presets = companions(&build)?;
+        let cache_build_type = match &preset.value["cacheVariables"]["CMAKE_BUILD_TYPE"] {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(o) => o.get("value").and_then(Value::as_str),
             _ => None,
-        }
-        .or_else(|| build_preset.as_ref().and_then(|(_, b)| b["configuration"].as_str().map(String::from)))
-        .map(|t| context.expand(&t))
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "Debug".into());
-        let mut build_args = Vec::new();
-        // A build preset's own job count wins over the IDE's default one.
-        if let Some(jobs) = build_preset.as_ref().and_then(|(_, b)| b["jobs"].as_u64()) {
-            build_args.extend(["-j".to_owned(), jobs.to_string()]);
-        }
+        };
         // `null` unsets a variable an inherited preset set.
         let cache_variables: Vec<String> = preset.value["cacheVariables"]
             .as_object()
@@ -272,30 +269,57 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
             .map(|(key, _)| key.clone())
             .collect();
         let toolchain_file = preset.value["toolchainFile"].as_str().is_some_and(|f| !f.trim().is_empty());
-        profiles.push(CMakeProfile {
-            name: name.clone(),
-            build_type,
-            // Shown in the settings and kept by a copy; `cmake --preset` sets it by itself.
-            generator: generator.clone().unwrap_or_default(),
-            cmake_args,
-            build_dir,
-            build_args,
-            env: context.environment(),
-            // Enabled until the user saves a selection. `listed` applies that selection.
-            enabled: true,
-            // CLion's vendor field picks the toolchain of a preset.
-            toolchain: preset.value["vendor"]["jetbrains.com/clion"]["toolchain"].as_str().unwrap_or_default().into(),
-            cmake_program: None,
-            debugger: None,
-            container: false,
-            preset: Some(CMakePresetRef {
-                configure: name.clone(),
-                build: build_preset.map(|(name, _)| name),
-                test: companion(&test)?.map(|(name, _)| name),
-                cache_variables,
-                toolchain_file,
-            }),
-        });
+        let test_presets = companions(&test)?;
+        let profile = |build_preset: Option<&(String, Value)>| {
+            let field = |key: &str| build_preset.map_or(&Value::Null, |(_, b)| &b[key]);
+            // The one that tests what the build preset builds.
+            let test_preset = test_presets
+                .iter()
+                .find(|(_, t)| t["configuration"] == *field("configuration"))
+                .or_else(|| test_presets.first());
+            CMakeProfile {
+                name: match build_preset {
+                    Some((build, _)) if build_presets.len() > 1 => format!("{name} - {build}"),
+                    _ => name.clone(),
+                },
+                // Multi-config generators take the configuration from the build preset; single-config
+                // ones from CMAKE_BUILD_TYPE. Targets and run configurations follow the same one.
+                build_type: cache_build_type
+                    .or_else(|| field("configuration").as_str())
+                    .map(|t| context.expand(t))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "Debug".into()),
+                // Shown in the settings and kept by a copy; `cmake --preset` sets it by itself.
+                generator: generator.clone().unwrap_or_default(),
+                cmake_args: cmake_args.clone(),
+                build_dir: build_dir.clone(),
+                // A build preset's own job count wins over the IDE's default one.
+                build_args: field("jobs").as_u64().map(|jobs| vec!["-j".into(), jobs.to_string()]).unwrap_or_default(),
+                env: context.environment(),
+                // Enabled until the user saves a selection. `listed` applies that selection.
+                enabled: true,
+                // CLion's vendor field picks the toolchain of a preset.
+                toolchain: preset.value["vendor"]["jetbrains.com/clion"]["toolchain"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                cmake_program: None,
+                debugger: None,
+                container: false,
+                preset: Some(CMakePresetRef {
+                    configure: name.clone(),
+                    build: build_preset.map(|(name, _)| name.clone()),
+                    test: test_preset.map(|(name, _)| name.clone()),
+                    cache_variables: cache_variables.clone(),
+                    toolchain_file,
+                }),
+            }
+        };
+        if build_presets.is_empty() {
+            profiles.push(profile(None));
+        } else {
+            profiles.extend(build_presets.iter().map(|build| profile(Some(build))));
+        }
     }
     Ok(profiles)
 }
@@ -645,7 +669,7 @@ mod tests {
             json!({"version": 6, "configurePresets": [{"name": "included", "binaryDir": "${fileDir}/../build/inc"}]}),
         );
         let profiles = load(root.path()).unwrap();
-        assert_eq!(names(&profiles), ["included", "release", "this-host"]);
+        assert_eq!(names(&profiles), ["included", "release - build-release", "release - build-release-2", "this-host"]);
         let release = &profiles[1];
         assert_eq!(release.build_dir, "out/release");
         assert_eq!(release.build_type, "Release");
@@ -656,9 +680,51 @@ mod tests {
         let reference = release.preset.as_ref().unwrap();
         assert_eq!(reference.build.as_deref(), Some("build-release"));
         assert_eq!(reference.test.as_deref(), Some("test-release"));
+        let extra = &profiles[2];
+        assert_eq!(extra.build_dir, "out/release");
+        assert_eq!(extra.build_type, "Release");
+        assert_eq!(extra.build_args, [] as [&str; 0]);
+        let reference = extra.preset.as_ref().unwrap();
+        assert_eq!(reference.build.as_deref(), Some("build-release-2"));
+        assert_eq!(reference.test.as_deref(), Some("test-release"));
         assert_eq!(profiles[0].build_dir, "build/inc");
-        assert_eq!(profiles[2].build_type, "Debug");
-        assert!(profiles[2].preset.as_ref().unwrap().build.is_none());
+        assert_eq!(profiles[3].build_type, "Debug");
+        assert!(profiles[3].preset.as_ref().unwrap().build.is_none());
+    }
+
+    #[test]
+    fn every_build_preset_of_a_configure_preset_is_selectable() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            PROJECT,
+            json!({"version": 6,
+                "configurePresets": [{"name": "x64", "generator": "Ninja Multi-Config", "binaryDir": "${sourceDir}/out/x64"}],
+                "buildPresets": [
+                    {"name": "x64-debug", "configurePreset": "x64", "configuration": "Debug"},
+                    {"name": "x64-release", "configurePreset": "x64", "configuration": "Release"}],
+                "testPresets": [
+                    {"name": "test-release", "configurePreset": "x64", "configuration": "Release"},
+                    {"name": "test-debug", "configurePreset": "x64", "configuration": "Debug"}]}),
+        );
+        let profiles = load(root.path()).unwrap();
+        assert_eq!(names(&profiles), ["x64 - x64-debug", "x64 - x64-release"]);
+        assert_eq!(profiles[0].build_type, "Debug");
+        assert_eq!(profiles[0].build_dir, "out/x64");
+        assert_eq!(profiles[0].preset.as_ref().unwrap().build.as_deref(), Some("x64-debug"));
+        assert_eq!(profiles[1].build_type, "Release");
+        assert_eq!(profiles[1].build_dir, "out/x64");
+        assert_eq!(profiles[1].preset.as_ref().unwrap().build.as_deref(), Some("x64-release"));
+        let tests: Vec<_> = profiles.iter().map(|p| p.preset.as_ref().unwrap().test.as_deref()).collect();
+        assert_eq!(tests, [Some("test-debug"), Some("test-release")]);
+
+        // Enabling the configure preset enables both, and one of them can be the active profile.
+        let mut settings = CMakeSettings { enabled_presets: vec!["x64".into()], ..Default::default() };
+        let active = |settings: &CMakeSettings| super::profiles(root.path(), settings, &[]).unwrap()[0].name.clone();
+        settings.active_profile = "x64 - x64-release".into();
+        assert_eq!(active(&settings), "x64 - x64-release");
+        settings.active_profile = "x64".into();
+        assert_eq!(active(&settings), "x64 - x64-debug");
     }
 
     #[test]
