@@ -157,6 +157,21 @@ fn process_exists(pid: i32) -> bool {
     if !rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok()) {
         return false;
     }
+    zombie(pid)
+}
+
+/// Whether `pid` is a zombie: it has exited but its parent hasn't reaped it yet. Linux reads
+/// `/proc`; other Unixes ask `ps` (its `stat=` starts with the state).
+#[cfg(target_os = "linux")]
+fn zombie(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        // `comm` may contain spaces, so anchor on the closing parenthesis; the next field is the state.
+        stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn zombie(pid: i32) -> bool {
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
@@ -165,11 +180,36 @@ fn process_exists(pid: i32) -> bool {
 
 /// Processes started as `openidea-server --daemon <socket> <build>`.
 fn daemon_pids(socket: &Path) -> Result<Vec<i32>, String> {
-    let out = Command::new("ps")
-        .args(["-axww", "-o", "pid=", "-o", "args="])
-        .output()
-        .map_err(|e| format!("cannot list processes: {e}"))?;
-    Ok(daemon_pids_in(&String::from_utf8_lossy(&out.stdout), &socket.to_string_lossy()))
+    let lines = process_lines().map_err(|e| format!("cannot list processes: {e}"))?;
+    Ok(daemon_pids_in(&lines, &socket.to_string_lossy()))
+}
+
+/// `pid args` lines for every process: Linux reads `/proc`, which exists even without `ps`
+/// (NixOS keeps it out of the default `PATH`, slim containers don't ship it at all).
+#[cfg(target_os = "linux")]
+fn process_lines() -> io::Result<String> {
+    let mut lines = String::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let args = cmdline
+            .split(|&byte| byte == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push_str(&format!("{pid} {args}\n"));
+    }
+    Ok(lines)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_lines() -> io::Result<String> {
+    let out = Command::new("ps").args(["-axww", "-o", "pid=", "-o", "args="]).output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
@@ -307,5 +347,13 @@ mod tests {
                   590000 grep --daemon /root/.openidea/run/s-de2d.sock.bak\n";
         assert_eq!(daemon_pids_in(ps, "/root/.openidea/run/s-de2d.sock"), [581660]);
         assert!(daemon_pids_in(ps, "/root/.openidea/run/s-none.sock").is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_running_process_is_not_a_zombie() {
+        assert!(!zombie(std::process::id() as i32));
+        // `ps` reports a `stat=` of "Z+" style states; `/proc/<pid>/stat` puts the state
+        // right after the parenthesis of a `comm` that may itself contain spaces.
     }
 }
