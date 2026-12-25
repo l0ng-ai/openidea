@@ -157,6 +157,7 @@ describe("inspections tree", () => {
       "builtin:python-redundant-parentheses",
       "builtin:python-comparison-with-none",
       "builtin:python-list-creation",
+      "builtin:python-augment-assignment",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -204,7 +205,8 @@ describe("inspections tree", () => {
     o = setEnabled(o, ruff, false);
     expect(checkState(o, ruff)).toBe("off");
     o = setEnabled(o, python, true);
-    expect(o).toEqual({});
+    // The Python group has an inspection that is off by default, so turning it on records that one.
+    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
     expect(checkState(o, python)).toBe("on");
   });
 
