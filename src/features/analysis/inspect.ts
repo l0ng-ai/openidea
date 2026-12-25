@@ -4,11 +4,14 @@
  */
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { whenAllSynced } from "@/editor/api";
+import { followEdits, keepReported, resultAt, type ResultRange } from "@/editor/resultPositions";
 import {
   call,
   commands,
   isTauri,
   nextRequestId,
+  onIdeEvent,
   type Diagnostic,
   type FileEntry,
   type InspectEvent,
@@ -229,6 +232,42 @@ export function installInspectionProfileSync() {
 }
 
 let inflight: RequestId | null = null;
+/** What the last run found so far, also what `rawFiles` doesn't show yet. */
+let foundFiles: ReadonlyMap<string, InspectedFileResult> = new Map();
+
+const places = new WeakMap<InspectedFileResult, readonly ResultRange[]>();
+/** Where the problems of `file` are. By range object: a severity from the profile copies the diagnostic. */
+function placesIn(file: InspectedFileResult): readonly ResultRange[] {
+  let list = places.get(file);
+  if (!list) places.set(file, (list = file.diagnostics.map((d) => resultAt(d.range))));
+  return list;
+}
+
+/** When a file was last edited, and the servers that reported its problems after that. */
+const edited = new Map<string, { at: number; reported: Set<string> }>();
+
+/** Keeps track of the servers' reports, for `mayPredateEdit`. */
+export function installInspectionReports() {
+  return onIdeEvent("diagnostics", (e) => edited.get(e.path)?.reported.add(e.source));
+}
+
+/**
+ * Whether `d` can be from the text before the last edit. For an open file the backend answers with what a server
+ * reported last, without the version. A report right after an edit can still be for the text before it, and a server
+ * need not report again when nothing changed for it: so 2 s for the first, and no more than 10 s without a report.
+ */
+function mayPredateEdit(path: string, d: Diagnostic): boolean {
+  const last = edited.get(path);
+  if (!last) return false;
+  const age = performance.now() - last.at;
+  return age < 2000 || (age < 10_000 && !last.reported.has(producerOf(d)));
+}
+
+followEdits((path) => {
+  edited.set(path, { at: performance.now(), reported: new Set() });
+  const file = foundFiles.get(path);
+  return file ? [placesIn(file)] : [];
+});
 
 export function cancelInspection() {
   if (inflight === null) return;
@@ -239,6 +278,8 @@ export function cancelInspection() {
 export function resetInspection() {
   cancelInspection();
   inflight = null;
+  foundFiles = new Map();
+  edited.clear();
   useInspection.setState(initialInspection());
 }
 
@@ -378,6 +419,7 @@ export async function runInspection(
   const maskScoped = !maskFallback;
   if (maskFallback) useInspection.setState({ maskFallback: true });
   const found = new Map<string, InspectedFileResult>();
+  foundFiles = found;
   const matchesMask = maskMatcher(trimmedMask);
   let maskedDone = 0;
   let startedTotal = 0;
@@ -390,6 +432,8 @@ export async function runInspection(
         files: projectResults(found, profileId, inspection, trimmedMask).files,
       });
   };
+  await whenAllSynced();
+  if (inflight !== id) return;
   const channel = new Channel<InspectEvent>();
   channel.onmessage = (ev) => {
     if (inflight !== id) return;
@@ -402,6 +446,7 @@ export async function runInspection(
       case "file": {
         for (const d of ev.file.diagnostics) if (d.code) noteDiagnosticCodes(producerOf(d), [d]);
         found.set(ev.file.path, ev.file);
+        keepReported(placesIn(ev.file).filter((_, i) => mayPredateEdit(ev.file.path, ev.file.diagnostics[i]!)));
         if (trimmedMask) {
           // A File event finishes a mask-matching file, whether it was inspected, had no server or failed.
           if (matchesMask(basename(ev.file.path))) maskedDone++;

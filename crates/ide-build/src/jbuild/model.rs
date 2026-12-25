@@ -2,6 +2,7 @@
 //! recorded by the prepare run (`java/java-build` `BuildModel`, `gradle-build.init.gradle`), and when that run is due.
 use super::*;
 use std::fs;
+use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -156,10 +157,17 @@ impl ProjectModel {
     }
 }
 
-/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs.
+/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs: always inside
+/// `cache`, also for a project linked from outside the root, whose `top_dir` is absolute.
 pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("java-build");
-    if top_dir.is_empty() { base.join("_root") } else { base.join(top_dir) }
+    if top_dir.is_empty() {
+        base.join("_root")
+    } else if Path::new(top_dir).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(top_dir)
+    } else {
+        base.join("_linked").join(crate::gradle::dir_key(top_dir))
+    }
 }
 
 /// The outputs of the projects that don't compile into the build tool's own folders,

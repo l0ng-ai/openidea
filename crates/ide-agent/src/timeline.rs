@@ -403,6 +403,8 @@ impl Timeline {
                     reply: None,
                     tools: 0,
                     activity: None,
+                    model: None,
+                    context: None,
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
@@ -425,7 +427,7 @@ impl Timeline {
                 i
             }
         };
-        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, .. } =
+        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, model, context, .. } =
             &mut self.entries[index]
         else {
             return (index, false, false);
@@ -450,6 +452,12 @@ impl Timeline {
         }
         if let Some(v) = update.get("capabilities") {
             *cancellable = v.get("cancel").is_some_and(Value::is_object);
+        }
+        if let Some(v) = update.get("model") {
+            *model = v.as_str().map(str::to_owned);
+        }
+        if let Some(v) = update.get("context") {
+            *context = if v.is_null() { None } else { serde_json::from_value(v.clone()).ok() };
         }
         let mut stopped = false;
         let mut resumed = false;

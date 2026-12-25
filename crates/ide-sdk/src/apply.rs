@@ -896,11 +896,11 @@ pub(crate) fn default_maven_repository_in(home: &Path) -> Option<PathBuf> {
     Some(settings_local_repository(&m2.join("settings.xml"), home).unwrap_or_else(|| m2.join("repository")))
 }
 
-/// `<localRepository>` of a Maven `settings.xml`, with `${user.home}` expanded.
+/// Use the build model's expansion but don't pass unresolved placeholders to language servers.
 fn settings_local_repository(file: &Path, home: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(file).ok()?;
     let repo = crate::java::xml_value(&crate::lombok::strip_xml_comments(&text), "localRepository")?;
-    let repo = repo.replace("${user.home}", &home.to_string_lossy());
+    let repo = ide_core::maven_config::expand_local_repository(&repo, home);
     (!repo.is_empty() && !repo.contains("${")).then(|| PathBuf::from(repo))
 }
 
@@ -3515,7 +3515,11 @@ mod maven_linkage_tests {
         std::fs::write(&settings, "<settings><localRepository>${user.home}/m2repo</localRepository></settings>")
             .unwrap();
         assert_eq!(default_maven_repository_in(home), Some(home.join("m2repo")));
-        std::fs::write(&settings, "<settings><localRepository>${env.REPO}</localRepository></settings>").unwrap();
+        std::fs::write(
+            &settings,
+            "<settings><localRepository>${env.OPENIDEA_TEST_UNSET_MAVEN_REPOSITORY}</localRepository></settings>",
+        )
+        .unwrap();
         assert_eq!(default_maven_repository_in(home), Some(home.join(".m2/repository")));
     }
 

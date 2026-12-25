@@ -25,11 +25,14 @@ impl OutputDecoder {
     /// (`wsl.exe`, `cmd /u`).
     pub fn for_pipes(label: Option<&str>) -> Self {
         match Self::for_label(label) {
-            Self::Utf8(_) if cfg!(windows) => Self::Mixed(Box::new(MixedDecoder::new(
-                ide_core::output_encoding::console_code_page().and_then(NativeDecoder::for_code_page),
-            ))),
+            Self::Utf8(_) if cfg!(windows) => Self::mixed(ide_core::output_encoding::console_code_page()),
             other => other,
         }
+    }
+
+    /// UTF-8, and code page `native` for the lines that are not UTF-8.
+    pub fn mixed(native: Option<u32>) -> Self {
+        Self::Mixed(Box::new(MixedDecoder::new(native.and_then(NativeDecoder::for_code_page))))
     }
 
     pub fn decode_into(&mut self, bytes: &[u8], out: &mut String) {

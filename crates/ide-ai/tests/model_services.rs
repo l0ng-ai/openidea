@@ -332,3 +332,91 @@ async fn a_response_without_a_model_list_is_an_error() {
     assert!(item.list_models().await.is_err());
     mock.join().unwrap();
 }
+
+/// Serves `replies` in turn, one connection each, and returns the request bodies.
+fn serve(replies: Vec<serde_json::Value>) -> (String, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        replies
+            .into_iter()
+            .map(|reply| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let headers: Vec<_> =
+                    reader.by_ref().lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+                let len = headers
+                    .iter()
+                    .find_map(|line| line.to_lowercase().strip_prefix("content-length: ")?.parse::<usize>().ok())
+                    .unwrap();
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let reply = reply.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+                serde_json::from_slice(&body).unwrap()
+            })
+            .collect()
+    });
+    (url, mock)
+}
+
+#[tokio::test]
+async fn a_completion_is_the_text_of_the_reply_in_every_protocol() {
+    use serde_json::json;
+    for (protocol, reply, limit) in [
+        (
+            Responses,
+            json!({"status":"completed","output":[
+                {"type":"reasoning","content":[{"type":"reasoning_text","text":"hmm"}]},
+                {"type":"message","content":[{"type":"output_text","text":" Fix it\n"}]},
+            ]}),
+            None,
+        ),
+        (
+            ChatCompletions,
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"<think>hmm</think>\nFix it"}}]}),
+            None,
+        ),
+        (
+            Anthropic,
+            json!({"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"Fix it"}]}),
+            Some(4096),
+        ),
+        (
+            Gemini,
+            json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hmm","thought":true},{"text":"Fix it"}]}}]}),
+            None,
+        ),
+    ] {
+        let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+        let (url, mock) = serve(vec![reply]);
+        item.base_url = url;
+        item.models[0].protocol = protocol;
+        assert_eq!(item.complete(&item.models[0], "Describe the change").await.unwrap(), "Fix it", "{protocol:?}");
+        let request = mock.join().unwrap().remove(0);
+        assert!(request.to_string().contains("Describe the change"));
+        assert_eq!(request["max_tokens"].as_u64(), limit, "{protocol:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_reply_without_text_or_cut_off_is_an_error() {
+    use serde_json::json;
+    let cut = json!({"choices":[{"finish_reason":"length","message":{"content":"Fix"}}]});
+    let empty = json!({"choices":[{"finish_reason":"stop","message":{"content":null}}]});
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.models[0].protocol = ChatCompletions;
+    let (url, mock) = serve(vec![cut, empty]);
+    item.base_url = url;
+    let error = item.complete(&item.models[0], "Describe").await.unwrap_err();
+    assert!(error.to_string().contains("cut off"), "{error}");
+    let error = item.complete(&item.models[0], "Describe").await.unwrap_err();
+    assert!(error.to_string().contains("did not reply"), "{error}");
+    mock.join().unwrap();
+}

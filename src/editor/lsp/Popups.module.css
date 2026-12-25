@@ -391,6 +391,9 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
+.symbolRenameError {
+  color: var(--danger);
+}
 
 /* Fits its content up to a cap; resized (`data-resized`), it keeps that size and the body scrolls. */
 .docPopup {

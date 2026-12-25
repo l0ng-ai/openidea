@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ChangeSet, Text } from "@codemirror/state";
 import type { ClassInheritance } from "@/platform/ipc";
 
 // The live editor registry and the IPC layer are mocked: tests count graph fetches.
@@ -10,7 +11,11 @@ let live: ClassInheritance[] = [];
 const readFiles = vi.fn(async () => new Map<string, string[]>());
 const calls = { whole: 0, of: [] as string[][] };
 vi.mock("@/workbench/tasks", () => ({ useTasks: { subscribe: vi.fn() } }));
-vi.mock("@/editor/api", () => ({ openEditorPaths: () => openPaths }));
+let tell: (e: { type: string; path: string }) => void = () => {};
+vi.mock("@/editor/api", () => ({
+  openEditorPaths: () => openPaths,
+  onEditorEvent: (listener: typeof tell) => (tell = listener),
+}));
 vi.mock("@/platform/ipc", () => ({
   commands: {
     navInheritance: () => {
@@ -39,7 +44,9 @@ const {
   pythonInheritanceGraph,
   subclassMap,
   updateInheritanceGraphForChanged,
+  updateInheritanceGraphForEdits,
 } = await import("./inheritanceGraph");
+const { moveResults } = await import("@/editor/resultPositions");
 
 beforeEach(() => {
   readFiles.mockReset();
@@ -84,6 +91,48 @@ describe("updateInheritanceGraphForChanged", () => {
     await pythonInheritanceGraph();
     expect(calls.whole).toBe(1);
     expect(calls.of).toEqual([]);
+  });
+
+  const edit = (path: string) => {
+    const before = Text.of([""]);
+    const changes = ChangeSet.of({ from: 0, insert: "\n" }, 0);
+    moveResults([path], before, changes, changes.apply(before), { id: 1, version: null });
+  };
+
+  it.each([
+    ["saved, then closed", ["save", "close", "show"], 1],
+    ["shown, saved, then closed", ["show", "save", "close", "show"], 1],
+    ["saved, shown, then closed", ["save", "show", "close", "show"], 1],
+    ["shown, then closed without a save", ["show", "close", "show"], 2],
+  ])("fetches the graph again only for unsaved classes in it: a file edited, %s", async (_name, steps, whole) => {
+    openPaths.push("/p/a.py");
+    await pythonInheritanceGraph();
+    edit("/p/a.py");
+    for (const step of steps) {
+      if (step === "show") updateInheritanceGraphForEdits();
+      else {
+        if (step === "close") openPaths.length = 0;
+        tell({ type: step === "close" ? "docClosed" : "docSaved", path: "/p/a.py" });
+      }
+      void pythonInheritanceGraph();
+    }
+    await pythonInheritanceGraph();
+    expect(calls.whole).toBe(whole);
+  });
+
+  it("patches the files edited since the graph read them, without a save", async () => {
+    openPaths.push("/p/a.py", "/p/base.py");
+    edit("/p/base.py");
+    await pythonInheritanceGraph();
+    updateInheritanceGraphForEdits();
+    expect(calls.of).toEqual([]);
+    edit("/p/a.py");
+    live = [cls("/p/a.py", "Edited", ["Base"])];
+    updateInheritanceGraphForEdits();
+    updateInheritanceGraphForEdits();
+    const graph = await pythonInheritanceGraph();
+    expect(graph.map((c) => c.name).sort()).toEqual(["Base", "Edited"]);
+    expect(calls).toEqual({ whole: 1, of: [["/p/a.py"]] });
   });
 
   it("patches a later save of the same file again", async () => {

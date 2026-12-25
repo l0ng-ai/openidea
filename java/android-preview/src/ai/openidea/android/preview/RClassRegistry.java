@@ -7,10 +7,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -26,20 +26,27 @@ import org.objectweb.asm.Opcodes;
  * AAR R classes while every exploded AAR carries AndroidManifest.xml + R.txt.
  * Parsing those text files and synthesizing R$* bytecode on demand with ASM gives
  * 100% consistent resource IDs without invoking aapt2 or processDebugResources.
+ *
+ * The IDs an AAR's R.txt lists are placeholders of the library's own build (0, or stale 0x7f values
+ * from an old AGP): only names are taken from it. The IDs compiled into the app's R classes always win.
  */
 public final class RClassRegistry {
     private static final Pattern MANIFEST_PACKAGE = Pattern.compile("\\bpackage\\s*=\\s*\"([^\"]+)\"");
 
     private final Map<Integer, ResourceReference> idToRef = new ConcurrentHashMap<>();
     private final Map<ResourceReference, Integer> refToId = new ConcurrentHashMap<>();
-    private final AtomicInteger nextId = new AtomicInteger(0x7f01_0001);
+    /** AAPT2 numbers resource types from 1 up, so compiled IDs never reach the upper half of a package. */
+    private final AtomicInteger nextId = new AtomicInteger(0x7f80_0001);
 
-    // pkg -> (typeName -> (fieldName -> int value))
-    private final Map<String, Map<String, Map<String, Integer>>> intFields = new ConcurrentHashMap<>();
-    // pkg -> (styleableName -> int[] attr ids)
-    private final Map<String, Map<String, int[]>> styleableArrays = new ConcurrentHashMap<>();
+    // pkg -> (typeName -> field names)
+    private final Map<String, Map<String, Set<String>>> intFields = new ConcurrentHashMap<>();
+    // pkg -> (styleableName -> its attributes)
+    private final Map<String, Map<String, Styleable>> styleableArrays = new ConcurrentHashMap<>();
     // pkg -> (styleable_attr -> index)
     private final Map<String, Map<String, Integer>> styleableIndices = new ConcurrentHashMap<>();
+
+    /** The attributes of a styleable: app and library ones by name, framework ones by their fixed ID. */
+    private record Styleable(String[] attrs, int[] rawIds) {}
 
     public ResourceReference resolveResourceId(int id) {
         return idToRef.get(id);
@@ -70,12 +77,20 @@ public final class RClassRegistry {
         return id;
     }
 
-    public void registerMapping(int id, ResourceReference ref) {
-        if (id == 0 || ref == null) {
-            return;
-        }
+    private void registerMapping(int id, ResourceReference ref) {
         idToRef.putIfAbsent(id, ref);
         refToId.putIfAbsent(ref, id);
+    }
+
+    /**
+     * Records the IDs compiled into the app's R classes. They replace what is known about the same IDs
+     * and names: generated IDs, and the numbering of an earlier build.
+     */
+    public void registerCompiledIds(Map<Integer, ResourceReference> compiled) {
+        idToRef.putAll(compiled);
+        Map<ResourceReference, Integer> ids = new HashMap<>();
+        compiled.forEach((id, ref) -> ids.merge(ref, id, Math::min));
+        refToId.putAll(ids);
     }
 
     public void indexExplodedAars(List<Path> aarResDirs) {
@@ -118,16 +133,14 @@ public final class RClassRegistry {
 
     private int parseRTxt(String pkg, Path rTxt) throws IOException {
         List<String> lines = Files.readAllLines(rTxt, StandardCharsets.UTF_8);
-        Map<String, Map<String, Integer>> pkgTypes =
-                intFields.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
-        Map<String, int[]> pkgArrays =
+        Map<String, Set<String>> pkgTypes = intFields.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
+        Map<String, Styleable> pkgArrays =
                 styleableArrays.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
         Map<String, Integer> pkgIndices =
                 styleableIndices.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
 
-        // Temporary storage to backfill 0 entries in int[] styleable arrays using their index entries.
-        Map<String, int[]> localArrays = new LinkedHashMap<>();
-        List<String[]> styleableIndexLines = new ArrayList<>();
+        Map<String, Styleable> localArrays = new HashMap<>();
+        Map<String, Integer> localIndices = new HashMap<>();
 
         int count = 0;
         for (String raw : lines) {
@@ -143,18 +156,14 @@ public final class RClassRegistry {
                 }
                 String name = line.substring("int[] styleable ".length(), braceOpen).trim();
                 String inner = line.substring(braceOpen + 1, braceClose).trim();
-                int[] arr;
-                if (inner.isEmpty()) {
-                    arr = new int[0];
-                } else {
-                    String[] parts = inner.split(",");
-                    arr = new int[parts.length];
-                    for (int i = 0; i < parts.length; i++) {
-                        arr[i] = parseIntLiteral(parts[i].trim());
-                    }
+                String[] parts = inner.isEmpty() ? new String[0] : inner.split(",");
+                int[] ids = new int[parts.length];
+                for (int i = 0; i < parts.length; i++) {
+                    ids[i] = parseIntLiteral(parts[i].trim());
                 }
-                localArrays.put(name, arr);
-                pkgArrays.put(name, arr);
+                Styleable styleable = new Styleable(new String[ids.length], ids);
+                localArrays.put(name, styleable);
+                pkgArrays.put(name, styleable);
                 count++;
                 continue;
             }
@@ -165,54 +174,49 @@ public final class RClassRegistry {
             }
             String typeName = parts[1];
             String fieldName = parts[2];
-            int rawVal = parseIntLiteral(parts[3]);
-
             if ("styleable".equals(typeName)) {
-                pkgIndices.put(fieldName, rawVal);
-                styleableIndexLines.add(new String[] { fieldName, String.valueOf(rawVal) });
-                count++;
-                continue;
+                int index = parseIntLiteral(parts[3]);
+                pkgIndices.put(fieldName, index);
+                localIndices.put(fieldName, index);
+            } else {
+                pkgTypes.computeIfAbsent(typeName, k -> ConcurrentHashMap.newKeySet()).add(fieldName);
             }
-
-            ResourceType type = ResourceType.fromClassName(typeName);
-            int id = rawVal;
-            if (type != null) {
-                ResourceReference ref = new ResourceReference(ResourceNamespace.RES_AUTO, type, fieldName);
-                if (id == 0) {
-                    id = getOrGenerateResourceId(ref);
-                } else {
-                    registerMapping(id, ref);
-                }
-            } else if (id == 0) {
-                id = nextId.getAndIncrement();
-            }
-            pkgTypes.computeIfAbsent(typeName, k -> new ConcurrentHashMap<>()).put(fieldName, id);
             count++;
         }
 
-        // Backfill 0 entries in styleable int[] arrays with allocated attr IDs.
-        for (String[] entry : styleableIndexLines) {
-            String full = entry[0];
-            int idx = Integer.parseInt(entry[1]);
-            for (Map.Entry<String, int[]> arrEntry : localArrays.entrySet()) {
-                String styleableName = arrEntry.getKey();
-                String prefix = styleableName + "_";
-                if (!full.startsWith(prefix)) {
+        // `<styleable>_<attr>` index entries name the attributes of the arrays. Both parts can contain
+        // underscores: the longest styleable name that fits is the right one.
+        localIndices.forEach((full, index) -> {
+            for (int end = full.lastIndexOf('_'); end > 0; end = full.lastIndexOf('_', end - 1)) {
+                Styleable styleable = localArrays.get(full.substring(0, end));
+                if (styleable == null) {
                     continue;
                 }
-                int[] arr = arrEntry.getValue();
-                if (idx >= 0 && idx < arr.length && arr[idx] == 0) {
-                    String attrName = full.substring(prefix.length());
-                    if (!attrName.startsWith("android_")) {
-                        ResourceReference attrRef =
-                                new ResourceReference(ResourceNamespace.RES_AUTO, ResourceType.ATTR, attrName);
-                        arr[idx] = getOrGenerateResourceId(attrRef);
-                    }
+                String attr = full.substring(end + 1);
+                if (index >= 0 && index < styleable.attrs().length && !attr.startsWith("android_")) {
+                    styleable.attrs()[index] = attr;
                 }
                 break;
             }
-        }
+        });
         return count;
+    }
+
+    private int fieldId(String typeName, String fieldName) {
+        ResourceType type = ResourceType.fromClassName(typeName);
+        return type != null
+                ? getOrGenerateResourceId(new ResourceReference(ResourceNamespace.RES_AUTO, type, fieldName))
+                : nextId.getAndIncrement();
+    }
+
+    private int[] attrIds(Styleable styleable) {
+        int[] ids = styleable.rawIds().clone();
+        for (int i = 0; i < ids.length; i++) {
+            if (styleable.attrs()[i] != null) {
+                ids[i] = fieldId("attr", styleable.attrs()[i]);
+            }
+        }
+        return ids;
     }
 
     private static int parseIntLiteral(String token) {
@@ -266,12 +270,14 @@ public final class RClassRegistry {
             return null;
         }
         if ("styleable".equals(typeName)) {
-            return emitStyleableClass(
-                    className,
-                    styleableArrays.getOrDefault(pkg, Map.of()),
-                    styleableIndices.getOrDefault(pkg, Map.of()));
+            Map<String, int[]> arrays = new HashMap<>();
+            styleableArrays.getOrDefault(pkg, Map.of()).forEach((name, s) -> arrays.put(name, attrIds(s)));
+            return emitStyleableClass(className, arrays, styleableIndices.getOrDefault(pkg, Map.of()));
         }
-        Map<String, Integer> fields = intFields.getOrDefault(pkg, Map.of()).getOrDefault(typeName, Map.of());
+        Map<String, Integer> fields = new HashMap<>();
+        for (String name : intFields.getOrDefault(pkg, Map.of()).getOrDefault(typeName, Set.of())) {
+            fields.put(name, fieldId(typeName, name));
+        }
         return emitIntFieldsClass(className, fields);
     }
 

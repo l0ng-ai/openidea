@@ -102,7 +102,9 @@ function CheckItem({ item }: { item: Extract<Item, { t: "check" }> }) {
         />
         {item.inline && <InlineControl inline={item.inline} label={item.label} disabled={off} />}
       </div>
-      {item.hint && <div className={styles.checkHint}>{item.hint}</div>}
+      {item.hint && (
+        <div className={styles.checkHint}>{typeof item.hint === "string" ? <T>{item.hint}</T> : item.hint}</div>
+      )}
       {item.children && (
         <Disabled.Provider value={off}>
           <div className={styles.children}>
@@ -268,7 +270,9 @@ function RadioItem({ item }: { item: Extract<Item, { t: "radio" }> }) {
           </label>
         ))}
       </div>
-      {item.hint && <div className={styles.checkHint}>{item.hint}</div>}
+      {item.hint && (
+        <div className={styles.checkHint}>{typeof item.hint === "string" ? <T>{item.hint}</T> : item.hint}</div>
+      )}
     </div>
   );
 }
