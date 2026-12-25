@@ -1169,10 +1169,19 @@ impl Tools {
                 names.push(name.clone());
             }
         }
+        self.statuses(&names, &usage)
+    }
+
+    /// [`Self::list`] for `names` only, without probing the other tools. Unknown names are left out.
+    pub fn list_named(&self, names: &[String], langs: &[LanguageConfig]) -> Vec<ToolInfo> {
+        self.statuses(names, &usages(langs))
+    }
+
+    fn statuses(&self, names: &[String], usage: &BTreeMap<String, Usage>) -> Vec<ToolInfo> {
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<ToolInfo>> = Mutex::new(Vec::with_capacity(names.len()));
         std::thread::scope(|s| {
-            for _ in 0..8 {
+            for _ in 0..names.len().min(8) {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
