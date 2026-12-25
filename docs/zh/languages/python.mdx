@@ -146,7 +146,11 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 ### 翻转比较
 
-光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“==”**把 `None == x` 变为 `x == None`。支持 `==`、`!=`、`<`、`>`、`<=` 和 `>=`，但不支持 `a < b < c` 这样的链式比较，也不支持一侧使用另一侧通过 `:=` 赋值的名称的情况。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
+光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“\<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“==”**把 `None == x` 变为 `x == None`。支持 `==`、`!=`、`<`、`>`、`<=` 和 `>=`，但不支持 `a < b < c` 这样的链式比较，也不支持一侧使用另一侧通过 `:=` 赋值的名称的情况。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
+
+### 比较取反
+
+光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可改用相反的运算符：**将“\<”取反为“>=”**把 `a < b` 变为 `not a >= b`，也可把 `not a >= b` 变回 `a < b`。支持的运算符与翻转比较相同，但不支持 `a < b < c` 这样的链式比较。对于集合和 NaN，`a < b` 和 `a >= b` 可能都不成立，因此结果可能不同；NumPy 数组和 pandas Series 不支持 `not`，也不适用。
 
 ### 拆分与合并 if 语句
 
@@ -157,6 +161,22 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 ### 将 lambda 转换为函数
 
 光标位于 `lambda` 中时，`⌥⏎` / `Alt+Enter` 提供**将 lambda 转换为函数**。`f = lambda x: x + 1` 变为 `def f(x):` 和 `return x + 1`。其他位置的 lambda（如 `sorted(users, key=lambda u: u.age)`）会移到该语句上方的 `def` 中，新名称在两处同时选中，可直接输入其他名称。如果函数放在那里无法正常工作，则不提供该操作，例如 lambda 使用了外层推导式的变量、带有 `q[0]` 或 `[]` 这样的默认值，或该语句不在行首。
+
+### yield from
+
+光标位于简单的 `for` 循环中时，按 `⌥⏎` / `Alt+Enter` 可选择**将显式的 'yield' 迭代转换为 'yield from' 表达式**：遍历 `items` 且循环体仅为 `yield x` 的循环会变为 `yield from items`。仅当循环只有一个目标、没有 `else` 部分，且循环体恰好是一条同名的普通 `yield x` 时才会提供该操作。循环中包含注释、目标为元组，或产出属性、调用或带括号的值时不提供。
+
+### 复制字符串字面量
+
+将光标放在字符串字面量内部，按 `⌥⏎` / `Alt+Enter` 会提供 **将字符串字面量内容复制到剪贴板**。它会复制字符串的值：`\n`、`\t`、`\xHH`、`\uXXXX` 和八进制等转义序列会被解码，原始字符串保留反斜杠。支持三引号、bytes 和隐式拼接的字面量，拼接的各部分会合并为一个字符串复制。在 f-string 中，每个 `{...}` 替换字段变为 `?`，双花括号变为单花括号。该操作在只读文件中也可用，且不会修改文档。
+
+### 类型注释
+
+光标位于以类型注释结尾的赋值语句上时，`⌥⏎` / `Alt+Enter` 提供**转换为变量注解**：`x = []  # type: List[int]` 变为 `x: List[int] = []`。类型之后的注释（如 `# type: ignore`）会保留。Python 会对模块变量和类变量的注解求值，因此可能求值失败的类型会加上引号，例如用到了此处尚未定义的名称、仅在 `if TYPE_CHECKING:` 下导入的名称，或 `int | None` 这类比 `requires-python` 允许的最低 Python 版本更新的语法。以下情况不提供该操作：有多个目标（`a, b = …` 或 `a = b = …`）、名称声明为 `global`，或注解会给类增加字段（`NamedTuple`、`msgspec.Struct`，或带装饰器的类，如 dataclass）。
+
+### 三引号字符串
+
+将光标放在不是文档字符串的三引号字符串中，按 `⌥⏎` / `Alt+Enter` 会提供**将三引号字符串转换为单引号字符串**。单行的 `"""abc"""` 会变为 `"abc"`。多行字符串会拆分为相邻的带引号字符串，并在括号内用 `\n` 转义表示换行：`"""a\nb"""` 会变为 `("a\n"\n"b")`。原始字符串会拆分为交替使用引号字符的片段，并用非原始的 `'\n'` 连接各行；行尾有奇数个反斜杠的原始字符串不会转换。隐式拼接会转换所有部分。文档字符串和模板字符串不会转换，带替换字段的原始 f-string 也不会转换。
 
 ## 运行与测试
 
@@ -223,7 +243,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 

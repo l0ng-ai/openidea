@@ -91,6 +91,9 @@ pub enum McpUiRequest {
         #[specta(type = specta_typescript::Unknown)]
         config: serde_json::Value,
     },
+    /// The run points of a file (the gutter's Run icons), or the one at `line` (1-based), answered
+    /// with a JSON array of `{ line, elementText, config }`.
+    RunPoints { path: crate::IpcPath, text: String, line: Option<u32> },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
     SetBreakpoint { path: String, breakpoint: McpBreakpoint },

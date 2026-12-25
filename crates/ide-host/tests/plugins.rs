@@ -165,7 +165,7 @@ impl PluginWorkspace for TestWorkspace {
         Ok(ide_plugin::TextSearch { matches, limit_hit: summary.limit_hit })
     }
     fn buffer_text(&self, path: &Path) -> Option<String> {
-        if path.ends_with("event-barrier.txt") {
+        if path.ends_with("event-barrier.txt") || path.ends_with("routes.txt") {
             let gate = self.event_read_gate.lock().take();
             if let Some((entered, release)) = gate {
                 entered.send(()).unwrap();
@@ -3483,6 +3483,51 @@ fn ai_completion_explains_a_refused_network_permission() {
     assert_eq!(f.status("test.ai-completion"), PluginStatus::Active, "not a crash");
 }
 
+/// Installing the tool after consent needs a user decision, not a plugin restart.
+#[cfg(unix)]
+#[test]
+fn checkstyle_approves_a_late_install_in_the_running_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let bin = f.plugins_dir.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("checkstyle");
+    f.host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    f.install(&sample("checkstyle"));
+    std::fs::write(f.project.join("src/A.java"), "class A {}").unwrap();
+    let editor = f.workspace.open("src/A.java", &[]);
+    let run = || f.run_in(&editor, "test.checkstyle", "check");
+    let missing = run().unwrap_err();
+    assert!(missing.contains("not found"), "{missing}");
+    std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = ide_core::canonicalize(&exe).unwrap();
+    let request = |allow: bool, replace: bool| {
+        std::thread::scope(|scope| {
+            let command = scope.spawn(run);
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if replace {
+                std::fs::write(&exe, "#!/bin/sh\necho '<checkstyle></checkstyle>'\n").unwrap();
+            }
+            assert!(f.host.answer_prompt(&id, allow.then(|| vec!["allow".into()])));
+            assert_eq!(prompt, ide_plugin::Prompt::ProgramPermission { path: path.to_str().unwrap().into() });
+            command.join().unwrap()
+        })
+    };
+    assert!(request(false, false).unwrap_err().contains("cancel"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert!(request(true, true).unwrap_err().contains("executable changed during approval"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert_eq!(request(true, false).unwrap().as_deref(), Some("0 problems"));
+    assert_eq!(f.host.program_for("test.checkstyle", "checkstyle").unwrap(), path);
+    let ledger = ide_extension::ledger::Ledger::load(&f.plugins_dir);
+    let subject = ide_extension::ledger::Subject::Installed("test.checkstyle".into());
+    assert_eq!(ledger.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
+    assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(run().unwrap_err().contains("changed since it was approved"));
+}
+
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
 /// diagnostics; quick fixes come through the code-action provider; saving
 /// again cancels the check still running.
@@ -6165,6 +6210,27 @@ fn invalid_plugin_icons_refuse_the_package() {
 }
 
 #[test]
+fn endpoint_scan_can_outlast_two_seconds_within_the_host_budget() {
+    let f = fixture(Limits::default());
+    std::fs::write(f.project.join("routes.txt"), "/slow\n").unwrap();
+    f.install(&sample("endpoints"));
+    let (entered, reading) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *f.workspace.event_read_gate.lock() = Some((entered, released));
+
+    std::thread::scope(|scope| {
+        let scan = scope.spawn(|| f.host.endpoints("test.endpoints", &f.project).unwrap());
+        // Hold the plugin's project read past the old deadline, before the host validates the list.
+        reading.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(2200));
+        release.send(()).unwrap();
+        let routes = scan.join().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].path, "/slow");
+    });
+}
+
+#[test]
 fn endpoint_exports_refresh_matching_files_and_follow_plugin_lifecycle() {
     let f = fixture(Limits { idle_timeout: Some(Duration::from_millis(50)), ..Limits::default() });
     let routes = f.project.join("routes.txt");
@@ -7383,10 +7449,10 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert!(own.contains("recursive") && !own.contains("not granted"), "{own}");
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.run("api14", "secret", Some(" raw value ")).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), Some(" raw value ".into()));
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), Some(" raw value ".into()));
     assert!(f.run("api14", "undeclared-secret", Some("value")).unwrap_err().contains("undeclared"));
     f.run("api14", "delete-secret", None).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
 }
 
 #[test]
@@ -7397,28 +7463,38 @@ fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.run("api14", "secret", Some("stored")).unwrap();
     let write = |value: &str| {
-        f.host.remote_secret_write(SecretWrite {
-            plugin: "api14".into(),
-            name: "token".into(),
-            value: Some(value.into()),
-        })
+        f.host.remote_secret_write(
+            None,
+            SecretWrite { plugin: "api14".into(), name: "token".into(), value: Some(value.into()) },
+        )
     };
-    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret(None, "api14", "token").as_deref(), Some("stored"));
 
     f.host.set_capability("api14", "secrets", false).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
     assert!(write("other").is_err());
 
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.host.set_enabled("api14", false).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
     assert!(write("other").is_err());
     let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
-    assert!(f.host.remote_auth("main", begin).is_err());
+    assert!(f.host.remote_auth(None, "main", begin).is_err());
 
     f.host.set_enabled("api14", true).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
-    assert_eq!(f.host.declared_secret("missing", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret(None, "missing", "token"), None);
+
+    // Off for one remote project only: its server gets nothing, another project's still does.
+    let (off, on) = (Some("[\"off\",\"/app\"]"), Some("[\"on\",\"/app\"]"));
+    f.host.set_enabled_for_project("api14", off.unwrap(), Some(false), false).unwrap();
+    assert_eq!(f.host.declared_secret(off, "api14", "token"), None);
+    assert_eq!(f.host.declared_secret(on, "api14", "token").as_deref(), Some("stored"));
+    let request = || SecretWrite { plugin: "api14".into(), name: "token".into(), value: Some("other".into()) };
+    assert!(f.host.remote_secret_write(off, request()).is_err());
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
+    assert!(f.host.remote_auth(off, "main", begin).is_err());
+    assert!(f.host.remote_secret_write(on, request()).is_ok());
 }
 
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the

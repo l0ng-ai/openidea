@@ -16,7 +16,14 @@ import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
-import { ZOOM_LIMITS } from "@/platform/zoom";
+import {
+  applyPhoneZoom,
+  isPhoneZoomClient,
+  loadPhoneZoom,
+  PHONE_ZOOM_STEPS,
+  savePhoneZoom,
+  ZOOM_LIMITS,
+} from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
@@ -35,6 +42,7 @@ import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsF
 import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
+  MOUSE_WHEEL_SPEED,
   PROJECT_COLOR_STRENGTH,
   RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
@@ -278,7 +286,38 @@ const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300].filte
   (z) => z >= ZOOM_LIMITS.min && z <= ZOOM_LIMITS.max,
 );
 
+function PhoneZoomRow() {
+  const { pageId, scope } = usePageContext();
+  const phoneZoom = useSettingsFormFor(pageId, scope).useExternal<number>(
+    "phone.zoom",
+    loadPhoneZoom(),
+    async (value) => applyPhoneZoom(savePhoneZoom(value)),
+  );
+  const zoom = phoneZoom.value;
+  const options = (
+    PHONE_ZOOM_STEPS.includes(zoom as (typeof PHONE_ZOOM_STEPS)[number])
+      ? [...PHONE_ZOOM_STEPS]
+      : [...PHONE_ZOOM_STEPS, zoom].sort((a, b) => a - b)
+  ).map((z) => ({
+    value: String(z),
+    label: `${z}%`,
+  }));
+  return (
+    <Row label="Zoom">
+      <Select value={String(zoom)} options={options} onChange={(v) => phoneZoom.set(Number(v))} aria-label="Zoom" />
+      <span className={styles.note}>
+        <T>Applies to this device only.</T>
+      </span>
+    </Row>
+  );
+}
+
 function ZoomRow() {
+  if (isPhoneZoomClient()) return <PhoneZoomRow />;
+  return <DesktopZoomRow />;
+}
+
+function DesktopZoomRow() {
   const [zoom, setZoom] = useSetting<number>("appearance.zoom");
   const options = (ZOOMS.includes(zoom) ? ZOOMS : [...ZOOMS, zoom].sort((a, b) => a - b)).map((z) => ({
     value: String(z),
@@ -537,6 +576,32 @@ function SmoothScrollingRow() {
       label="Smooth scrolling"
       hint={smoothScrollingHint(wayland, webkitVersion)}
     />
+  );
+}
+
+/** macOS desktop only: the native side scales the wheel steps before the page sees them. */
+export function MouseWheelSpeedRow() {
+  const macos = usePlatform((s) => s.os === "macos");
+  const [speed, setSpeed] = useSetting<number>("appearance.mouseWheelSpeed");
+  const id = useId();
+  if (!isTauri() || !macos) return null;
+  return (
+    <Row
+      label="Mouse wheel scrolling speed"
+      hint="How far each wheel step scrolls. Trackpad and Magic Mouse scrolling doesn't change"
+      htmlFor={id}
+    >
+      <NumberInput
+        id={id}
+        value={speed}
+        min={MOUSE_WHEEL_SPEED.min}
+        max={MOUSE_WHEEL_SPEED.max}
+        integer
+        unit="%"
+        aria-label="Mouse wheel scrolling speed"
+        onChange={setSpeed}
+      />
+    </Row>
   );
 }
 
@@ -1508,6 +1573,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Smooth scrolling",
             keywords: ["mouse wheel", "scroll animation"],
             component: SmoothScrollingRow,
+          },
+          {
+            kind: "custom",
+            label: "Mouse wheel scrolling speed",
+            keywords: ["scroll speed", "scroll sensitivity"],
+            component: MouseWheelSpeedRow,
           },
           {
             kind: "custom",

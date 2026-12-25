@@ -204,8 +204,15 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn resolve(&self, url: &str, from: &Path) -> Option<PathBuf> {
-        if url.contains(':') || url.starts_with("//") {
+        if url.starts_with("//") {
             return None;
+        }
+        if url.contains(':') {
+            // `C:/project/main.scss`, as a bundler configuration computes it; else a web address.
+            let path = Path::new(url);
+            let name = path.file_name().filter(|_| path.is_absolute())?.to_str()?;
+            let beside = path.with_file_name("_.scss");
+            return file_refs::resolve(&format!("./{name}"), &beside, self.root, &[]).filter(|p| p.is_file());
         }
         // The style block of a component imports as a Sass file beside it would.
         let as_sass = if is_sass(from) { from.to_path_buf() } else { from.with_extension("scss") };
@@ -380,7 +387,7 @@ pub fn style_blocks(text: &str) -> (String, bool) {
 const BUNDLER_CONFIGS: [&str; 3] = ["vite.config", "nuxt.config", "vue.config"];
 
 /// The nearest bundler configuration above `from` and the Sass it puts before every stylesheet, when
-/// that is a string literal.
+/// that can be read without running it.
 fn additional_data(from: &Path, root: &Path, read: &dyn Fn(&Path) -> Option<String>) -> Option<(PathBuf, String)> {
     let above = from.ancestors().skip(1).take_while(|dir| dir.starts_with(root));
     let config = above
@@ -390,33 +397,16 @@ fn additional_data(from: &Path, root: &Path, read: &dyn Fn(&Path) -> Option<Stri
         })
         .find(|path| path.is_file())?;
     let text = read(&config)?;
-    // The first of `less`, `scss`… blocks whose data loads a Sass module.
-    let data = text.match_indices("additionalData").filter_map(|(at, key)| {
-        let value = text[at + key.len()..].trim_start_matches(['"', '\'']).trim_start().strip_prefix(':')?;
-        string_literal(value.trim_start())
-    });
-    let data = data.into_iter().find(|data| data.contains("@use") || data.contains("@import"))?;
-    Some((config, data))
-}
-
-/// The value of the JavaScript string `text` starts with; `None` for a template with `${…}`.
-fn string_literal(text: &str) -> Option<String> {
-    let mut chars = text.chars();
-    let quote = chars.next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
-    let mut out = String::new();
-    loop {
-        match chars.next()? {
-            c if c == quote => break,
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                '\n' => {}
-                c => out.push(c),
-            },
-            c => out.push(c),
-        }
+    if !text.contains("additionalData") {
+        return None;
     }
-    (quote != '`' || !out.contains("${")).then_some(out)
+    // Constants the configuration imports are followed within the project.
+    let read = |path: &Path| if path.starts_with(root) && path.is_file() { read(path) } else { None };
+    // The first of `less`, `scss`… blocks whose data loads a Sass module.
+    let data = ide_language::bundler_additional_data(&text, &config, &read)
+        .into_iter()
+        .find(|data| data.contains("@use") || data.contains("@import"))?;
+    Some((config, data))
 }
 
 #[cfg(test)]
@@ -512,5 +502,24 @@ mod tests {
         assert!(seen(&dir, "web/src/styles/main.scss", "").is_empty(), "not to itself");
         assert_eq!(seen(&dir, "old/src/page.scss", ""), ["$a(1) @old/vars.scss"]);
         assert!(seen(&dir, "page.scss", "").is_empty());
+    }
+
+    #[test]
+    fn additional_data_may_name_the_file_through_imported_constants() {
+        let paths = "import path from 'path'\nimport { fileURLToPath } from 'node:url'\n\
+            export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')\n\
+            export const ASSETS_ROOT = path.resolve(PROJECT_ROOT, 'services/resources/assets')\n\
+            export const SCSS_MAIN_FILE = path.resolve(ASSETS_ROOT, 'scss/main.scss')\n";
+        let config = "import { SCSS_MAIN_FILE } from './vite/paths'\n\
+            export default { css: { preprocessorOptions: { scss: {\n\
+            additionalData: `@use \"${SCSS_MAIN_FILE}\" as *;` } } } }";
+        let dir = project(&[
+            ("vite.config.js", config),
+            ("vite/paths.ts", paths),
+            ("services/resources/assets/scss/main.scss", "@function calcSize($val) { @return $val; }"),
+        ]);
+        let calc = ["calcSize($val) @services/resources/assets/scss/main.scss"];
+        assert_eq!(seen(&dir, "src/page.scss", ".a { width: calcSize(10px); }"), calc);
+        assert_eq!(seen(&dir, "src/App.vue", ""), calc);
     }
 }

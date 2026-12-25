@@ -7,6 +7,8 @@ import { getContext, setContext } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
+  projectViewFolders,
+  projectViewSelection,
   provideEditorService,
   registerDocumentLabel,
   registerFileEditorProvider,
@@ -179,6 +181,15 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("tells which of the selected paths are folders", async () => {
+    const { rows, row } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("src"));
+    fireEvent.mouseDown(row("README.md"), { metaKey: true });
+    expect(projectViewSelection()).toEqual([ROOT + "/src", ROOT + "/README.md"]);
+    expect(projectViewFolders()).toEqual([ROOT + "/src"]);
+  });
+
   it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
     const path = ROOT + "/Plan.md.packed";
     fs = new MemoryFs({ [path]: "archive" }, ROOT);

@@ -3,20 +3,15 @@
  * (Alt+O in the results' context menu). The report follows the tree as shown:
  * a title, a summary, then each file with its folder and its 1-based match lines.
  */
+import { currentRange } from "@/editor/resultPositions";
 import { save } from "@/platform/dialog";
 import { writeDesktopText } from "@/platform/desktopFiles";
 import { t, tx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
-import { create } from "zustand";
 import { buildFindTree, nodeGroups, type Node } from "./findTree";
 import { NO_MARKS, groupState, usageKey, type ReplaceMarks } from "./replaceFlow";
-import { useFindWindow, type FindTab } from "./windowStore";
-
-/** Excluded (⌫) / replaced usages per Find tab, shared by the view and the export action. */
-export const useFindMarks = create<{ byTab: Record<number, ReplaceMarks> }>(() => ({ byTab: {} }));
-export const setFindMarks = (tab: number, marks: ReplaceMarks) =>
-  useFindMarks.setState((s) => ({ byTab: { ...s.byTab, [tab]: marks } }));
+import { useFindMarks, useFindWindow, type FindTab } from "./windowStore";
 
 type FileNode = Extract<Node, { kind: "file" }>;
 
@@ -57,7 +52,7 @@ export function findReportText(tab: FindTab, roots: readonly Node[], marks: Repl
     lines.push(
       `    ${basename(file.path)}${dir ? `  ${dir}` : ""}  (${count} ${tx(count === 1 ? "match" : "matches")})`,
     );
-    for (const row of rows) lines.push(`        ${row.line + 1}  ${row.text.trim()}`);
+    for (const row of rows) lines.push(`        ${currentRange(row.place).line + 1}  ${row.text.trim()}`);
   }
   return `${lines.join("\n")}\n`;
 }

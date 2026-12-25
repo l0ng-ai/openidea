@@ -136,6 +136,93 @@ describe("Invert Boolean planner", () => {
     );
   });
 
+  it.each([
+    ["a comparison with True", "not items", "empty == True", "bool(items)", "empty != True"],
+    ["an identity test", "not items", "empty is True", "bool(items)", "empty is not True"],
+    ["a use that loses its not", "not items", "not empty", "bool(items)", "empty"],
+    ["a use that loses its not in and", "not items", "x and not empty", "bool(items)", "x and empty"],
+    ["not before another operand", "not items", "not x or not empty", "bool(items)", "not x or empty"],
+    ["several operands", "not a and not b", "empty == True", "bool(a or b)", "empty != True"],
+    ["parentheses", "(not a) and (not b)", "(not empty) is True", "bool(a or b)", "(empty) is True"],
+    ["a conditional value", "not (a if c else b)", "empty == True", "bool(a if c else b)", "empty != True"],
+    ["a call that gives a bool", "not isinstance(a, str)", "empty == True", "isinstance(a, str)", "empty != True"],
+    ["a call after not", "not a and b.isdigit()", "empty == True", "bool(a or not b.isdigit())", "empty != True"],
+    ["a method that may give a number", "not db.exists(a)", "empty == True", "bool(db.exists(a))", "empty != True"],
+    ["a tuple", "not (a, b)", "empty == True", "bool((a, b))", "empty != True"],
+    ["a comparison", "not a == b", "empty == True", "a == b", "empty != True"],
+    ["a truth test", "not items", "1 if not empty else 2", "items", "1 if empty else 2"],
+    ["a use that gains a not", "not items", "[empty]", "items", "[not empty]"],
+  ])("keeps the value a bool where a use needs it: %s", (_, value, use, newValue, newUse) => {
+    expect(inverted(`|empty = ${value}\nprint(${use})\n`).text).toBe(`empty = ${newValue}\nprint(${newUse})\n`);
+  });
+
+  it("keeps an annotated value, return and argument a bool", () => {
+    expect(inverted("|empty: bool = not items\nif empty:\n    pass\n").text).toBe(
+      "empty: bool = bool(items)\nif not empty:\n    pass\n",
+    );
+    expect(inverted("def |empty() -> bool:\n    return(not items)\nif empty():\n    pass\n").text).toBe(
+      "def empty() -> bool:\n    return bool(items)\nif not empty():\n    pass\n",
+    );
+    expect(inverted("def show(|empty: bool):\n    if empty:\n        pass\nshow(not items)\n").text).toBe(
+      "def show(empty: bool):\n    if not empty:\n        pass\nshow(bool(items))\n",
+    );
+  });
+
+  it("keeps an attribute a bool", () => {
+    const doc =
+      "class C:\n    def __init__(self, items):\n        self.em|pty = not items\n        print(self.empty is True)\n";
+    expect(inverted(doc).text).toBe(
+      "class C:\n    def __init__(self, items):\n        self.empty = bool(items)\n        print(self.empty is not True)\n",
+    );
+  });
+
+  it("negates the name, not one operator, in a chain of comparisons", () => {
+    expect(inverted("|ok = True\nprint(True == ok == True)\nprint(ok == True == x)\n").text).toBe(
+      "ok = False\nprint(True == (not ok) == True)\nprint((not ok) == True == x)\n",
+    );
+  });
+
+  it("keeps a value on several lines in parentheses", () => {
+    expect(inverted("|ok = not (a\n    or b)\nif ok:\n    pass\n").text).toBe(
+      "ok = (a\n    or b)\nif not ok:\n    pass\n",
+    );
+  });
+
+  it("does not join a name to the keyword after it", () => {
+    expect(inverted("|ok = True\nprint(1 if not(ok)else 2)\n").text).toBe("ok = False\nprint(1 if (ok)else 2)\n");
+  });
+
+  it("does not trust a standard name that the file imports from elsewhere", () => {
+    expect(inverted("from numpy import any\n|empty = not any(a)\nprint(empty is True)\n").text).toBe(
+      "from numpy import any\nempty = bool(any(a))\nprint(empty is not True)\n",
+    );
+  });
+
+  it("does not call a bool that is not the builtin", () => {
+    expect(inverted("from torch import bool\n|empty = not items\nprint(empty is True)\n").text).toBe(
+      "from torch import bool\nempty = not not (items)\nprint(empty is not True)\n",
+    );
+  });
+
+  it("does not take a method's name for proof of a bool", () => {
+    expect(invertBooleanPlan(caretState("|cond = User.name.startswith(a)\nquery.filter(cond)\n"))).toBeNull();
+    expect(inverted("|ok = not a and b.isdigit()\nif ok:\n    pass\n").text).toBe(
+      "ok = a or not b.isdigit()\nif not ok:\n    pass\n",
+    );
+  });
+
+  it("keeps the parentheses of a yield", () => {
+    expect(inverted("def f():\n    |empty = not (yield)\n    print(empty is True)\n").text).toBe(
+      "def f():\n    empty = bool((yield))\n    print(empty is not True)\n",
+    );
+  });
+
+  it("refuses a value that is not a bool", () => {
+    expect(invertBooleanPlan(caretState("|ok = not a or b\nif ok:\n    pass\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def |ok():\n    return a\nprint(ok() == True)\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def |ok():\n    return a\nx = ok() and b\n"))).toBeNull();
+  });
+
   it("resolves a target from a selected declaration", () => {
     const result = invertedSelection("flag: bool = compute()\nif flag:\n    pass\n", "flag: bool = compute()");
     expect(result.target).toEqual({ kind: "variable", name: "flag" });
@@ -517,6 +604,145 @@ describe("Invert Boolean planner", () => {
 });
 
 describe("Invert Boolean command", () => {
+  describe("a function that can end without a return", () => {
+    const body = (lines: string) => `def |ok(x) -> bool:\n${lines.replace(/^/gm, "    ")}\nprint(1 if ok(2) else 0)\n`;
+
+    it.each([
+      ["a loop", "for i in x:\n    if i:\n        return True"],
+      ["an if without else", "if x > 1:\n    return True"],
+      ["an elif chain without else", "if x > 1:\n    return True\nelif x < 0:\n    return False"],
+      ["one branch of an if", "if x > 1:\n    return True\nelse:\n    print(x)"],
+      ["an except that passes", "try:\n    return x > 1\nexcept TypeError:\n    pass"],
+      ["a try with an else that ends", "try:\n    print(x)\nexcept TypeError:\n    return False\nelse:\n    print(x)"],
+      ["a while loop with a condition", "while x:\n    return True"],
+      ["an endless loop with a break", "while True:\n    if x:\n        break\n    return True"],
+      [
+        "a break in the else of a nested loop",
+        "while True:\n    for i in x:\n        print(i)\n    else:\n        break\n    return True",
+      ],
+      ["a for loop with an else and a break", "for i in x:\n    break\nelse:\n    return True"],
+      ["a with that suppresses exceptions", "with suppress(ValueError):\n    return int(x) > 1"],
+      ["an unfinished while", "if x:\n    return True\nwhile True"],
+      ["an unfinished try", "if x:\n    return True\ntry"],
+      ["an unfinished case", "match x:\n    case 1\n    case _:\n        return True"],
+      ["a match without a catch-all", "match x:\n    case 1:\n        return True"],
+      ["a match whose last case is a literal", "match x:\n    case True:\n        return True"],
+      ["a match with a guarded catch-all", "match x:\n    case y if y:\n        return True"],
+      ["a comment after the last statement", "if x:\n    return True\n# no match"],
+    ])("refuses %s", (_name, lines) => {
+      expect(invertBooleanPlan(caretState(body(lines)))).toBeNull();
+    });
+
+    it.each([
+      ["an if with else", "if x > 1:\n    return True\nelif x:\n    raise ValueError\nelse:\n    return False"],
+      ["a raise", "if x > 1:\n    return True\nraise ValueError"],
+      ["a try", "try:\n    return True\nexcept TypeError:\n    return False"],
+      ["a try with an else", "try:\n    print(x)\nexcept TypeError:\n    return False\nelse:\n    return True"],
+      ["a finally that returns", "try:\n    print(x)\nfinally:\n    return True"],
+      ["a finally after a return", "try:\n    return True\nfinally:\n    print(x)"],
+      ["a with", "with x:\n    return True"],
+      ["an endless loop", "while True:\n    for i in x:\n        break\n    if x:\n        return True"],
+      ["a for loop with an else", "for i in x:\n    if i:\n        return True\nelse:\n    return False"],
+      ["a while loop with an else", "while x:\n    return True\nelse:\n    return False"],
+      ["a match with a catch-all", "match x:\n    case 1:\n        return True\n    case _:\n        return False"],
+      ["assert False", "if x:\n    return True\nassert False, x"],
+      ["assert_never", "match x:\n    case 1:\n        return True\n    case _:\n        assert_never(x)"],
+      ["sys.exit", "if x:\n    return True\nsys.exit(1)"],
+      ["statements on one line", "print(x); return True"],
+      ["a comment after the return", "return True\n# done"],
+    ])("still inverts one that always returns: %s", (_name, lines) => {
+      const state = caretState(body(lines));
+      expect(applyEdits(state.doc.toString(), planned(state).edits)).toContain("print(1 if not ok(2) else 0)");
+    });
+  });
+
+  it.each([
+    ["a parameter default", "def f(fl|ag: bool = None):\n    return flag is None\n"],
+    ["an argument", "def f(fl|ag: bool):\n    return flag is None\nf(None)\n"],
+    ["a variable", "fl|ag: bool = (None)\nprint(flag is None)\n"],
+    ["one branch of a conditional", "fl|ag: bool = True if x else None\nprint(flag is None)\n"],
+    ["an operand of or", "fl|ag: bool = x > 1 or None\nprint(flag is None)\n"],
+    ["an attribute", "class A:\n    def __init__(self):\n        self.fl|ag: bool = None\n"],
+    ["a return value", "def o|k(x) -> bool:\n    if x:\n        return None\n    return True\n"],
+  ])("refuses None as %s", (_name, marked) => {
+    expect(invertBooleanPlan(caretState(marked))).toBeNull();
+  });
+
+  it("still inverts a comparison with None", () => {
+    const state = caretState("fl|ag = x is None\nprint(1 if flag else 0)\n");
+    expect(applyEdits(state.doc.toString(), planned(state).edits)).toBe(
+      "flag = x is not None\nprint(1 if not flag else 0)\n",
+    );
+  });
+
+  it.each([
+    ["a dataclass", "@dataclass\nclass C:\n    o|n: bool = True\nC(on=False)\n"],
+    [
+      "a dataclass field without a default",
+      "@dataclasses.dataclass(frozen=True)\nclass C:\n    o|n: bool\nprint(C(False).on)\n",
+    ],
+    ["a named tuple", "class C(NamedTuple):\n    o|n: bool = True\nC(False)\n"],
+    ["a pydantic model", "class Base(pydantic.BaseModel):\n    pass\nclass C(Base):\n    o|n: bool = True\n"],
+    ["a metaclass", "class C(metaclass=ModelMeta):\n    o|n: bool = True\nC(on=False)\n"],
+    [
+      "a constructor that passes its arguments on",
+      "class C(BaseModel):\n    o|n: bool = True\n    def __init__(self, **data):\n        super().__init__(**data)\n",
+    ],
+    [
+      "a constructor that passes the field on",
+      "class C(BaseModel):\n    o|n: bool = True\n    def __init__(self, path):\n        super().__init__(path=path, on=False)\n",
+    ],
+  ])("refuses a field that a generated constructor takes: %s", (_name, marked) => {
+    expect(invertBooleanPlan(caretState(marked))).toBeNull();
+  });
+
+  it.each([
+    ["no constructor", "class C:\n    o|n: bool = True\n", "    on: bool = False\n"],
+    ["plain bases", "class C(ABC, Generic[T]):\n    o|n: bool = True\n", "    on: bool = False\n"],
+    ["an exception as its base", "class E(ApiError):\n    o|n: bool = True\n", "    on: bool = False\n"],
+    ["a plain decorator", "@typing.final\nclass C:\n    o|n: bool = True\n", "    on: bool = False\n"],
+    ["no annotation", "@dataclass\nclass C:\n    o|n = True\n", "    on = False\n"],
+    ["a class variable", "@dataclass\nclass C:\n    o|n: ClassVar[bool] = True\n", "    on: ClassVar[bool] = False\n"],
+    [
+      "a constructor of its own",
+      "class C(nn.Module):\n    o|n: bool = True\n    def __init__(self):\n        super().__init__()\n",
+      "    on: bool = False\n",
+    ],
+  ])("still inverts a class attribute with %s", (_name, marked, expected) => {
+    const state = caretState(marked);
+    expect(applyEdits(state.doc.toString(), planned(state).edits)).toContain(expected);
+  });
+
+  it.each([
+    ["passed on", "def f(o|n: bool):\n    return on\nlist(map(f, [True]))\n"],
+    ["given another name", "def f(o|n=False):\n    return on\ng = f\ng(True)\n"],
+    [
+      "a method passed on",
+      "class A:\n    def f(self, o|n: bool):\n        return on\n    def g(self):\n        connect(self.f)\n",
+    ],
+  ])("refuses a parameter of a function that is %s", (_name, marked) => {
+    expect(invertBooleanPlan(caretState(marked))).toBeNull();
+  });
+
+  it("still inverts a parameter of a function whose attributes are used", () => {
+    const state = caretState(
+      'def f(o|n=False):\n    return on\nf.short_description = "F"\nprint(f.__name__, f(True))\n',
+    );
+    expect(applyEdits(state.doc.toString(), planned(state).edits)).toBe(
+      'def f(on=True):\n    return not on\nf.short_description = "F"\nprint(f.__name__, f(False))\n',
+    );
+  });
+
+  it.each([
+    ["def |ok(x):\n    if x:\n        return True\n", "The value can also be None"],
+    ["@dataclass\nclass C:\n    o|n: bool = True\n", "A generated constructor may take this attribute as an argument"],
+    ["def f(o|n=False):\n    return on\ng = f\n", "The function is also used without a call"],
+  ])("explains the refusal of %j", async (marked, reason) => {
+    const view = mount(marked);
+    await invertBoolean(view);
+    expect(showHint).toHaveBeenCalledWith(view, `Cannot perform refactoring. ${reason}`);
+  });
+
   it("applies the plan as one undoable transaction", async () => {
     const v = mount("flag = |True\nif flag:\n    pass\n");
     expect(canInvertBoolean(v)).toBe(true);

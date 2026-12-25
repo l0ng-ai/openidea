@@ -361,6 +361,22 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
       setFileDiagnostics(path, "ruff", []);
     },
   );
+
+  it("gives the red bulb only to the fixes of an error, not to every fix of its line", () => {
+    const path = "/p/error-and-typo.py";
+    const view = editorAt(path);
+    view.dispatch(setDiagnostics(view.state, [{ from: 7, to: 9, severity: "error", message: "broken" }]));
+    const items = listedIntentions(view, [
+      { id: "typo", label: "Save 'os' to dictionary", quickFix: true, errorFix: false, run: vi.fn() },
+      { id: "error", label: "Fix it", quickFix: true, errorFix: true, run: vi.fn() },
+      { id: "unknown", label: "Local fix", quickFix: true, run: vi.fn() },
+    ]);
+    expect(Object.fromEntries(items.map((i) => [i.id, i.icon]))).toEqual({
+      typo: "bulb",
+      error: "bulb-fix",
+      unknown: "bulb-fix",
+    });
+  });
 });
 
 describe("silent code actions", () => {

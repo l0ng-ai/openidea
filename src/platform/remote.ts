@@ -534,6 +534,7 @@ export function reconnectRemote(): Promise<void> {
 }
 
 let transportSwitchSource: string | null = null;
+let switchingTransport = false;
 
 /** Consumes the previous project location when an SSH ↔ P2P transport switch is carrying editor layout across scopes. */
 export function takeTransportSwitchSource(): string | null {
@@ -541,6 +542,9 @@ export function takeTransportSwitchSource(): string | null {
   transportSwitchSource = null;
   return from;
 }
+
+/** Whether the project is being attached over another transport: the same host, though its location changes. */
+export const isSwitchingTransport = () => switchingTransport;
 
 /**
  * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
@@ -558,9 +562,11 @@ export function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
       );
       abandonIfStale(attempt);
       transportSwitchSource = previousLocation;
+      switchingTransport = true;
       try {
         await attachRemote(r, session.root, sessionReconnectGuard(attempt));
       } finally {
+        switchingTransport = false;
         transportSwitchSource = null;
       }
     },
@@ -691,7 +697,9 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
         : kind === "iroh"
           ? { kind, host: name }
           : { kind, folder: name, config };
-  return { target, path: rest.slice(slash) };
+  const path = rest.slice(slash);
+  // A Windows host's folder (`C:/src/app`) has no leading slash.
+  return { target, path: (kind === "ssh" || kind === "iroh") && /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path };
 }
 
 /**

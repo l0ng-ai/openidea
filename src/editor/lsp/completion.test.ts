@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
@@ -44,13 +44,21 @@ import {
   startCompletion,
   type CompletionResult,
   type CompletionSource,
+  selectedCompletion,
+  setSelectedCompletion,
 } from "@codemirror/autocomplete";
 import { getContext } from "@/platform/context";
 import { useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
+import type { TestChannel } from "@/test/channel";
 import { clearBackoffs } from "./availability";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 function item(over: Partial<CompletionItem> = {}): CompletionItem {
   return {
@@ -466,6 +474,32 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const labels = currentCompletions(view.state).map((c) => c.label);
       expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([true, false])("stops the keyword fallback at an explicit empty source (stopped: %s)", async (stopped) => {
+    let calls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "lsp_completion") {
+        calls++;
+        return Promise.reject({ kind: "unavailable", message: "no running language server" });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      const stop: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
+      const { view } = setup("an|", "", [
+        completionExtension(),
+        lspDoc.of({ doc: 1 } as EditorDocContext),
+        EditorState.languageData.of(() => [{ autocomplete: [{ label: "and", type: "keyword" }] }]),
+        ...(stopped ? [Prec.highest(EditorState.languageData.of(() => [{ autocomplete: stop }]))] : []),
+      ]);
+      startCompletion(view);
+      await expect.poll(() => calls, { timeout: 2000 }).toBe(1);
+      await expect.poll(() => completionStatus(view.state), { timeout: 2000 }).not.toBe("pending");
+      expect(currentCompletions(view.state).map((c) => c.label)).toEqual(stopped ? [] : ["and"]);
     } finally {
       setInvokeRoute(null);
     }
@@ -1865,6 +1899,203 @@ describe("incomplete completion lists", () => {
       answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
       await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
       expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("shows the plugins' items while the server is still answering, then adds the server's", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "C",
+        selection: { anchor: 1 },
+        extensions: [
+          lspDoc.of({ doc: 903, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      // One early item is not inserted by itself: the server may list more.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(view.state.doc.toString()).toBe("C");
+      answer(list(false, "Center", "Canvas"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Canvas", "Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("waits for the server when none of the plugins' early items matches what is typed", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Ce",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 904, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Stretch"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(labels()).toEqual([]);
+      answer(list(false, "Stretch", "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  /** An editor whose requests are answered by hand: `early` for the plugins' items, `answer` for the full list. */
+  function slowServer(id: number, doc: string) {
+    const requests: { col: number; early: (list: unknown) => void; answer: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      const { pos, onEarly } = args as { pos: { col: number }; onEarly: TestChannel<unknown> };
+      return new Promise((answer) => requests.push({ col: pos.col, early: (list) => onEarly.onmessage(list), answer }));
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [
+          lspDoc.of({ doc: id, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    return {
+      view,
+      requests,
+      labels: () => currentCompletions(view.state).map((c) => c.label),
+      type: (text: string) => {
+        const at = view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: at, insert: text },
+          selection: { anchor: at + text.length },
+          userEvent: "input.type",
+        });
+      },
+    };
+  }
+  const answerOf = (isIncomplete: boolean, ...labels: string[]) => ({
+    isIncomplete,
+    items: labels.map((label) => item({ label, insertText: label })),
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+  it("keeps waiting for the server's items while typing on in the word after the early list", async () => {
+    const { view, requests, labels, type } = slowServer(905, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      for (const letter of "en") {
+        type(letter);
+        // oxlint-disable-next-line no-await-in-loop -- one keystroke after the other
+        await settle();
+      }
+      expect(labels()).toEqual(["Center"]);
+      requests[0]!.answer(answerOf(false, "Center", "Circle", "Century"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Center", "Century"]));
+      expect(requests).toHaveLength(1);
+      acceptCompletion(view);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("Center()"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks again for the typed text when the answer after the early list is incomplete", async () => {
+    const { view, requests, labels, type } = slowServer(906, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type("e");
+      await settle();
+      requests[0]!.answer(answerOf(true, "Center", "Century"));
+      await vi.waitFor(() => expect(labels()).toContain("Century"));
+      await vi.waitFor(() => expect(requests.map((r) => r.col)).toEqual([1, 2]));
+      requests[1]!.answer(answerOf(false, "Center", "Century", "Cell"));
+      await vi.waitFor(() => expect(labels()).toContain("Cell"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks anew when a new word starts while the early list's answer is on its way", async () => {
+    const { view, requests, labels, type } = slowServer(907, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type(" ");
+      type("C");
+      await vi.waitFor(() => expect(requests.at(-1)!.col).toBe(3));
+      requests[0]!.answer(answerOf(false, "Century"));
+      await settle();
+      expect(labels()).toEqual([]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("adds the server's items around the item the user moved to in the early list", async () => {
+    const { view, requests, labels } = slowServer(908, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      view.dispatch({ effects: setSelectedCompletion(1) });
+      requests[0]!.answer(answerOf(false, "Canvas", "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Canvas", "Center", "Circle"]));
+      expect(selectedCompletion(view.state)?.label).toBe("Circle");
     } finally {
       view.destroy();
     }

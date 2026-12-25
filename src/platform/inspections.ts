@@ -272,6 +272,10 @@ export const CONFLICT_MARKERS_INSPECTION = "builtin:merge-conflict-markers";
 export const HTTP_JSON_BODY_PRODUCER = "http-json-body";
 export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
 
+/** Names in a Gradle version catalog without an entry (`features/build-tools/unresolvedCatalogReferences.ts`). */
+export const GRADLE_CATALOG_REFERENCE_PRODUCER = "gradle-catalog-unresolved-reference";
+export const GRADLE_CATALOG_REFERENCE_INSPECTION = "builtin:gradle-catalog-unresolved-reference";
+
 /** Duplicate `<dependency>` declarations in Maven POM files (`features/build-tools/pomDuplicateDependencies.ts`). */
 export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
 export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
@@ -288,6 +292,20 @@ export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+
+/** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
+export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
+export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
+
+/** Markdown headings without a space after `#` (`features/viewers/markdown/headerSpace.ts`). */
+export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
+export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
+
+/** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
+export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
+export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -502,6 +520,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "error",
   },
   {
+    id: GRADLE_CATALOG_REFERENCE_INSPECTION,
+    producer: GRADLE_CATALOG_REFERENCE_PRODUCER,
+    name: "Unresolved reference in version catalog",
+    group: "Gradle",
+    description:
+      "Reports version.ref values and bundle members in a Gradle version catalog that name no version or library of the catalog. Gradle rejects such a catalog.",
+    defaultLevel: "warning",
+  },
+  {
     id: MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
     producer: MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER,
     name: "Duplicate dependencies",
@@ -535,6 +562,41 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "EditorConfig",
     description:
       "Reports 'root' in a section of .editorconfig, where it has no effect: it belongs above the first section. Alt+Enter moves it to the top of the file.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_OUTDATED_TOC_INSPECTION,
+    producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
+    name: "Outdated table of contents",
+    group: "Markdown",
+    description:
+      "Reports a table of contents between two <!-- TOC --> comments whose entries differ from the headings of the Markdown file. Alt+Enter updates it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_HEADER_SPACE_INSPECTION,
+    producer: MARKDOWN_HEADER_SPACE_PRODUCER,
+    name: "Missing space after header marker",
+    group: "Markdown",
+    description:
+      "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
+    name: "Unused link definition",
+    group: "Markdown",
+    description: "Reports link definitions in Markdown ([label]: address) that no link or image of the file refers to.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER,
+    name: "Duplicate link definition",
+    group: "Markdown",
+    description:
+      "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
     defaultLevel: "warning",
   },
   {

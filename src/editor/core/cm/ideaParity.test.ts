@@ -1024,4 +1024,58 @@ describe("smooth caret", () => {
     expect(glides(block)).toBe(false);
     q.release();
   });
+
+  it("does not cancel an in-flight or pending click glide on unrelated non-selection updates", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+
+    // Pending click measure survives a non-selection update before measure runs.
+    p.press();
+    v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+    v.dispatch({ effects: [] });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    p.release();
+
+    // In-flight glide animation is not cancelled by a non-selection update (e.g. LSP/decoration refresh).
+    const caretEl = v.scrollDOM.querySelector(".cm-cursor") as HTMLElement;
+    const cancelled: string[] = [];
+    (caretEl as unknown as { getAnimations: () => Animation[] }).getAnimations = () => [
+      { transitionProperty: "left", cancel: () => cancelled.push("left") } as unknown as Animation,
+    ];
+    v.dispatch({ effects: [] });
+    expect(cancelled).toEqual([]);
+    expect(glides(v)).toBe(true);
+
+    // A document change still cancels the glide immediately.
+    v.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(cancelled).toEqual(["left"]);
+    expect(glides(v)).toBe(false);
+  });
+
+  it("commits transition styles on existing carets when re-enabling glide after typing", () => {
+    const v = smoothCaret();
+    const win = v.dom.ownerDocument.defaultView!;
+    // Ensure a cursor element exists before typing disables glide.
+    v.dispatch({ selection: { anchor: 1 } });
+    measure(v);
+    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(false);
+
+    const spy = vi.spyOn(win, "getComputedStyle");
+    try {
+      const p = pointer(v);
+      p.press();
+      v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+      p.release();
+      measure(v);
+      expect(glides(v)).toBe(true);
+      const caretEl = v.scrollDOM.querySelector(".cm-cursor");
+      expect(caretEl).not.toBeNull();
+      expect(spy).toHaveBeenCalledWith(caretEl);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

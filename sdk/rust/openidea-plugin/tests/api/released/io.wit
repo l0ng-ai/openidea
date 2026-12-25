@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Problems in files, shown in the editor and the Problems view.
 interface diagnostics {
@@ -102,7 +102,10 @@ interface net {
     resource websocket {
         /// Stable connection identifier used by `websocket-ready` events.
         id: func() -> u64;
+        /// Sends a binary frame.
         send: func(bytes: list<u8>) -> result<_, error>;
+        /// Sends a text frame (API 1.26), for servers that only accept text.
+        send-text: func(text: string) -> result<_, error>;
         drain: func(limit: u32) -> result<websocket-batch, error>;
         close: func() -> result<_, error>;
     }
@@ -137,6 +140,33 @@ interface net {
     /// once the response headers arrive (API 1.19). `timeout-ms` bounds the
     /// wait for the headers; the body has no overall limit.
     fetch-stream: func(req: request) -> result<response-stream, error>;
+
+    /// A request started with `start` (API 1.26). It runs on the host while
+    /// the plugin serves other calls. Dropping this resource cancels it if it
+    /// is still in flight, as does stopping the plugin.
+    resource pending-response {
+        /// Unique among this plugin's pending requests.
+        id: func() -> u64;
+        /// Never waits: none while the request is in flight, then its outcome
+        /// as `fetch` would have returned it. The outcome is returned once; a
+        /// later poll fails with `invalid`, and one after `cancel` with `cancelled`.
+        poll: func() -> option<result<response, error>>;
+        /// Stops the request and drops its outcome.
+        cancel: func();
+    }
+
+    /// As `fetch`, with the same grants (and `net:ask` question), secrets,
+    /// redirects and response limit, but returns as soon as the request is
+    /// checked, without waiting for the response (API 1.26): the plugin keeps
+    /// serving commands, views and events while it is in flight, and takes
+    /// the outcome with `poll`. A request the grants or secrets refuse fails
+    /// here, before anything connects. `timeout-ms` bounds the whole request
+    /// (default 30 s, at most 120 s) rather than the call's budget.
+    /// With `timer`, the host fires this plugin's `events.schedule` timer of
+    /// that id (a `timer` event in the window of the starting call) once the
+    /// request finishes, so the plugin polls then. At most eight requests
+    /// are pending per plugin, including finished ones not yet polled.
+    start: func(req: request, timer: option<string>) -> result<pending-response, error>;
 }
 
 /// Secrets the user stored for the plugin (Settings › Plugins, kept in the
@@ -144,9 +174,11 @@ interface net {
 /// `net` requests. Requires `secrets`.
 interface secrets {
     use types.{error};
-    /// Stores a declared secret without ever exposing it back to plugin code (API 1.4).
+    /// Stores a secret declared in the manifest, or an entry of a declared
+    /// `secretGroups` group (`"<group>/<id>"`), without ever exposing it back
+    /// to plugin code (API 1.4).
     set: func(name: string, value: string) -> result<_, error>;
-    /// Deletes a declared secret (API 1.4).
+    /// Deletes a declared secret or group entry.
     delete: func(name: string) -> result<_, error>;
     is-set: func(name: string) -> bool;
 }
@@ -158,6 +190,28 @@ interface secrets {
 interface process {
     use types.{error};
     use workspace.{project};
+
+    /// Approval of this plugin's process grant on the plugin host (API 1.26).
+    enum program-status {
+        /// An approved executable still matches its pin.
+        ready,
+        /// Undeclared or refused.
+        not-granted,
+        /// Granted before the program was installed.
+        not-approved,
+        /// The approved file changed or disappeared.
+        changed,
+    }
+
+    /// Checks the same project override and global pin as run and start. Does
+    /// not start a process, look up a new file, prompt or return a path.
+    program-state: func(program: string, cwd: option<borrow<project>>) -> result<program-status, error>;
+
+    /// From a window command or user action, ask the user to confirm the
+    /// executable now on the host's PATH for a not-approved global grant.
+    /// Returns ready on approval, not-found if missing, cancelled on refusal.
+    /// Never replaces a pin or grants a permission (API 1.26).
+    approve-program: func(program: string) -> result<program-status, error>;
 
     record output {
         /// `none` when killed by a signal.

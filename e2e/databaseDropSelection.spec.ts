@@ -95,6 +95,7 @@ test("retries only the failed database and those not yet attempted", async ({ wo
   await ok.click();
   await expect(dialog.getByLabel("Preview SQL")).toHaveText('drop database "Sample ""B""";\ndrop database untouched;');
   await expect(dialog.getByText('Sample "B", untouched', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("alert")).toContainText("Fixture database is busy");
   const dropped = async () =>
     (await destructiveCalls(page)).filter(({ cmd }) => cmd === "db_drop_database").map(({ args }) => args.database);
   expect(await dropped()).toEqual([...pair]);

@@ -241,6 +241,10 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             if !includes.is_empty() {
                 detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
             }
+            if let Some(redirect) = &prepared.response_redirect {
+                let mode = if redirect.overwrite { " (overwrite)" } else { "" };
+                detail.push_str(&format!("\nSave response: {}{mode}", redirect.path.display()));
+            }
             if has_pre_script {
                 call.confirm_always(&subject, Some(detail)).await?;
             } else {
@@ -277,6 +281,7 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 "error": redact_transport_error(exchange.entry.error.clone(), &redact_url),
                 "body": body,
                 "bodyTruncated": body_truncated,
+                "savedTo": response.and_then(|r| r.saved_to.as_ref()),
                 "preScript": exchange.pre_script.as_ref().map(|pre| json!({ "logs": &pre.logs })),
             }))
         },

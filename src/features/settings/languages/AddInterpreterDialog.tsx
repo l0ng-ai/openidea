@@ -7,17 +7,10 @@ import { isCancelled } from "@/platform/ipc";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Checkbox, Dialog, IconButton, Input, Select, Spinner, type SelectOption, T } from "@/ui";
 import { Icon, type IconName } from "@/ui/icons";
-import {
-  createVenv,
-  hatchEnvs,
-  pythonInterpreter,
-  rememberSdk,
-  wslDistros,
-  wslPythons,
-  type Sdk,
-  type VenvTool,
-} from "./api";
+import { hatchEnvs, pythonInterpreter, rememberSdk, wslDistros, wslPythons, type Sdk, type VenvTool } from "./api";
+import { startCreateVenv } from "./createVenvTask";
 import { DEFAULT_RUN_TARGET, type RunTargetValid } from "@/platform/remoteSettings";
+import type { Scope } from "../model/staging";
 import { choosePath } from "@/platform/choosePath";
 import { tildify, useDetected } from "./components";
 import styles from "./Sdk.module.css";
@@ -48,11 +41,13 @@ const OWN_LOCATION: ReadonlySet<VenvTool> = new Set(["poetry", "pipenv"]);
 
 export function AddInterpreterDialog({
   root,
+  assignScope = "project",
   onClose,
   onAdded,
   onAddedTarget,
 }: {
   root: string;
+  assignScope?: Scope | null;
   onClose: () => void;
   onAdded: (python: string) => void;
   /** A WSL Python was chosen: the run target to add (without an id) and make the interpreter. */
@@ -79,7 +74,6 @@ export function AddInterpreterDialog({
   const [existing, setExisting] = useState<string | null>(null);
   const [browsed, setBrowsed] = useState<Sdk[]>([]);
   const [busy, setBusy] = useState<{ cancel: () => void } | null>(null);
-  const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const ids = { base: useId(), location: useId(), existing: useId(), distro: useId(), wslPython: useId() };
 
@@ -236,19 +230,17 @@ export function AddInterpreterDialog({
       return;
     }
     if (!baseValue || !target) return;
-    setLog([]);
     const inherit = (kind === "venv" || kind === "uv") && inheritPackages;
-    const job = createVenv(kind, baseValue, target, kind === "pipenv" && installPackages, inherit, (line) =>
-      setLog((l) => [...l.slice(-200), line]),
-    );
-    setBusy({ cancel: job.cancel });
-    job.promise
-      .then((sdk) => {
-        rememberSdk("python", sdk);
-        onAdded(sdk.path);
-      })
-      .catch((e: unknown) => setError(isCancelled(e) ? null : String((e as Error)?.message ?? e)))
-      .finally(() => setBusy(null));
+    startCreateVenv({
+      tool: kind,
+      base: baseValue,
+      location: target,
+      installPackages: kind === "pipenv" && installPackages,
+      inheritPackages: inherit,
+      root,
+      assignScope,
+    });
+    onClose();
   };
 
   const canOk =
@@ -328,11 +320,7 @@ export function AddInterpreterDialog({
       title="Add Python Interpreter"
       width={680}
       aria-label="Add Python Interpreter"
-      footerStart={
-        busy && (
-          <Spinner size={14} label={mode === "existing" ? tx("Checking interpreter") : tx("Creating environment")} />
-        )
-      }
+      footerStart={busy && <Spinner size={14} label={tx("Checking interpreter")} />}
       buttons={[
         { label: "OK", role: "default", disabled: !canOk, onClick: ok },
         { label: "Cancel", role: "cancel" },
@@ -537,7 +525,6 @@ export function AddInterpreterDialog({
               <T>{formError}</T>
             </div>
           )}
-          {log.length > 0 && <pre className={styles.log}>{log.join("\n")}</pre>}
         </div>
       </div>
     </Dialog>

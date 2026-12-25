@@ -106,7 +106,7 @@ With the caret on the `if` keyword or the condition of an `if` statement that ha
 
 ### Flip comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '==='** turns `null === x` into `x === null`. It works for `==`, `!=`, `===`, `!==`, `<`, `>`, `<=` and `>=`, but not when one side uses a variable the other changes, as in `(n = read()) > n / 2`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '\<' to '>'** turns `a < b` into `b > a`, and **Flip '==='** turns `null === x` into `x === null`. It works for `==`, `!=`, `===`, `!==`, `<`, `>`, `<=` and `>=`, but not when one side uses a variable the other changes, as in `(n = read()) > n / 2`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
 
 ### De Morgan's laws
 
@@ -171,10 +171,10 @@ With **Do not step into library scripts** (**Settings › Build, Execution, Depl
 
 - **React**: JSX and TSX get their own highlighting modes and full TypeScript server support. Typing `>` closes the tag, renaming an opening or closing tag renames its partner, and completing a prop name or typing `=` after one inserts `""` for string props or `{}` for others (from the prop's type). `⇥` / `Tab` expands Emmet abbreviations among an element's children or after `return` / `=>`: `.card` becomes `<div className="card"></div>`.
 - **Vue**: `.vue` files are highlighted per block and served by Vue Language Server in hybrid mode. In a Vue CLI project without `tsconfig.json`, webpack's `resolve.alias` entries (such as `@/`) are read so imports resolve. Prettier formats `.vue` files. Emmet works in templates.
-- **Svelte**: Svelte Language Server; components have their own highlighting mode: blocks (`{#if}`, `{#each}`) and expressions in markup are coloured as TypeScript, and styles as CSS, SCSS or Less; blocks also fold and indent their content. Emmet works in markup.
+- **Svelte**: Svelte Language Server; components have their own highlighting mode: blocks (`{#if}`, `{#each}`) and expressions in markup are coloured as TypeScript, and styles as CSS, SCSS or Less; blocks also fold and indent their content. Typing the closing `}` of a block tag such as `{#if a}` adds its `{/if}` after the caret, unless the block has one, and Enter between the two opens an indented line. Typing `{/` completes the closing tag of the innermost open block. Emmet works in markup.
 - **Astro**: Astro Language Server with its own highlighting mode. It needs Node.js; if it can't find one, select it in **Settings › Languages & Frameworks › JavaScript Runtime**.
 - **Angular**: in projects with `angular.json` or `@angular/core` installed, templates in HTML files and inline `template:` strings get Angular highlighting, and the Angular Language Server adds template completion, navigation and rename. The server is configured for the project's Angular version.
-- **SCSS**: in `.scss` files and `<style lang="scss">` blocks, functions, mixins and variables of other files complete and open with Go to Declaration. They are followed through `@use`, `@forward` and `@import`, and through a string `additionalData` in `vite.config`, `nuxt.config` or `vue.config`. `@/` stands for the `src` folder of the package.
+- **SCSS**: in `.scss` files and `<style lang="scss">` blocks, functions, mixins and variables of other files complete and open with Go to Declaration. They are followed through `@use`, `@forward` and `@import`, and through a string `additionalData` in `vite.config`, `nuxt.config` or `vue.config`; the string may use constants of that file or of a file it imports, `path.resolve` / `path.join` and `import.meta.url`. `@/` stands for the `src` folder of the package.
 - **Node.js HTTP endpoints**: routes declared with Express, Fastify, NestJS, Koa (`@koa/router` / `koa-router`) and Hono are indexed for the **Endpoints** tool window, Search Everywhere's **Endpoints** tab, `.http` URL completion and navigation, and the **Open in HTTP Client** editor gutter icon. See [HTTP Client](/en/guide/http-client#node-js-express-fastify-nestjs-koa-and-hono).
 
 ## Limitations

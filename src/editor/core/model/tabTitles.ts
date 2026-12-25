@@ -53,7 +53,11 @@ export function disambiguateTitles(paths: readonly string[], titleOf = baseName)
       const name = dirs[i]!.find((segment) => nameCounts.get(segment) === 1);
       const paths = suffixes[i]!;
       const hint = name ?? paths.find((suffix, depth) => depth > 0 && suffixCounts.get(suffix) === 1);
-      out.set(path, hint ?? paths.at(-1) ?? "/");
+      // Different file names can have the same contributed tab title even in the
+      // same directory. Fall back to the actual path in that case.
+      const parent = paths.at(-1) ?? "/";
+      const sameParent = suffixCounts.get(parent) !== 1;
+      out.set(path, hint ?? (sameParent ? `${parent}/${baseName(path)}` : parent));
     });
   }
   return out;

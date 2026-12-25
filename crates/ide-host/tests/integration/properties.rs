@@ -87,7 +87,9 @@ async fn properties_search_git_and_document_coordinates_agree() {
     let closed_json = serde_json::to_value(&closed).unwrap();
     let opened = doc::doc_open(&host, "main", path.clone()).await.unwrap();
     assert_eq!(opened.text, displayed);
-    assert_eq!(serde_json::to_value(find(&host, vec![path.clone()], "target").await).unwrap(), closed_json);
+    let mut found = find(&host, vec![path.clone()], "target").await;
+    assert!(found[0].doc.take().is_some());
+    assert_eq!(serde_json::to_value(found).unwrap(), closed_json);
     assert_eq!(closed[0].matches[0].ranges, vec![(10, 16)]);
     assert_eq!(find(&host, vec![path.clone()], "你好").await[0].matches.len(), 1);
     assert!(find(&host, vec![path.clone()], r"\u4f60").await.is_empty());
@@ -175,6 +177,7 @@ async fn properties_search_git_and_document_coordinates_agree() {
             path: closed_path.clone().into(),
             only: Some(vec![ide_core::Pos { line: 0, col: 10 }]),
             skip: None,
+            found: None,
         }],
         false,
         ide_host::ops::Channel::new(|_| {}),

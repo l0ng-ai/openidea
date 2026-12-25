@@ -52,6 +52,11 @@ describe("Ruby condition intentions", () => {
     expect(view!.state.doc.toString()).toBe("def m\n  return unless valid\nend\n");
   });
 
+  it("names the delimiters of a block", async () => {
+    ipc.syntaxRewriteAt.mockImplementationOnce(() => ok({ from: "{ }", to: "do end", edits: [] }));
+    expect((await intentions()).map((i) => i.label)).toEqual(["Replace '{ }' with 'do end'"]);
+  });
+
   it("offers nothing without a rewrite, over a selection or in a read-only file", async () => {
     ipc.syntaxRewriteAt.mockImplementationOnce(() => ok(null));
     expect(await intentions()).toEqual([]);

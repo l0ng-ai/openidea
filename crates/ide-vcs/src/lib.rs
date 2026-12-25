@@ -381,6 +381,11 @@ pub struct LogQuery {
     pub request: Option<ide_core::RequestId>,
     #[serde(default)]
     pub summary_only: bool,
+    /// For lists that draw no graph: leaves out the graph parents, the current-branch mark and
+    /// the containing branches, which take a walk of the whole history. Pages by `skip` and
+    /// `limit` only.
+    #[serde(default)]
+    pub list_only: bool,
     /// Inclusive refresh boundary. Clients join only verified linear prefixes.
     #[serde(default)]
     pub stop_at: Option<String>,
@@ -1239,9 +1244,9 @@ mod clone_tests {
 
 /// Creates an empty repository in `dir` (`git init`).
 pub fn init(dir: &Path) -> IdeResult<()> {
-    // `git init` runs nothing a repository config names, so the configured git runs as it is.
     let _scope = ExecutionScope::enter_with(true, opening_git_executable());
-    cli::run(dir, &["init", "-q"], None).map(|_| ())
+    // Writing the first `HEAD` runs the `reference-transaction` hook of a `.git` that was already there.
+    cli::run(dir, &["-c", "core.hooksPath=", "init", "-q"], None).map(|_| ())
 }
 
 /// Checks a complete reference name using Git's reference naming rules.
@@ -1687,7 +1692,13 @@ impl Repo {
     }
     /// Enables the disposable, content-addressed log cache outside the worktree.
     pub fn enable_log_index(&self, cache_dir: &Path) {
-        let key = blake3::hash(self.git_dir.to_string_lossy().as_bytes()).to_hex().to_string();
+        // All worktrees of one repository share the commit database, so the cache is keyed by
+        // the common directory: for a linked worktree `git_dir` is `<main>/.git/worktrees/<name>`.
+        // Git writes its resolved path into a linked worktree, the main one is opened as given.
+        let dir =
+            self.gix().and_then(|repo| repo::absolute(repo.common_dir())).unwrap_or_else(|_| self.git_dir.clone());
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
+        let key = blake3::hash(dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
     /// Reference names and peeled commit ids, including tags and detached HEAD.
@@ -1965,6 +1976,9 @@ impl Repo {
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<()> {
         let _scope = self.execution_scope();
+        for file in patch::parse_patch(patch) {
+            write::require_unfiltered(self, &file.path)?;
+        }
         write::stage_patch(self, patch, &|path| encoding(path).map(Into::into))
     }
     /// Stages a formatter's edits against the index text it started from.

@@ -24,6 +24,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { Channel } from "@tauri-apps/api/core";
 import { syntaxTree } from "@codemirror/language";
 import {
   ChangeSet,
@@ -54,10 +55,13 @@ import {
   type CompletionItem,
   type Markup,
   type RequestId,
+  type SymbolMatch,
 } from "@/platform/ipc";
 import { getContext, setContext } from "@/platform/context";
 import { bindingsFor } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { currentRoots } from "@/platform/projectRoots";
+import { projectSymbolItems } from "./projectSymbols";
 import {
   completionSymbolKind,
   identifierEnd,
@@ -950,9 +954,9 @@ async function fallback(ctx: CompletionContext): Promise<CompletionResult | null
   );
   for (const s of sources) {
     const source = typeof s === "function" ? s : completeFromList(s);
-    // oxlint-disable-next-line no-await-in-loop -- falls back to the next source only when this one has no result; first answer wins
+    // oxlint-disable-next-line no-await-in-loop -- next source when this one has no suggestions; first answer wins
     const r = await source(ctx);
-    if (r) return r;
+    if (r && (r.options.length || r.filter === false)) return r;
   }
   return null;
 }
@@ -1024,6 +1028,46 @@ interface RichCompletion extends Completion {
 /** Documents the server could not complete in, so typing doesn't ask again until a server is ready. */
 const completionBackoff = featureBackoff();
 
+interface ServerList {
+  isIncomplete: boolean;
+  items: CompletionItem[];
+}
+
+/** An answer still on its way for a caret whose list shows only the plugins' items so far. */
+interface Remainder {
+  doc: Text;
+  pos: number;
+  id: number;
+  sent: { text: Text; pos: number };
+  list: Promise<ServerList>;
+}
+
+const remainders = new WeakMap<EditorView, Remainder>();
+/** How long an answer nobody took stays available, so a later lookup doesn't reuse an old one. */
+const REMAINDER_KEPT_MS = 1000;
+
+/** The answer on its way that also serves `pos`: asked for there, or earlier in the word being typed. */
+function remainderAt(view: EditorView | undefined, state: EditorState, pos: number): Remainder | null {
+  const pending = view && remainders.get(view);
+  if (!pending) return null;
+  if (pending.doc === state.doc && pending.pos === pos) return pending;
+  const typed = pos - pending.pos;
+  if (typed <= 0 || state.doc.length - pending.doc.length !== typed) return null;
+  const word = new CompletionContext(state, pos, false).matchBefore(WORD_BEFORE);
+  if (!word || word.from > pending.pos) return null;
+  const inserted = state.doc.slice(pending.pos, pos);
+  return pending.doc.replace(pending.pos, pending.pos, inserted).eq(state.doc) ? pending : null;
+}
+
+function dropRemainder(view: EditorView, remainder: Remainder) {
+  if (remainders.get(view) === remainder) remainders.delete(view);
+}
+
+/** Results made of the plugins' items alone; the language server's follow. */
+const earlyResults = new WeakSet<CompletionResult>();
+/** Incomplete results the server gave for less of the word than is typed by now. */
+const outdatedResults = new WeakSet<CompletionResult>();
+
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
@@ -1043,18 +1087,23 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
   if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
-  cancelInflight();
-  const id = nextRequestId();
+  const remainder = remainderAt(ctx.view, ctx.state, ctx.pos);
+  if (!remainder) {
+    if (ctx.view) remainders.delete(ctx.view);
+    cancelInflight();
+  }
+  const id = remainder?.id ?? nextRequestId();
   inflight = id;
   ctx.addEventListener("abort", () => {
     if (inflight === id) cancelInflight();
   });
   // The server answers from the document as synced when the request goes out, which may
   // already hold edits made since this source was asked (an import added above the caret).
-  let sent = { text: ctx.state.doc, pos: ctx.pos };
+  let sent = remainder?.sent ?? { text: ctx.state.doc, pos: ctx.pos };
   let fstringRequest: FStringVirtualRequest | null = null;
-  let list: { isIncomplete: boolean; items: CompletionItem[] };
+  let list: ServerList;
   let superseded = false;
+  let early = false;
   try {
     if (occurrence) {
       // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
@@ -1066,16 +1115,37 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
         () => inflight === id,
       );
       list = { isIncomplete: false, items };
+    } else if (remainder) {
+      list = await remainder.list;
+      // After a newer keystroke, the lookup for that one takes the answer.
+      if (ctx.view?.state.doc === ctx.state.doc) dropRemainder(ctx.view, remainder);
     } else {
-      list = await lspRequest(
+      let showEarly: (list: ServerList) => void = () => {};
+      const first = new Promise<ServerList>((resolve) => (showEarly = resolve));
+      const all = lspRequest(
         () => {
           const now = ctx.view?.state;
           const since = now ? changesSince(now, ctx.state.doc) : null;
           if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
-          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger);
+          const onEarly = new Channel<ServerList>();
+          // Smart Type picks from the whole list.
+          if (ctx.view && !smart) onEarly.onmessage = showEarly;
+          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger, onEarly);
         },
         () => inflight === id,
       );
+      list = await Promise.race([all, first.then((items) => ((early = true), items))]);
+      if (early && ctx.view) {
+        const { view } = ctx;
+        const rest: Remainder = { doc: ctx.state.doc, pos: ctx.pos, id, sent, list: all };
+        remainders.set(view, rest);
+        all.then(
+          () => setTimeout(() => dropRemainder(view, rest), REMAINDER_KEPT_MS),
+          () => dropRemainder(view, rest),
+        );
+        // The only item so far need not be the only one.
+        explicitPending.delete(ctx.view);
+      }
     }
     completionBackoff.clear(doc.doc);
   } catch (e) {
@@ -1086,7 +1156,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     return null;
   } finally {
     superseded = inflight !== id;
-    if (inflight === id) inflight = null;
+    if (inflight === id && !early) inflight = null;
   }
   // Guard against a newer completion request (re-entrancy) superseding this f-string one.
   if (ctx.aborted || (occurrence && superseded)) return occurrence || list.items.length || smart ? null : fallback(ctx);
@@ -1100,7 +1170,9 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   // only the `c` after the hyphen; CodeMirror matches a one-character pattern only
   // at the start of a label, so filtering on `c` drops `items-center`.
   const completionFrom =
-    (sent.text === ctx.state.doc ? serverTokenStart(list.items, ctx.state.doc, ctx.pos, wordFrom) : null) ?? wordFrom;
+    (sent.text === (remainder?.doc ?? ctx.state.doc)
+      ? serverTokenStart(list.items, sent.text, sent.pos, wordFrom)
+      : null) ?? wordFrom;
   const typed = ctx.state.sliceDoc(completionFrom, ctx.pos);
   let lower: ReadonlySet<CompletionItem> = new Set();
   if (smart) {
@@ -1174,6 +1246,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     filter: true,
   };
   if (list.isIncomplete && result.validFor) incompleteResults.add(result);
+  if (early) earlyResults.add(result);
+  if (list.isIncomplete && remainder && remainder.pos !== ctx.pos) outdatedResults.add(result);
   return result;
 }
 
@@ -1221,12 +1295,38 @@ function refreshing(
   };
 }
 
-/** Asks the server again for the editor's current text, unless already asked for it. */
-function askAgain(view: EditorView, explicit: boolean, source: CompletionSource) {
+/**
+ * `result` with its option for the same item as `kept` replaced by `kept` itself, since CodeMirror
+ * keeps the selection on an identical option only; `null` when it doesn't list that item.
+ */
+function keepingOption(result: CompletionResult, kept: Completion): CompletionResult | null {
+  const { lsp } = kept as Partial<LspCompletion>;
+  // A live template belongs to another source, whose list stays.
+  if (!lsp) return result;
+  const at = result.options.findIndex((option) => {
+    const other = (option as Partial<LspCompletion>).lsp;
+    return (
+      option.label === kept.label &&
+      option.displayLabel === kept.displayLabel &&
+      other?.kind === lsp.kind &&
+      other?.detail === lsp.detail
+    );
+  });
+  return at < 0 ? null : { ...result, options: result.options.map((option, i) => (i === at ? kept : option)) };
+}
+
+/**
+ * Asks the server again for the editor's current text, unless already asked for it. After an early
+ * list, `source` answers with the rest of the same request instead.
+ */
+function askAgain(view: EditorView, explicit: boolean, source: CompletionSource, afterEarly = false) {
   const { state } = view;
   const pos = state.selection.main.head;
   const asked = refreshes.get(view);
-  if (asked && asked.doc === state.doc && asked.pos === pos) return;
+  const rest = remainderAt(view, state, pos);
+  if (afterEarly) {
+    if (!rest) return;
+  } else if (asked && asked.doc === state.doc && asked.pos === pos) return;
   if (!completionStatus(state)) return;
   const refresh: Refresh = { doc: state.doc, pos };
   refreshes.set(view, refresh);
@@ -1237,10 +1337,25 @@ function askAgain(view: EditorView, explicit: boolean, source: CompletionSource)
       // A newer keystroke asks again; a lookup the user moved through keeps its selection; a failed
       // request keeps the list on screen.
       if (!result || !current() || !view.dom.isConnected || view.composing) return;
-      if (!completionStatus(view.state) || (selectedCompletionIndex(view.state) ?? 0) > 0) return;
-      refresh.fresh = result;
+      if (!completionStatus(view.state)) return;
+      // The rest of an early list joins it around the item the user moved to.
+      const moved = (selectedCompletionIndex(view.state) ?? 0) > 0 ? selectedCompletion(view.state) : null;
+      const fresh = moved && rest ? keepingOption(result, moved) : moved ? null : result;
+      if (!fresh) return;
+      refresh.fresh = fresh;
       // A typing transaction with no change makes the list consult `update`, which hands it over.
-      view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
+      const swapIn = () =>
+        view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
+      swapIn();
+      if (!afterEarly) return;
+      // The early list may not be on screen yet (another source is still pending): offer it again.
+      let tries = 20;
+      const retry = () => {
+        if (!refresh.fresh || !tries-- || !current() || !view.dom.isConnected || !completionStatus(view.state)) return;
+        swapIn();
+        setTimeout(retry, 50);
+      };
+      setTimeout(retry, 50);
     },
     () => {},
   );
@@ -1466,13 +1581,28 @@ const smartLookup = StateField.define<boolean>({
   update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setSmartLookup) ? e.value : v), value),
 });
 
-/** Ends Smart Type mode when its lookup closes or finds nothing. */
-const endSmartLookup = EditorView.updateListener.of((u) => {
-  if (!u.state.field(smartLookup) || completionStatus(u.startState) === null || completionStatus(u.state) !== null)
-    return;
+/**
+ * Second Basic completion in Python: while its lookup is open, project symbols
+ * are added to the server's list.
+ */
+const setProjectLookup = StateEffect.define<boolean>();
+const projectLookup = StateField.define<boolean>({
+  create: () => false,
+  update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setProjectLookup) ? e.value : v), value),
+});
+
+/** Ends Smart Type and project-symbol modes when their lookup closes or finds nothing. */
+const endLookupModes = EditorView.updateListener.of((u) => {
+  const smart = u.state.field(smartLookup);
+  const project = u.state.field(projectLookup);
+  if ((!smart && !project) || completionStatus(u.startState) === null || completionStatus(u.state) !== null) return;
   queueMicrotask(() => {
-    if (u.view.state.field(smartLookup) && completionStatus(u.view.state) === null)
-      u.view.dispatch({ effects: setSmartLookup.of(false) });
+    if (completionStatus(u.view.state) !== null) return;
+    const effects = [
+      ...(u.view.state.field(smartLookup) ? [setSmartLookup.of(false)] : []),
+      ...(u.view.state.field(projectLookup) ? [setProjectLookup.of(false)] : []),
+    ];
+    if (effects.length) u.view.dispatch({ effects });
   });
 });
 
@@ -1495,14 +1625,22 @@ function smartHint(ctx: CompletionContext, text: string) {
 
 /** ⌃Space: Basic completion, leaving Smart Type mode as IDEA does. */
 export function basicCompletion(view: EditorView): boolean {
-  if (view.state.field(smartLookup, false)) view.dispatch({ effects: setSmartLookup.of(false) });
+  const state = view.state;
+  if (state.field(smartLookup, false)) {
+    view.dispatch({ effects: [setSmartLookup.of(false), setProjectLookup.of(false)] });
+    return explicitCompletion(view);
+  }
+  const open = completionStatus(state) !== null;
+  const project = state.field(projectLookup, false);
+  if (project && !open) view.dispatch({ effects: setProjectLookup.of(false) });
+  else if (!project && open) view.dispatch({ effects: setProjectLookup.of(true) });
   return explicitCompletion(view);
 }
 
 /** ⌃⇧Space: the lookup lists only what fits the expected type at the caret. */
 export function smartTypeCompletion(view: EditorView): boolean {
   closeCompletion(view);
-  view.dispatch({ effects: setSmartLookup.of(true) });
+  view.dispatch({ effects: [setSmartLookup.of(true), setProjectLookup.of(false)] });
   const started = explicitCompletion(view);
   if (!started) view.dispatch({ effects: setSmartLookup.of(false) });
   return started;
@@ -1565,6 +1703,20 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     return Promise.resolve(source(ctx)).then((r) => {
       if (!r) return r;
       const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
+      const { view } = ctx;
+      if (view && earlyResults.has(r)) {
+        // Nothing the plugins sent matches what is typed: there is no list to add to, so wait.
+        if (!sorted.options.length) return gatedSelf(ctx);
+        setTimeout(() => askAgain(view, ctx.explicit, gatedSelf, true), 0);
+        return refreshing(sorted, view, ctx.explicit, gatedSelf);
+      }
+      if (view && outdatedResults.has(r)) {
+        setTimeout(() => {
+          if (refreshes.get(view)?.fresh) return;
+          refreshes.delete(view);
+          askAgain(view, ctx.explicit, gatedSelf);
+        }, 0);
+      }
       if (!incompleteResults.has(r)) return sorted;
       return ctx.view ? refreshing(sorted, ctx.view, ctx.explicit, gatedSelf) : { ...sorted, update: undefined };
     });
@@ -1859,17 +2011,81 @@ const pathFallbackSource: CompletionSource = async (ctx) => {
   return pathCompletionSource(ctx);
 };
 
+/**
+ * Whether Python completion at `from` is in a string, comment, format spec, import
+ * statement or attribute name, where project symbols are not offered.
+ */
+function blockedProjectContext(state: EditorState, from: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1); node; node = node.parent) {
+    if (node.name === "FormatSpec") return true;
+    if (node.name === "FormatReplacement") return false;
+    if (
+      node.name === "String" ||
+      node.name === "FormatString" ||
+      node.name === "Comment" ||
+      node.name === "ImportStatement" ||
+      node.name === "PropertyName"
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * Second Basic completion in Python: top-level classes, functions and variables from the
+ * project index, each with the import its acceptance adds. Only active after Basic was pressed
+ * again while the lookup was open.
+ */
+const projectSymbolSource: CompletionSource = async (ctx) => {
+  if (!ctx.state.field(projectLookup, false)) return null;
+  const doc = ctx.state.facet(lspDoc);
+  if (!doc || doc.readOnly || doc.virtual || doc.language?.toLowerCase() !== "python") return null;
+  const word = ctx.matchBefore(WORD_BEFORE);
+  if (!word || !word.text) return null;
+  if (blockedProjectContext(ctx.state, word.from)) return null;
+  let matches: unknown;
+  try {
+    matches = await call(commands.findSymbols(word.text, "all", 100));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(matches)) return null;
+  const root = useProject.getState().project?.root ?? null;
+  if (!root) return null;
+  const sourceRoots = currentRoots()
+    .filter((r) => r.kind === "source" && r.path)
+    .map((r) => `${root}/${r.path}`);
+  const items = projectSymbolItems(matches as readonly SymbolMatch[], {
+    docPath: doc.path,
+    docText: ctx.state.doc,
+    root,
+    sourceRoots,
+  });
+  if (!items.length) return null;
+  const req: RequestContext = {
+    doc: doc.doc,
+    path: doc.path,
+    language: doc.uiMode,
+    languageId: doc.language,
+    pos: ctx.pos,
+    text: ctx.state.doc,
+  };
+  return { from: word.from, options: items.map((item) => makeCompletion(item, req)), validFor: VALID_FOR };
+};
+
 export function completionExtension() {
   return [
     lookupKeys,
     prefetchResolve,
     smartLookup,
-    endSmartLookup,
+    projectLookup,
+    endLookupModes,
     autocompletion({
       override: [
         gated(contributedSource, true),
         gated(claimingLspSource),
         gated(contributedSource),
+        gated(projectSymbolSource),
         gated(pathFallbackSource),
         gated(cssVariableSource),
         gated(sassMemberSource),

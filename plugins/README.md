@@ -340,6 +340,34 @@ Only the declaring plugin can read a point. Contributions arrive in the order th
 IntelliJ's `order="first|last|before X"` there is no ordering attribute, and the
 declaring plugin is told that a point changed, not which contribution.
 
+### Exposing an API to other plugins (API 1.26)
+
+A plugin with code can declare APIs for other plugins, and a plugin can declare which
+of them it calls. **Only the declarations exist so far**: they are checked when the
+plugin is installed and by `openidea-plugin check`, but there is no way to make or
+answer a call yet, and no permission is asked for one.
+
+```toml
+# acme.orm
+[[exports]]
+id = "acme.orm.entities"               # must be "<this plugin's id>.<name>"
+version = "1.0"                        # the API's own version
+description = "Entities of the project and their attributes"
+methods = ["list", "describe"]
+uses = ["project.read"]                # capabilities it needs to answer a call
+risk = "medium"                        # optional: low, medium or high
+
+# In a plugin that calls it:
+[[depends]]
+id = "acme.orm"
+optional = true
+apis = { "acme.orm.entities" = "^1.0" }  # API id = semver requirement on its version
+```
+
+`uses` may only list capabilities the plugin itself has. The API's risk is the highest
+risk among them; `risk` can raise it, and a value below it is refused. A plugin may
+only list APIs under the `[[depends]]` entry of the plugin that exposes them.
+
 ### Activation
 
 Code is instantiated lazily: when one of the plugin's commands runs, or when
@@ -386,7 +414,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
 | `events.input`           | medium | `action-performed`, `input-mode-changed` and `input-method-changed` (API 1.25) events                                                                                                                                                  |
-| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
+| `process:<program>`      | high   | `host::program_state`, `host::approve_program`, `Project::run_process`, language servers, debug adapters, runs                                                                                                                         |
 | `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
 | `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
 | `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                                      |
@@ -620,6 +648,13 @@ layout or IME changes, including switches made with the IDE's `inputMethod.*`
 actions and Windows shortcuts, and once with the current state when a plugin
 subscribes. Other platforms never fire it, and a plugin does not need to be
 focusing a document to receive it.
+
+For a fresh read without waiting for an event, call `host::current_input_method()` (API 1.26,
+`events.input`) from a command or an `editor-focused` handler. A foreground desktop
+window on macOS or Windows may return an opaque native source ID, an optional language tag, and an optional
+IME-open flag. Do not interpret a macOS input-source ID as a Windows HKL or treat an
+unknown flag as closed. The language is a property of the source, not of the text being typed. No window at startup, a background window, or a host without
+a reader (such as a remote project's server) returns `None`; missing consent is an error. Reading does not change the input source.
 
 `host::set_inline_labels` (`decorations.set-labels`, `project.read`) draws short labels at
 positions over the text without moving it, for jump labels such as EasyMotion's. See
@@ -1412,6 +1447,8 @@ then run `openidea-plugin check`.
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `host::start_fetch(request, timer)` → `PendingResponse`                                                        | `net.start`                                  | API 1.26: `id()`, `poll()`, `cancel()`; the plugin keeps serving calls while the request is in flight. See _Network_.                                                                                                                                                                                                                                                                                                                       |
+| `host::program_state(program, project)` → `ProgramState`                                                       | `process.program-state`                      | API 1.26. Check the effective `process:` approval without starting anything or prompting.                                                                                                                                                                                                                                                                                                                                                   |
+| `host::approve_program(program)` → `ProgramState`                                                              | `process.approve-program`                    | API 1.26. Ask the user to approve a newly installed executable for an already granted permission.                                                                                                                                                                                                                                                                                                                                           |
 | `Project::run_process(program, args, stdin)` → `{code, stdout, stderr}`                                        | `process.run`                                | Only the pinned program of a `process:` grant; runs in the project root of a trusted project; up to 16 MiB of stdout (fails if exceeded); killed when the call is cancelled or times out.                                                                                                                                                                                                                                                   |
 | `host::run_command(cmd, project, stdin)` → `{code, stdout, stderr}`                                            | `process.run-command`                        | API 1.3: same limits as `run_process`, with append-only environment variables; needs the pinned `process:<program>` grant.                                                                                                                                                                                                                                                                                                                  |
 | `host::start(cmd, project)` → `Child`                                                                          | `process.start`                              | API 1.3: `poll(max_bytes)`, `write(text)`, `close_stdin()`, `wait(timeout_ms)`, `kill()`; at most 8 handles; dropping one kills its process.                                                                                                                                                                                                                                                                                                |
@@ -2086,6 +2123,7 @@ log/blame return empty lists and diff returns `None`.
 | `input-method-changed`   | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
 | `problems-changed`       | `events`       | problems changed; re-read all problems with `host::problems(None)`                                                                                         |
 | `problems-changed-paths` | `events`       | API 1.26, `Event::ProblemsChangedPaths`: JSON `{paths, full}`; up to 256 deduplicated in-project paths, or `full: true` to re-read all problems            |
+| `window-focused`         | `events`       | API 1.26, `Event::Other`: this window took the focus, opened or shows another project; once when subscribing. Sent once while the same window keeps it     |
 | `files-changed`          | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
 | `file-saved`             | `events`       | after the file is written                                                                                                                                  |
 | `editor-focused`         | `events`       | the focused editor changes (path, or none)                                                                                                                 |
@@ -2646,6 +2684,31 @@ explicit opt-in of your own before sending documentation to a service.
 The host bounds the background call and drops results for closed or stale hovers.
 See the `hover-append` fixture for a plugin combining both exports.
 
+#### Editor tab titles (API 1.26)
+
+A plugin can provide plain-text titles and optional tooltips for matching project file tabs,
+without changing file identity, breadcrumbs, or the Project view. Declare file name globs
+(no directories) and the `project.read` capability:
+
+```toml
+[capabilities]
+optional = ["project.read"]
+
+[[contributes.editorTabTitles]]
+patterns = ["module.yaml", "*.catalog"]
+```
+
+Implement `openidea_plugin::editor_tab_title::EditorTabTitleProvider` and use
+`register_plugin!(MyPlugin, editor_tab_title)`. Its `present_tab(project, path)`
+receives absolute paths; return `Some(EditorTabPresentation { title, tooltip })`
+or `None` for the normal title. Both fields are optional. The first matching enabled
+provider returning either field wins, in declaration order. Specialized IDE tab labels
+and library-source tooltips retain precedence. The host paints the original tab while
+waiting for a provider and caches its answer (including no answer) across split panes.
+Call `Project::refresh_tab_titles(Some("relative/path"))` or pass `None` to ask again
+for all matching open tabs in that project. The plugin is responsible for calling refresh
+when its underlying data changes. See the `editor-tab-title` fixture.
+
 #### Rendered documentation
 
 Use the opt-in `rendered-doc` provider (API 1.25) to show alternate HTML in place of
@@ -3143,6 +3206,36 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+With `engines.openidea = "^1.26"` a plugin can handle a tool installed after
+the user granted `process:<name>`. Call `host::program_state` to check the
+same file that a run would use, including the project's override. The check
+does not search `PATH`, reveal a path or start a process.
+
+- `NotGranted` means the permission is undeclared or refused.
+- `NotApproved` means the user granted the permission but no file was pinned.
+  Installing the tool alone leaves the state unchanged.
+- `Changed` means the pinned file is missing or no longer matches. Use
+  **Reset executable** in Settings › Plugins to review the replacement.
+- `Ready` means the approved file still matches.
+
+In a command invoked by the user, for example:
+
+```rust
+if host::program_state("checkstyle", Some(&project))? == ProgramState::NotApproved {
+    host::approve_program("checkstyle")?;
+}
+let output = project.run_process("checkstyle", &args, None)?;
+```
+
+`approve_program` looks up the program on the plugin host's `PATH` and
+shows the user its absolute path. **Allow** pins that file globally and
+returns `Ready` immediately. Project overrides remain in effect. In remote
+projects both the check and the lookup run on the server. The call returns
+`NotFound` if the tool is missing and `Cancelled` if the user declines.
+It cannot replace a pin or grant a permission. Only request approval from
+a user action in a window. Activation, providers and background work get
+`Invalid`. Use `MockHost::set_program_state` to exercise each state in tests.
 
 ### Git branch menus and revision comparisons
 

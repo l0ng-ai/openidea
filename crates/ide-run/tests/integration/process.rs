@@ -734,6 +734,12 @@ fn python_scripts_import_sibling_packages_and_preserve_env_file_paths() {
             ide_run::resolved_env(root, &config).unwrap().get("PYTHONUNBUFFERED").map(String::as_str),
             Some("1")
         );
+        // loguru, colorama and others colour a piped console by it.
+        let hosted = |config: &RunConfig| ide_run::resolved_env(root, config).unwrap().remove("PYCHARM_HOSTED");
+        assert_eq!(hosted(&config).as_deref(), Some("1"));
+        let mut own = config.clone();
+        own.env.insert("PYCHARM_HOSTED".into(), String::new());
+        assert_eq!(hosted(&own).as_deref(), Some(""), "the configuration's own value stays");
         let options = StartOptions { python_paths: vec![root.to_owned(), source], ..Default::default() };
         let chunks: Chunks = Arc::default();
         let sink = chunks.clone();

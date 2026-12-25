@@ -169,6 +169,8 @@ struct FakeAgent {
     observe_file_on_stop: Option<PathBuf>,
     /// Advertises `sessionCapabilities.close` / `session.close` when true.
     advertise_close: bool,
+    /// Leaves `session/close` unanswered for longer than the client waits.
+    hold_close: bool,
     /// Advertises `sessionCapabilities.options` / `session.options` when true.
     advertise_options: bool,
     /// Speaks ACP v2 (`protocolVersion: 2`, `session/resume`, `replay_complete`).
@@ -184,6 +186,14 @@ struct FakeAgent {
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
     rollbacks: Mutex<Vec<Value>>,
+    /// Advertises `_meta.openidea.contextUsage` and answers `_openidea/context_usage` with this payload.
+    context_usage: Mutex<Option<Value>>,
+    /// Blocks the next `_openidea/context_usage` call until signaled (like `rollback_gate`).
+    context_usage_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Fails `_openidea/context_usage` with an internal error while still advertising the capability.
+    fails_context_usage: AtomicBool,
+    /// Number of `_openidea/context_usage` requests handled.
+    context_usage_calls: AtomicU32,
 }
 
 impl FakeAgent {
@@ -437,6 +447,9 @@ impl Handler for FakeAgent {
                 if !self.no_native_rollback {
                     openidea["rollback"] = json!(true);
                 }
+                if self.context_usage.lock().is_some() {
+                    openidea["contextUsage"] = json!(true);
+                }
                 if self.v2 {
                     let mut session_caps = serde_json::Map::new();
                     if !self.no_load {
@@ -495,7 +508,12 @@ impl Handler for FakeAgent {
                 self.calls.lock().push(format!("session/list {}", params["cwd"].as_str().unwrap_or_default()));
                 Ok(json!({ "sessions": self.listed }))
             }
-            "session/close" => Ok(json!({})),
+            "session/close" => {
+                if self.hold_close {
+                    std::thread::sleep(SESSION_CLOSE_TIMEOUT * 2);
+                }
+                Ok(json!({}))
+            }
             "session/options" if self.advertise_options => Ok(json!({ "configOptions": self.options_for("big") })),
             "session/new" => {
                 if self.hold_session_new.load(Ordering::Acquire) {
@@ -528,6 +546,27 @@ impl Handler for FakeAgent {
                 Ok(reply)
             }
             "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
+            "_openidea/context_usage" => {
+                self.context_usage_calls.fetch_add(1, Ordering::AcqRel);
+                let gate = self.context_usage_gate.lock().take();
+                let payload = self.context_usage.lock().clone();
+                if let Some(gate) = gate {
+                    gate.recv_timeout(Duration::from_secs(10)).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+                }
+                if self.fails_context_usage.load(Ordering::Acquire) {
+                    return Err((codes::INTERNAL_ERROR, "context usage failed".into()));
+                }
+                let payload = payload.ok_or((codes::METHOD_NOT_FOUND, method.to_owned()))?;
+                // Mirror native Claude / Copilot drivers, which emit a `usage_update` alongside
+                // answering `_openidea/context_usage`.
+                if let (Some(used), Some(size)) = (
+                    payload.get("totalTokens").and_then(Value::as_u64),
+                    payload.get("maxTokens").and_then(Value::as_u64).filter(|m| *m > 0),
+                ) {
+                    self.update(&session, json!({"sessionUpdate": "usage_update", "used": used, "size": size}));
+                }
+                Ok(payload)
+            }
             "_openidea/stop_with_commands" => {
                 if let Some(path) = &self.observe_file_on_stop {
                     self.calls.lock().push(format!("file at stop: {}", std::fs::read_to_string(path).unwrap()));
@@ -6343,6 +6382,674 @@ async fn lists_the_worktree_sessions_of_repositories_below_the_project() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn imported_claude_worktree_session_reads_branch_commits_and_changes_without_writing_to_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "def test_a():\n    assert True\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    // Commit one change in the worktree, then leave an uncommitted edit and an untracked file.
+    std::fs::write(wt.join("tests/committed.py"), "x = 1\n").unwrap();
+    git(&wt, &["add", "tests/committed.py"]);
+    git(&wt, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "worktree commit"]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "def test_a():\n    assert 1 == 1\n").unwrap();
+    std::fs::write(wt.join("tests/new_case.py"), "def test_b():\n    pass\n").unwrap();
+
+    let mgr = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    let root_for_hook = root.clone();
+    mgr.set_repos_hook(Arc::new(move |cwd| (cwd == root_for_hook).then(|| repos.clone())));
+    plant_claude_session_in(&mgr, &root, &wt, NATIVE_SOURCE);
+
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.isolation, Isolation::Local, "external worktree stays unmanaged so delete never removes it");
+    assert_eq!(task.branch.as_deref(), Some("worktree-agent-ae25bd8706bde6c50"));
+    assert_eq!(task.base.as_deref(), Some("main"));
+    assert_eq!(task.base_commit, None, "read-only discovery must not alter write-path base_commit");
+
+    let changes = mgr.changes(&task.id).await.unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains("tests/committed.py"), "expected worktree commit in changes: {rels:?}");
+    assert!(rels.contains("tests/test_web_x.py"), "expected uncommitted edit in changes: {rels:?}");
+    assert!(rels.contains("tests/new_case.py"), "expected untracked file in changes: {rels:?}");
+    assert!(
+        changes.iter().all(|c| c.read_only),
+        "pre-existing and branch changes before any local turn must be read_only: {changes:?}"
+    );
+
+    let grouped = mgr.grouped_changes(&task.id).await.unwrap();
+    let uncommitted: BTreeSet<_> = grouped.uncommitted.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(uncommitted.contains("tests/test_web_x.py"), "expected uncommitted edit: {uncommitted:?}");
+    assert!(uncommitted.contains("tests/new_case.py"), "expected untracked file: {uncommitted:?}");
+    assert!(
+        grouped.uncommitted.iter().all(|c| c.read_only),
+        "pre-existing uncommitted files must be read_only in grouped view: {:?}",
+        grouped.uncommitted
+    );
+    assert_eq!(grouped.commits.len(), 1);
+    assert_eq!(grouped.commits[0].summary, "worktree commit");
+
+    let base_text =
+        mgr.base_text(&task.id, wt.join("tests/test_web_x.py"), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(base_text.as_deref(), Some("def test_a():\n    assert True\n"));
+
+    // Branch checkout stays refused on external worktrees; rollback with empty `touched` leaves all
+    // pre-existing and branch changes untouched.
+    assert!(mgr.checkout_branch(&task.id, "other-branch", true).await.is_err());
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
+    mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
+    {
+        let h = mgr.task(&task.id).unwrap();
+        h.state.lock().history.conversation.main.entries.push(AgentEntry::User {
+            text: "hello".into(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_diffs: Vec::new(),
+            turn_summary: None,
+            turn_tokens: None,
+        });
+    }
+    mgr.rollback(&task.id, 0, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "def test_a():\n    assert 1 == 1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("tests/new_case.py")).unwrap(), "def test_b():\n    pass\n");
+    assert!(wt.join("tests/committed.py").is_file());
+
+    mgr.delete(&task.id, true, false).await.unwrap();
+    assert!(wt.is_dir(), "external worktree must remain on disk after deleting imported task");
+
+    // Forking a worktree session also reads the worktree branch/base and git status.
+    let forked = mgr.fork_session("claude", NATIVE_SOURCE, &wt).unwrap();
+    assert_eq!(forked.isolation, Isolation::Local);
+    assert_eq!(forked.branch.as_deref(), Some("worktree-agent-ae25bd8706bde6c50"));
+    assert_eq!(forked.base.as_deref(), Some("main"));
+    let forked_changes = mgr.changes(&forked.id).await.unwrap();
+    assert!(forked_changes.iter().any(|c| c.rel_path == "tests/test_web_x.py"));
+
+    // A plain subfolder inside the main checkout is NOT treated as an external linked worktree.
+    assert!(worktree::inspect_linked_worktree(&root, &root.join("tests")).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_claude_worktree_session_rolls_back_only_files_changed_by_its_own_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-rollback");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/first.txt"), "v1\n").unwrap();
+    std::fs::write(root.join("src/already.txt"), "v1\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-rollback", wt.to_str().unwrap()]);
+    // Pre-existing worktree changes: one committed on the branch, one dirty uncommitted.
+    std::fs::write(wt.join("src/branch_only.txt"), "branch\n").unwrap();
+    git(&wt, &["add", "src/branch_only.txt"]);
+    git(&wt, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "branch work"]);
+    std::fs::write(wt.join("src/already.txt"), "already-dirty\n").unwrap();
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&root, agent.clone());
+    let _down = ShutDown(&mgr);
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    let root_for_hook = root.clone();
+    mgr.set_repos_hook(Arc::new(move |cwd| (cwd == root_for_hook).then(|| repos.clone())));
+    plant_claude_session_in(&mgr, &root, &wt, NATIVE_SOURCE);
+
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    let handle = mgr.task(&task.id).unwrap();
+
+    let run_edit_turn = |expected_prompts: usize, content: &'static str| {
+        let agent = agent.clone();
+        let mgr = &mgr;
+        let handle = handle.clone();
+        let wt = wt.clone();
+        let task_id = task.id.clone();
+        async move {
+            agent.go.store(0, Ordering::Release);
+            mgr.prompt(&task_id, AgentPrompt { text: "hold".into(), ..Default::default() }, false).await.unwrap();
+            until(|| {
+                agent.prompts.lock().len() >= expected_prompts
+                    && handle.state.lock().history.turns.last().is_some_and(Option::is_some)
+            })
+            .await;
+            std::fs::write(wt.join("src/first.txt"), content).unwrap();
+            agent.go.store(1, Ordering::Release);
+            wait_for(mgr, &task_id, AgentStatus::Ready).await;
+        }
+    };
+
+    // Turn 1 edits `src/first.txt` while `src/already.txt` was already modified and `src/branch_only.txt`
+    // was already committed on the worktree branch.
+    run_edit_turn(1, "turn-1\n").await;
+
+    let changes = mgr.changes(&task.id).await.unwrap();
+    let by_rel: HashMap<&str, bool> = changes.iter().map(|c| (c.rel_path.as_str(), c.read_only)).collect();
+    assert_eq!(by_rel.get("src/first.txt"), Some(&false), "turn-edited file must be revertable: {changes:?}");
+    assert_eq!(by_rel.get("src/already.txt"), Some(&true), "pre-existing dirty file must be read_only: {changes:?}");
+    assert_eq!(by_rel.get("src/branch_only.txt"), Some(&true), "branch commit file must be read_only: {changes:?}");
+
+    let grouped = mgr.grouped_changes(&task.id).await.unwrap();
+    let grouped_ro: HashMap<&str, bool> =
+        grouped.uncommitted.iter().map(|c| (c.rel_path.as_str(), c.read_only)).collect();
+    assert_eq!(grouped_ro.get("src/first.txt"), Some(&false));
+    assert_eq!(grouped_ro.get("src/already.txt"), Some(&true));
+
+    let turn_changes = mgr.turn_changes(&task.id).await.unwrap();
+    assert_eq!(turn_changes.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), ["src/first.txt"]);
+    assert!(!turn_changes[0].read_only);
+
+    // 1. SinceStart rollback puts back ONLY `src/first.txt`, leaving `src/already.txt` and `src/branch_only.txt`.
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/branch_only.txt")).unwrap(), "branch\n");
+
+    // 2. Group rollback puts back ONLY `src/first.txt`.
+    run_edit_turn(2, "turn-2\n").await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+
+    // 3. LastTurn rollback puts back ONLY `src/first.txt`.
+    run_edit_turn(3, "turn-3\n").await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+
+    // 4. Message rewind (`rollback` with `files: true`) puts back ONLY `src/first.txt`.
+    let turns_before = turn_starts(&handle.state.lock().history.conversation.main.entries).len() as u32;
+    run_edit_turn(4, "turn-4\n").await;
+    mgr.rollback(&task.id, turns_before, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/branch_only.txt")).unwrap(), "branch\n");
+
+    // Branch checkout stays refused on external worktrees.
+    assert!(mgr.checkout_branch(&task.id, "other-branch", true).await.is_err());
+}
+
+#[test]
+fn local_task_reads_nested_claude_worktree_changes_and_base_text_without_rollback_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    let other_wt = root.join(".claude/worktrees/agent-other");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "old\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-other", other_wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "new\n").unwrap();
+    std::fs::write(wt.join("tests/added.py"), "added\n").unwrap();
+    // An unrelated session's dirty worktree must not leak into this task's changes.
+    std::fs::write(other_wt.join("tests/test_web_x.py"), "other\n").unwrap();
+
+    // File-scoped touch inside a pre-existing worktree attributes ONLY the touched file.
+    let file_touched = BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".to_owned()]);
+    let base = worktree::TaskBase::Local { cwd: root.clone(), start: None };
+    let file_changes = base.changes_with_worktrees(&BTreeMap::new(), Some(&file_touched), None).unwrap();
+    let file_rels: BTreeSet<_> = file_changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert_eq!(file_rels, BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"]));
+    assert!(
+        file_changes.iter().all(|c| c.repo.as_ref().map(|p| p.0.as_path()) == Some(wt.as_path()) && c.read_only),
+        "changes inside nested Claude worktree should point repo to the worktree root and stay read_only: {file_changes:?}"
+    );
+
+    // Bare worktree root touch (from `EnterWorktree`) lists all changes in the entered worktree
+    // while isolating sibling worktrees.
+    let entered_touched = BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50".to_owned()]);
+    let changes = base.changes_with_worktrees(&BTreeMap::new(), Some(&entered_touched), None).unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"), "{changes:?}");
+    assert!(rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/added.py"), "{changes:?}");
+    assert!(!rels.iter().any(|r| r.contains("agent-other")), "must not leak unrelated worktrees: {rels:?}");
+    let base_text = worktree::file_at(&root, &wt.join("tests/test_web_x.py"), "HEAD").unwrap();
+    assert_eq!(base_text.as_deref(), Some("old\n"));
+
+    // Read-only guarantee: `plan_restore` never plans writes into nested Claude worktrees.
+    let plan = worktree::plan_restore(&base, &BTreeMap::new(), None, Some(&entered_touched)).unwrap();
+    assert!(plan.is_empty(), "plan_restore must not write to external worktrees (got {} entries)", plan.len());
+    assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "new\n");
+    assert_eq!(std::fs::read_to_string(wt.join("tests/added.py")).unwrap(), "added\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persisted_legacy_claude_worktree_task_backfills_branch_and_respects_trust() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "v1\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "v2\n").unwrap();
+
+    // First import and rewrite the stored task file to mimic a legacy pre-PR persisted task
+    // (isolation: Local, branch: None, base: None, base_commit: None, touched: Some(empty)).
+    let mgr1 = manager(&root, Arc::new(FakeAgent::default()));
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr1.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
+    plant_claude_session_in(&mgr1, &root, &wt, NATIVE_SOURCE);
+    let imported = mgr1.import_session("claude", NATIVE_SOURCE).unwrap();
+    let store_file = mgr1.shared.paths.store_dir.join(format!("{}.json", imported.id));
+    {
+        let handle = mgr1.task(&imported.id).unwrap();
+        {
+            let mut s = handle.state.lock();
+            s.task.branch = None;
+            s.task.base = None;
+            s.task.base_commit = None;
+            s.touched = Some(Arc::new(BTreeSet::new()));
+            s.history.conversation.main.entries.push(AgentEntry::Tool {
+                id: "t-edit".into(),
+                kind: "edit".into(),
+                title: "Edit .claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".into(),
+                status: AgentToolStatus::Completed,
+                locations: vec![IpcPath(PathBuf::from(
+                    ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py",
+                ))],
+                diffs: vec![AgentToolDiff {
+                    path: IpcPath(PathBuf::from(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py")),
+                    added: 1,
+                    removed: 1,
+                    preview: None,
+                    after_tool_id: None,
+                }],
+                output: None,
+                images: Vec::new(),
+                command: None,
+                raw_command: None,
+                description: None,
+                started_ms: None,
+                ended_ms: None,
+                compaction: None,
+                attribution: None,
+            });
+        }
+        handle.persist();
+    }
+    assert!(store_file.is_file());
+    drop(ShutDown(&mgr1));
+
+    // Reopen over the same store: `restore_saved` runs zero Git I/O and keeps history unloaded on disk;
+    // the first gated `changes()` read backfills branch/base without forcing history deserialization
+    // or altering `touched` / `base_commit`.
+    let mgr2 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr2);
+    assert!(
+        !mgr2.task(&imported.id).unwrap().state.lock().history.is_loaded(),
+        "restoring a saved task must keep its history on disk"
+    );
+    let changes = mgr2.changes(&imported.id).await.unwrap();
+    assert!(changes.iter().any(|c| c.rel_path == "tests/test_web_x.py"), "{changes:?}");
+    assert!(
+        !mgr2.task(&imported.id).unwrap().state.lock().history.is_loaded(),
+        "changes() must not force-load an unloaded StoredHistory"
+    );
+    {
+        let t = mgr2.task(&imported.id).unwrap();
+        let s = t.state.lock();
+        assert_eq!(s.task.branch.as_deref(), Some("worktree-agent-ae25bd8706bde6c50"));
+        assert_eq!(s.task.base.as_deref(), Some("main"));
+        assert_eq!(s.task.base_commit, None);
+        assert!(s.touched.as_ref().is_some_and(|t| t.is_empty()));
+    }
+    let recorded = mgr2.recorded_changes(&imported.id).await.unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].rel_path, "tests/test_web_x.py");
+    assert_eq!(recorded[0].path.0, wt.join("tests/test_web_x.py"));
+
+    // Untrusted external worktrees must not be probed by import_session or read by changes/grouped_changes/base_text.
+    let untrusted_session = "22222222-2222-4222-8222-222222222222";
+    let mgr3 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down3 = ShutDown(&mgr3);
+    mgr3.set_repo_trust_hook(Arc::new(|_| false));
+    let repos3 = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr3.set_repos_hook(Arc::new(move |_| Some(repos3.clone())));
+    plant_claude_session_in(&mgr3, &root, &wt, untrusted_session);
+    let untrusted = mgr3.import_session("claude", untrusted_session).unwrap();
+    assert_eq!(untrusted.branch, None, "untrusted repo must skip git worktree inspection");
+    // Even with non-empty touched, untrusted external worktrees must short-circuit all Git reads.
+    {
+        let h = mgr3.task(&untrusted.id).unwrap();
+        h.state.lock().touched = Some(Arc::new(BTreeSet::from(["tests/test_web_x.py".to_owned()])));
+    }
+    assert!(mgr3.changes(&untrusted.id).await.unwrap().is_empty());
+    let untrusted_grouped = mgr3.grouped_changes(&untrusted.id).await.unwrap();
+    assert!(untrusted_grouped.uncommitted.is_empty() && untrusted_grouped.commits.is_empty());
+    assert_eq!(
+        mgr3.base_text(&untrusted.id, wt.join("tests/test_web_x.py"), AgentChangesView::SinceStart).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        mgr3.base_text(&untrusted.id, wt.join("tests/test_web_x.py"), AgentChangesView::LastTurn).await.unwrap(),
+        None
+    );
+    assert_eq!(mgr3.before_text(&untrusted.id, wt.join("tests/test_web_x.py")).await.unwrap(), None);
+    assert!(mgr3.turn_changes(&untrusted.id).await.unwrap().is_empty());
+    assert_eq!(mgr3.task(&untrusted.id).unwrap().state.lock().task.branch, None);
+
+    // Sibling linked worktrees outside `project_root` (e.g. `../sibling-wt`) inherit trust from
+    // their owning main repository (`root`), even when `repo_trust` trusts ONLY `root`.
+    let sibling_wt = base.join("sibling-wt");
+    git(&root, &["worktree", "add", "-q", "-b", "feature-sibling", sibling_wt.to_str().unwrap()]);
+    std::fs::write(sibling_wt.join("tests/test_web_x.py"), "sibling-edit\n").unwrap();
+    let sibling_session = "33333333-3333-4333-8333-333333333333";
+    let mgr4 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down4 = ShutDown(&mgr4);
+    let trusted_root = root.clone();
+    mgr4.set_repo_trust_hook(Arc::new(move |p| p == trusted_root));
+    let repos4 = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr4.set_repos_hook(Arc::new(move |_| Some(repos4.clone())));
+    plant_claude_session_in(&mgr4, &root, &sibling_wt, sibling_session);
+    let sib = mgr4.import_session("claude", sibling_session).unwrap();
+    assert_eq!(sib.branch.as_deref(), Some("feature-sibling"));
+    assert_eq!(sib.base.as_deref(), Some("main"));
+    let sib_changes = mgr4.changes(&sib.id).await.unwrap();
+    assert!(sib_changes.iter().any(|c| c.rel_path == "tests/test_web_x.py"), "{sib_changes:?}");
+
+    // A crafted nested `.claude/worktrees/evil` whose `.git` points to an external repository outside
+    // `root` must be rejected by `common_dir` confinement.
+    let outside_repo = base.join("outside_repo");
+    std::fs::create_dir_all(&outside_repo).unwrap();
+    std::fs::write(outside_repo.join("secret.txt"), "secret\n").unwrap();
+    git(&outside_repo, &["init", "-q", "-b", "main"]);
+    git(&outside_repo, &["add", "."]);
+    git(&outside_repo, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "outside"]);
+    let evil_wt = root.join(".claude/worktrees/evil");
+    git(&outside_repo, &["worktree", "add", "-q", "-b", "evil-branch", evil_wt.to_str().unwrap()]);
+    std::fs::write(evil_wt.join("secret.txt"), "modified\n").unwrap();
+    let evil_touched = BTreeSet::from([".claude/worktrees/evil".to_owned()]);
+    let local_base = worktree::TaskBase::Local { cwd: root.clone(), start: None };
+    assert!(
+        local_base.changes_with_worktrees(&BTreeMap::new(), Some(&evil_touched), None).unwrap().is_empty(),
+        "nested worktree pointing to an external common_dir must be rejected"
+    );
+    assert!(worktree::nested_linked_worktree_for_path(&root, &evil_wt.join("secret.txt"), None).is_none());
+    assert_eq!(worktree::file_at_with_trust(&root, &evil_wt.join("secret.txt"), "HEAD", None).unwrap(), None);
+
+    // Same confinement holds inside a multi-repo workspace (`spans_repos == true`): never fall through
+    // to `discover(path.parent())` for a crafted `.claude/worktrees/evil`.
+    let multi_ws = base.join("multi_ws");
+    for name in ["api", "web"] {
+        let sub = multi_ws.join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "v1\n").unwrap();
+        git(&sub, &["init", "-q", "-b", "main"]);
+        git(&sub, &["add", "."]);
+        git(&sub, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]);
+    }
+    let evil_ws_wt = multi_ws.join(".claude/worktrees/evil");
+    git(&outside_repo, &["worktree", "add", "-q", "-b", "evil-ws-branch", evil_ws_wt.to_str().unwrap()]);
+    assert_eq!(worktree::file_at_with_trust(&multi_ws, &evil_ws_wt.join("secret.txt"), "HEAD", None).unwrap(), None);
+    // `..` traversal paths must also be normalized before confinement checks.
+    assert_eq!(
+        worktree::file_at_with_trust(
+            &multi_ws,
+            &multi_ws.join("api/../.claude/worktrees/evil/secret.txt"),
+            "HEAD",
+            None
+        )
+        .unwrap(),
+        None
+    );
+
+    // A linked worktree with a malformed/empty HEAD still reports `Some(LinkedWorktree)` so trust
+    // checks and external-worktree write guards fail closed.
+    let bad_head_wt = root.join(".claude/worktrees/bad-head");
+    git(&outside_repo, &["worktree", "add", "-q", "-b", "bad-head-branch", bad_head_wt.to_str().unwrap()]);
+    let gitfile = std::fs::read_to_string(bad_head_wt.join(".git")).unwrap();
+    let wt_git_dir = PathBuf::from(gitfile.trim().strip_prefix("gitdir:").unwrap().trim());
+    std::fs::write(wt_git_dir.join("HEAD"), "").unwrap();
+    let bad = worktree::inspect_linked_worktree(&root, &bad_head_wt)
+        .expect("linked worktree with corrupt HEAD must still be recognized");
+    assert_eq!(bad.main_root.as_deref(), Some(outside_repo.as_path()));
+    let trusted_root = root.clone();
+    assert!(!worktree::linked_worktree_trusted(&bad, Some(&move |p| p == trusted_root)));
+
+    // An orphan/unborn external worktree still lists its uncommitted files in `mgr.changes()` instead
+    // of failing on literal `HEAD`.
+    let orphan_wt = base.join("orphan-wt");
+    git(&root, &["worktree", "add", "-q", "--orphan", "-b", "orphan-wip", orphan_wt.to_str().unwrap()]);
+    std::fs::write(orphan_wt.join("draft.txt"), "hello\n").unwrap();
+    let orphan_session = "44444444-4444-4444-8444-444444444444";
+    plant_claude_session_in(&mgr4, &root, &orphan_wt, orphan_session);
+    let orphan_task = mgr4.import_session("claude", orphan_session).unwrap();
+    assert_eq!(orphan_task.branch.as_deref(), Some("orphan-wip"));
+    let orphan_changes = mgr4.changes(&orphan_task.id).await.unwrap();
+    assert!(orphan_changes.iter().any(|c| c.rel_path == "draft.txt"), "{orphan_changes:?}");
+
+    // Non-worktree `cwd` (nested repo or cross-project import) resolves `.claude/worktrees/...` under `cwd`.
+    assert_eq!(
+        worktree::resolve_tool_path(
+            Some(Path::new("/workspace")),
+            Path::new("/workspace/api"),
+            Path::new(".claude/worktrees/agent-1/tests/foo.py")
+        ),
+        PathBuf::from("/workspace/api/.claude/worktrees/agent-1/tests/foo.py")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_root_and_monorepo_subdir_read_nested_claude_worktree_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let real_root = base.join("real_repo");
+    let link_root = base.join("link_repo");
+    std::fs::create_dir_all(real_root.join("packages/app")).unwrap();
+    std::fs::create_dir_all(real_root.join("tests")).unwrap();
+    std::fs::write(real_root.join("README.md"), "main-old\n").unwrap();
+    std::fs::write(real_root.join("tests/test_web_x.py"), "wt-old\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&real_root, &["init", "-q", "-b", "main"]);
+    git(&real_root, &["add", "."]);
+    git(&real_root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    let real_wt = real_root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    git(&real_root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", real_wt.to_str().unwrap()]);
+    std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+
+    // Case 1: Symlinked project root modifying both main checkout and nested Claude worktree.
+    std::fs::write(real_root.join("README.md"), "main-new\n").unwrap();
+    std::fs::write(real_wt.join("tests/test_web_x.py"), "wt-new\n").unwrap();
+    let touched = BTreeSet::from([
+        "README.md".to_owned(),
+        ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".to_owned(),
+    ]);
+    let sym_base = worktree::TaskBase::Local { cwd: link_root.clone(), start: None };
+    let sym_changes = sym_base.changes_with_worktrees(&BTreeMap::new(), Some(&touched), None).unwrap();
+    assert_eq!(sym_changes.len(), 2, "{sym_changes:?}");
+
+    // Case 2: Monorepo subproject `cwd = real_root/packages/app` with worktree at `real_root/.claude/worktrees/...`.
+    let sub_cwd = real_root.join("packages/app");
+    let sub_base = worktree::TaskBase::Local { cwd: sub_cwd.clone(), start: None };
+    let sub_changes = sub_base.changes_with_worktrees(&BTreeMap::new(), Some(&touched), None).unwrap();
+    assert_eq!(sub_changes.len(), 2, "{sub_changes:?}");
+    assert_eq!(
+        worktree::file_at(&sub_cwd, &real_wt.join("tests/test_web_x.py"), "HEAD").unwrap().as_deref(),
+        Some("wt-old\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_task_with_enter_worktree_reads_nested_changes_while_rollback_only_touches_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("README.md"), "before\n").unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "wt-before\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+
+    let mgr = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let created = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: AgentPrompt { text: "hi".into(), ..Default::default() },
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let handle = mgr.task(&created.id).unwrap();
+    let turn_start = worktree::start_turn(&root, &handle.turn_dir()).unwrap();
+    {
+        let mut s = handle.state.lock();
+        s.history.turns.push(Some(Arc::new(turn_start)));
+        s.history.conversation.main.entries.push(AgentEntry::User {
+            text: "edit both".into(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_diffs: Vec::new(),
+            turn_summary: None,
+            turn_tokens: None,
+        });
+        s.history.conversation.main.entries.push(AgentEntry::Tool {
+            id: "t-enter".into(),
+            kind: "other".into(),
+            title: "Enter worktree".into(),
+            status: AgentToolStatus::Completed,
+            locations: vec![IpcPath(wt.clone())],
+            diffs: Vec::new(),
+            output: None,
+            images: Vec::new(),
+            command: None,
+            raw_command: None,
+            description: None,
+            started_ms: None,
+            ended_ms: None,
+            compaction: None,
+            attribution: None,
+        });
+        // Also record an actual Edit tool call inside the nested worktree: `reported_turn_files`
+        // must exclude `.claude/worktrees/` paths so they neither enter `s.touched` nor suppress
+        // unreported main-checkout edits (`README.md`).
+        s.history.conversation.main.entries.push(AgentEntry::Tool {
+            id: "t-wt-edit".into(),
+            kind: "edit".into(),
+            title: "Edit .claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".into(),
+            status: AgentToolStatus::Completed,
+            locations: vec![IpcPath(wt.join("tests/test_web_x.py"))],
+            diffs: vec![AgentToolDiff {
+                path: IpcPath(wt.join("tests/test_web_x.py")),
+                added: 1,
+                removed: 1,
+                preview: None,
+                after_tool_id: None,
+            }],
+            output: None,
+            images: Vec::new(),
+            command: None,
+            raw_command: None,
+            description: None,
+            started_ms: None,
+            ended_ms: None,
+            compaction: None,
+            attribution: None,
+        });
+    }
+    // Unreported main-checkout edit (e.g. via Bash) + edit inside the entered Claude worktree.
+    std::fs::write(root.join("README.md"), "after\n").unwrap();
+    std::fs::write(wt.join("tests/test_web_x.py"), "wt-after\n").unwrap();
+
+    handle.record_turn_changes(mgr.shared.shutdown_epoch()).await;
+    handle.persist();
+    {
+        let s = handle.state.lock();
+        let touched = s.touched.as_deref().unwrap();
+        assert!(touched.contains("README.md"), "main-checkout edit must be in touched: {touched:?}");
+        assert!(
+            !touched.iter().any(|p| p.contains(".claude/worktrees/")),
+            "nested worktree paths must stay out of write-path touched: {touched:?}"
+        );
+    }
+
+    let changes = mgr.changes(&created.id).await.unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains("README.md"), "must keep unreported main-checkout edit: {rels:?}");
+    assert!(
+        rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"),
+        "must include entered Claude worktree edit: {rels:?}"
+    );
+    assert_eq!(
+        mgr.base_text(&created.id, wt.join("tests/test_web_x.py"), AgentChangesView::SinceStart)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("wt-before\n")
+    );
+
+    // Persisted read-only `claude_worktree_paths` survives restart without loading `StoredHistory`.
+    drop(ShutDown(&mgr));
+    let mgr2 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down2 = ShutDown(&mgr2);
+    assert!(!mgr2.task(&created.id).unwrap().state.lock().history.is_loaded());
+    let restored_changes = mgr2.changes(&created.id).await.unwrap();
+    let restored_rels: BTreeSet<_> = restored_changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(
+        restored_rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"),
+        "nested worktree changes must survive restart with unloaded history: {restored_rels:?}"
+    );
+    assert!(!mgr2.task(&created.id).unwrap().state.lock().history.is_loaded());
+
+    // Read-only guarantee: rolling back restores only the main-checkout edit and never writes to the external worktree.
+    mgr2.rollback_changes(&created.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "before\n");
+    assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "wt-after\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn repository_sessions_outside_git_are_the_projects() {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
@@ -6375,14 +7082,7 @@ async fn imports_jcode_sessions_and_loads_their_history() {
     assert_eq!(task.provider, "jcode");
     assert_eq!(task.title, "Fix the parser");
 
-    for _ in 0..200 {
-        if agent.calls.lock().iter().any(|call| call == "session/load")
-            && mgr.entries(&task.id, None).unwrap().len() >= 2
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    mgr.load_history(&task.id).await.unwrap();
     assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
     assert!(
         mgr.entries(&task.id, None)
@@ -6405,14 +7105,7 @@ async fn imports_copilot_sessions_and_loads_their_history() {
     let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
     assert_eq!(task.provider, "copilot");
 
-    for _ in 0..200 {
-        if agent.calls.lock().iter().any(|call| call == "session/load")
-            && mgr.entries(&task.id, None).unwrap().len() >= 2
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    mgr.load_history(&task.id).await.unwrap();
     assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
     assert!(
         mgr.entries(&task.id, None)
@@ -6438,12 +7131,8 @@ async fn import_without_history(dir: &Path) -> String {
     let _down = ShutDown(&mgr);
     plant_claude_session(&mgr, dir, NATIVE_SOURCE);
     let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
-    for _ in 0..300 {
-        if !session_calls(&agent).is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("Claude Code exited"), "{error}");
     assert_eq!(session_calls(&agent), ["session/load"]);
     assert_eq!(saved_task(&task_file(dir, &id)).unwrap().1, 0);
     id
@@ -6466,6 +7155,79 @@ async fn an_imported_task_without_its_history_loads_it_when_shown() {
     let entries = mgr.entries(&id, None).unwrap();
     assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
     assert_eq!(session_calls(&agent), ["session/load"], "loaded once, however often it is shown");
+}
+
+/// Each load runs an agent with its MCP servers: dozens at once exhausted the memory (#13307).
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_many_sessions_starts_no_agent_until_one_is_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let sessions: Vec<String> = (0..5).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let ids: Vec<String> = sessions
+        .iter()
+        .map(|session| {
+            plant_claude_session(&mgr, tmp.path(), session);
+            mgr.import_session("claude", session).unwrap().id
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(session_calls(&agent).is_empty(), "{:?}", session_calls(&agent));
+
+    mgr.load_history(&ids[3]).await.unwrap();
+    let entries = mgr.entries(&ids[3], None).unwrap();
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    mgr.load_history(&ids[3]).await.unwrap();
+    assert_eq!(session_calls(&agent), ["session/load"], "loaded once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_history_load_is_reported_and_tried_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent {
+        open_errors: Mutex::new([(codes::INTERNAL_ERROR, "database is locked".into(), None)].into()),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+    let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("database is locked"), "{error}");
+    // The failure clears the conversation, which makes the UI read it again: no loop of agents.
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("database is locked"), "{error}");
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    tokio::time::sleep(HISTORY_RETRY_AFTER).await;
+    mgr.load_history(&id).await.unwrap();
+    assert!(!mgr.entries(&id, None).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_forks_does_not_keep_its_agents_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        let session = uuid::Uuid::new_v4().to_string();
+        plant_claude_session(&mgr, tmp.path(), &session);
+        ids.push(mgr.fork_session("claude", &session, tmp.path()).unwrap().id);
+    }
+    let tasks: Vec<_> = ids.iter().map(|id| mgr.task(id).unwrap()).collect();
+    for task in &tasks {
+        let mut load = task.recorded_load.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), load.wait_for(|l| *l == RecordedLoad::Done))
+            .await
+            .expect("every fork loads")
+            .unwrap();
+    }
+    assert_eq!(agent.forks.lock().len(), 8);
+    let running = tasks.iter().filter(|t| t.live.lock().is_some()).count();
+    assert!(running <= MAX_HISTORY_LOADS, "{running} agents still run");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8132,6 +8894,111 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     mgr.shutdown();
 }
 
+/// An OpenCode task whose turn is over.
+async fn opencode_task(dir: &Path, agent: FakeAgent) -> (Arc<FakeAgent>, AgentManager, String) {
+    let agent = Arc::new(agent);
+    let mgr = manager(dir, agent.clone());
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Ask));
+    let new = NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() };
+    let id = mgr.create(new).await.unwrap().id;
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    (agent, mgr, id)
+}
+
+fn opencode_child(agent: &FakeAgent, child: &str, status: &str) {
+    let params = json!({"rootSessionId": "s1", "parentSessionId": "s1", "childSessionId": child,
+        "title": "Explore", "type": "status", "status": status});
+    agent.latest().notify("opencode/session/child_update", params).unwrap();
+}
+
+fn subagent_statuses(mgr: &AgentManager, id: &str) -> Vec<AgentSubagentStatus> {
+    let status = |e: &AgentEntry| match e {
+        AgentEntry::Subagent { status, .. } => Some(*status),
+        _ => None,
+    };
+    mgr.entries(id, None).unwrap().iter().filter_map(status).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_child_keeps_its_request_and_its_agent_past_the_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) = opencode_task(tmp.path(), FakeAgent::default()).await;
+    let _down = ShutDown(&mgr);
+    let live = || mgr.task(&id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    opencode_child(&agent, "c1", "created");
+    agent.ask_aside(
+        "permission",
+        "session/request_permission",
+        json!({"sessionId": "s1", "toolCall": {"toolCallId": "c1:t1", "name": "fetch", "title": "Explore",
+            "_meta": {"opencode/child-session": {"id": "c1", "title": "Explore"}}},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    );
+    let request = open_requests(&mgr, &id, 1).await[0];
+    mgr.prompt(&id, text("silent"), false).await.unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    mgr.respond(&id, request, Some("yes".into())).unwrap();
+    until(|| !agent.aside.lock().is_empty()).await;
+    assert_eq!(aside_answers(&agent)[0].1["outcome"]["optionId"], "yes");
+
+    mgr.set_idle_release(Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(live(), "the child still works");
+    let copy = mgr.fork(&id, None).await.unwrap().id;
+    assert_eq!(subagent_statuses(&mgr, &copy), [AgentSubagentStatus::Cancelled]);
+    assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Running]);
+    opencode_child(&agent, "c1", "completed");
+    until(|| !live()).await;
+    assert!(!live());
+    assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Done]);
+    assert!(
+        mgr.entries(&id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Permission { title, .. } if title == "Explore: fetch"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_children_end_with_their_agent() {
+    for end in ["dies", "archived", "moved"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (agent, mgr, id) = opencode_task(tmp.path(), FakeAgent::default()).await;
+        let _down = ShutDown(&mgr);
+        opencode_child(&agent, "c1", "created");
+        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Running]).await;
+        match end {
+            "dies" => agent.latest().kill(),
+            "archived" => mgr.archive(&id).unwrap(),
+            _ => mgr.task(&id).unwrap().move_to(None),
+        }
+        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Cancelled] && !mgr.has_live_work()).await;
+        assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled], "{end}");
+        assert!(!mgr.has_live_work(), "{end}");
+    }
+}
+
+/// An archived task closes its agent in the background, and can be back at work before that is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_agent_does_not_end_the_opencode_children_of_the_next() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) =
+        opencode_task(tmp.path(), FakeAgent { advertise_close: true, hold_close: true, ..FakeAgent::default() }).await;
+    let _down = ShutDown(&mgr);
+    let first = agent.latest();
+    opencode_child(&agent, "c1", "created");
+    until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Running]).await;
+    mgr.archive(&id).unwrap();
+    mgr.unarchive(&id).unwrap();
+    mgr.prompt(&id, text("silent"), false).await.unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    opencode_child(&agent, "c2", "created");
+    until(|| subagent_statuses(&mgr, &id).len() == 2).await;
+    until(|| first.is_closed()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled, AgentSubagentStatus::Running]);
+    assert!(mgr.has_live_work());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown() {
     let live =
@@ -8164,6 +9031,388 @@ async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown
     assert!(live(&mgr, &task2.id), "other idle task stays alive");
     mgr.shutdown();
     assert!(!live(&mgr, &task2.id), "shutdown still stops the agent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_and_restarted_sessions_preserve_last_context_usage() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = |used: u32, model: &str| {
+        json!({
+            "categories": [
+                { "name": "System prompt", "tokens": 3_100, "kind": "used", "group": "System" },
+                { "name": "Messages", "tokens": used.saturating_sub(3_100), "kind": "used", "group": "User Context" }
+            ],
+            "totalTokens": used,
+            "maxTokens": 200_000,
+            "model": model,
+            "isAutoCompactEnabled": true,
+            "autoCompactThreshold": 167_000,
+            "reservedTokens": 33_000
+        })
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(sample(84_000, "claude-opus-4-6"));
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(200));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    // Wait for idle release to stop the agent process without the user ever having opened Session Info while live.
+    until(|| !live(&mgr, &task.id)).await;
+    // Post-turn capture and idle release coalesce into a single `_openidea/context_usage` RPC
+    // even when the agent emits a self-synced `usage_update` during the request.
+    assert_eq!(agent.context_usage_calls.load(Ordering::Acquire), 1);
+
+    // Context details remain readable while idle/offline and reflect the last turn's snapshot.
+    let cached = mgr.context_usage(&task.id).await.unwrap();
+    assert_eq!(cached.total_tokens, 84_000);
+    assert_eq!(cached.max_tokens, 200_000);
+    assert_eq!(cached.model, "claude-opus-4-6");
+    assert_eq!(cached.categories.len(), 2);
+    // The meter's summary usage is populated as well so Session Info opens even if the provider
+    // did not emit a separate `usage_update`.
+    let snap = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.usage.as_ref().map(|u| (u.used, u.size)), Some((84_000, 200_000)));
+    mgr.shutdown();
+
+    // Persisted snapshot survives restart without starting the agent process or loading history.
+    let agent2 = Arc::new(FakeAgent::default());
+    *agent2.context_usage.lock() = Some(sample(112_000, "claude-opus-4-6"));
+    let mgr2 = manager(tmp.path(), agent2.clone());
+    let _down2 = ShutDown(&mgr2);
+    mgr2.set_idle_release(Duration::from_millis(200));
+    assert!(!live(&mgr2, &task.id));
+    let restored = mgr2.context_usage(&task.id).await.unwrap();
+    assert_eq!(restored, cached);
+    assert_eq!(agent2.context_usage_calls.load(Ordering::Acquire), 0);
+    assert!(!mgr2.task(&task.id).unwrap().state.lock().history.is_loaded());
+
+    // Running another turn refreshes the cached snapshot to the new turn's usage and serves it
+    // offline after idle release without any live RPC.
+    mgr2.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr2, &task.id, AgentStatus::Ready).await;
+    until(|| !live(&mgr2, &task.id)).await;
+    let calls_before_offline = agent2.context_usage_calls.load(Ordering::Acquire);
+    let fresh_offline = mgr2.context_usage(&task.id).await.unwrap();
+    assert_eq!(fresh_offline.total_tokens, 112_000);
+    assert_eq!(agent2.context_usage_calls.load(Ordering::Acquire), calls_before_offline);
+
+    // Disable idle release for live-session checks (model switch, live error surfacing, rollback).
+    mgr2.set_idle_release(Duration::ZERO);
+    mgr2.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr2, &task.id, AgentStatus::Ready).await;
+
+    // Live model change refreshes the cached breakdown.
+    *agent2.context_usage.lock() = Some(sample(64_000, "small"));
+    mgr2.set_config(&task.id, "model", "small".into()).await.unwrap();
+    until(|| {
+        mgr2.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 64_000)
+    })
+    .await;
+
+    // While connected, an explicit live RPC failure is still surfaced rather than masked by stale cache.
+    agent2.fails_context_usage.store(true, Ordering::Release);
+    assert!(mgr2.context_usage(&task.id).await.is_err());
+    agent2.fails_context_usage.store(false, Ordering::Release);
+
+    // Native rollback drops the pre-rollback cache and refreshes from the rewound session.
+    *agent2.context_usage.lock() = Some(sample(52_000, "claude-opus-4-6"));
+    mgr2.rollback(&task.id, 1, false).await.unwrap();
+    until(|| {
+        mgr2.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 52_000)
+    })
+    .await;
+    assert_eq!(mgr2.context_usage(&task.id).await.unwrap().total_tokens, 52_000);
+
+    // Full rollback to turn 0 resets the session and clears the cached context usage.
+    mgr2.rollback(&task.id, 0, false).await.unwrap();
+    assert!(!live(&mgr2, &task.id));
+    let err = mgr2.context_usage(&task.id).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(err.message, "the agent session is offline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn context_usage_guards_against_out_of_order_rpcs_and_live_capture_races() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = |used: u32, model: &str| {
+        json!({
+            "categories": [{ "name": "Messages", "tokens": used, "kind": "used", "group": "User Context" }],
+            "totalTokens": used,
+            "maxTokens": 200_000,
+            "model": model,
+            "isAutoCompactEnabled": true,
+            "autoCompactThreshold": 160_000
+        })
+    };
+
+    // 1. Out-of-order RPC across native rollback cannot resurrect the cleared pre-rollback cache.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(80_000, "big"));
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| mgr.task(&task.id).unwrap().state.lock().context_usage.is_some()).await;
+        mgr.prompt(&task.id, text("again"), false).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) >= 2).await;
+
+        // Start a slow `context_usage()` returning stale 80_000, then run a native rollback that
+        // refreshes to 30_000 before the slow RPC completes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage.lock() = Some(sample(80_000, "big"));
+        *agent.context_usage_gate.lock() = Some(rx);
+        let calls_before = agent.context_usage_calls.load(Ordering::Acquire);
+        let slow = mgr.context_usage(&task.id);
+        tokio::pin!(slow);
+        let mut slow_done = false;
+        let run_rollback = async {
+            until(|| agent.context_usage_calls.load(Ordering::Acquire) > calls_before).await;
+            *agent.context_usage.lock() = Some(sample(30_000, "big"));
+            mgr.rollback(&task.id, 1, false).await.unwrap();
+            until(|| {
+                mgr.task(&task.id)
+                    .unwrap()
+                    .state
+                    .lock()
+                    .context_usage
+                    .as_ref()
+                    .is_some_and(|c| c.total_tokens == 30_000)
+            })
+            .await;
+            tx.send(()).unwrap();
+        };
+        let (slow_res, ()) = tokio::join!(
+            async {
+                let res = slow.await;
+                slow_done = true;
+                res
+            },
+            run_rollback
+        );
+        assert!(slow_done && slow_res.is_ok());
+        assert_eq!(
+            mgr.task(&task.id).unwrap().state.lock().context_usage.as_ref().map(|c| c.total_tokens),
+            Some(30_000),
+            "late pre-rollback RPC must not overwrite the post-rollback snapshot"
+        );
+    }
+
+    // 2. Pre-idle-release capture keeps `self.live` published so `unload_history_if_idle` cannot
+    // race ahead of capture and drop persistence.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(44_000, "big"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage_gate.lock() = Some(rx);
+        let mgr = manager(tmp.path(), agent.clone());
+        mgr.set_idle_release(Duration::from_millis(80));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) >= 1).await;
+        // Let idle_release fire while the capture is gated: `self.live` must stay published so
+        // history cannot be unloaded out from under the capture.
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(live(&mgr, &task.id), "live session stays published while capture runs");
+        assert!(!mgr.task(&task.id).unwrap().unload_history_if_idle(None));
+        tx.send(()).unwrap();
+        until(|| !live(&mgr, &task.id)).await;
+        assert_eq!(mgr.context_usage(&task.id).await.unwrap().total_tokens, 44_000);
+        mgr.shutdown();
+
+        // Persisted to disk even under the tight idle-release race.
+        let mgr2 = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let _down2 = ShutDown(&mgr2);
+        assert_eq!(mgr2.context_usage(&task.id).await.unwrap().total_tokens, 44_000);
+    }
+
+    // 3. Concurrent native rollback while Turn 1's pre-recycle capture is paused (with
+    // `mcp_reload_pending` still armed) aborts Turn 1's recycle so rollback's replacement capture
+    // finishes and populates the post-rollback snapshot.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(66_000, "big"));
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) == 1).await;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage_gate.lock() = Some(rx);
+        mgr.prompt(&task.id, text("hold"), false).await.unwrap();
+        until(|| agent.prompts.lock().len() == 2).await;
+        // Arm pending recycle before Turn 2 finishes so Turn 2 enters the gated pre-recycle capture.
+        mgr.task(&task.id).unwrap().mcp_reload_pending.store(true, Ordering::Release);
+        agent.go.store(1, Ordering::Release);
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) == 2).await;
+
+        // While Turn 2's pre-recycle capture holds `context_usage_flight`, run a native rollback
+        // (`mcp_reload_pending` remains true and `live.session` is unchanged).
+        *agent.context_usage.lock() = Some(sample(30_000, "big"));
+        mgr.rollback(&task.id, 1, false).await.unwrap();
+        assert!(mgr.task(&task.id).unwrap().mcp_reload_pending.load(Ordering::Acquire));
+
+        // Release Turn 2's pre-recycle capture: `recycle_if_still_idle` must see the new
+        // `context_usage_epoch`, keep `live` alive, and let rollback's refresh cache `30_000`.
+        tx.send(()).unwrap();
+        until(|| {
+            mgr.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 30_000)
+        })
+        .await;
+        assert!(live(&mgr, &task.id), "stale pre-recycle capture must not kill the rolled-back live session");
+
+        // 4. Repeated live `context_usage()` calls returning identical usage do not rewrite the
+        // full TaskFile on disk (even with self-emitted `usage_update` notifications).
+        tokio::time::sleep(SAVE_DELAY + Duration::from_millis(80)).await;
+        let copies_before = TASK_FILE_COPIES.lock().get(&task.id).copied().unwrap_or(0);
+        assert_eq!(mgr.context_usage(&task.id).await.unwrap().total_tokens, 30_000);
+        tokio::time::sleep(SAVE_DELAY + Duration::from_millis(80)).await;
+        let copies_after = TASK_FILE_COPIES.lock().get(&task.id).copied().unwrap_or(0);
+        assert_eq!(copies_after, copies_before, "no-op live context_usage read must not rewrite TaskFile");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_session_caches_context_usage_and_legacy_tasks_stay_offline_until_refreshed() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = json!({
+        "categories": [
+            { "name": "System prompt", "tokens": 2_000, "kind": "used", "group": "System" },
+            { "name": "Messages", "tokens": 48_000, "kind": "used", "group": "User Context" }
+        ],
+        "totalTokens": 50_000,
+        "maxTokens": 200_000,
+        "model": "claude-sonnet-4-6",
+        "isAutoCompactEnabled": true,
+        "autoCompactThreshold": 160_000
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(sample);
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(150));
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+
+    let imported = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    // Opening history loads the recorded session, captures context usage, then releases when idle.
+    let _ = mgr.entries(&imported.id, None).unwrap();
+    until(|| {
+        mgr.task_snapshot(&imported.id).and_then(|t| t.usage).is_some_and(|u| u.used == 50_000 && u.size == 200_000)
+    })
+    .await;
+    until(|| !live(&mgr, &imported.id)).await;
+
+    let cached = mgr.context_usage(&imported.id).await.unwrap();
+    assert_eq!(cached.total_tokens, 50_000);
+    assert_eq!(cached.model, "claude-sonnet-4-6");
+    mgr.shutdown();
+
+    // Simulate a legacy persisted task file saved before `contextUsage` existed (field absent on disk):
+    // deserialization succeeds and offline `context_usage()` returns the existing offline error.
+    let path = task_file(tmp.path(), &imported.id);
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(legacy.as_object_mut().unwrap().remove("contextUsage").is_some());
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let mgr2 = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down2 = ShutDown(&mgr2);
+    let err = mgr2.context_usage(&imported.id).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(err.message, "the agent session is offline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handoff_and_move_to_clear_cached_context_usage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(json!({
+        "categories": [{ "name": "Messages", "tokens": 10_000, "kind": "used", "group": "User Context" }],
+        "totalTokens": 10_000,
+        "maxTokens": 200_000,
+        "model": "claude-sonnet-4-6",
+        "isAutoCompactEnabled": true,
+        "autoCompactThreshold": 160_000
+    }));
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    until(|| mgr.task(&task.id).unwrap().state.lock().context_usage.is_some()).await;
+
+    // Moving the task to another machine starts a fresh session and drops the local cached breakdown.
+    let handle = mgr.task(&task.id).unwrap();
+    handle.move_to(Some(Box::new(TaskRemote { machine: "m1".into(), label: "Remote".into(), cwd: "/remote".into() })));
+    assert!(handle.state.lock().context_usage.is_none());
+    let err = mgr.context_usage(&task.id).await.unwrap_err();
+    assert_eq!(err.message, "the agent session is offline");
+
+    // Provider handoff also clears any cached context usage from the previous provider.
+    handle.state.lock().context_usage = Some(AgentContextUsage {
+        categories: Vec::new(),
+        total_tokens: 10_000,
+        max_tokens: 200_000,
+        model: "claude-sonnet-4-6".into(),
+        is_auto_compact_enabled: None,
+        auto_compact_threshold: None,
+        reserved_tokens: None,
+    });
+    let epoch = mgr.shared.shutdown_epoch();
+    handle.prepare_handoff("codex", &[], epoch).await.unwrap();
+    assert!(handle.state.lock().context_usage.is_none());
+    assert!(mgr.context_usage(&task.id).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -11370,6 +12619,23 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
     assert_eq!(reloaded.0, "session/load");
     assert!(!reloaded.1.contains(&"github".to_string()));
     assert!(reloaded.1.contains(&"slack".to_string()));
+
+    // A change during a turn whose background task outlives it waits for the turn after that task.
+    mgr.prompt(&task.id, text("wait"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    let job = json!([{"task_id": "job", "task_type": "local_bash"}]);
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": job}));
+    let working = || !mgr.task(&task.id).unwrap().state.lock().background_tasks.is_empty();
+    until(working).await;
+    mgr.set_mcp_overrides(&task.id, BTreeMap::new()).unwrap();
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
+    until(|| !working()).await;
+    assert!(!agent.latest().is_closed(), "it may still report on the task");
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(agent.mcp_calls.lock().last().unwrap().1.contains(&"github".to_string()));
     mgr.shutdown();
 }
 
@@ -14249,11 +15515,8 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
 
     let task = mgr.import_session("gemini", "p1").unwrap();
     assert_eq!(task.title, "Fix the lexer");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !agent.calls.lock().iter().any(|c| c == "session/load") && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
+    mgr.load_history(&task.id).await.unwrap();
+    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "opening the import loads the session");
     assert!(
         mgr.listed_sessions(SessionScope::Project).await.unwrap().iter().all(|s| s.session_id != "p1"),
         "an imported session is not listed"
@@ -15718,4 +16981,273 @@ async fn mark_read_flushes_on_immediate_shutdown() {
     let tasks = reopened.subscribe_as("", Arc::new(|_| {}));
     let restored = tasks.iter().find(|t| t.id == task.id).unwrap();
     assert!(!restored.unread);
+}
+
+async fn start_local_task(mgr: &AgentManager, project_root: Option<PathBuf>, prompt: &str) -> String {
+    let id = mgr
+        .create(NewAgentTask {
+            project_root: project_root.map(IpcPath),
+            prompt: text(prompt),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .id;
+    wait_for(mgr, &id, AgentStatus::NeedsInput).await;
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_local_task_edits_do_not_appear_in_sibling_task() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let a = start_local_task(&mgr, None, "edit a.txt").await;
+    let b = start_local_task(&mgr, None, "inspect repo").await;
+    let handle_a = mgr.task(&a).unwrap();
+    let handle_b = mgr.task(&b).unwrap();
+    let previews_of = |id: &str| {
+        let entries = mgr.entries(id, None).unwrap();
+        let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+        turn_diffs.clone()
+    };
+
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-a", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"a.txt","oldText":"base\n","newText":"from a\n"}]}),
+    );
+    repo.write("a.txt", "from a\n");
+    handle_b.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"cmd-b", "kind":"execute", "status":"completed", "title":"git status"}),
+    );
+    handle_b.refresh_turn_previews(handle_b.shared.shutdown_epoch()).await;
+
+    assert!(previews_of(&b).is_empty(), "{:?}", previews_of(&b));
+    assert!(mgr.turn_changes(&b).await.unwrap().is_empty());
+
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &a).await, ["a.txt"]);
+    assert_eq!(turn_changed(&mgr, &a).await.len(), 1);
+    assert_eq!(changed(&mgr, &b).await, Vec::<String>::new());
+    assert!(mgr.turn_changes(&b).await.unwrap().is_empty());
+    assert!(mgr.recorded_changes(&b).await.unwrap().is_empty());
+    assert!(previews_of(&b).is_empty());
+    let AgentEntry::User { turn_summary, .. } = &mgr.entries(&b, None).unwrap()[0] else { panic!() };
+    assert_eq!(*turn_summary, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sibling_finishing_before_concurrent_editor_keeps_only_its_own_files() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.write("b.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let a = start_local_task(&mgr, None, "edit a.txt").await;
+    let b = start_local_task(&mgr, None, "edit b.txt").await;
+
+    mgr.task(&a).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-a", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"a.txt","oldText":"base\n","newText":"from a\n"}]}),
+    );
+    repo.write("a.txt", "from a\n");
+    mgr.task(&b).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-b", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"b.txt","oldText":"base\n","newText":"from b\n"}]}),
+    );
+    repo.write("b.txt", "from b\n");
+
+    // B finishes while A is still running.
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &b).await, ["b.txt"]);
+    assert_eq!(turn_changed(&mgr, &b).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["b.txt"]);
+    assert_eq!(changed(&mgr, &a).await, ["a.txt"]);
+    assert_eq!(turn_changed(&mgr, &a).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_subagent_delete_and_shell_edits_stay_with_owning_task() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("sub.txt", "base\n");
+    repo.write("gone.txt", "base\n");
+    repo.write("shell.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let a = start_local_task(&mgr, None, "run subagent and shell").await;
+    let b = start_local_task(&mgr, None, "read only turn").await;
+    let handle_a = mgr.task(&a).unwrap();
+    let handle_b = mgr.task(&b).unwrap();
+
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"subagent_update", "sessionId":"sub-1", "title":"Worker",
+        "state":{"state":"running"}}),
+    );
+    handle_a.on_update(
+        Some("sub-1"),
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sub-edit", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"sub.txt","oldText":"base\n","newText":"sub\n"}]}),
+    );
+    repo.write("sub.txt", "sub\n");
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"del-a", "kind":"delete",
+        "status":"completed", "locations":[{"path":"gone.txt"}]}),
+    );
+    std::fs::remove_file(repo.dir.join("gone.txt")).unwrap();
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sh-a", "kind":"execute",
+        "status":"completed", "title":"sh -c 'echo hi > shell.txt'"}),
+    );
+    repo.write("shell.txt", "hi\n");
+
+    handle_b.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"read-b", "kind":"read", "status":"completed"}),
+    );
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &b).await, Vec::<String>::new());
+    assert!(mgr.turn_changes(&b).await.unwrap().is_empty());
+    assert_eq!(changed(&mgr, &a).await, ["gone.txt", "shell.txt", "sub.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn location_only_and_failed_edit_tools_do_not_claim_concurrent_shell_writes() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("gone.txt", "base\n");
+    repo.write("shell.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let a = start_local_task(&mgr, None, "delete gone.txt").await;
+    let b = start_local_task(&mgr, None, "run shell").await;
+    let handle_a = mgr.task(&a).unwrap();
+    let handle_b = mgr.task(&b).unwrap();
+
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"del-a", "kind":"delete",
+        "status":"completed", "locations":[{"path":"gone.txt"}]}),
+    );
+    handle_a.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"denied-a", "kind":"edit", "status":"failed"}),
+    );
+    std::fs::remove_file(repo.dir.join("gone.txt")).unwrap();
+
+    handle_b.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sh-b", "kind":"execute", "status":"completed"}),
+    );
+    repo.write("shell.txt", "from shell\n");
+
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &a).await, ["gone.txt"]);
+    assert_eq!(changed(&mgr, &b).await, ["shell.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_repo_sibling_sees_parent_workspace_claims() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("project");
+    let sub = root.join("libs/validation");
+    for repo_dir in [&root, &sub] {
+        std::fs::create_dir_all(repo_dir).unwrap();
+        std::fs::write(repo_dir.join("a.txt"), "one\n").unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "a.txt"], &["commit", "-q", "-m", "init"]] {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(repo_dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{args:?}");
+        }
+    }
+    let mgr = manager(&base.join("ide"), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let parent_task = start_local_task(&mgr, Some(root.clone()), "edit nested").await;
+    let sub_task = start_local_task(&mgr, Some(sub.clone()), "inspect nested").await;
+
+    mgr.task(&parent_task).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-sub", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"libs/validation/a.txt","oldText":"one\n","newText":"two\n"}]}),
+    );
+    std::fs::write(sub.join("a.txt"), "two\n").unwrap();
+
+    // Parent finishes Turn 1 and completes a second read-only turn while sub_task still runs.
+    mgr.cancel(&parent_task, None).unwrap();
+    wait_for(&mgr, &parent_task, AgentStatus::Ready).await;
+    mgr.prompt(&parent_task, text("again"), false).await.unwrap();
+    wait_for(&mgr, &parent_task, AgentStatus::Ready).await;
+
+    mgr.cancel(&sub_task, None).unwrap();
+    wait_for(&mgr, &sub_task, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &parent_task).await, ["libs/validation/a.txt"]);
+    assert_eq!(changed(&mgr, &sub_task).await, Vec::<String>::new());
+    assert!(mgr.turn_changes(&sub_task).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sequential_unreported_edit_on_same_file_is_still_attributed_to_later_task() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let a = start_local_task(&mgr, None, "first edit").await;
+    repo.write("shared.txt", "from a\n");
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &a).await, ["shared.txt"]);
+
+    let b = start_local_task(&mgr, None, "second edit").await;
+    mgr.task(&b).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sh-b", "kind":"execute", "status":"completed"}),
+    );
+    repo.write("shared.txt", "from b\n");
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+
+    assert_eq!(changed(&mgr, &b).await, ["shared.txt"]);
+    assert_eq!(turn_changed(&mgr, &b).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["shared.txt"]);
 }

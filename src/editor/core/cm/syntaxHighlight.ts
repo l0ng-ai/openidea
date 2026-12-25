@@ -26,6 +26,7 @@ import {
   scalaVar,
   shellCommand,
 } from "./highlight";
+import { previewHighlights } from "./renderLineContent";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
 
 const TAGS: Record<SyntaxHighlightKind, Tag> = {
@@ -94,5 +95,9 @@ export const syntaxHighlightField = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setSyntaxHighlights)) return decorations(tr.state, e.value);
     return tr.docChanged ? deco.map(tr.changes) : deco;
   },
-  provide: (f) => Prec.high(EditorView.decorations.from(f)),
+  provide: (f) => [
+    Prec.high(EditorView.decorations.from(f)),
+    // Low, so semantic and plugin marks stay inside these in a line preview, as in the editor.
+    Prec.low(previewHighlights.of((state) => state.field(f))),
+  ],
 });

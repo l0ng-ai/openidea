@@ -82,6 +82,7 @@ describe("incoming and outgoing commits popup", () => {
       "/p",
       expect.objectContaining({
         range: "refs/remotes/published/review..refs/heads/main",
+        listOnly: true,
       }),
     );
   });

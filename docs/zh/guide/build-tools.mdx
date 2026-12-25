@@ -58,7 +58,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 ### 修改后重新加载
 
-在编辑器里修改 POM 后，工具窗口会提示 **自上次重新加载以来构建文件已更改**，并提供 **加载 Maven 更改** 按钮。如果构建文件是在编辑器之外改动的（比如 `git pull` 或其他工具），Maven 项目会自动重新加载。
+在编辑器里修改 POM 后，工具窗口会提示 **自上次重新加载以来构建文件已更改**，并提供 **加载 Maven 更改** 按钮。如果构建文件是在编辑器之外改动的（比如 `git pull` 或其他工具），Maven 项目会自动重新加载。如果某个顶层项目的文件和设置与最近十次不同的同步中的某一次相同（比如切回之前的分支），就直接使用那次同步的结果，不运行 Maven，并在同步输出中注明。依赖外部 SNAPSHOT 或自身声明了版本范围的项目始终运行 Maven，**重新加载所有 Maven 项目** 也是如此。
 
 ### `pom.xml` 中的编辑器支持
 
@@ -70,7 +70,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 | 设置                                 | 作用                                                                                                                                                        |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **将 IDE 构建/运行操作委托给 Maven** | 运行和调试时用 Maven（`javac`）构建 Maven 模块，而不是 jdtls                                                                                                |
+| **将 IDE 构建/运行操作委托给 Maven** | 运行和调试时用 Maven 构建 Maven 模块，而不是用 IDE 自己的 Java 构建                                                                                         |
 | **运行测试使用**                     | **OpenIDEA**（默认）：从装订区域运行的 JUnit 5 测试直接在 jdtls 的测试类路径上启动，不经过 Maven，并应用模块的 Surefire 配置；**Maven**：通过 Surefire 运行 |
 | **JRE**                              | Maven 同步、构建、目标和测试使用的 JDK                                                                                                                      |
 | **Maven 主路径**                     | 使用指定的 Maven 安装，而不是项目里的 `mvnw`                                                                                                                |
@@ -93,7 +93,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 构建脚本变化后，工具窗口会提示 **自上次重新加载以来构建文件已更改**，并提供 **加载 Gradle 更改** 按钮。
 
-在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时会显示坐标、解析后的版本和声明。`libs.versions.*`、`libs.bundles.*`、`libs.plugins.*` 以及在 settings 文件中声明的其他版本目录同样适用。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目。
+在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时会显示坐标、解析后的版本和声明。`libs.versions.*`、`libs.bundles.*`、`libs.plugins.*` 以及在 settings 文件中声明的其他版本目录同样适用。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目；找不到对应条目时会显示警告（[检查](/zh/guide/inspections)项 **版本目录中未解析的引用**）。
 
 约定插件（convention plugin）则按名称查找条目：`libs.findLibrary("spring-core")`、`findVersion`、`findBundle` 和 `findPlugin`。在 Gradle 脚本以及 `buildSrc` 和被包含构建（included build）的 Kotlin、Java、Groovy 源码中，这些别名同样支持跳转、悬停和补全。对于这些源码，OpenIDEA 读取的是包含它们的外层构建的版本目录，与 Gradle 在外层构建中应用插件时的行为一致。
 

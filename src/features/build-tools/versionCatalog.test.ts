@@ -359,6 +359,49 @@ describe("catalogs declared in settings", () => {
     ]);
   });
 
+  // Gradle 9.9.4 creates the catalog for each of these.
+  it.each([
+    ["register", 'versionCatalogs.register("tools") { from(files("deps.toml")) }'],
+    ["maybeCreate", 'versionCatalogs.maybeCreate("tools").from(files("deps.toml"))'],
+    ["a lambda argument", 'versionCatalogs.create("tools", { from(files("deps.toml")) })'],
+    ["a lambda argument in the block", 'versionCatalogs { create("tools", { from(files("deps.toml")) }) }'],
+    ["a Groovy command", "versionCatalogs.create 'tools', { from files('deps.toml') }"],
+    ["a Groovy command in the block", "versionCatalogs { register 'tools', { from files('deps.toml') } }"],
+    ["a chained from", 'versionCatalogs.create("tools").from(files("deps.toml"))'],
+    ["a chained from in the block", 'versionCatalogs { create("tools").from(files("deps.toml")) }'],
+    ["a delegate", 'val tools by versionCatalogs.creating { from(files("deps.toml")) }'],
+    ["a typed delegate", 'val tools: VersionCatalogBuilder by versionCatalogs.creating { from(files("deps.toml")) }'],
+  ])("reads a catalog declared with %s", (_, declaration) => {
+    const settings = `dependencyResolutionManagement {
+      ${declaration}
+      versionCatalogs { create("next") { from(files("next.toml")) } }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+  });
+
+  it("keeps a chained computed import apart from the catalog after it", () => {
+    const settings = `versionCatalogs {
+      create("computed").from(files(path))
+      create("tools").from(files("deps.toml"))
+    }
+    val other by configurations.creating { from(files("bad.toml")) }`;
+    expect(declaredCatalogs(settings)).toEqual([{ name: "tools", file: "deps.toml" }]);
+  });
+
+  it("reads the catalog after a chained from that isn't closed yet", () => {
+    const next = 'create("next") { from(files("next.toml")) }';
+    expect(declaredCatalogs(`versionCatalogs { create("tools").from(files("deps.toml")\n${next} }`)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+    expect(declaredCatalogs(`versionCatalogs.create("tools").from(\nversionCatalogs { ${next} }`)).toEqual([
+      { name: "next", file: "next.toml" },
+    ]);
+  });
+
   it("ignores direct imports in strings, comments and unrelated containers", () => {
     const settings = `
       println("""versionCatalogs.create("fake") { from(files("bad.toml")) }""")

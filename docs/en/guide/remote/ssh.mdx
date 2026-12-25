@@ -12,8 +12,9 @@ OpenIDEA connects over SSH, or on Windows directly into a WSL distribution. For 
 
 ## Requirements
 
-- An SSH host running Linux (x86_64 or aarch64) or macOS (Apple silicon or Intel). Windows hosts are not supported.
-- A POSIX shell with `uname`, `gzip`, `mkdir`, `chmod`, `mv` and `find` on the host, and the SFTP subsystem enabled
+- An SSH host running Linux (x86_64 or aarch64), macOS (Apple silicon or Intel) or
+  [Windows](#connect-to-a-windows-host) (x64 or ARM64).
+- On Linux and macOS, a POSIX shell with `uname`, `gzip`, `mkdir`, `chmod`, `mv` and `find` on the host, and the SFTP subsystem enabled
   (used to install the server and by **Browse** in the connect dialog).
 - The first connection downloads the matching `openidea-server` release build to your desktop and uploads it to the
   host. Without internet access on the desktop, see [Offline installation](/en/guide/remote/server#offline-installation).
@@ -152,6 +153,16 @@ configuration and opens a shell on that host in a terminal tab. The IDE's built-
 configuration's saved password, key or agent, and asks for a password or passphrase that isn't saved, or to trust an
 unknown host key. No OpenSSH client is needed. It does not open a remote project.
 
+## Connect to a Windows host
+
+The host needs the **OpenSSH Server** optional feature of Windows 10, Windows 11 or Windows Server 2019 and later, with
+its SFTP subsystem enabled (the default). Terminals, runs, debuggers and language servers use the Windows tools
+installed there. Enter the project folder as `C:\src\app` or `C:/src/app`, or pick it with **Browse**: `/` lists the drives.
+
+As on other hosts, the backend keeps running when you close the window or lose the connection; see
+[Closing or stopping a remote backend](/en/guide/remote/server#closing-or-stopping-a-remote-backend). It ends when Windows
+restarts.
+
 ## Connect to WSL (Windows)
 
 On Windows, when at least one WSL distribution is installed, the connect dialog shows **Connect through:** with
@@ -187,4 +198,4 @@ target.
 ## Limits
 
 - One project per remote window: a remote project can't be attached to another window's projects.
-- The SSH host must run Linux or macOS on x86_64 or aarch64.
+- The SSH host must run Linux, macOS or Windows on x86_64 or aarch64.

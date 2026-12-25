@@ -27,16 +27,19 @@ vi.mock("@/features/vcs/CombinedDiff", async () => {
   return {
     CombinedDiffView: ({
       files,
+      toolbarEnd,
       handle,
       tabKey,
     }: {
       files?: { content: React.ReactNode };
+      toolbarEnd?: React.ReactNode;
       handle?: React.Ref<{ reveal(key: string): void }>;
       tabKey: string;
     }) => {
       React.useImperativeHandle(handle, () => ({ reveal: mocks.reveal }));
       return (
         <div data-testid="combined-diff-mock" data-tab-key={tabKey}>
+          {toolbarEnd}
           {files?.content}
         </div>
       );
@@ -89,9 +92,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { setChangesOptions } from "./changesOptions";
 import { focusedDiffSource } from "@/features/vcs/diffSource";
+import { commands } from "@/platform/ipc";
+import { addAgentDiffComment, resetAgentDiffComments, taskDiffComments } from "./diffReviewComments";
 import { CHANGES_KIND, changesKey } from "./model";
 import { ChangesTab, ComparisonChangesView } from "./session/ChangesTab";
-import { useAgents } from "./store";
+import { SessionHeader } from "./session/SessionHeader";
+import { composerDraft, useAgents } from "./store";
 
 const makeTask = (overrides: Partial<AgentTask> = {}): AgentTask => ({
   id: "task-1",
@@ -158,6 +164,7 @@ beforeEach(() => {
   mocks.changes = [makeChange("src/service.ts", "modified"), makeChange("src/legacy.ts", "deleted")];
   mocks.changesByTask.clear();
   mocks.grouped = { uncommitted: [], commits: [] };
+  resetAgentDiffComments();
   mocks.recorded = [];
   useAgents.setState({
     loaded: true,
@@ -448,5 +455,350 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
     expect(source).not.toBeNull();
     const diffData = await source!.diff?.();
     expect(diffData?.path).toBe("/repo/src/service.ts");
+  });
+
+  it("shows comment count badges on tree rows and sends or discards queued comments from the toolbar (#8979)", async () => {
+    renderTab();
+    expect(screen.queryByRole("button", { name: /Send .* comment/ })).toBeNull();
+
+    act(() => {
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/service.ts",
+        side: "right",
+        start: 3,
+        end: 5,
+        body: "Handle empty response",
+        onBase: false,
+        commit: null,
+      });
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/legacy.ts",
+        side: "right",
+        start: 0,
+        end: 0,
+        body: "Confirm no callers remain",
+        onBase: true,
+        commit: null,
+      });
+    });
+
+    const sendBtn = await screen.findByRole("button", { name: "Send 2 comments" });
+    const tree = screen.getByRole("tree", { name: "Changed files" });
+    expect(within(tree).getAllByTitle("1 comment")).toHaveLength(2);
+
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(taskDiffComments("task-1")).toHaveLength(0));
+    expect(screen.queryByRole("button", { name: /Send .* comment/ })).toBeNull();
+    const draft = composerDraft("task-1");
+    expect(draft.text).toContain("@src/service.ts:4-6 Handle empty response");
+    expect(draft.text).toContain("@src/legacy.ts:1 (before) Confirm no callers remain");
+    expect(draft.files.map((f) => f.rel)).toEqual(["src/service.ts", "src/legacy.ts"]);
+
+    // Queue one more comment and test Discard Comments confirmation.
+    act(() => {
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/service.ts",
+        side: "right",
+        start: 1,
+        end: 1,
+        body: "Temporary note",
+        onBase: false,
+        commit: null,
+      });
+    });
+    const discardBtn = await screen.findByRole("button", { name: "Discard Comments" });
+    fireEvent.click(discardBtn);
+    await waitFor(() => expect(taskDiffComments("task-1")).toHaveLength(0));
+    expect(mocks.confirmed).toContain("Discard Comments");
+  });
+
+  it("shows an imported Claude worktree's own read-only branch, Worktree chip, commit grouping, and external log registration without write actions", async () => {
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const wtTask = makeTask({
+      id: "claude-wt",
+      isolation: "local",
+      cwd: wtRoot,
+      projectRoot: "/repo",
+      branch: "worktree-agent-ae25bd8706bde6c50",
+      base: "main",
+    });
+    const wtChange: AgentChange = {
+      path: `${wtRoot}/tests/test_web_x.py`,
+      relPath: "tests/test_web_x.py",
+      kind: "modified",
+      added: 4,
+      removed: 1,
+      oldPath: null,
+      repo: null,
+      readOnly: true,
+    };
+    mocks.grouped = { uncommitted: [wtChange], commits: [] };
+    setChangesOptions({ scope: "task", groupByCommit: true });
+    useAgents.setState({
+      tasks: new Map([[wtTask.id, wtTask]]),
+      groupedChanges: new Map([[wtTask.id, mocks.grouped]]),
+      changes: new Map([[wtTask.id, [wtChange]]]),
+    });
+
+    const openLog = vi.mocked(commands.vcsOpenExternalLog);
+    openLog.mockClear();
+
+    render(
+      <>
+        <SessionHeader task={wtTask} entries={[]} head="main" onFocusComposer={vi.fn()} />
+        <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(wtTask.id), data: { task: wtTask.id } }} />
+      </>,
+    );
+
+    const header = screen.getByTestId("session-header");
+    expect(within(header).getByText("worktree-agent-ae25bd8706bde6c50")).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Worktree" })).toBeTruthy();
+    expect(within(header).queryByText("main")).toBeNull();
+    // External worktree branch is read-only (no interactive checkout picker in the header).
+    expect(within(header).queryByRole("combobox", { name: "Branch" })).toBeNull();
+
+    // Imported external worktrees register their own repo for diffs and omit Accept / Rollback when all rows are read-only.
+    await waitFor(() => expect(openLog).toHaveBeenCalledWith(wtRoot));
+    expect(screen.queryByRole("button", { name: /Accept/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Rollback/i })).toBeNull();
+  });
+
+  it("shows Rollback only for turn-edited changes on an external worktree task while keeping pre-existing changes read-only", async () => {
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const wtTask = makeTask({
+      id: "claude-wt-mixed",
+      isolation: "local",
+      cwd: wtRoot,
+      projectRoot: "/repo",
+      branch: "worktree-agent-ae25bd8706bde6c50",
+      base: "main",
+    });
+    const preexisting: AgentChange = {
+      path: `${wtRoot}/tests/already.py`,
+      relPath: "tests/already.py",
+      kind: "modified",
+      added: 3,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+      readOnly: true,
+    };
+    const turnEdited: AgentChange = {
+      path: `${wtRoot}/tests/turn_edit.py`,
+      relPath: "tests/turn_edit.py",
+      kind: "modified",
+      added: 1,
+      removed: 1,
+      oldPath: null,
+      repo: null,
+      readOnly: false,
+    };
+    mocks.changes = [preexisting, turnEdited];
+    mocks.rolledBack = [];
+    setChangesOptions({ scope: "task", groupByCommit: false });
+    useAgents.setState({
+      tasks: new Map([[wtTask.id, wtTask]]),
+      changes: new Map([[wtTask.id, [preexisting, turnEdited]]]),
+    });
+
+    render(
+      <>
+        <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(wtTask.id), data: { task: wtTask.id } }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const preexistingRow = within(tree).getByText("already.py").closest('[role="treeitem"]')!;
+    const turnEditedRow = within(tree).getByText("turn_edit.py").closest('[role="treeitem"]')!;
+
+    fireEvent.contextMenu(preexistingRow);
+    const readOnlyMenu = await screen.findByRole("menu");
+    expect(within(readOnlyMenu).queryByRole("menuitem", { name: "Rollback…" })).toBeNull();
+
+    fireEvent.contextMenu(turnEditedRow);
+    const editableMenu = await screen.findByRole("menu");
+    const rowRollback = within(editableMenu).getByRole("menuitem", { name: "Rollback…" });
+    expect(rowRollback).toBeEnabled();
+    fireEvent.click(rowRollback);
+    await waitFor(() => expect(mocks.rolledBack).toEqual([[wtTask.id, ["tests/turn_edit.py"], "sinceStart"]]));
+
+    mocks.rolledBack = [];
+    const toolbarRollback = screen.getByRole("button", { name: "Rollback All Changes…" });
+    fireEvent.click(toolbarRollback);
+    await waitFor(() => expect(mocks.rolledBack).toEqual([[wtTask.id, ["tests/turn_edit.py"], "sinceStart"]]));
+  });
+
+  it("groups a local session's nested Claude worktree changes under the compact worktree label without exposing rollback on them", async () => {
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const nestedChange: AgentChange = {
+      path: `${wtRoot}/tests/test_web_x.py`,
+      relPath: ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py",
+      kind: "modified",
+      added: 2,
+      removed: 0,
+      oldPath: null,
+      repo: wtRoot,
+    };
+    mocks.changes = [nestedChange];
+    const localTask = makeTask({ id: "task-nested", isolation: "local", cwd: "/repo", projectRoot: "/repo" });
+    useAgents.setState({
+      tasks: new Map([[localTask.id, localTask]]),
+      changes: new Map([[localTask.id, [nestedChange]]]),
+    });
+
+    render(<ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(localTask.id), data: { task: localTask.id } }} />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    expect(within(tree).getByText("wt:agent-ae25bd87")).toBeTruthy();
+    expect(within(tree).getByText("test_web_x.py")).toBeTruthy();
+    expect(within(tree).getByText("tests")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Rollback/i })).toBeNull();
+  });
+
+  it("limits Rollback All on mixed local and nested Claude worktree changes to main-checkout files only", async () => {
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const mainChange: AgentChange = {
+      path: "/repo/src/app.ts",
+      relPath: "src/app.ts",
+      kind: "modified",
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: "/repo",
+    };
+    const nestedChange: AgentChange = {
+      path: `${wtRoot}/tests/test_web_x.py`,
+      relPath: ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py",
+      kind: "modified",
+      added: 2,
+      removed: 0,
+      oldPath: null,
+      repo: wtRoot,
+    };
+    mocks.changes = [mainChange, nestedChange];
+    mocks.rolledBack = [];
+    const localTask = makeTask({ id: "task-mixed", isolation: "local", cwd: "/repo", projectRoot: "/repo" });
+    useAgents.setState({
+      tasks: new Map([[localTask.id, localTask]]),
+      changes: new Map([[localTask.id, [mainChange, nestedChange]]]),
+    });
+
+    render(<ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(localTask.id), data: { task: localTask.id } }} />);
+    await screen.findByRole("tree", { name: "Changed files" });
+    const rollbackBtn = screen.getByRole("button", { name: "Rollback All Changes…" });
+    fireEvent.click(rollbackBtn);
+    await waitFor(() => expect(mocks.rolledBack).toEqual([["task-mixed", ["src/app.ts"], "sinceStart"]]));
+  });
+
+  it("keeps single-repo changes inside a multi-repo workspace flat while grouping legacy null-projectRoot worktree tasks", async () => {
+    // Multi-repo parent folder editing only one nested repo stays flat (not wrapped in a repo row).
+    const apiChange: AgentChange = {
+      path: "/workspace/api/src/a.ts",
+      relPath: "api/src/a.ts",
+      kind: "modified",
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: "/workspace/api",
+    };
+    const wsTask = makeTask({ id: "ws-1", isolation: "local", cwd: "/workspace", projectRoot: "/workspace" });
+    mocks.changes = [apiChange];
+    useAgents.setState({
+      tasks: new Map([[wsTask.id, wsTask]]),
+      changes: new Map([[wsTask.id, [apiChange]]]),
+    });
+    const { unmount } = render(
+      <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(wsTask.id), data: { task: wsTask.id } }} />,
+    );
+    const flatTree = await screen.findByRole("tree", { name: "Changed files" });
+    expect(within(flatTree).queryByTitle("/workspace/api")).toBeNull();
+    expect(within(flatTree).getByText("a.ts")).toBeTruthy();
+    unmount();
+
+    // Legacy persisted worktree task with projectRoot: null still falls back to window project.root.
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const legacyTask = makeTask({
+      id: "legacy-wt",
+      isolation: "local",
+      cwd: wtRoot,
+      projectRoot: null,
+      branch: "worktree-agent-ae25bd8706bde6c50",
+    });
+    const wtChange: AgentChange = {
+      path: `${wtRoot}/tests/test_web_x.py`,
+      relPath: "tests/test_web_x.py",
+      kind: "modified",
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+    };
+    mocks.grouped = { uncommitted: [wtChange], commits: [] };
+    setChangesOptions({ scope: "task", groupByCommit: true });
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([[legacyTask.id, legacyTask]]),
+      groupedChanges: new Map(),
+      changes: new Map(),
+    });
+    const groupedSpy = vi.mocked(commands.agentGroupedChanges);
+    groupedSpy.mockClear();
+    const openLog = vi.mocked(commands.vcsOpenExternalLog);
+    openLog.mockClear();
+
+    render(
+      <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(legacyTask.id), data: { task: legacyTask.id } }} />,
+    );
+    await waitFor(() => expect(groupedSpy).toHaveBeenCalledWith(legacyTask.id));
+    await waitFor(() => expect(openLog).toHaveBeenCalledWith(wtRoot));
+    expect(await screen.findByText("test_web_x.py")).toBeTruthy();
+  });
+
+  it("refetches grouped changes when backfilled task.branch flips a legacy external worktree into worktree mode", async () => {
+    const wtRoot = "/worktrees/sibling-wt";
+    const wtChange: AgentChange = {
+      path: `${wtRoot}/src/app.ts`,
+      relPath: "src/app.ts",
+      kind: "modified",
+      added: 3,
+      removed: 1,
+      oldPath: null,
+      repo: null,
+    };
+    const siblingTask = makeTask({
+      id: "sibling-wt-task",
+      isolation: "local",
+      cwd: wtRoot,
+      projectRoot: "/repo",
+      branch: null,
+    });
+    mocks.changes = [wtChange];
+    mocks.grouped = { uncommitted: [wtChange], commits: [] };
+    setChangesOptions({ scope: "task", groupByCommit: true });
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([[siblingTask.id, siblingTask]]),
+      changes: new Map(),
+      groupedChanges: new Map(),
+    });
+    const groupedSpy = vi.mocked(commands.agentGroupedChanges);
+    groupedSpy.mockClear();
+
+    render(
+      <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(siblingTask.id), data: { task: siblingTask.id } }} />,
+    );
+    expect(await screen.findByText("app.ts")).toBeTruthy();
+    expect(groupedSpy).not.toHaveBeenCalled();
+
+    // Simulate `backfill_external_worktree` emitting `task.branch` with the same status.
+    act(() => {
+      useAgents.setState((s) => ({
+        tasks: new Map(s.tasks).set(siblingTask.id, { ...siblingTask, branch: "feature-sibling" }),
+      }));
+    });
+    await waitFor(() => expect(groupedSpy).toHaveBeenCalledWith(siblingTask.id));
+    expect(await screen.findByText("app.ts")).toBeTruthy();
   });
 });

@@ -2036,8 +2036,14 @@ fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
     let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
     assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
     assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let updates = [json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}]})];
     let ids = |explicit| -> Vec<Value> {
-        permission_options("Bash", explicit).as_array().unwrap().iter().map(|o| o["optionId"].clone()).collect()
+        permission_options("Bash", explicit, Some(&updates))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["optionId"].clone())
+            .collect()
     };
     assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
     assert_eq!(ids(true), ["allow", "reject"]);
@@ -2047,19 +2053,43 @@ fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
 fn permission_answers() {
     let input = json!({"command": "ls"});
     let suggestions = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}], "behavior": "allow", "destination": "localSettings"}]);
-    let always = permission_result("Bash", &input, "t", Some(&suggestions), Some("allow-always"));
+    let updates = session_updates("Bash", Some(&suggestions));
+    let always = permission_result(&input, "t", updates, Some("allow-always"));
     assert_eq!(always["behavior"], "allow");
     assert_eq!(always["updatedPermissions"][0]["destination"], "session");
     assert_eq!(always["updatedInput"], input);
-    let fallback = permission_result("Bash", &input, "t", None, Some("allow-always"));
-    assert_eq!(fallback["updatedPermissions"][0]["rules"][0]["toolName"], "Bash");
-    assert_eq!(permission_result("Bash", &input, "t", None, Some("reject"))["behavior"], "deny");
-    assert_eq!(permission_result("Bash", &input, "t", None, None)["behavior"], "deny");
-    let plan = permission_result("ExitPlanMode", &json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
+    assert_eq!(permission_result(&input, "t", None, Some("reject"))["behavior"], "deny");
+    assert_eq!(permission_result(&input, "t", None, None)["behavior"], "deny");
+    let plan = permission_result(&json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
     assert_eq!(
         plan["updatedPermissions"][0],
         json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
     );
+}
+
+#[test]
+fn allowing_for_the_session_names_what_it_allows() {
+    let always = |name: &str, suggestions: Option<&Value>| -> Option<String> {
+        let updates = session_updates(name, suggestions);
+        let options = permission_options(name, false, updates.as_deref());
+        let option = options.as_array().unwrap().iter().find(|o| o["optionId"] == "allow-always")?.clone();
+        option["name"].as_str().map(str::to_owned)
+    };
+    // Nothing to remember: a rule for the whole tool would allow every later command.
+    assert_eq!(always("Bash", None), None);
+    assert_eq!(always("Bash", Some(&json!([]))), None);
+    assert_eq!(always("mcp__db__query", None).as_deref(), Some("Allow for this session: mcp__db__query"));
+    let suggestions = json!([
+        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch a.txt"}], "behavior": "allow"},
+        {"type": "addDirectories", "directories": ["/srv"], "destination": "userSettings"},
+        {"type": "setMode", "mode": "acceptEdits", "destination": "localSettings"},
+    ]);
+    assert_eq!(
+        always("Bash", Some(&suggestions)).as_deref(),
+        Some("Allow for this session: Bash(touch a.txt), access to /srv, acceptEdits mode")
+    );
+    let updates = session_updates("Bash", Some(&suggestions)).unwrap();
+    assert!(updates.iter().all(|u| u["destination"] == "session"));
 }
 
 #[test]
@@ -3263,4 +3293,152 @@ async fn task_started_reports_the_agent_id() {
     for run in [&updates[..done], &updates[done + 1..]] {
         assert!(run.iter().any(|u| u["sessionId"] == "child" && u["_meta"]["openidea"]["agentId"] == "a1"));
     }
+}
+
+/// `path` with the platform's separators, as a resolved relative tool path is reported.
+fn native_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
+#[test]
+fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
+    let mut tr = Translator::new("s", PathBuf::from("/repo"), true);
+    let wt = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+
+    // EnterWorktree emits a clean title, then its structured result switches active_cwd and emits locations.
+    let enter = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m1", "content": [{
+            "type": "tool_use", "id": "t-enter", "name": "EnterWorktree", "input": {"name": "fix-tests"}
+        }] }
+    }));
+    assert_eq!(enter[0].update["title"], "Enter worktree fix-tests");
+    let entered = tr.on_message(&json!({
+        "type": "user",
+        "tool_use_result": { "worktreePath": wt, "worktreeBranch": "worktree-fix-tests" },
+        "message": { "content": [{
+            "type": "tool_result", "tool_use_id": "t-enter", "content": "Entered worktree"
+        }] }
+    }));
+    assert_eq!(entered[0].update["locations"], json!([{"path": wt}]));
+
+    // Subsequent relative Read and Edit paths resolve against the entered worktree without doubling.
+    let read = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m2", "content": [{
+            "type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "tests/test_web_x.py"}
+        }] }
+    }));
+    assert_eq!(
+        read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/test_web_x.py")), "line": 1}])
+    );
+    assert_eq!(
+        read[0].update["title"],
+        format!("Read {}", native_path(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"))
+    );
+
+    // Unscoped Grep after EnterWorktree emits the worktree as its location so relative hits open in the worktree.
+    let grep = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m2b", "content": [{
+            "type": "tool_use", "id": "t-grep", "name": "Grep", "input": {"pattern": "test_a"}
+        }] }
+    }));
+    assert_eq!(grep[0].update["locations"], json!([{"path": wt}]));
+
+    let edit = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m3", "content": [{
+            "type": "tool_use", "id": "t-edit", "name": "Edit",
+            "input": {"file_path": "tests/test_web_x.py", "old_string": "a", "new_string": "b"}
+        }] }
+    }));
+    assert_eq!(edit[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
+    let edit_done = tr.on_message(&json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-edit", "content": "ok" }] }
+    }));
+    assert_eq!(edit_done[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
+
+    // A subagent spawned while the parent is inside EnterWorktree inherits the parent's worktree
+    // cwd even if child messages omit `cwd`.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m3b", "content": [{
+            "type": "tool_use", "id": "child-inherited", "name": "Agent",
+            "input": {"description": "Inherit worktree", "prompt": "read"}
+        }] }
+    }));
+    let inherited_read = tr.on_message(&json!({
+        "type": "assistant",
+        "parent_tool_use_id": "child-inherited",
+        "message": { "id": "m3c", "content": [{
+            "type": "tool_use", "id": "t-inh", "name": "Read", "input": {"file_path": "tests/inherited.py"}
+        }] }
+    }));
+    assert_eq!(
+        inherited_read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/inherited.py")), "line": 1}])
+    );
+
+    // ExitWorktree restores relative path resolution to the session root.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m4", "content": [{
+            "type": "tool_use", "id": "t-exit", "name": "ExitWorktree", "input": {"action": "keep"}
+        }] }
+    }));
+    tr.on_message(&json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-exit", "content": "exited" }] }
+    }));
+    let read_root = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m5", "content": [{
+            "type": "tool_use", "id": "t-read-root", "name": "Read", "input": {"file_path": "README.md"}
+        }] }
+    }));
+    assert_eq!(read_root[0].update["locations"], json!([{"path": "README.md", "line": 1}]));
+
+    // A subagent running in its own worktree resolves permission `tool_call_in(&child, ...)` against
+    // the subagent's active_cwd rather than the root session's cwd.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m6", "content": [{
+            "type": "tool_use", "id": "child-1", "name": "Agent",
+            "input": {"description": "Run in worktree", "prompt": "edit"}
+        }] }
+    }));
+    tr.on_message(&json!({
+        "type": "assistant",
+        "parent_tool_use_id": "child-1",
+        "cwd": wt,
+        "message": { "id": "m7", "content": [] }
+    }));
+    let perm_call = tr.tool_call_in("child-1", "t-sub-read", "Read", &json!({"file_path": "tests/sub.py"}));
+    assert_eq!(perm_call["locations"], json!([{"path": native_path(format!("{wt}/tests/sub.py")), "line": 1}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_forwards_message_cwd_for_relative_worktree_tool_paths() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let wt = cwd.path().join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    let transcript = [
+        json!({
+            "type": "user", "uuid": "u1", "parentUuid": null, "cwd": cwd.path(),
+            "message": { "role": "user", "content": "Inspect test" }
+        }),
+        json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1", "cwd": wt,
+            "message": { "id": "m1", "content": [{
+                "type": "tool_use", "id": "t1", "name": "Read",
+                "input": { "file_path": "tests/test_web_x.py" }
+            }] }
+        }),
+    ];
+    let h = load_with_links(config.path(), cwd.path(), &transcript, json!([]), vec![resumed_process(vec![])]).await;
+    let calls = h.updates("root", "tool_call");
+    let read = calls.iter().find(|u| u["toolCallId"] == "t1").expect("replayed Read tool_call");
+    assert_eq!(read["locations"], json!([{"path": native_path(wt.join("tests/test_web_x.py")), "line": 1}]));
 }
