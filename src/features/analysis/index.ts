@@ -30,6 +30,7 @@ import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
+import { pythonListCreationExtension } from "./pythonListCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
@@ -198,6 +199,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-comparison-with-none",
       extensions: pythonComparisonWithNoneExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-list-creation",
+      extensions: pythonListCreationExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

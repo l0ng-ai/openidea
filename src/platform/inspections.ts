@@ -395,6 +395,8 @@ export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parenthes
 export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
 export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none";
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
+export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
+export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -946,6 +948,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_LIST_CREATION_INSPECTION,
+    suppressId: "PyListCreation",
+    producer: PYTHON_LIST_CREATION_PRODUCER,
+    name: "List initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
     defaultLevel: "weakWarning",
   },
 ];
