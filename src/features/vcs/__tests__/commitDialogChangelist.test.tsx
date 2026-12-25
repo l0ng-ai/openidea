@@ -299,6 +299,25 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     });
   });
 
+  it("saves unsaved edits before Refresh reads the status", async () => {
+    let saved = () => {};
+    const saveAll = vi.fn(() => new Promise<void>((resolve) => (saved = resolve)));
+    vi.spyOn(contributions, "maybeEditorService").mockReturnValue({
+      saveAll,
+    } as unknown as contributions.EditorService);
+    onTestFinished(() => void vi.restoreAllMocks());
+    open(twoLists, kind);
+    useVcs.setState({ available: true });
+    const read = vi.spyOn(commands, "vcsRoots").mockResolvedValue([] as never);
+    vi.spyOn(commands, "vcsBranchInfo").mockResolvedValue(null as never);
+    vi.spyOn(commands, "vcsStatus").mockResolvedValue([] as never);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(saveAll).toHaveBeenCalled());
+    expect(read).not.toHaveBeenCalled();
+    saved();
+    await waitFor(() => expect(read).toHaveBeenCalled());
+  });
+
   it("counts the included changes under the tree, and keeps them current", () => {
     open(twoLists, kind);
     expect(legend()).toBe("1 modified1 deleted");
