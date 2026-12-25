@@ -24,6 +24,9 @@ import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
+import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
+import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -158,6 +161,18 @@ export function activate(): () => void {
         run: () => void showStructuralDialog(true),
       },
     ]),
+    registerEditorContribution({
+      id: "analysis.python-simplify-boolean",
+      extensions: pythonSimplifyBooleanCheckExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-loop-target-inspection",
+      extensions: pythonLoopTargetInspectionExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-single-quoted-docstring",
+      extensions: pythonSingleQuotedDocstringExtension,
+    }),
     registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
   ];
   return () => disposers.reverse().forEach((d) => d());

@@ -314,6 +314,15 @@ export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-templa
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
+/** Django template tags used without `{% load %}` that a project templatetags library defines (`features/django/templateLoadInspections.ts`). */
+export const DJANGO_UNLOADED_TAG_PRODUCER = "django-unloaded-tag";
+export const DJANGO_UNLOADED_TAG_INSPECTION = "builtin:django-unloaded-tag";
+export const DJANGO_UNLOADED_FILTER_PRODUCER = "django-unloaded-filter";
+export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter";
+
+/** Django template partial names in `{% partial %}` that the template does not define (`features/django/templatePartials.ts`). */
+export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
+export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -326,6 +335,16 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER = "python-simplify-boolean-check";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify-boolean-check";
+
+/** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
+export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
+export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
+export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
+export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
 export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
 export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
 
@@ -424,6 +443,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_PARTIAL_INSPECTION,
+    producer: DJANGO_UNRESOLVED_PARTIAL_PRODUCER,
+    name: "Unresolved Django partial name",
+    group: "Django",
+    description:
+      "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_TAG_INSPECTION,
+    producer: DJANGO_UNLOADED_TAG_PRODUCER,
+    name: "Unresolved Django template tag",
+    group: "Django",
+    description:
+      "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_FILTER_INSPECTION,
+    producer: DJANGO_UNLOADED_FILTER_PRODUCER,
+    name: "Unresolved Django template filter",
+    group: "Django",
+    description:
+      "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
@@ -640,6 +686,48 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: JS_SHORTHAND_PROPERTY_INSPECTION,
+    suppressId: "ES6ShorthandObjectProperty",
+    producer: JS_SHORTHAND_PROPERTY_PRODUCER,
+    name: "Property can be replaced with shorthand",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports object literal and destructuring properties whose key and value are the same name, such as {foo: foo}, and offers to replace them with the shorthand form {foo}. A destructuring default such as {foo: foo = 1} becomes {foo = 1}. The reverse action expands a shorthand property: {foo} becomes {foo: foo} and {foo = 1} becomes {foo: foo = 1}. Computed and string keys, methods, getters and setters, rest properties and properties with comments inside are left alone, as is a property named __proto__ in an object literal, where the longhand form sets the prototype.",
+    // As in WebStorm, not highlighted by default; the action is offered at the caret either way.
+    defaultLevel: "none",
+  },
+  {
+    id: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
+    suppressId: "PySimplifyBooleanCheck",
+    producer: PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
+    name: "Redundant boolean variable check",
+    group: "Python",
+    description:
+      "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+    defaultLevel: "weakWarning",
+    options: [{ key: "ignoreComparisonToZero", label: "Ignore comparison to zero", default: true }],
+  },
+  {
+    id: PYTHON_LOOP_TARGET_INSPECTION,
+    suppressId: "PyAssignmentToLoopOrWithParameter",
+    producer: PYTHON_LOOP_TARGET_PRODUCER,
+    name: "Assignments to 'for' loop or 'with' statement parameter",
+    group: "Python",
+    description:
+      "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
+    suppressId: "PySingleQuotedDocstring",
+    producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
+    name: "Single quoted docstring",
+    group: "Python",
+    description:
+      "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.",
+    defaultLevel: "weakWarning",
   },
   {
     id: PYTHON_SHADOWING_NAMES_INSPECTION,
