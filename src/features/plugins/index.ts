@@ -39,6 +39,7 @@ import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
 import { startReviewNews } from "./reviewNews";
+import { startSearchPlugins } from "./searchPlugins";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
   installFromDisk,
@@ -143,6 +144,7 @@ export function activate(): () => void {
     startPluginBridge(),
     installDownloadedUpdatesAtStart(),
     startReviewNews(),
+    startSearchPlugins(),
     startPluginNavigation(),
     startOneDarkNotice(),
     startIndexedMarkers(),

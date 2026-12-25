@@ -7,6 +7,7 @@ import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } f
 import {
   type DatabaseSearchObject,
   searchCategories,
+  type SearchablePlugin,
   type SearchCategoryId,
   type SettingsSearchEntry,
 } from "@/workbench/contributions";
@@ -200,8 +201,19 @@ export type SeItem = FileItem | SymbolItem | ActionItem | TextItem | SettingItem
 
 export type SeRow =
   | { kind: "section"; key: string; section: SectionId; title: string }
-  | { kind: "command"; key: string; name: string; tab: SeTab; label: string }
+  | { kind: "command"; key: string; name: string; tab: SeTab | null; label: string }
   | { kind: "more"; key: string; section: SectionId }
+  | {
+      kind: "plugin";
+      key: string;
+      id: string;
+      name: string;
+      version: string;
+      enabled: boolean;
+      busy: boolean;
+      description: string;
+      nameIndices: number[];
+    }
   | (SeItem & { section: SectionId });
 
 export interface SectionState {
@@ -507,6 +519,39 @@ export function mergeActionResults(actions: readonly ActionItem[], settings: rea
   return byScore<ActionItem | SettingItem>([...actions, ...settings]);
 }
 
+/**
+ * Rows for `/plugins [query]`: an empty query lists every installed plugin in
+ * store order; otherwise names fuzzy-match first, then `searchText` substring
+ * hits. Ties keep the provider's order.
+ */
+export function pluginRows(plugins: readonly SearchablePlugin[], query: string): Extract<SeRow, { kind: "plugin" }>[] {
+  const q = query.trim();
+  const out = (p: SearchablePlugin, nameIndices: number[]): Extract<SeRow, { kind: "plugin" }> => ({
+    kind: "plugin",
+    key: `plugin:${p.id}`,
+    id: p.id,
+    name: p.name,
+    version: p.version,
+    enabled: p.enabled,
+    busy: !!p.busy,
+    description: p.description ?? "",
+    nameIndices,
+  });
+  if (!q) return plugins.map((p) => out(p, []));
+  const match = createTextMatcher(q);
+  const needle = q.toLowerCase();
+  const scored: Array<{ item: Extract<SeRow, { kind: "plugin" }>; score: number }> = [];
+  for (const p of plugins) {
+    const hit = match(p.name);
+    if (hit) {
+      scored.push({ item: out(p, hit.indices), score: hit.score });
+    } else if (p.searchText?.toLowerCase().includes(needle)) {
+      scored.push({ item: out(p, []), score: -400 });
+    }
+  }
+  return byScore(scored).map((s) => s.item);
+}
+
 /** An action's title in the UI language; a plugin's stays as written. */
 function shown(a: Action, text: string): string {
   return a.verbatim ? text : tx(text);
@@ -695,28 +740,37 @@ export function groupJump(rows: readonly SeRow[], active: number, dir: 1 | -1): 
 // ---------------------------------------------------------------------------
 // "/" commands
 
-export const COMMANDS: ReadonlyArray<{ name: string; tab: SeTab; label: string }> = TABS.filter(
-  (t) => t.id !== "all",
-).map((t) => ({ name: `/${t.id}`, tab: t.id, label: t.label }));
+export const COMMANDS: ReadonlyArray<{ name: string; tab: SeTab | null; label: string }> = [
+  ...TABS.filter((t) => t.id !== "all").map((t) => ({ name: `/${t.id}`, tab: t.id, label: t.label })),
+  // `/plugins [query]` opens plugin mode rather than a Search Everywhere tab.
+  { name: "/plugins", tab: null, label: "Plugins" },
+];
 
-export type ParsedCommand = { kind: "list"; rows: SeRow[] } | { kind: "run"; tab: SeTab; rest: string };
+export type ParsedCommand =
+  | { kind: "list"; rows: SeRow[] }
+  | { kind: "run"; tab: SeTab; rest: string }
+  | { kind: "plugins"; rest: string };
 
 /**
  * `/` or `/fi` lists the matching scope commands; `/files foo` switches to
- * Files and searches `foo`. Anything else (e.g. an absolute path) is a query.
+ * Files and searches `foo`; `/plugins [query]` lists installed plugins. Anything
+ * else (e.g. an absolute path or `/plugins/foo`) is a query.
  */
 export function parseCommand(query: string): ParsedCommand | null {
   const m = /^\/(\S*)(?:\s+([\s\S]*))?$/.exec(query);
   if (!m) return null;
   const word = m[1]!.toLowerCase();
+  if (word === "plugins") return { kind: "plugins", rest: m[2] ?? "" };
   if (m[2] !== undefined) {
-    const cmd = COMMANDS.find((c) => c.name === `/${word}`);
-    return cmd ? { kind: "run", tab: cmd.tab, rest: m[2] } : null;
+    const cmd = COMMANDS.find((c) => c.name === `/${word}` && c.tab !== null);
+    return cmd?.tab ? { kind: "run", tab: cmd.tab, rest: m[2] } : null;
   }
   const rows: SeRow[] = COMMANDS.filter((c) => c.name.startsWith(`/${word}`)).map((c) => ({
     kind: "command",
-    key: `cmd:${c.tab}`,
-    ...c,
+    key: c.tab ? `cmd:${c.tab}` : "cmd:plugins",
+    name: c.name,
+    tab: c.tab,
+    label: c.label,
   }));
   return rows.length ? { kind: "list", rows } : null;
 }
