@@ -156,6 +156,12 @@ On the keyword or unbraced body of an `if`, `else`, `for`, `for…in`, `for…of
 
 On braces holding exactly one statement, it offers **Remove braces from 'if' statement**: `if (a) { b(); }` becomes `if (a) b();`, adding `;` only where the statement would otherwise join what follows, as before `else` on the same line. An `else if` branch is left as `else if` rather than wrapped in braces, arrow function bodies are out of scope, and neither action is offered when the parser reads the code as incomplete. Removing braces is skipped for declarations (`let`, `const`, `function`, `class`, `using`, …), for comments inside the braces or between the header and them, and when it would let a following `else` bind to another `if`.
 
+### Operator assignment
+
+`x = x + 1` is reported by the **Assignment can be replaced with operator assignment** inspection, and `⌥⏎` / `Alt+Enter` offers **Replace '=' with '+='** to write `x += 1`. The same works for `-`, `*`, `/`, `%`, `**`, `<<`, `>>`, `>>>`, `&`, `|` and `^`, with the caret anywhere in the assignment expression. The target must be a variable or a plain property access such as `obj.count`, `a.b.c` or `this.total`; the binary expression must start with that same target, and the right operand is kept as written, including its parentheses.
+
+`x = y + x` (the target is on the right), comparisons, `&&`, `||`, `??`, computed keys (`a[i]`), calls (`f().x`), optional chains, type assertions, comments inside the expression and assignments whose right side reassigns the target or its base are left alone.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.

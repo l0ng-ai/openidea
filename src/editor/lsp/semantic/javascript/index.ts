@@ -13,6 +13,7 @@ import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
+import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
@@ -222,8 +223,12 @@ const javascriptSemantics: LanguageSemantics = {
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
     ...stringQuotesIntentions(view),
+    ...operatorAssignmentIntentions(view),
   ],
-  quickFixes: shorthandPropertyFixes,
+  quickFixes: (view, from, to) => [
+    ...shorthandPropertyFixes(view, from, to),
+    ...operatorAssignmentFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics(
