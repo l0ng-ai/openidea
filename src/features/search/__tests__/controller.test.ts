@@ -243,6 +243,21 @@ describe("SeController", () => {
     ]);
   });
 
+  it("passes the abbreviation lookup to action matching", async () => {
+    const { c, last } = setup({
+      actions: () => [
+        { id: "image.showColorPicker", title: "Show Color Picker", run: () => {} },
+        { id: "vcs.createPatch", title: "Create Patch", run: () => {} },
+      ],
+      abbreviations: (abbreviation) => (abbreviation === "cp" ? ["image.showColorPicker"] : undefined),
+    });
+    c.run({ query: "cp", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    const rows = buildRows(last().sections, { headers: false, mix: "cp" });
+    expect(rows[0]).toMatchObject({ kind: "action", id: "image.showColorPicker", abbreviation: "cp", score: 15000 });
+    expect(rows.some((r) => r.kind === "action" && r.id === "vcs.createPatch")).toBe(true);
+  });
+
   it("streams each section independently", async () => {
     const files = deferred<ReturnType<typeof fm>[]>();
     const { c, last } = setup({

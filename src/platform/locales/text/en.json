@@ -9372,5 +9372,10 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Add Abbreviation": "Add Abbreviation",
+  "Abbreviation": "Abbreviation",
+  "Enter new abbreviation:": "Enter new abbreviation:",
+  "Remove Abbreviation '{abbreviation}'": "Remove Abbreviation '{abbreviation}'",
+  "The action already has this abbreviation": "The action already has this abbreviation"
 }
