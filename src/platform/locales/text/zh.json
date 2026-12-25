@@ -16040,6 +16040,7 @@
   "Saved response to {path}": "已将响应保存到 {path}",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串",
   "Applies to this device only.": "仅应用于此设备。",
+  "Parent:": "父级：",
   "Template '{name}' not found": "未找到模板 '{name}'",
   "Create template '{name}'": "创建模板 '{name}'",
   "Cannot create template '{name}'": "无法创建模板 '{name}'",

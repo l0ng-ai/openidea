@@ -27,7 +27,7 @@ import {
 } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
 import { dirname, useProject } from "@/platform/project";
-import { isModuleLocation } from "@/platform/projectModules";
+import { isModuleLocation, type MavenParentOption } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { openRemoteProject } from "@/workbench/projectWindow";
@@ -252,6 +252,7 @@ function namePatternError(pattern: string | null | undefined, name: string): str
 
 const NO_VALUES: Values = {};
 const NO_FIELDS: Field[] = [];
+const NO_MAVEN_PARENTS: readonly MavenParentOption[] = [];
 
 interface Job {
   steps: string[];
@@ -346,6 +347,7 @@ export function NewProjectDialog({
   moduleRoot,
   preset,
   location: presetLocation,
+  mavenParents = NO_MAVEN_PARENTS,
 }: {
   onClose: () => void;
   standalone?: boolean;
@@ -355,6 +357,8 @@ export function NewProjectDialog({
   moduleRoot?: string;
   preset?: GeneratorPreset;
   location?: string;
+  /** Maven POMs that can own a generated module. Only used by New Module. */
+  mavenParents?: readonly MavenParentOption[];
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -372,6 +376,8 @@ export function NewProjectDialog({
   /** The project path last found taken (something other than an empty folder is there). */
   const [takenPath, setTakenPath] = useState<string | null>(null);
   const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
+  const [mavenParent, setMavenParent] = useState("");
+  const [mavenParentTouched, setMavenParentTouched] = useState(false);
   /** The result joins the open project: no repository of its own, and its location isn't kept. */
   const joins = !!moduleRoot || !!preset;
   const title = preset?.title ?? (moduleRoot ? "New Module" : "New Project");
@@ -445,6 +451,28 @@ export function NewProjectDialog({
     return out;
   }, [fields, name, ownValues, xcode, platform]);
   const valuesKey = JSON.stringify(values);
+  const mavenParentVisible =
+    !!moduleRoot &&
+    (generator?.id === "java" || generator?.id === "kotlin") &&
+    values.build === "maven" &&
+    mavenParents.length > 0;
+
+  useEffect(() => {
+    if (!mavenParentVisible) {
+      setMavenParent("");
+      setMavenParentTouched(false);
+      return;
+    }
+    if (!mavenParentTouched && !mavenParent && mavenParents.length) setMavenParent(mavenParents[0]!.value);
+  }, [mavenParentVisible, mavenParent, mavenParentTouched, mavenParents]);
+
+  useEffect(() => {
+    if (!mavenParentVisible || !mavenParent) return;
+    const parent = mavenParents.find((p) => p.value === mavenParent);
+    if (!parent) return;
+    const slash = parent.value.lastIndexOf("/");
+    if (slash >= 0) setLocation(parent.value.slice(0, slash));
+  }, [mavenParent, mavenParentVisible, mavenParents]);
 
   useEffect(() => {
     if (!generator?.dynamic) return;
@@ -574,6 +602,7 @@ export function NewProjectDialog({
       );
     const submitted: Values = {};
     for (const f of fields) if (isVisible(f, values)) submitted[f.id] = values[f.id] ?? "";
+    if (mavenParentVisible && mavenParent) submitted.mavenParent = mavenParent;
     if (xcode) submitted.platform = platform;
     try {
       const dir = await call(
@@ -730,6 +759,34 @@ export function NewProjectDialog({
             : path &&
               txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
         </div>
+        {mavenParentVisible && (
+          <>
+            <label className={styles.label} htmlFor="np-maven-parent">
+              <T>Parent:</T>
+            </label>
+            <Select
+              id="np-maven-parent"
+              className={`${styles.fieldSelect} ${styles.parentSelect}`}
+              value={mavenParent}
+              options={[
+                { value: "", label: "None" },
+                ...mavenParents.map((parent) => ({ value: parent.value, label: parent.label })),
+              ]}
+              onChange={(value) => {
+                setMavenParentTouched(true);
+                setMavenParent(value);
+                const parent = mavenParents.find((candidate) => candidate.value === value);
+                if (parent) {
+                  const slash = parent.value.lastIndexOf("/");
+                  if (slash >= 0) setLocation(parent.value.slice(0, slash));
+                } else if (moduleRoot) {
+                  setLocation(moduleRoot);
+                }
+              }}
+              aria-label={tx("Parent:")}
+            />
+          </>
+        )}
         {generator?.git && !joins && (
           <>
             <span />
