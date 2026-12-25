@@ -193,6 +193,8 @@ fn transcript_entries(bytes: &[u8]) -> Vec<serde_json::Value> {
 struct ClaudeListing {
     entries: Vec<serde_json::Value>,
     tail_title: Option<String>,
+    /// The folder `/cd` last moved the session to.
+    relocated: Option<String>,
     updated_ms: f64,
 }
 
@@ -200,7 +202,17 @@ fn entry_cwd(entry: &serde_json::Value) -> Option<&str> {
     entry.get("cwd").and_then(serde_json::Value::as_str)
 }
 
-/// Inspect the beginning for cwd, creation time and the first prompt, and the end for a recent title.
+/// The folder the last `relocated` record of `entries` names: Claude Code writes one after `/cd`
+/// and repeats it through the transcript.
+fn relocated_cwd(entries: &[serde_json::Value]) -> Option<String> {
+    let of = |entry: &serde_json::Value| {
+        (entry.get("type")?.as_str()? == "relocated").then(|| entry.get("relocatedCwd")?.as_str().map(str::to_owned))?
+    };
+    entries.iter().rev().find_map(of)
+}
+
+/// Inspect the beginning for cwd, creation time and the first prompt, and the end for a recent
+/// title and folder.
 fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
@@ -223,19 +235,18 @@ fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
             entries.push(entry);
         }
     }
-    let tail_title = if size > CLAUDE_METADATA_BYTES {
+    let (tail_title, tail_relocated) = if size > CLAUDE_METADATA_BYTES {
         file.seek(SeekFrom::Start(size - CLAUDE_METADATA_BYTES))?;
         bytes.clear();
         file.take(CLAUDE_METADATA_BYTES).read_to_end(&mut bytes)?;
         // The tail may start in the middle of a JSON record.
-        bytes
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .and_then(|end| history::title(&transcript_entries(&bytes[end + 1..])))
+        let tail = bytes.iter().position(|&byte| byte == b'\n').map(|end| transcript_entries(&bytes[end + 1..]));
+        tail.map(|tail| (history::title(&tail), relocated_cwd(&tail))).unwrap_or_default()
     } else {
-        None
+        (None, None)
     };
-    Ok(ClaudeListing { entries, tail_title, updated_ms: modified_ms(metadata.modified().ok()) })
+    let relocated = tail_relocated.or_else(|| relocated_cwd(&entries));
+    Ok(ClaudeListing { entries, tail_title, relocated, updated_ms: modified_ms(metadata.modified().ok()) })
 }
 
 /// Claude Code transcripts: `<config>/projects/<escaped cwd>/<id>.jsonl`.
@@ -274,13 +285,15 @@ pub fn claude_sessions(config_dir: &Path, roots: Option<&[PathBuf]>) -> Vec<Exte
             if id.is_empty() {
                 continue;
             }
-            let Ok(ClaudeListing { entries, tail_title, updated_ms }) = claude_metadata(&path) else { continue };
+            let Ok(ClaudeListing { entries, tail_title, relocated, updated_ms }) = claude_metadata(&path) else {
+                continue;
+            };
             let title = tail_title
                 .or_else(|| history::title(&entries))
                 .or_else(|| entries.iter().filter(|e| history::is_turn_start(e)).filter_map(message_text).next())
                 .map(|t| short(&t))
                 .unwrap_or_else(|| format!("Claude Code session {}", &id[..id.len().min(8)]));
-            let cwd = entries.iter().find_map(entry_cwd).map(str::to_owned);
+            let cwd = relocated.or_else(|| entries.iter().find_map(entry_cwd).map(str::to_owned));
             let created_ms = entries.iter().filter_map(entry_timestamp).next();
             // Escaping is lossy (`a/b-c` and `a/b/c` share a folder): the transcript decides.
             if !in_project(cwd.as_deref(), roots) {
@@ -1142,6 +1155,22 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "Renamed");
         assert_eq!(sessions[0].created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
+    }
+
+    #[test]
+    fn a_claude_session_moved_with_cd_is_listed_in_its_last_folder() {
+        let moved = |to: &str| json!({"type": "relocated", "relocatedCwd": to, "sessionId": "s"});
+        let filler = json!({"type": "tool", "output": "x".repeat(256 * 1024)});
+        for large in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut lines = vec![claude_user("first", "First prompt"), moved("/work/lib")];
+            lines.extend(large.then(|| filler.clone()));
+            lines.push(moved("/work/tool"));
+            write(&tmp.path().join("projects/-work-tool/session.jsonl"), &lines);
+            let listed = |root: &str| claude_sessions(tmp.path(), Some(&[PathBuf::from(root)]));
+            assert_eq!(listed("/work/tool")[0].cwd.as_deref(), Some("/work/tool"), "large: {large}");
+            assert!(listed("/work/app").is_empty());
+        }
     }
 
     #[test]
