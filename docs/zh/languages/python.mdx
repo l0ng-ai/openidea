@@ -194,6 +194,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 将光标放在 `from … import` 语句上，按 `⌥⏎` / `Alt+Enter` 会提供**将相对导入转换为绝对导入**和**将绝对导入转换为相对导入**。在 `one/two/test.py` 中，`from .three import foo` 会变为 `from one.two.three import foo`，反之亦然；在包的 `__init__.py` 中，`from .lib import foo` 会变为 `from pkg.lib import foo`，反之亦然。该操作使用文件在项目中的 Python 模块名，不会检查目标模块是否存在。只有模块路径会改变：导入的名称、别名、括号、注释和格式均保持原样。以下情况不提供该操作：普通 `import` 语句、`from __future__` 导入、没有可导入模块名或位于顶层而不属于任何包的文件、首段不是该文件所属包的绝对导入（例如标准库或第三方导入）、超出顶层包的相对导入、不需要点号的自导入，以及模块路径中包含空白或换行的语句。
 
+### 列表推导式
+
+将光标放在作为赋值语句整个值的列表推导式中，按 `⌥⏎` / `Alt+Enter` 会提供 **将列表推导式转换为 for 循环**：`result = [x * 2 for x in items if x > 0]` 变为 `result = []`，并在其下依次嵌套 `for x in items:` 和 `if x > 0:`，最内层为 `result.append(x * 2)`。多个 `for` 和 `if` 子句按书写顺序嵌套。目标、可迭代对象、条件和元素都保持原样，语句末尾的注释保留在 `result = []` 这一行。以下情况不提供该操作：集合、字典或生成器推导式，元组或链式赋值（`a, b = …`、`a = b = …`），带类型注解的赋值，推导式只是值的一部分，推导式内部含注释，以及 `async for`。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
