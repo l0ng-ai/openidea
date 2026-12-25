@@ -1599,6 +1599,14 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn fish_outline_and_keyword_block_folds() {
+    let src = "function a\n  if true\n    echo 1\n  else\n    echo 2\n  end\nend\n\nfunction b; end\n";
+    let names: Vec<_> = syntax().outline(&lang("fish"), src).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(folds("fish", src), [(0, 6, FoldKind::Region), (1, 5, FoldKind::Region)]);
+}
+
+#[test]
 fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
     let src = concat!(
         "import gleam/io\n",
