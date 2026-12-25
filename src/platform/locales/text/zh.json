@@ -16214,6 +16214,16 @@
   "Line spacing": "行间距",
   "px": "px",
   "× font": "× 字高",
+  "Find in Log": "在日志中查找",
+  "Apply to files created outside OpenIDEA": "应用于在 OpenIDEA 之外创建的文件",
+  "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected.": "自动将项目内由其他程序创建的文件添加到 Git。被忽略的文件，以及启用此选项或打开项目时已处于未版本控制状态的文件保持不变。仅在选择“静默添加”时可用。",
+  "Redundant backslash": "多余的反斜杠",
+  "Reports a backslash line continuation inside parentheses, brackets, braces, parameter lists or argument lists where the brackets already join the lines. Backslashes outside brackets and inside strings or comments are not reported. Alt+Enter removes the unnecessary backslash.": "报告圆括号、方括号、花括号、参数列表或实参列表中的反斜杠续行，这些位置的括号本来就会连接各行。括号之外以及字符串或注释中的反斜杠不报告。按 Alt+Enter 可移除不必要的反斜杠。",
+  "Unnecessary backslash in the expression": "表达式中不必要的反斜杠",
+  "Remove unnecessary backslash in expression": "移除表达式中不必要的反斜杠",
+  "Reassigning the first argument of a method": "重新赋值方法的第一个参数",
+  "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.": "报告方法体中对方法第一个参数（例如 self 或 cls）的重新赋值，包括在嵌套函数中以及作为嵌套函数或类名的情况。不检查静态方法、类体、模块级代码以及声明为 *args 或 **kwargs 的第一个参数。这是仅基于语法的检查，不提供快速修复。",
+  "Method's parameter '{name}' reassigned": "方法的参数 '{name}' 被重新赋值",
   "Replace single-quoted string with double-quoted string": "将单引号字符串替换为双引号字符串",
   "Replace double-quoted string with single-quoted string": "将双引号字符串替换为单引号字符串"
 }
