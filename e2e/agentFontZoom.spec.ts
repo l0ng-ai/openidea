@@ -395,6 +395,14 @@ test("fixed composer toolbar and Home project bar follow the IDE interface font 
             usage: null,
             queue: [],
             capabilities: { fork: true, rollback: true, steer: true, images: true },
+            automation: {
+              automationId: "auto-1",
+              automationName: "Nightly Triage",
+              runId: "run-1",
+              runNumber: 1,
+              triggerKind: "scheduled",
+              unread: false,
+            },
           },
         ],
       ]),
@@ -476,6 +484,8 @@ test("fixed composer toolbar and Home project bar follow the IDE interface font 
         editor: "[class*='_session_'] .cm-editor",
         toolbar: "[class*='_session_'] [data-composer-toolbar]",
         chip: "[class*='_session_'] [data-composer-toolbar] button[aria-label='Model']",
+        provenance: "[class*='_session_'] [data-testid='automation-provenance-banner']",
+        provenanceButton: "[class*='_session_'] [data-testid='automation-provenance-banner'] button",
       }),
     )
     .toEqual({
@@ -483,5 +493,121 @@ test("fixed composer toolbar and Home project bar follow the IDE interface font 
       editor: "20px",
       toolbar: "14px",
       chip: "14px",
+      provenance: "14px",
+      provenanceButton: "15px",
     });
+});
+
+test.describe("phone Agent typography", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 402, height: 874 },
+    screen: { width: 402, height: 874 },
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+  });
+
+  test("ignores desktop Agent chat and code font sizes on phones so headers, banners, and replies stay legible", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-form-factor", "phone");
+    await page.getByRole("navigation", { name: "Tool Windows" }).getByRole("button", { name: "Agents" }).tap();
+    await setSettings(page, {
+      uiFontSize: 13,
+      editorFontSize: 13,
+      chatUseUiFont: false,
+      chatFontSize: 22,
+      codeUseDefaultFont: false,
+      codeFontSize: 20,
+    });
+    await page.evaluate(
+      async ({ reply }) => {
+        const workspacePath = "/src/platform/phoneWorkspace.ts";
+        const storePath = "/src/features/agents/store.ts";
+        const { useActiveWorkspace } = await import(workspacePath);
+        const store = await import(storePath);
+        useActiveWorkspace.setState({
+          current: {
+            key: "orbit:checkout-api",
+            name: "checkout-api",
+            path: "/work/checkout-api",
+            displayPath: "/work/checkout-api",
+            hostId: "orbit",
+            hostName: "Orbit VM",
+            branch: "fix/retry-backoff",
+            transport: "iroh",
+            open: true,
+            pinned: false,
+            synced: 0,
+            openedAtMs: 0,
+          },
+        });
+        const task = {
+          id: "t-phone",
+          title: "Nightly PR Triage",
+          status: "ready" as const,
+          isolation: "local" as const,
+          provider: "copilot",
+          model: null,
+          cwd: "/work/checkout-api",
+          branch: "fix/retry-backoff",
+          base: null,
+          baseCommit: null,
+          error: null,
+          createdMs: 0,
+          updatedMs: 0,
+          config: [],
+          commands: [],
+          usage: null,
+          queue: [],
+          capabilities: { fork: true, rollback: true, steer: true, images: true },
+          automation: {
+            automationId: "auto-1",
+            automationName: "Nightly PR Triage",
+            runId: "run-14",
+            runNumber: 14,
+            triggerKind: "scheduled" as const,
+            unread: false,
+          },
+        };
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, [{ type: "agent", text: reply }]]]),
+          unread: new Set(),
+        });
+        store.dockTask(task.id);
+      },
+      { reply: REPLY },
+    );
+
+    const detail = page.locator("[data-phone-detail]");
+    await detail.locator("[class*='_markdown_'] p").first().waitFor();
+    await expect
+      .poll(() =>
+        fontSizes(page, {
+          facts: "[data-phone-detail] [class*='_facts_']",
+          provenance: "[data-phone-detail] [data-testid='automation-provenance-banner']",
+          p: "[data-phone-detail] [class*='_markdown_'] p",
+          inline: "[data-phone-detail] [class*='_markdown_'] :not(pre) > code",
+          pre: "[data-phone-detail] [class*='_markdown_'] pre code",
+          composer: "[data-phone-detail] [data-agent-composer] .cm-editor",
+        }),
+      )
+      .toEqual({
+        facts: "12px",
+        provenance: "12px",
+        p: "15px",
+        inline: "13px",
+        pre: "13px",
+        composer: "15px",
+      });
+
+    const bannerBox = (await detail.getByTestId("automation-provenance-banner").boundingBox())!;
+    const openBtnBox = (await detail.getByRole("button", { name: "Open Automation" }).boundingBox())!;
+    expect(openBtnBox.x + openBtnBox.width).toBeLessThanOrEqual(bannerBox.x + bannerBox.width + 1);
+  });
 });
