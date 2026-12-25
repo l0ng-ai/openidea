@@ -9425,5 +9425,22 @@
   "Single quoted docstring": "Single quoted docstring",
   "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.": "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.",
   "Triple double-quoted strings should be used for docstrings.": "Triple double-quoted strings should be used for docstrings.",
-  "Convert docstring to the triple double-quoted string form": "Convert docstring to the triple double-quoted string form"
+  "Convert docstring to the triple double-quoted string form": "Convert docstring to the triple double-quoted string form",
+  "Variable is never used": "Variable is never used",
+  "Variable is reassigned": "Variable is reassigned",
+  "Variable is defined in a branch": "Variable is defined in a branch",
+  "Variable has more than one definition": "Variable has more than one definition",
+  "Only a simple single-line assignment can be inlined": "Only a simple single-line assignment can be inlined",
+  "The definition spans several lines": "The definition spans several lines",
+  "The initializer contains a comment": "The initializer contains a comment",
+  "The definition shares its line with another statement": "The definition shares its line with another statement",
+  "Variable is used in a nested function, lambda, or comprehension": "Variable is used in a nested function, lambda, or comprehension",
+  "Variable is used in a class body": "Variable is used in a class body",
+  "Variable is used before its definition": "Variable is used before its definition",
+  "Variable is used in its own initializer": "Variable is used in its own initializer",
+  "The variable is used in an f-string that cannot be inlined safely": "The variable is used in an f-string that cannot be inlined safely",
+  "Variable is used in an unsupported context": "Variable is used in an unsupported context",
+  "Variable is used in other files": "Variable is used in other files",
+  "Other files could not be searched for '{name}'": "Other files could not be searched for '{name}'",
+  "Inline Variable is not supported for {name}": "Inline Variable is not supported for {name}"
 }
