@@ -842,6 +842,10 @@ describe("working status", () => {
     running([tool("one", { status: "running" }), { type: "agent", text: "Found it" }]);
     await act(async () => {});
     expect(status).toHaveTextContent("Writing…");
+
+    const task = useAgents.getState().tasks.get("A")!;
+    act(() => useAgents.setState({ tasks: new Map([["A", { ...task, turnEnded: true }]]) }));
+    expect(status).toHaveTextContent("Running a subagent…");
   });
 });
 
@@ -2501,6 +2505,85 @@ describe("conversation loading", () => {
       ["A", null, 1, 0],
     ]);
     expect(backend.fetched).toEqual([]);
+  });
+
+  it("chunks large remote history ranges and keeps loading when the host returns a shorter page", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const makeEntries = (start: number, count: number): AgentEntry[] =>
+      Array.from({ length: count }, (_, i) => ({ type: "agent", text: `Entry ${start + i}` }));
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const tail = makeEntries(1100, 1);
+    // Simulate both client range chunking (500 entries) and a server byte-budget trim (200 entries).
+    const chunk1 = makeEntries(900, 200);
+    const chunk2 = makeEntries(400, 500);
+    const chunk3 = makeEntries(0, 400);
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request
+      .mockResolvedValueOnce(page(1100, tail))
+      .mockResolvedValueOnce(page(900, chunk1))
+      .mockResolvedValueOnce(page(400, chunk2))
+      .mockResolvedValueOnce(page(0, chunk3));
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Entry 1100")).toBeInTheDocument();
+    await waitFor(() => expect(useAgents.getState().entries.get("A")).toHaveLength(1101));
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1100, 600],
+      ["A", null, 900, 400],
+      ["A", null, 400, 0],
+    ]);
+
+    request.mockClear();
+    request
+      .mockResolvedValueOnce(page(600, makeEntries(600, 2)))
+      .mockResolvedValueOnce(page(100, makeEntries(100, 500)))
+      .mockResolvedValueOnce(page(0, makeEntries(0, 100)));
+    const all = await readEntries("A", null);
+    expect(all).toHaveLength(602);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 600, 100],
+      ["A", null, 100, 0],
+    ]);
+  });
+
+  it("falls back to unpaged entries when a remote host lacks agent_entries_mobile", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile", "agent_entries"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    vi.mocked(commands.agentEntriesMobile)
+      .mockClear()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          kind: "unavailable",
+          message: "openidea-server 0.1.50: command agent_entries_mobile is not available remotely",
+        },
+      });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(backend.fetched).toEqual(["A"]);
+  });
+
+  it("waits to load a kept-alive tab's conversation until the tab is shown", async () => {
+    backend.fetched = [];
+    const session = (shown: boolean) => (
+      <EditorShownProvider value={shown}>
+        <SessionEditor input={input("A")} />
+      </EditorShownProvider>
+    );
+    const { rerender } = render(session(false));
+    await act(async () => {});
+    expect(backend.fetched).toEqual([]);
+    rerender(session(true));
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(backend.fetched).toEqual(["A"]);
   });
 
   it("reads the images a long conversation leaves out when they are needed", async () => {
