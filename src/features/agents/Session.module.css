@@ -1878,6 +1878,9 @@
   background: none;
   cursor: zoom-in;
 }
+.imageButtonRetry {
+  cursor: pointer;
+}
 .image {
   display: block;
   max-width: 240px;
@@ -1894,6 +1897,32 @@
   color: var(--fg-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
+}
+.mobileThumbnailError {
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+}
+.imageButtonRetry:hover .mobileThumbnailError,
+.imageButtonRetry:focus-visible .mobileThumbnailError {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.mobileThumbnailRetry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  max-width: 100%;
+  font-size: var(--fs-small);
+  line-height: 1.2;
+}
+.mobileThumbnailRetryLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 .mobileThumbnail img {
   position: absolute;
