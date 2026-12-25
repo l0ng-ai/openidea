@@ -211,7 +211,8 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
         }
 
         // Claude Code (`~/.claude/plugins/installed_plugins.json` + `~/.claude/plugins/cache/*`).
-        for discovered in discover_claude_plugins(&home.join(".claude")) {
+        let claude_dir = claude_config_dir(Some(home)).unwrap_or_else(|| home.join(".claude"));
+        for discovered in discover_claude_plugins(&claude_dir) {
             let ClaudeDiscoveredPlugin { dir, marketplace, enabled, scope, project_path } = discovered;
             if scope == McpScope::Workspace {
                 for workspace in &all_ws {
@@ -422,7 +423,9 @@ fn native_settings_path(
         }
     };
     Ok(match (source, scope) {
-        (AgentPluginSource::ClaudeUser, McpScope::User) => root.join(".claude/settings.json"),
+        (AgentPluginSource::ClaudeUser, McpScope::User) => {
+            claude_config_dir(Some(root)).unwrap_or_else(|| root.join(".claude")).join("settings.json")
+        }
         (AgentPluginSource::ClaudeUser, McpScope::Workspace) => root.join(".claude/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::User) => root.join(".copilot/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::Workspace) => root.join(".github/copilot/settings.json"),
@@ -879,7 +882,9 @@ fn register_native_plugin(
     let _guard = native_config_guard();
     if plugin.source == AgentPluginSource::ClaudeUser {
         let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-        let path = home.join(".claude/plugins/installed_plugins.json");
+        let path = claude_config_dir(Some(home))
+            .unwrap_or_else(|| home.join(".claude"))
+            .join("plugins/installed_plugins.json");
         let mut root = read_json_object(&path)?;
         root.insert("version".to_owned(), json!(2));
         let plugins = root
@@ -1067,9 +1072,9 @@ pub fn discover_marketplaces(policy: &PluginsPolicy, home: Option<&Path>) -> Vec
             }
         }
     }
-    if let Some(home) = home {
+    if let Some(claude_dir) = claude_config_dir(home) {
         // Claude's `known_marketplaces.json`
-        if let Ok(text) = std::fs::read_to_string(home.join(".claude/plugins/known_marketplaces.json"))
+        if let Ok(text) = std::fs::read_to_string(claude_dir.join("plugins/known_marketplaces.json"))
             && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&ide_core::jsonc::strip(&text))
         {
             for (name, val) in map {
@@ -3589,6 +3594,15 @@ struct ClaudeDiscoveredPlugin {
     project_path: Option<PathBuf>,
 }
 
+/// Claude Code's configuration directory: `$CLAUDE_CONFIG_DIR` when set (non-empty, `~` expanded),
+/// else `<home>/.claude` — the same location the Claude CLI itself reads.
+fn claude_config_dir(home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(crate::provider::expand_home(&dir.to_string_lossy())));
+    }
+    home.map(|h| h.join(".claude"))
+}
+
 fn discover_claude_plugins(claude_dir: &Path) -> Vec<ClaudeDiscoveredPlugin> {
     let mut out = Vec::new();
     let mut seen: HashSet<(PathBuf, McpScope, Option<PathBuf>)> = HashSet::new();
@@ -4182,10 +4196,14 @@ fn plugin_installed_in(
     match source {
         AgentPluginSource::ClaudeUser => {
             let (Some(home), Some(key)) = (user_home, key) else { return (false, false) };
-            let records = read_json_object(&home.join(".claude/plugins/installed_plugins.json"))
-                .ok()
-                .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
-                .unwrap_or_default();
+            let records = read_json_object(
+                &claude_config_dir(Some(home))
+                    .unwrap_or_else(|| home.join(".claude"))
+                    .join("plugins/installed_plugins.json"),
+            )
+            .ok()
+            .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
+            .unwrap_or_default();
             let user = records.iter().any(|r| r.get("scope").and_then(Value::as_str) == Some("user"));
             let workspace = workspace_root.is_some_and(|ws| {
                 let ws = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());

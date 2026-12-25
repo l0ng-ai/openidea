@@ -1514,3 +1514,57 @@ fn marketplace_browse_and_preview_resolve_explicit_bundled_local_and_avatar_icon
     let local_preview = preview_plugin(&gh, local_plugin.to_str().unwrap(), None, None, None, None, &cancel).unwrap();
     assert!(local_preview.icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,")));
 }
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Sets `CLAUDE_CONFIG_DIR` for the duration of the test (serialized with other env-touching tests).
+struct ClaudeConfigDirGuard;
+
+impl ClaudeConfigDirGuard {
+    fn set(value: &Path) -> Self {
+        let _lock = ENV_LOCK.lock();
+        // SAFETY: serialized through ENV_LOCK, and nextest runs each test in its own process.
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", value) };
+        Self
+    }
+}
+
+impl Drop for ClaudeConfigDirGuard {
+    fn drop(&mut self) {
+        let _lock = ENV_LOCK.lock();
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
+    }
+}
+
+#[test]
+fn discovers_claude_marketplaces_from_claude_config_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let redirected = tmp.path().join("clidata/.claude");
+    write(
+        &redirected.join("plugins/known_marketplaces.json"),
+        r#"{"caveman":{"source":{"source":"github","repo":"JuliusBrussee/caveman"}}}"#,
+    );
+    let _guard = ClaudeConfigDirGuard::set(&redirected);
+
+    // A redirected `CLAUDE_CONFIG_DIR` wins over the OS home passed by the host.
+    let policy = PluginsPolicy::default();
+    let marketplaces = discover_marketplaces(&policy, Some(Path::new("/nonexistent-home-13854")));
+    assert!(marketplaces.iter().any(|m| m.id == "JuliusBrussee/caveman" && m.name == "caveman"));
+}
+
+#[test]
+fn discovers_claude_marketplaces_from_home_without_config_dir() {
+    let _lock = ENV_LOCK.lock();
+    // SAFETY: serialized through ENV_LOCK, and nextest runs each test in its own process.
+    unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        &tmp.path().join(".claude/plugins/known_marketplaces.json"),
+        r#"{"caveman":{"source":{"source":"github","repo":"JuliusBrussee/caveman"}}}"#,
+    );
+
+    let policy = PluginsPolicy::default();
+    let marketplaces = discover_marketplaces(&policy, Some(tmp.path()));
+    assert!(marketplaces.iter().any(|m| m.id == "JuliusBrussee/caveman" && m.name == "caveman"));
+}
