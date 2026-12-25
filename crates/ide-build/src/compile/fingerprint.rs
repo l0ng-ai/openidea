@@ -1,5 +1,7 @@
 //! Metadata fingerprints for successful Maven launch builds.
 use super::*;
+use ide_core::maven_config::MavenConfig;
+use std::ffi::OsString;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -117,6 +119,7 @@ fn collect(
     plan: &BuildPlan,
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
+    let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -158,18 +161,7 @@ fn collect(
                 inputs.push(home.join("release"));
             }
         }
-        for (i, arg) in step.args.iter().enumerate() {
-            if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
-                && let Some(file) = step.args.get(i + 1)
-            {
-                inputs.push(step.cwd.join(file));
-            }
-            for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
-                if let Some(file) = arg.strip_prefix(prefix) {
-                    inputs.push(step.cwd.join(file));
-                }
-            }
-        }
+        inputs.extend(named_settings(step));
     }
     if let Some(home) = dirs::home_dir() {
         inputs.extend([home.join(".m2/settings.xml"), home.join(".m2/toolchains.xml")]);
@@ -197,6 +189,8 @@ fn collect(
     let inherited: BTreeMap<_, _> = std::env::vars_os().collect();
     let mut inherited_hash = std::hash::DefaultHasher::new();
     inherited.hash(&mut inherited_hash);
+    // The project's own environment is not in it.
+    plan.steps.iter().for_each(|step| option_vars(step).hash(&mut inherited_hash));
     Ok(Some(Collected { inputs, environment, steps, inherited_hash: inherited_hash.finish() }))
 }
 
@@ -212,6 +206,55 @@ pub(crate) fn scan_all(
     }
     // Store project inputs relative to the project, including each file's relative path.
     Ok(files.into_iter().map(|(p, stamp)| (p.strip_prefix(root).unwrap_or(&p).to_path_buf(), stamp)).collect())
+}
+
+/// The repository Maven takes from `.mvn` or `MAVEN_OPTS`, unless the step or `MAVEN_ARGS` names one.
+pub(crate) fn named_repository(step: &BuildStep) -> Option<PathBuf> {
+    const OPTION: &str = "-Dmaven.repo.local=";
+    let [opts, args] = option_vars(step).map(|value| value.unwrap_or_default().to_string_lossy().into_owned());
+    if step.args.iter().chain([&args]).any(|arg| arg.contains("maven.repo.local")) {
+        return None;
+    }
+    let named = |text: &str| text.split_whitespace().rev().find_map(|w| w.strip_prefix(OPTION)).map(str::to_owned);
+    let config = MavenConfig::file(&step.cwd);
+    let repo = MavenConfig::read(&config).properties.remove("maven.repo.local").or_else(|| {
+        let env = named(&opts);
+        let jvm = fs::read_to_string(config.with_file_name("jvm.config")).unwrap_or_default();
+        // Maven 4 allows comments there.
+        let jvm = jvm.lines().rev().find_map(|line| named(line.split('#').next()?));
+        // Which of the two wins depends on the Maven version.
+        if env.is_some() && jvm.is_some() && env != jvm { None } else { env.or(jvm) }
+    })?;
+    // A variable only Maven knows or a second option on the line leaves no such folder.
+    Some(step.cwd.join(repo)).filter(|repo| repo.is_dir())
+}
+
+/// `MAVEN_OPTS` and `MAVEN_ARGS` as the step gets them.
+pub(crate) fn option_vars(step: &BuildStep) -> [Option<OsString>; 2] {
+    ["MAVEN_OPTS", "MAVEN_ARGS"]
+        .map(|name| step.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(&step.cwd, name)))
+}
+
+/// The option files a Maven step reads, also above the project, and the settings and toolchains
+/// files its options or `.mvn/maven.config` name.
+pub(crate) fn named_settings(step: &BuildStep) -> Vec<PathBuf> {
+    let config = MavenConfig::file(&step.cwd);
+    let mut files = ["jvm.config", "extensions.xml"].map(|name| config.with_file_name(name)).to_vec();
+    files.push(config);
+    files.extend(MavenConfig::user_settings_in(&step.cwd));
+    for (i, arg) in step.args.iter().enumerate() {
+        if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
+            && let Some(file) = step.args.get(i + 1)
+        {
+            files.push(step.cwd.join(file));
+        }
+        for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
+            if let Some(file) = arg.strip_prefix(prefix) {
+                files.push(step.cwd.join(file));
+            }
+        }
+    }
+    files
 }
 
 /// `None` means an input cannot be resolved safely: build normally without reuse.
@@ -615,7 +658,11 @@ mod tests {
         let mut model = crate::load(&root, &root.join("cache"), Some(repo.clone()));
         let settings = dir.path().join("custom-settings.xml");
         fs::write(&settings, "<settings/>").unwrap();
-        model.maven.as_mut().unwrap().projects[0].options = vec!["-s".into(), settings.to_string_lossy().into_owned()];
+        model.maven.as_mut().unwrap().projects[0].options = vec![
+            "-s".into(),
+            settings.to_string_lossy().into_owned(),
+            format!("-Dmaven.repo.local={}", repo.display()),
+        ];
         let get =
             || launch_fingerprint(&root, &model, &root, false, Some(repo.clone()), &CancellationToken::new()).unwrap();
         let before = get();
