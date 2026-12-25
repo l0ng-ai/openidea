@@ -194,6 +194,10 @@ With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` /
 
 With the caret on a `from … import` statement, `⌥⏎` / `Alt+Enter` offers **Convert relative import to absolute** and **Convert absolute import to relative**. In `one/two/test.py`, `from .three import foo` becomes `from one.two.three import foo`, and back; in a package's `__init__.py`, `from .lib import foo` becomes `from pkg.lib import foo`, and back. The action uses the file's Python module name in the project and does not check that the target module exists. Only the module path changes: imported names, aliases, parentheses, comments and formatting stay as written. It is not offered for plain `import` statements or `from __future__` imports, files with no importable module name or that sit at the top level with no package, absolute imports whose first component is not the file's package (such as standard-library or third-party imports), relative imports that reach above the top-level package, self-imports that would need no dots, or module paths containing whitespace or line breaks.
 
+### List comprehensions
+
+With the caret in a list comprehension that is the whole value of an assignment, `⌥⏎` / `Alt+Enter` offers **Convert list comprehension to for loop**: `result = [x * 2 for x in items if x > 0]` becomes `result = []` with `for x in items:` and `if x > 0:` nested under it and `result.append(x * 2)` in the innermost block. Multiple `for` and `if` clauses are nested in the order they are written. The targets, iterable, conditions and element are kept as written, and a comment after the statement stays on the `result = []` line. The action is not offered for set, dict or generator comprehensions, for tuple or chained assignments (`a, b = …`, `a = b = …`), for annotated assignments, when the comprehension is only part of the value, when it contains a comment, or for `async for`.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

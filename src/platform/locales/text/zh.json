@@ -16143,5 +16143,6 @@
   "Unresolved Django partial name": "未解析的 Django 局部模板名称",
   "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.": "报告 {% partial %} 标签中同一模板内没有任何 {% partialdef %} 标签定义的名称。按 Alt+Enter 可以在该 {% partial %} 标签之后创建局部模板定义。",
   "Partial '{name}' not found": "未找到局部模板 '{name}'",
-  "Create partial '{name}'": "创建局部模板 '{name}'"
+  "Create partial '{name}'": "创建局部模板 '{name}'",
+  "Convert list comprehension to for loop": "将列表推导式转换为 for 循环"
 }
