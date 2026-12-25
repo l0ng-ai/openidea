@@ -2,7 +2,6 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
-import { toBase64 } from "@/platform/base64";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -29,6 +28,7 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
@@ -638,6 +638,31 @@ function completionScopeKey(source: DataSource): string | undefined {
   ]);
 }
 
+let reportedSkipped = "";
+
+/** Says which data sources a newer version wrote, once until they change. */
+async function reportSkippedSources(current: () => boolean): Promise<void> {
+  if (!hostSupports("db_skipped_sources")) return;
+  let skipped: DbSkippedSource[];
+  try {
+    skipped = await call(commands.dbSkippedSources());
+  } catch {
+    return; // The sources this version can read are listed all the same.
+  }
+  if (!current()) return;
+  const names = skipped.map((s) => `${s.name || s.id} (${s.driver})`).join(", ");
+  const report = names && `${useProject.getState().project?.root}\n${names}`;
+  if (report === reportedSkipped) return;
+  reportedSkipped = report;
+  if (!names) return;
+  notifications().notify({
+    level: "warning",
+    title: "Some data sources were skipped",
+    body: tx`This version of OpenIDEA has no driver for ${names}. The entries stay in the data source file: update OpenIDEA to use them.`,
+    key: "db-sources-skipped",
+  });
+}
+
 export async function loadSources(): Promise<void> {
   // Closing the project resets `loaded` while its SQL consoles are still mounted.
   if (!useProject.getState().project) return;
@@ -681,6 +706,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
     useDatabase.setState({ loaded: true });
@@ -2769,8 +2795,8 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
  * this machine otherwise. */
 async function writeDdlFile(path: string, text: string): Promise<void> {
   if (isRemoteWindow()) {
-    await call(commands.fsDelete(path, true)).catch(() => undefined);
-    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
+    // Create Patch's writer: it replaces a file in one step, so a failed write keeps the old one.
+    await call(commands.vcsWritePatch(path, text, null));
     return;
   }
   await call(commands.dbExportFile(path, text));
