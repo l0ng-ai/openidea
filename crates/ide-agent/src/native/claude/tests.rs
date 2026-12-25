@@ -3295,6 +3295,11 @@ async fn task_started_reports_the_agent_id() {
     }
 }
 
+/// `path` with the platform's separators, as a resolved relative tool path is reported.
+fn native_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
 #[test]
 fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
     let mut tr = Translator::new("s", PathBuf::from("/repo"), true);
@@ -3324,8 +3329,14 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "tests/test_web_x.py"}
         }] }
     }));
-    assert_eq!(read[0].update["locations"], json!([{"path": format!("{wt}/tests/test_web_x.py"), "line": 1}]));
-    assert_eq!(read[0].update["title"], "Read .claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py");
+    assert_eq!(
+        read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/test_web_x.py")), "line": 1}])
+    );
+    assert_eq!(
+        read[0].update["title"],
+        format!("Read {}", native_path(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"))
+    );
 
     // Unscoped Grep after EnterWorktree emits the worktree as its location so relative hits open in the worktree.
     let grep = tr.on_message(&json!({
@@ -3343,12 +3354,12 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "input": {"file_path": "tests/test_web_x.py", "old_string": "a", "new_string": "b"}
         }] }
     }));
-    assert_eq!(edit[0].update["content"][0]["path"], format!("{wt}/tests/test_web_x.py"));
+    assert_eq!(edit[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
     let edit_done = tr.on_message(&json!({
         "type": "user",
         "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-edit", "content": "ok" }] }
     }));
-    assert_eq!(edit_done[0].update["content"][0]["path"], format!("{wt}/tests/test_web_x.py"));
+    assert_eq!(edit_done[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
 
     // A subagent spawned while the parent is inside EnterWorktree inherits the parent's worktree
     // cwd even if child messages omit `cwd`.
@@ -3366,7 +3377,10 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "type": "tool_use", "id": "t-inh", "name": "Read", "input": {"file_path": "tests/inherited.py"}
         }] }
     }));
-    assert_eq!(inherited_read[0].update["locations"], json!([{"path": format!("{wt}/tests/inherited.py"), "line": 1}]));
+    assert_eq!(
+        inherited_read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/inherited.py")), "line": 1}])
+    );
 
     // ExitWorktree restores relative path resolution to the session root.
     tr.on_message(&json!({
@@ -3403,7 +3417,7 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
         "message": { "id": "m7", "content": [] }
     }));
     let perm_call = tr.tool_call_in("child-1", "t-sub-read", "Read", &json!({"file_path": "tests/sub.py"}));
-    assert_eq!(perm_call["locations"], json!([{"path": format!("{wt}/tests/sub.py"), "line": 1}]));
+    assert_eq!(perm_call["locations"], json!([{"path": native_path(format!("{wt}/tests/sub.py")), "line": 1}]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3426,5 +3440,5 @@ async fn replay_forwards_message_cwd_for_relative_worktree_tool_paths() {
     let h = load_with_links(config.path(), cwd.path(), &transcript, json!([]), vec![resumed_process(vec![])]).await;
     let calls = h.updates("root", "tool_call");
     let read = calls.iter().find(|u| u["toolCallId"] == "t1").expect("replayed Read tool_call");
-    assert_eq!(read["locations"], json!([{"path": wt.join("tests/test_web_x.py"), "line": 1}]));
+    assert_eq!(read["locations"], json!([{"path": native_path(wt.join("tests/test_web_x.py")), "line": 1}]));
 }
