@@ -1,6 +1,6 @@
 import type { AgentEntry } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { SearchField } from "@/ui";
+import { pointerRests, SearchField } from "@/ui";
 import clsx from "clsx";
 import {
   useCallback,
@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import { formatSentAt, userMessageText } from "../conversation";
 import { historyPage } from "../historyPage";
@@ -419,6 +420,9 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
     const displayText = turn.preview || tx`Turn ${turn.turnNumber}`;
     const timeLabel = turn.sentMs != null ? formatSentAt(turn.sentMs) : null;
     const title = timeLabel ? `${tag} · ${timeLabel}\n${displayText}` : `${tag} ${displayText}`;
+    const follow = (e: ReactMouseEvent) => {
+      if (highlightRow !== null && !pointerRests(e)) setHighlightRow(turn.rowIndex);
+    };
     const ariaLabel = turn.preview ? `${tag} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
     return (
       <button
@@ -449,9 +453,8 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
             : undefined
         }
         onClick={() => selectTurn(turn.rowIndex, false)}
-        onMouseEnter={() => {
-          if (highlightRow !== null) setHighlightRow(turn.rowIndex);
-        }}
+        onMouseEnter={follow}
+        onMouseMove={follow}
       >
         <span className={styles.turnOutlineNum}>{tag}</span>
         <span className={styles.turnOutlineText}>{displayText}</span>

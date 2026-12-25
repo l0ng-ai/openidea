@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot } from "@/bindings";
-import { commands, isTauri } from "@/platform/ipc";
+import { _emitEditorEvent } from "@/editor/api";
+import { commands, emitLocalIdeEvent, isTauri } from "@/platform/ipc";
 import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
@@ -885,4 +886,148 @@ it("waits the whole delay for the first refresh queued after switching projects"
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("a file saved in the editor", () => {
+  const edited = "/a/src/edited.ts";
+  const saved = (path = edited) => _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  const watched = (path = edited, ignoreRules: string[] = []) =>
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [], ignoreRules });
+  const reads = () =>
+    vi.mocked(commands.vcsStatusPaths).mock.calls.length + vi.mocked(commands.vcsStatus).mock.calls.length;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.spyOn(commands, "vcsStatusPaths").mockImplementation(async (paths) =>
+      ok([modified].filter((f) => paths.includes(f.path))),
+    );
+    vi.spyOn(commands, "fsCanonicalize").mockImplementation(async (path) => ok(path.replace("/a/link/", "/a/src/")));
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+    useProject.setState({ project: git });
+    await refreshNow();
+    vi.mocked(commands.vcsStatus).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const listed = () => useVcs.getState().status.map((f) => f.path);
+
+  it("is listed when the watcher reports nothing", async () => {
+    saved();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it("is listed under its real path when it was opened through a linked folder", async () => {
+    saved("/a/link/edited.ts");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it.each([0, 100, 300, 450])("reads the status once when the watcher reports it %i ms later", async (ms) => {
+    saved();
+    await vi.advanceTimersByTimeAsync(ms);
+    watched();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it("reads the status once when the watcher reports it before the save returns", async () => {
+    watched();
+    await vi.advanceTimersByTimeAsync(100);
+    saved();
+    await vi.advanceTimersByTimeAsync(150);
+    // The save doesn't put off the read the watcher queued.
+    expect(reads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it("reads the status once for Save All", async () => {
+    const paths = [edited, "/a/src/b.ts", "/a/src/c.ts"];
+    paths.forEach((path) => saved(path));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+    expect(vi.mocked(commands.vcsStatusPaths).mock.calls[0]![0]).toEqual(expect.arrayContaining(paths));
+  });
+
+  it.each(["/a/.gitignore", "/a/.ignore", "/a/.git/info/exclude"])("re-reads every file for %s", async (path) => {
+    saved(path);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+    expect(commands.vcsStatusPaths).not.toHaveBeenCalled();
+  });
+
+  it("re-reads every file once when the watcher reports the ignore rules too", async () => {
+    saved("/a/.gitignore");
+    await vi.advanceTimersByTimeAsync(100);
+    watched("/a/.gitignore", ["/a"]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it("is listed when it was saved during the first status read", async () => {
+    useProject.setState({ project: nonGit });
+    useProject.setState({ project: git });
+    const info = deferred<Ok<BranchInfo>>();
+    vi.mocked(commands.vcsBranchInfo).mockReturnValueOnce(info.promise);
+    const first = refreshNow();
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+    saved();
+    await vi.advanceTimersByTimeAsync(1000);
+    info.resolve(ok(branch));
+    await first;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(listed()).toEqual([edited]);
+  });
+
+  it("reads every repository when it is in one that was unavailable", async () => {
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...roots[0]!, root: "/b2", unavailable: true }]));
+    await refreshNow();
+    expect(useVcs.getState().unavailableRoots).toEqual(["/b2"]);
+    vi.mocked(commands.vcsStatus).mockClear();
+    saved("/b2/x.ts");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+  });
+
+  it("reads the status once when its real path is slow to resolve", async () => {
+    vi.mocked(commands.fsCanonicalize).mockImplementation(
+      (path) => new Promise((resolve) => setTimeout(() => resolve(ok(path)), 1500)),
+    );
+    saved();
+    await vi.advanceTimersByTimeAsync(100);
+    watched();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it.each(["/elsewhere/notes.txt", "/a/.git/config"])("reads nothing for %s", async (path) => {
+    saved(path);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(0);
+  });
+
+  it.each([
+    ["the store is disposed", () => dispose()],
+    [
+      "the project was opened again",
+      () => {
+        useProject.setState({ project: nonGit });
+        useProject.setState({ project: git });
+      },
+    ],
+  ])("ignores a real path that arrives after %s", async (_, leave) => {
+    const real = deferred<Ok<string>>();
+    vi.mocked(commands.fsCanonicalize).mockReturnValue(real.promise);
+    saved("/a/link/edited.ts");
+    expect(commands.fsCanonicalize).toHaveBeenCalledOnce();
+    leave();
+    real.resolve(ok(edited));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(0);
+  });
 });
