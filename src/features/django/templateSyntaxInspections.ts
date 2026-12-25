@@ -1,8 +1,9 @@
 /**
  * Django template structure inspections: block tags whose opening and closing tags do not
- * match, and one-line `{# … #}` comments with a missing `{#` or `#}`. Comments and the raw
- * content of `{% comment %}` / `{% verbatim %}` are skipped, and unknown custom tags are
- * left alone.
+ * match, one-line `{# … #}` comments with a missing `{#` or `#}`, duplicated `{% block %}`
+ * names, and `{% endblock %}` / `{% endpartialdef %}` names that differ from their block.
+ * Comments and the raw content of `{% comment %}` / `{% verbatim %}` are skipped, and
+ * unknown custom tags are left alone.
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
@@ -15,6 +16,10 @@ import {
   DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
   DJANGO_CLOSE_TAG_INSPECTION,
   DJANGO_CLOSE_TAG_PRODUCER,
+  DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION,
+  DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
+  DJANGO_END_BLOCK_NAMES_INSPECTION,
+  DJANGO_END_BLOCK_NAMES_PRODUCER,
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
@@ -23,6 +28,10 @@ import {
 const MAX_LENGTH = 200_000;
 const DELAY_MS = 300;
 const TAG_HEAD = /^\s*([A-Za-z_][A-Za-z0-9_]*)/;
+/** First whitespace-separated argument after a tag name. */
+const TAG_ARGUMENT = /^\s*(\S+)/;
+/** A plain block name: letters, digits or underscores only. */
+const BLOCK_NAME = /^[A-Za-z0-9_]+$/;
 
 /** End tag name (`endif`) → opening tag name (`if`). */
 const OPEN_BY_END: ReadonlyMap<string, string> = new Map(
@@ -47,14 +56,35 @@ export interface BrokenCommentProblem {
   to: number;
 }
 
+export interface DuplicatedBlockProblem {
+  /** The block name an earlier `{% block %}` tag already used. */
+  name: string;
+  /** Offsets of the whole `{% block name %}` tag. */
+  from: number;
+  to: number;
+}
+
+export interface EndBlockNameProblem {
+  kind: "block" | "partialdef";
+  /** Closing tag name: `endblock` or `endpartialdef`. */
+  name: string;
+  /** Offsets of the whole closing tag. */
+  from: number;
+  to: number;
+}
+
 export interface TemplateSyntaxProblems {
   closeTags: CloseTagProblem[];
   comments: BrokenCommentProblem[];
+  duplicatedBlocks: DuplicatedBlockProblem[];
+  endBlockNames: EndBlockNameProblem[];
 }
 
 interface TagToken {
   kind: "tag";
   name: string;
+  /** First whitespace-separated argument after the tag name, if any. */
+  arg: string | null;
   from: number;
   to: number;
 }
@@ -75,6 +105,8 @@ type TemplateToken = TagToken | UnclosedCommentToken | StrayCommentEndToken;
 
 interface OpenTag {
   name: string;
+  /** First argument of the opening tag (the block or partialdef name, for example). */
+  arg: string | null;
   /** A project's own block tag: known only by its end tag, so never reported itself. */
   custom?: boolean;
   from: number;
@@ -114,8 +146,13 @@ function readTag(text: string, start: number): TagToken | null {
   if (text[contentFrom] === "-") contentFrom++;
   const end = skipToClose(text, contentFrom, "%}");
   if (end < 0) return null;
-  const name = TAG_HEAD.exec(text.slice(contentFrom, end - 2))?.[1] ?? "";
-  return { kind: "tag", name, from: start, to: end };
+  let contentEnd = end - 2;
+  if (text[contentEnd - 1] === "-") contentEnd--;
+  const content = text.slice(contentFrom, contentEnd);
+  const head = TAG_HEAD.exec(content);
+  const name = head?.[1] ?? "";
+  const arg = head ? (TAG_ARGUMENT.exec(content.slice(head[0].length))?.[1] ?? null) : null;
+  return { kind: "tag", name, arg, from: start, to: end };
 }
 
 /** The `{% end<name> %}` closing the raw block whose open tag ends at `from`, if any. */
@@ -208,19 +245,20 @@ function closeEndTag(
   to: number,
   stack: OpenTag[],
   problems: CloseTagProblem[],
-): void {
+): OpenTag | null {
   if (!stack.length) {
     problems.push({ kind: "stray", name, from, to });
-    return;
+    return null;
   }
   while (stack.length) {
     const open = stack[stack.length - 1]!;
     stack.pop();
-    if (open.name === openName) return;
+    if (open.name === openName) return open;
     if (open.custom) continue;
     // A mismatched closing tag leaves this opening tag unclosed and may close an outer one.
     problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
   }
+  return null;
 }
 
 function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem[] {
@@ -229,7 +267,7 @@ function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem
   const names = new Set(tokens.map((token) => (token.kind === "tag" ? token.name : "")));
   for (const token of tokens) {
     if (token.kind !== "tag" || !token.name) continue;
-    const { name, from, to } = token;
+    const { name, arg, from, to } = token;
     if (MIDDLE_TAGS.has(name)) {
       closeMiddleTag(name, from, to, stack, problems);
       continue;
@@ -239,8 +277,8 @@ function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem
       closeEndTag(openName, name, from, to, stack, problems);
       continue;
     }
-    if (BLOCK_TAGS.has(name)) stack.push({ name, from, to });
-    else if (names.has(`end${name}`)) stack.push({ name, from, to, custom: true });
+    if (BLOCK_TAGS.has(name)) stack.push({ name, arg, from, to });
+    else if (names.has(`end${name}`)) stack.push({ name, arg, from, to, custom: true });
     else if (name.startsWith("end")) {
       const index = stack.findLastIndex((open) => open.custom && open.name === name.slice(3));
       if (index >= 0) stack.splice(index, 1);
@@ -248,6 +286,61 @@ function closeTagProblemsFrom(tokens: readonly TemplateToken[]): CloseTagProblem
   }
   for (const open of stack.filter((tag) => !tag.custom))
     problems.push({ kind: "unclosed", name: open.name, from: open.from, to: open.to });
+  return problems.sort((a, b) => a.from - b.from);
+}
+
+/** The plain block name a tag's first argument names, if it is one. */
+function plainName(tag: { arg: string | null }): string | null {
+  return tag.arg && BLOCK_NAME.test(tag.arg) ? tag.arg : null;
+}
+
+function duplicatedBlockProblemsFrom(tokens: readonly TemplateToken[]): DuplicatedBlockProblem[] {
+  const seen = new Set<string>();
+  const problems: DuplicatedBlockProblem[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "tag" || token.name !== "block") continue;
+    const name = plainName(token);
+    if (!name) continue;
+    if (seen.has(name)) problems.push({ name, from: token.from, to: token.to });
+    else seen.add(name);
+  }
+  return problems;
+}
+
+const END_BLOCK_KINDS: ReadonlyMap<string, EndBlockNameProblem["kind"]> = new Map([
+  ["endblock", "block"] as const,
+  ["endpartialdef", "partialdef"] as const,
+]);
+
+function endBlockNameProblemsFrom(tokens: readonly TemplateToken[]): EndBlockNameProblem[] {
+  const stack: OpenTag[] = [];
+  const problems: EndBlockNameProblem[] = [];
+  const names = new Set(tokens.map((token) => (token.kind === "tag" ? token.name : "")));
+  for (const token of tokens) {
+    if (token.kind !== "tag" || !token.name) continue;
+    const { name, arg, from, to } = token;
+    if (MIDDLE_TAGS.has(name)) {
+      // Keep the stack in step with the close-tag check without reporting its problems twice.
+      closeMiddleTag(name, from, to, stack, []);
+      continue;
+    }
+    const openName = OPEN_BY_END.get(name);
+    if (openName) {
+      const open = closeEndTag(openName, name, from, to, stack, []);
+      const kind = END_BLOCK_KINDS.get(name);
+      if (!kind || !open) continue;
+      const openArg = plainName(open);
+      const closeArg = plainName(token);
+      if (openArg && closeArg && openArg !== closeArg) problems.push({ kind, name, from, to });
+      continue;
+    }
+    if (BLOCK_TAGS.has(name)) stack.push({ name, arg, from, to });
+    else if (names.has(`end${name}`)) stack.push({ name, arg, from, to, custom: true });
+    else if (name.startsWith("end")) {
+      const index = stack.findLastIndex((open) => open.custom && open.name === name.slice(3));
+      if (index >= 0) stack.splice(index, 1);
+    }
+  }
   return problems.sort((a, b) => a.from - b.from);
 }
 
@@ -260,10 +353,15 @@ function commentProblemsFrom(tokens: readonly TemplateToken[]): BrokenCommentPro
   return problems;
 }
 
-/** Both structure checks of a Django template, in source order. */
+/** All structure checks of a Django template, in source order. */
 export function analyzeTemplateSyntax(text: string): TemplateSyntaxProblems {
   const tokens = scanTemplate(text);
-  return { closeTags: closeTagProblemsFrom(tokens), comments: commentProblemsFrom(tokens) };
+  return {
+    closeTags: closeTagProblemsFrom(tokens),
+    comments: commentProblemsFrom(tokens),
+    duplicatedBlocks: duplicatedBlockProblemsFrom(tokens),
+    endBlockNames: endBlockNameProblemsFrom(tokens),
+  };
 }
 
 /** Block tags in `text` that are unclosed, stray, mismatched or out of place. */
@@ -276,6 +374,16 @@ export function brokenLineCommentProblems(text: string): BrokenCommentProblem[] 
   return commentProblemsFrom(scanTemplate(text));
 }
 
+/** `{% block name %}` tags in `text` whose name an earlier block already used. */
+export function duplicatedBlockProblems(text: string): DuplicatedBlockProblem[] {
+  return duplicatedBlockProblemsFrom(scanTemplate(text));
+}
+
+/** `{% endblock name %}` and `{% endpartialdef name %}` tags in `text` whose name differs from their opening tag. */
+export function endBlockNameProblems(text: string): EndBlockNameProblem[] {
+  return endBlockNameProblemsFrom(scanTemplate(text));
+}
+
 function closeTagMessage(problem: CloseTagProblem): string {
   if (problem.kind === "unclosed") return tx`No closing tag for '${problem.name}' opening tag`;
   if (problem.kind === "stray") return tx`Closing tag without an opening tag`;
@@ -286,13 +394,24 @@ function commentMessage(problem: BrokenCommentProblem): string {
   return problem.kind === "unclosed" ? tx`Start comment {# without ending #}` : tx`End comment #} without starting {#`;
 }
 
+function duplicatedBlockMessage(problem: DuplicatedBlockProblem): string {
+  return tx`Block name '${problem.name}' is duplicated`;
+}
+
+function endBlockNameMessage(problem: EndBlockNameProblem): string {
+  return problem.kind === "block" ? tx("End block name doesn't match") : tx("End partialdef name doesn't match");
+}
+
 export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0 || ctx.language !== "django-html" || ctx.virtual) return [];
   const path = ctx.path;
   const plugin = ViewPlugin.define((view) => {
-    const releases = [DJANGO_CLOSE_TAG_PRODUCER, DJANGO_BROKEN_LINE_COMMENT_PRODUCER].map((producer) =>
-      holdFileDiagnostics(path, producer),
-    );
+    const releases = [
+      DJANGO_CLOSE_TAG_PRODUCER,
+      DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
+      DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
+      DJANGO_END_BLOCK_NAMES_PRODUCER,
+    ].map((producer) => holdFileDiagnostics(path, producer));
     let timer: ReturnType<typeof setTimeout> | undefined;
     let destroyed = false;
     let generation = 0;
@@ -326,6 +445,28 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
           code: null,
         })),
       );
+      setFileDiagnostics(
+        path,
+        DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
+        found.duplicatedBlocks.map((problem) => ({
+          range: offsetsToRange(doc, problem.from, problem.to),
+          severity: "warning",
+          message: duplicatedBlockMessage(problem),
+          source: "Django",
+          code: null,
+        })),
+      );
+      setFileDiagnostics(
+        path,
+        DJANGO_END_BLOCK_NAMES_PRODUCER,
+        found.endBlockNames.map((problem) => ({
+          range: offsetsToRange(doc, problem.from, problem.to),
+          severity: "warning",
+          message: endBlockNameMessage(problem),
+          source: "Django",
+          code: null,
+        })),
+      );
     };
 
     const check = () => {
@@ -334,12 +475,16 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       const profile = inspectionProfile();
       const closeTag = profile[DJANGO_CLOSE_TAG_INSPECTION]?.enabled !== false;
       const brokenComment = profile[DJANGO_BROKEN_LINE_COMMENT_INSPECTION]?.enabled !== false;
-      let found: TemplateSyntaxProblems = { closeTags: [], comments: [] };
-      if ((closeTag || brokenComment) && doc.length <= MAX_LENGTH) {
+      const duplicatedBlocks = profile[DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION]?.enabled !== false;
+      const endBlockNames = profile[DJANGO_END_BLOCK_NAMES_INSPECTION]?.enabled !== false;
+      let found: TemplateSyntaxProblems = { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] };
+      if ((closeTag || brokenComment || duplicatedBlocks || endBlockNames) && doc.length <= MAX_LENGTH) {
         const all = analyzeTemplateSyntax(doc.toString());
         found = {
           closeTags: closeTag ? all.closeTags : [],
           comments: brokenComment ? all.comments : [],
+          duplicatedBlocks: duplicatedBlocks ? all.duplicatedBlocks : [],
+          endBlockNames: endBlockNames ? all.endBlockNames : [],
         };
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -349,10 +494,10 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
 
     const value = {
       /** What the last check found; none from an edit until the next one. */
-      found: { closeTags: [], comments: [] } as TemplateSyntaxProblems,
+      found: { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] } as TemplateSyntaxProblems,
       update: (u: { docChanged: boolean }) => {
         if (!u.docChanged) return;
-        value.found = { closeTags: [], comments: [] };
+        value.found = { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] };
         schedule(DELAY_MS);
       },
       destroy: () => {

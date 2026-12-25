@@ -166,6 +166,9 @@ describe("inspections tree", () => {
       "builtin:django-url-arguments",
       "builtin:django-close-tag",
       "builtin:django-broken-line-comment",
+      "builtin:django-duplicated-block-names",
+      "builtin:django-end-block-names",
+      "builtin:django-unresolved-static-reference",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
@@ -173,6 +176,8 @@ describe("inspections tree", () => {
     expect(find(tree, "group:JavaScript and TypeScript")!.children.map((n) => n.id)).toEqual([
       "builtin:js-shorthand-object-property",
       "builtin:js-operator-assignment",
+      "builtin:js-arrow-function-braces",
+      "builtin:js-string-concatenation-template",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     // A server of several languages appears under each, as the same inspection.
