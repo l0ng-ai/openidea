@@ -8453,6 +8453,7 @@
   "P2P uses iroh. The connection is encrypted, even when it uses a relay.": "P2P uses iroh. The connection is encrypted, even when it uses a relay.",
   "Pair a desktop over P2P to open its remote projects.": "Pair a desktop over P2P to open its remote projects.",
   "Parent Directory": "Parent Directory",
+  "Parent:": "Parent:",
   "Paste a one-time code": "Paste a one-time code",
   "Previous Workspace": "Previous Workspace",
   "Public key copied.": "Public key copied.",
@@ -9367,5 +9368,8 @@
   "Skip results tab with one usage": "Skip results tab with one usage",
   "Find Usages Settings…": "Find Usages Settings…",
   "Go to Top": "Go to Top",
-  "Download plugin updates automatically": "Download plugin updates automatically"
+  "Download plugin updates automatically": "Download plugin updates automatically",
+  "Unresolved Django URL reference": "Unresolved Django URL reference",
+  "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+  "URL name '{name}' not found": "URL name '{name}' not found"
 }
