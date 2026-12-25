@@ -472,11 +472,16 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       let above = line;
       while (above.number > 1 && !above.text.trim()) above = start.doc.line(above.number - 1);
       const isYaml = start.facet(language)?.name === "yaml";
+      // A language without a CodeMirror mode gets its indentation from
+      // `fallbackIndent`, which guesses from the previous line — for a pasted
+      // block that guess cannot know where the block's structure ends, so the
+      // paste column is kept and the block is not re-indented line by line.
+      const modelessIndent = start.languageDataAt<boolean>("indentFromFallback", from).some(Boolean);
       const scalar = isYaml ? yamlScalarAt(start, from, above) : null;
       const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
-      if (atIndent) {
+      if (atIndent && !modelessIndent) {
         let proper = getIndentation(start, line.from);
         // With a comment after the key the language can't tell its children's column.
         const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
@@ -508,7 +513,8 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       };
       // The language would pull a script's lines out of it.
       const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
-      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
+      if (mode !== "indentEachLine" || modelessIndent || script)
+        return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
