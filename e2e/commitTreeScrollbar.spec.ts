@@ -73,3 +73,35 @@ test("content taller than the changes panel never narrows the commit tree (#7433
   expect(result.scrollbar).toBe(0);
   expect(result.narrowed).toBe(0);
 });
+
+test("a vertical scrollbar never makes the rows fit and disappear again", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  await expect(tree.getByRole("treeitem", { name: /AccountSettlement/ })).toBeVisible();
+
+  const flips = await tree.evaluate(async (el) => {
+    const frames = async (n: number) => {
+      for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
+    };
+    const wrap = el.parentElement!;
+    const sizer = el.querySelector<HTMLElement>("[data-content-width]")!.parentElement!;
+    // Tall enough for every row, but not for a horizontal scrollbar as well.
+    wrap.style.height = `${sizer.offsetHeight + 4}px`;
+    await frames(4);
+    const content = el.querySelector<HTMLElement>("[data-content-width]")!.offsetWidth;
+    let most = 0;
+    for (let extra = 0; extra <= 40; extra += 2) {
+      wrap.style.width = `${content + extra}px`;
+      await frames(4);
+      let count = 0;
+      const observer = new MutationObserver((records) => (count += records.length));
+      observer.observe(el, { attributes: true, attributeFilter: ["data-scrollbar-shown"] });
+      await frames(12);
+      observer.disconnect();
+      most = Math.max(most, count);
+    }
+    return most;
+  });
+  expect(flips).toBe(0);
+});
