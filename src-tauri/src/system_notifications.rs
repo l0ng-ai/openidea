@@ -15,6 +15,14 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 const MAX_TARGETS: usize = 64;
 
+/// Sound for a notification toast. Windows reads the name case-sensitively and knows only
+/// `Default`; the other platforms take the freedesktop sound name `default`.
+#[cfg(target_os = "windows")]
+const TOAST_SOUND: &str = "Default";
+/// Default toast sound on platforms that use freedesktop sound names.
+#[cfg(not(target_os = "windows"))]
+const TOAST_SOUND: &str = "default";
+
 struct State {
     ready: AtomicBool,
     next_id: AtomicI32,
@@ -116,7 +124,7 @@ fn deliver(app: &AppHandle, window: &str, title: &str, body: &str) {
 
     let mut builder = app.notification().builder().id(id).title(title).body(body);
     if settings.notifications.sound {
-        builder = builder.sound("default");
+        builder = builder.sound(TOAST_SOUND);
     }
     if let Err(e) = builder.show() {
         tracing::debug!("system notification not shown: {e}");
