@@ -161,6 +161,12 @@
   align-items: center;
   gap: var(--space-1);
 }
+.entrySeparator {
+  flex: none;
+  height: 16px;
+  margin: 0 var(--space-1);
+  border-left: 1px solid var(--border);
+}
 .tools {
   display: flex;
   align-items: center;
