@@ -9454,5 +9454,11 @@
   "Shadows name '{name}' from outer scope": "Shadows name '{name}' from outer scope",
   "Shadowing names from outer scopes": "Shadowing names from outer scopes",
   "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.": "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
-  "Rename element": "Rename element"
+  "Rename element": "Rename element",
+  "for loop variable": "for loop variable",
+  "with variable": "with variable",
+  "assigned variable": "assigned variable",
+  "loop object": "loop object",
+  "loop property": "loop property",
+  "loop counter": "loop counter"
 }
