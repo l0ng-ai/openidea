@@ -12990,6 +12990,8 @@ export type FileMatches_Deserialize = {
 	path: IpcPath,
 	relPath: string,
 	matches: LineMatch_Deserialize[],
+	/**  The open document they were found in; `None` for the file on disk. */
+	doc?: SearchedDoc | null,
 };
 
 /**  All matches in one file; streamed to the UI as they are found. */
@@ -12997,6 +12999,8 @@ export type FileMatches_Serialize = {
 	path: IpcPath,
 	relPath: string,
 	matches: LineMatch_Serialize[],
+	/**  The open document they were found in; `None` for the file on disk. */
+	doc?: SearchedDoc | null,
 };
 
 /**  One file or folder move. */
@@ -21861,6 +21865,15 @@ export type SearchSummary = {
 	limitHit: boolean,
 	cancelled: boolean,
 	elapsedMs: number,
+};
+
+/**
+ *  An open document at the version a search read it. An edit can happen before the results reach the client, which
+ *  tells from this whether they have it.
+ */
+export type SearchedDoc = {
+	id: DocId,
+	version: number,
 };
 
 /**  Decoded semantic tokens (absolute positions) with the server legend applied. */
