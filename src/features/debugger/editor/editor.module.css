@@ -251,9 +251,9 @@
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
-  width: min(460px, calc(var(--debug-value-editor-width, 100vw) - var(--space-2)));
+  width: min(560px, calc(var(--debug-value-editor-width, 100vw) - var(--space-2)));
   max-width: 100%;
-  height: min(260px, 50vh);
+  height: min(360px, 50vh);
   padding: 0;
   font-family: var(--font-ui);
   white-space: normal;

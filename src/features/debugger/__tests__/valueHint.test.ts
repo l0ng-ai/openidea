@@ -5,7 +5,13 @@ import type { DebugSessionId, Variable } from "@/bindings";
 import { showHint } from "@/editor/lsp/hint";
 import { clearObjectMarks, markObject } from "../objectMarks";
 import { useDebug, type DebugSession } from "../state";
-import { VALUE_TREE_MIN_HEIGHT, VALUE_TREE_MIN_WIDTH, VALUE_TREE_SIZE_KEY, valueHint } from "../editor/valueTooltip";
+import {
+  VALUE_TREE_MIN_HEIGHT,
+  VALUE_TREE_MIN_WIDTH,
+  VALUE_TREE_SIZE_KEY,
+  showQuickValue,
+  valueHint,
+} from "../editor/valueTooltip";
 
 vi.mock("../ui/ValueHintTree", () => ({
   mountValueTree: (host: HTMLElement) => {
@@ -53,6 +59,19 @@ describe("value hint", () => {
     expect(document.querySelector(".cm-lsp-hint .tree")).not.toBeNull();
     vi.advanceTimersByTime(60_000);
     expect(document.querySelector(".cm-lsp-hint .tree")).not.toBeNull();
+  });
+
+  it.each([
+    ["an object, shown as its tree", order, ".cm-lsp-hint .tree"],
+    ["a plain value", { ...order, value: "12", variablesReference: 0 } as Variable, ".cm-lsp-hint"],
+  ])("closes %s when the program resumes (#13629)", (_, value, shown) => {
+    const paused = { id: session, status: "paused" } as DebugSession;
+    useDebug.setState({ sessions: { [session]: paused } });
+    showQuickValue(view, 0, "order", value, session, null);
+    expect(document.querySelector(shown)).not.toBeNull();
+    useDebug.setState({ sessions: { [session]: { ...paused, status: "running" } } });
+    expect(document.querySelector(".cm-lsp-hint")).toBeNull();
+    useDebug.setState({ sessions: {} });
   });
 
   it("hands an expanded hover hint to its pin instead of growing in place", () => {

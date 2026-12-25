@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, highlightSpecialChars } from "@codemirror/view";
 import { language, syntaxHighlighting } from "@codemirror/language";
 import { tx } from "@/platform/i18n";
+import { writeClipboardText } from "@/platform/clipboard";
 import { isImeKey } from "@/platform/ime";
 import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -26,7 +27,7 @@ import {
   selectedRows,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
-import { clipLabel, clipboardHistory, removeClipboardEntries } from "../clipboardHistory";
+import { clipLabel, clipboardHistory, recordClipboard, removeClipboardEntries } from "../clipboardHistory";
 import { openideaHighlightStyle } from "../cm/highlight";
 import { compartments } from "../cm/setup";
 import { fontZoom } from "../cm/prefs";
@@ -35,16 +36,43 @@ import styles from "./PasteHistoryDialog.module.css";
 
 export type PasteMode = "normal" | "plain";
 
+interface PasteTarget {
+  element: HTMLElement;
+  view?: EditorView;
+  canPaste: () => boolean;
+  focus: () => void;
+}
+
 interface Request {
-  view: EditorView;
+  target: PasteTarget;
   paste: (text: string, linewise: boolean, mode: PasteMode) => void;
 }
 
 const usePasteHistory = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
+const toolTargets = new Map<HTMLElement, { open: () => void; canOpen: () => boolean }>();
+
+function focusedToolTarget() {
+  const active = document.activeElement;
+  for (const [element, target] of toolTargets) if (element.contains(active) && target.canOpen()) return target.open;
+}
+
+export function registerToolPasteHistory(element: HTMLElement, open: () => void, canOpen: () => boolean): () => void {
+  toolTargets.set(element, { open, canOpen });
+  return () => void toolTargets.delete(element);
+}
+
 let commands: { paste: (text?: string) => void; remove: () => void } | null = null;
 
 export function registerPasteHistoryActions() {
   return registerActions([
+    {
+      id: "tool.pasteFromHistory",
+      title: "Paste from History…",
+      category: "Edit",
+      when: "!pasteHistoryOpen",
+      enabled: () => !!focusedToolTarget(),
+      run: () => focusedToolTarget()?.(),
+    },
     {
       id: "editor.pasteHistory.paste",
       title: "Paste",
@@ -65,7 +93,29 @@ export function registerPasteHistoryActions() {
 }
 
 export function openPasteHistory(view: EditorView, paste: Request["paste"]) {
-  usePasteHistory.setState((s) => ({ request: { view, paste }, seq: s.seq + 1 }));
+  openHistory(
+    {
+      element: view.contentDOM,
+      view,
+      canPaste: () => view.dom.isConnected && !view.state.readOnly,
+      focus: () => view.focus(),
+    },
+    paste,
+  );
+}
+
+function openHistory(target: PasteTarget, paste: Request["paste"]) {
+  usePasteHistory.setState((s) => ({ request: { target, paste }, seq: s.seq + 1 }));
+}
+
+/** The chooser is shared; each tool owns how the selected text reaches its input. */
+export function openToolPasteHistory(target: PasteTarget, paste: (text: string, mode: PasteMode) => void) {
+  if (!target.canPaste()) return;
+  openHistory(target, (text, linewise, mode) => {
+    recordClipboard(text, linewise);
+    void writeClipboardText(text).catch(() => {});
+    paste(text, mode);
+  });
 }
 
 export function PasteHistoryDialogHost() {
@@ -78,19 +128,19 @@ export function PasteHistoryDialogHost() {
       onClose={() => {
         usePasteHistory.setState({ request: null });
         queueMicrotask(() => {
-          if (request.view.dom.isConnected) request.view.focus();
+          if (request.target.canPaste()) request.target.focus();
         });
       }}
     />
   );
 }
 
-function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () => void }) {
+function PasteHistoryDialog({ target, paste, onClose }: Request & { onClose: () => void }) {
   const [entries, setEntries] = useState(clipboardHistory);
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState(SINGLE_FIRST);
   const [editorFont] = useState(() => {
-    const { fontFamily, fontSize, fontWeight } = getComputedStyle(view.contentDOM);
+    const { fontFamily, fontSize, fontWeight } = getComputedStyle(target.element);
     return { fontFamily, fontSize, fontWeight };
   });
   const rowHeight = Math.max(useRowHeight(), Math.ceil(Number.parseFloat(editorFont.fontSize) || 0) + 8);
@@ -104,7 +154,7 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
   const submit = (only?: string, mode: PasteMode = "normal") => {
     const chosen = only === undefined ? selected : rows.filter((row) => row.key === only);
     const text = chosen.map((row) => row.key).join("\n");
-    if (!chosen.length || !view.dom.isConnected || view.state.readOnly) return;
+    if (!chosen.length || !target.canPaste()) return;
     onClose();
     // A single whole-line entry keeps pasting as whole lines; a merge pastes as text.
     paste(text, chosen.length === 1 && chosen[0]!.linewise, mode);
@@ -136,7 +186,7 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
   }, []);
   const runPaste = (text?: string) => void executeAction("editor.pasteHistory.paste", text);
   const runRemove = () => void executeAction("editor.pasteHistory.remove");
-  const pasteDisabled = !selected.length || view.state.readOnly;
+  const pasteDisabled = !selected.length || !target.canPaste();
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented || isImeKey(e.nativeEvent)) return;
     const inSearch = e.target === search.current;
@@ -241,7 +291,7 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
           </SplitPanel>
           <SplitHandle aria-label={tx("Resize paste preview")} />
           <SplitPanel id="preview" defaultSize="70%" minSize="100px" className={styles.previewPanel}>
-            <PastePreview source={view} text={preview} />
+            <PastePreview source={target.view} text={preview} />
           </SplitPanel>
         </SplitGroup>
       </div>
@@ -249,7 +299,7 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
   );
 }
 
-function PastePreview({ source, text }: { source: EditorView; text: string }) {
+function PastePreview({ source, text }: { source?: EditorView; text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const preview = new EditorView({
@@ -259,10 +309,10 @@ function PastePreview({ source, text }: { source: EditorView; text: string }) {
         extensions: [
           openideaTheme,
           syntaxHighlighting(openideaHighlightStyle),
-          source.state.facet(language)?.extension ?? [],
-          compartments.font.get(source.state) ?? [],
-          fontZoom.init(() => source.state.field(fontZoom, false) ?? 0),
-          EditorState.tabSize.of(source.state.tabSize),
+          source?.state.facet(language)?.extension ?? [],
+          (source ? compartments.font.get(source.state) : null) ?? [],
+          fontZoom.init(() => source?.state.field(fontZoom, false) ?? 0),
+          EditorState.tabSize.of(source?.state.tabSize ?? 4),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
           EditorView.contentAttributes.of({ "aria-label": tx("Paste preview"), class: selectableText, tabindex: "0" }),

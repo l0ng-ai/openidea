@@ -4,6 +4,7 @@
  * the diff viewer.
  */
 import type { ActionContext } from "@/platform/actions";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { getContext, setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, toolWindowService, type EditorInput } from "@/workbench/contributions";
@@ -117,6 +118,12 @@ export function activate(): () => void {
     useGithubShell.setState({ headerMenu: headerMenu(s, acct) });
   };
   sync();
+  // With several accounts this asks GitHub which of them can open the repository.
+  const findAccount = () => {
+    const { status, loading } = useGhProjectAccount.getState();
+    if (useProject.getState().project && !status && !loading && !backgroundRequestsBlocked())
+      void loadProjectGithubAccount();
+  };
   const disposers = [
     useGhRepository.subscribe((s, prev) => {
       sync();
@@ -144,9 +151,10 @@ export function activate(): () => void {
       if (s.project?.root !== prev.project?.root) {
         useGhProjectAccount.setState({ status: null, loading: false, saving: false });
         resetConnection();
-        if (s.project) void loadProjectGithubAccount();
+        findAccount();
       }
     }),
+    onBackgroundRequestsChange(findAccount),
     activateReviewDiff(),
     activateReviewMode(),
     activateWorktreeReviews(),
