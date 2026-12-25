@@ -25,6 +25,7 @@ test("terminal output menu groups session, clipboard and split actions and opens
     /^Copy/,
     "Copy Working Directory",
     /^Paste/,
+    /^Paste from History/,
     "Select All",
     "",
     /^Clear Buffer/,

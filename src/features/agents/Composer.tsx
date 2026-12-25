@@ -40,6 +40,8 @@ import { useComposerEditorPath, useEditorChip } from "./composerContext";
 import { useDocMeta } from "@/editor/core/model/document";
 import { openEditorPaths } from "@/editor/api";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
+import { copiedText, recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
 import { commandsRunElsewhere } from "@/platform/choosePath";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
@@ -48,7 +50,7 @@ import { hasMachineRoute, invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { isMacHost, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { isWebMode } from "@/platform/webBridge";
@@ -494,6 +496,7 @@ export function Composer(props: ComposerProps) {
 
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
+  const pasteHistoryRef = useRef<(view: EditorView) => void>(() => {});
   const onPasteRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
   const onContextMenuRef = useRef<(e: MouseEvent, view: EditorView) => boolean>(() => false);
   const onUpdateRef = useRef<(u: ViewUpdate) => void>(() => {});
@@ -523,6 +526,22 @@ export function Composer(props: ComposerProps) {
             EditorView.domEventHandlers({
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
+              copy: (_, v) => {
+                if (v.hasFocus)
+                  recordClipboard(
+                    copiedText(v.state),
+                    v.state.selection.ranges.every((r) => r.empty),
+                  );
+                return false;
+              },
+              cut: (_, v) => {
+                if (v.hasFocus)
+                  recordClipboard(
+                    copiedText(v.state),
+                    v.state.selection.ranges.every((r) => r.empty),
+                  );
+                return false;
+              },
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
               // An input method that keeps a composition open reconciles any dispatch made
               // while it is open back to the DOM: transform the block once it ends.
@@ -553,8 +572,14 @@ export function Composer(props: ComposerProps) {
     recalled.current = { index: -1, stash: "" };
     setExpanded(false);
     const disposeHover = referenceHover(host);
+    const disposePasteHistory = registerToolPasteHistory(
+      view.dom,
+      () => pasteHistoryRef.current(view),
+      () => view.dom.isConnected && !view.state.readOnly,
+    );
     return () => {
       disposeHover();
+      disposePasteHistory();
       pending.clear();
       viewRef.current = null;
       view.destroy();
@@ -1534,6 +1559,24 @@ export function Composer(props: ComposerProps) {
     view.focus();
   };
 
+  const pasteFromHistory = (view: EditorView) => {
+    openToolPasteHistory(
+      {
+        element: view.contentDOM,
+        view,
+        canPaste: () => viewRef.current === view && view.dom.isConnected && !view.state.readOnly,
+        focus: () => view.focus(),
+      },
+      (text, mode) => {
+        if (mode === "normal") insertPastedText(text, view);
+        else {
+          view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+          view.focus();
+        }
+      },
+    );
+  };
+
   // The webview hides absolute paths. Read the native file list before using its text or image flavor.
   const pasteNative = async (view: EditorView, transfer?: { plain: string; images: File[] }) => {
     const insert = rememberImageCaret();
@@ -1643,6 +1686,11 @@ export function Composer(props: ComposerProps) {
                     notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
                   }
                 })(),
+            },
+            {
+              label: "Paste from History…",
+              shortcut: shortcutLabel("tool.pasteFromHistory"),
+              run: () => pasteFromHistory(view),
             },
             {
               label: "Paste as Plain Text",
@@ -1979,6 +2027,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     onUpdateRef.current = onUpdate;
     onPasteRef.current = onPaste;
+    pasteHistoryRef.current = pasteFromHistory;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
     tryFenceTransformRef.current = tryFenceTransform;
