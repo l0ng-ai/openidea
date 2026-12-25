@@ -3230,6 +3230,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
     #[test]
     fn a_repository_changed_while_another_project_syncs_is_the_one_checked() {
         let mut side = SideBySide::new(&["a", "b"]);
+        side.options.env.extend(["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.into(), String::new())));
         let settings = side.tmp.path().join("settings.xml");
         side.options.maven_settings.user_settings = settings.display().to_string();
         side.options.maven_options = vec!["-s".into(), settings.display().to_string()];
