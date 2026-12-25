@@ -326,6 +326,8 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER = "python-simplify-boolean-check";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify-boolean-check";
 
 /** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
 export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
@@ -653,6 +655,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports object literal and destructuring properties whose key and value are the same name, such as {foo: foo}, and offers to replace them with the shorthand form {foo}. A destructuring default such as {foo: foo = 1} becomes {foo = 1}. The reverse action expands a shorthand property: {foo} becomes {foo: foo} and {foo = 1} becomes {foo: foo = 1}. Computed and string keys, methods, getters and setters, rest properties and properties with comments inside are left alone, as is a property named __proto__ in an object literal, where the longhand form sets the prototype.",
     // As in WebStorm, not highlighted by default; the action is offered at the caret either way.
     defaultLevel: "none",
+  },
+  {
+    id: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
+    suppressId: "PySimplifyBooleanCheck",
+    producer: PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
+    name: "Redundant boolean variable check",
+    group: "Python",
+    description:
+      "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+    defaultLevel: "weakWarning",
+    options: [{ key: "ignoreComparisonToZero", label: "Ignore comparison to zero", default: true }],
   },
 ];
 

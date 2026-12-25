@@ -154,6 +154,10 @@ With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides:
 
 With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '\<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
 
+### Redundant boolean checks
+
+A comparison with `True`, `False` or `[]` using `==` or `!=` in the condition of an `if`, `elif` or `while` is reported as a weak warning when it can be written more simply: `x == True` and `x != False` become `x`, while `x == False` and `x != True` become `not x`. The check also looks inside `and`, `or`, `not` and parentheses. With the caret in the comparison, `⌥⏎` / `Alt+Enter` offers **Replace boolean expression with '…'** to apply the change. Comparisons with `0`, such as `x == 0`, are reported unless **Ignore comparison to zero** is on (the default); the option is under **Settings › Editor › Inspections**. Comparisons whose sides are both literals and chained comparisons such as `a < b == True` are left alone. The check reads only the syntax tree, so `is` and `is not` comparisons are not reported.
+
 ### Split and join if statements
 
 With the caret on an `and` or `or` in the condition of an `if` or `elif`, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if a and b:` becomes `if a:` with `if b:` nested in it, and `if a or b:` becomes `if a:` and `elif b:`, each with a copy of the body. An `and` is not split when an `elif` or `else` follows, or when the condition also has an `or` outside parentheses.
@@ -296,6 +300,6 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 ## Limitations
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
-- Code intelligence and diagnostics come from the language server; the IDE has no Python analysis of its own.
+- Code intelligence and diagnostics come from the language server, with a few syntax-only inspections computed by the IDE itself, such as the redundant boolean checks and the Python inheritance checks.
 - Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.

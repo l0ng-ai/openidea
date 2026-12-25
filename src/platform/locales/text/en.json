@@ -9387,5 +9387,10 @@
   "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call": "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call",
   "Cannot convert '{name}' to a property: usage at {location} could not be read": "Cannot convert '{name}' to a property: usage at {location} could not be read",
   "Cannot convert '{name}' to a property: usage at {location} is not in a Python file": "Cannot convert '{name}' to a property: usage at {location} is not in a Python file",
-  "Cannot convert '{name}' to a property: the edit could not be applied": "Cannot convert '{name}' to a property: the edit could not be applied"
+  "Cannot convert '{name}' to a property: the edit could not be applied": "Cannot convert '{name}' to a property: the edit could not be applied",
+  "Redundant boolean variable check": "Redundant boolean variable check",
+  "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.": "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+  "Ignore comparison to zero": "Ignore comparison to zero",
+  "Expression can be simplified": "Expression can be simplified",
+  "Replace boolean expression with '{replacement}'": "Replace boolean expression with '{replacement}'"
 }
