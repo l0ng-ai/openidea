@@ -153,6 +153,8 @@ describe("inspections tree", () => {
       "builtin:python-shadowing-names",
       "builtin:python-unnecessary-backslash",
       "builtin:python-method-first-arg-assignment",
+      "builtin:python-chained-comparisons",
+      "builtin:python-redundant-parentheses",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
