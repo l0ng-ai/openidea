@@ -749,7 +749,25 @@ export function SourceDialog({
     }
     if (jdbc) {
       const wasDefault = !s.url || (!savedJdbcWithPreset && (fromTemplate || s.url === jdbcProfile?.urlTemplate));
-      set({ jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
+      const defaults: Partial<DataSource> = {};
+      if (wasDefault && profile?.urlTemplate) {
+        type TemplateKey = "host" | "port" | "database" | "file";
+        const matches = [...profile.urlTemplate.matchAll(jdbcTemplatePlaceholder)].flatMap((m) =>
+          m[1] && m[2] ? [{ key: m[1] as TemplateKey, fallback: m[2] }] : [],
+        );
+        const counts = new Map<string, number>();
+        for (const { key } of matches) counts.set(key, (counts.get(key) ?? 0) + 1);
+        // A field can only hold one value; repeated placeholders stay URL-only.
+        for (const { key, fallback } of matches) {
+          if (counts.get(key) !== 1) continue;
+          const current = s[key];
+          if (current && current !== "localhost") continue;
+          if (key === "port") defaults.port = parsePort(fallback);
+          else if (key === "file") defaults.file = fallback as DataSource["file"];
+          else defaults[key] = fallback;
+        }
+      }
+      set({ ...defaults, jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
       return;
     }
     const parsed = s.urlOnly ? parseSourceUrl(s.url ?? "")?.source : undefined;
