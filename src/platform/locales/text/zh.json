@@ -16213,5 +16213,7 @@
   "Line height unit": "行高单位",
   "Line spacing": "行间距",
   "px": "px",
-  "× font": "× 字高"
+  "× font": "× 字高",
+  "Replace single-quoted string with double-quoted string": "将单引号字符串替换为双引号字符串",
+  "Replace double-quoted string with single-quoted string": "将双引号字符串替换为单引号字符串"
 }

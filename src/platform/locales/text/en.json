@@ -9468,5 +9468,7 @@
   "Line height unit": "Line height unit",
   "Line spacing": "Line spacing",
   "px": "px",
-  "× font": "× font"
+  "× font": "× font",
+  "Replace single-quoted string with double-quoted string": "Replace single-quoted string with double-quoted string",
+  "Replace double-quoted string with single-quoted string": "Replace double-quoted string with single-quoted string"
 }
