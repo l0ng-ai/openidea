@@ -276,7 +276,7 @@ impl Default for GitSettings {
             auto_update_on_push_rejected: false,
             warn_crlf: true,
             warn_detached_head: true,
-            incoming_check: "auto".into(),
+            incoming_check: "check".into(),
             incoming_check_interval: 15,
             fetch_tags_mode: FetchTagsMode::Auto,
             protected_branches: "master; main".into(),

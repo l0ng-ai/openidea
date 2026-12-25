@@ -362,7 +362,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       autoUpdateOnPushRejected: false,
       warnCrlf: true,
       warnDetachedHead: true,
-      incomingCheck: "auto",
+      incomingCheck: "check",
       incomingCheckInterval: 15,
       fetchTagsMode: "auto",
       protectedBranches: "master; main",
