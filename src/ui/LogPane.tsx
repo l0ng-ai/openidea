@@ -120,7 +120,8 @@ function highlightedSpans(spans: Span[], matches: readonly LogMatch[], currentSt
             key={key++}
             className={clsx(styles.findMatch, match.start === currentStart && styles.findMatchCurrent)}
             data-current={match.start === currentStart || undefined}
-            style={style}
+            // The match's own colours: an ANSI colour can be unreadable on its background.
+            style={{ ...style, color: undefined, background: undefined }}
           >
             {text}
           </mark>,
@@ -144,7 +145,8 @@ interface LogSearchState {
   caseSensitive: boolean;
   wholeWord: boolean;
   regexp: boolean;
-  current: number;
+  /** The match last gone to, by its line's `seq`: the buffer drops old lines, which moves indexes. */
+  current: { seq: number; start: number } | null;
 }
 
 const CLOSED_SEARCH: LogSearchState = {
@@ -153,7 +155,7 @@ const CLOSED_SEARCH: LogSearchState = {
   caseSensitive: false,
   wholeWord: false,
   regexp: false,
-  current: 0,
+  current: null,
 };
 
 /** A followed log (container, program output) in ANSI and log level colours, with toggles, Soft-wrap, Scroll to End and Clear. */
@@ -263,19 +265,26 @@ function LogStream(
   );
   const scan = useMemo(() => {
     const byLine = new Map<number, LogMatch[]>();
-    const flat: Array<LogMatch & { line: number }> = [];
+    const flat: Array<LogMatch & { line: number; seq: number }> = [];
     if (search.open) {
       for (let i = 0; i < lines.length; i++) {
         const matches = matcher.matches(lines[i]!.text);
         if (!matches.length) continue;
         byLine.set(i, matches);
-        for (const match of matches) flat.push({ line: i, ...match });
+        for (const match of matches) flat.push({ line: i, seq: lines[i]!.seq, ...match });
       }
     }
     return { byLine, flat };
   }, [lines, matcher, search.open]);
   const total = scan.flat.length;
-  const current = total ? Math.min(Math.max(search.current, 0), total - 1) : -1;
+  const at = search.current;
+  // The match gone to, or the next one once its line has left the buffer; the first in a new log.
+  const current = total
+    ? Math.max(
+        0,
+        at ? scan.flat.findIndex((hit) => hit.seq > at.seq || (hit.seq === at.seq && hit.start >= at.start)) : 0,
+      )
+    : -1;
   const currentHit = current >= 0 ? scan.flat[current] : undefined;
   const invalid = search.query !== "" && matcher.invalid;
   const none = !!search.query && !invalid && total === 0;
@@ -287,11 +296,16 @@ function LogStream(
         ? tx("0 results")
         : `${current + 1}/${total}`;
   const updateSearch = (patch: Partial<LogSearchState>, resetCurrent = false) =>
-    setSearch((state) => ({ ...state, ...patch, ...(resetCurrent ? { current: 0 } : {}) }));
+    setSearch((state) => ({ ...state, ...patch, ...(resetCurrent ? { current: null } : {}) }));
+  const closeSearch = () => {
+    updateSearch({ open: false });
+    scroller.current?.focus();
+  };
   const step = (delta: number) => {
     if (!total) return;
     setFollow(false);
-    updateSearch({ current: (current + delta + total) % total });
+    const { seq, start } = scan.flat[(current + delta + total) % total]!;
+    updateSearch({ current: { seq, start } });
   };
   useEffect(() => {
     if (searchable && search.open) searchField.current?.focus();
@@ -302,7 +316,7 @@ function LogStream(
     setFollow(false);
     virtualizer.scrollToIndex(currentHit.line, { align: "center" });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- scroll only when the hit changes, not on every new log line
-  }, [searchable, search.open, currentHit?.line, currentHit?.start]);
+  }, [searchable, search.open, currentHit?.seq, currentHit?.start]);
   // Wrapping changes every row's height: measure them again.
   useLayoutEffect(() => {
     virtualizer.measure();
@@ -363,7 +377,8 @@ function LogStream(
       onKeyDownCapture={(e) => {
         if (!searchable || !hasPrimaryModifier(e) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
         e.preventDefault();
-        updateSearch({ open: true });
+        if (search.open) searchField.current?.select();
+        else updateSearch({ open: true });
       }}
     >
       <div className={styles.toolbar}>
@@ -404,7 +419,7 @@ function LogStream(
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
-                  updateSearch({ open: false });
+                  closeSearch();
                 } else if (e.key === "Enter" || e.key === "F3") {
                   e.preventDefault();
                   step(e.shiftKey ? -1 : 1);
@@ -452,7 +467,7 @@ function LogStream(
             disabled={!total}
             onClick={() => step(1)}
           />
-          <IconButton icon="close" title="Close" size="small" onClick={() => updateSearch({ open: false })} />
+          <IconButton icon="close" title="Close" size="small" onClick={closeSearch} />
         </div>
       )}
       <div

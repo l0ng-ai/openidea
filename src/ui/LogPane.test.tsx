@@ -230,6 +230,23 @@ describe("LogPane", () => {
     expect(screen.getByText("0 results")).toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText("Find"), { key: "Escape" });
     expect(screen.queryByRole("search")).toBeNull();
+    expect(screen.getByRole("log", { name: "Log" })).toHaveFocus();
+  });
+
+  it("stays on the match gone to while new lines push old ones out of the log", () => {
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live searchable ariaLabel="Log" />);
+    for (let i = 0; i < 5000; i++) s.push(i === 10 || i === 4000 ? `error ${i}` : `line ${i}`);
+    runFrames();
+    fireEvent.click(screen.getByRole("button", { name: "Find in Log" }));
+    const input = screen.getByLabelText("Find");
+    fireEvent.change(input, { target: { value: "error" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    for (let i = 0; i < 100; i++) s.push(`later ${i}`);
+    s.push("error later");
+    runFrames();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
   });
 
   it("supports Match Case, Words and Regex in the log find bar", () => {
