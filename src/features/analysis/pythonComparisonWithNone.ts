@@ -2,6 +2,8 @@
  * PyCharm's "Using equality operators to compare with None": `x == None` and `x != None`,
  * which should be written with `is` and `is not`. Syntax only: only the right operand is
  * checked, so `None == x` is left alone (the Flip comparison action turns it into `x == None`).
+ * PyCharm asks the type of the left operand for its own `__eq__`; here the places where one is
+ * usual are left alone.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -54,6 +56,25 @@ function hasErrorOrComment(node: SyntaxNode): boolean {
   return bad;
 }
 
+/**
+ * Whether `==` may build an expression here instead of comparing: SQLAlchemy columns
+ * (`User.email == None`, `users.c.email == None`) and pandas or NumPy masks (`df[df.a == None]`,
+ * `(a == None) & b`) overload it, and `is` would change the result.
+ */
+function mayBeOverloaded(node: SyntaxNode, left: SyntaxNode, source: string): boolean {
+  if (left.name === "MemberExpression" && /^_?[A-Z]\w*[a-z]\w*\s*\.|\.\s*(?:c|columns)\s*[.[]/.test(source))
+    return true;
+  let at = node;
+  for (let parent = node.parent; parent; at = parent, parent = parent.parent) {
+    if (parent.name === "ParenthesizedExpression") continue;
+    if (parent.name === "BinaryExpression" && parent.getChild("BitOp")) return true;
+    if (parent.name === "UnaryExpression" && parent.getChild("BitOp")) return true;
+    if (parent.name === "MemberExpression") return at.from > parent.firstChild!.to;
+    return parent.name === "ArgList";
+  }
+  return false;
+}
+
 function replacementFor(operator: ComparisonWithNoneFinding["operator"]): string {
   return operator === "==" ? " is " : " is not ";
 }
@@ -74,7 +95,7 @@ export function comparisonWithNoneFindings(state: EditorState): ComparisonWithNo
       const operator = state.sliceDoc(op.from, op.to);
       if (operator !== "==" && operator !== "!=") return;
       if (right.name !== "None") return;
-      if (hasErrorOrComment(node)) return;
+      if (hasErrorOrComment(node) || mayBeOverloaded(node, left, state.sliceDoc(left.from, left.to))) return;
       // A line break or backslash between the operands would make the rewrite risky.
       const gap = state.sliceDoc(left.to, right.from);
       if (gap.includes("\n") || gap.includes("\r") || gap.includes("\\")) return;

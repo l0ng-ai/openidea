@@ -32,6 +32,26 @@ const stateOf = (source: string) => completedSyntaxState(EditorState.create({ do
 
 const replacement = (operator: "==" | "!=") => (operator === "==" ? " is " : " is not ");
 
+it("leaves comparisons alone that may build a query or a mask", () => {
+  for (const source of [
+    "q = User.email == None",
+    "session.query(User).filter(user.email == None)",
+    "select(t).where((t.c.email == None) | other)",
+    "q = users.c.email != None",
+    "rows = df[df.a == None]",
+    "mask = (df.a == None) & (df.b != None)",
+    "mask = ~(a == None)",
+  ])
+    expect(check(source), source).toEqual([]);
+  for (const source of [
+    "if user.email == None: pass",
+    "ok = a[0] == None",
+    "ok = CONFIG.x == None",
+    "x = (a == None) and b",
+  ])
+    expect(check(source), source).toHaveLength(1);
+});
+
 /** Each finding as `comparison -> rewritten comparison`, in source order. */
 function check(source: string): string[] {
   return comparisonWithNoneFindings(stateOf(source)).map(({ from, to, operator, leftEnd, rightFrom }) => {
