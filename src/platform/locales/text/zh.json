@@ -15328,7 +15328,7 @@
   "Check for language server updates": "检查语言服务器更新",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "每天一次，针对 OpenIDEA 安装的语言服务器和调试器。每个新版本只通知一次。",
   "Download updates automatically": "自动下载更新",
-  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA 会自动下载发行包，并在下次启动时安装。npm 包需手动更新。",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.": "OpenIDEA 会自动下载发行包，并在下次启动时安装。npm 包需手动更新。关闭此项时，java-analyzer 的更新仍会自动下载。",
   "Language server updates are ready to install": "语言服务器更新已可安装",
   "Install All": "全部安装",
   "Downloading the {display} update": "正在下载 {display} 更新",

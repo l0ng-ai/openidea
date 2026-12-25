@@ -8534,7 +8534,7 @@
   "Check for language server updates": "Check for language server updates",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
   "Download updates automatically": "Download updates automatically",
-  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
   "Language server updates are ready to install": "Language server updates are ready to install",
   "Install All": "Install All",
   "Downloading the {display} update": "Downloading the {display} update",
