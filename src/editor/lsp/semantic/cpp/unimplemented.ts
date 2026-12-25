@@ -241,8 +241,8 @@ export function onlyItself(locations: readonly Location[], path: string, line: n
 
 // ------------------------------------------------------------------ fixes
 
-const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp)$/i.test(path);
-const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|m|mm)$/i.test(path);
+const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i.test(path);
+const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|cu|m|mm)$/i.test(path);
 
 /** `[from, to)` of each top-level comma-separated part of `masked[from, to)`. */
 function topLevelParts(masked: string, from: number, to: number): Array<[number, number]> {

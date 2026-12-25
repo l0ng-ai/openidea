@@ -1,17 +1,20 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { Icon, IconButton, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
+import { Icon, IconButton, Popup, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { Lexer, type Token } from "marked";
+import { memo, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { formatTokensShort } from "../compareModel";
+import { meterTone, tokenCount, usageLabel } from "../composerModel";
 import { formatClockTooltip, formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
-import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { modelShortName, subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
@@ -43,13 +46,21 @@ const TOOL_ICONS: Record<string, string> = {
   think: "todo",
 };
 
+// Marked can rescan unmatched emphasis delimiters quadratically. Show longer lines as plain text.
+const MAX_THOUGHT_MARKDOWN_LENGTH = 256;
+
 /** The first line of reasoning, without its Markdown emphasis: what a folded thought was about. */
 function thoughtPreview(text: string): string {
   const line = text.split("\n").find((l) => l.trim()) ?? "";
-  return line
-    .replace(/^\s*(#+\s*|[-*]\s+)?/, "")
-    .replace(/[*_`]+/g, "")
-    .trim();
+  const content = line.replace(/^\s*(#+\s*|[-*]\s+)?/, "");
+  if (/^[*_`\s]*$/.test(content)) return "";
+  if (content.length > MAX_THOUGHT_MARKDOWN_LENGTH) return content.trim();
+
+  function inlineText(token: Token): string {
+    if ((token.type === "em" || token.type === "strong") && token.tokens) return token.tokens.map(inlineText).join("");
+    return token.type === "codespan" ? token.text : token.raw;
+  }
+  return Lexer.lexInline(content).map(inlineText).join("").trim();
 }
 
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
@@ -955,27 +966,222 @@ export const PlanEntry = memo(function PlanEntry({
   );
 });
 
-/** The subagents of the conversation still at work, to look in on. */
-export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | null; onOpen: (id: string) => void }) {
+/** Elapsed time of a subagent, live while it works. */
+function subagentElapsed(entry: SubagentEntry, now: number): number | null {
+  if (entry.startedMs == null) return null;
+  return Math.max(0, (entry.endedMs ?? now) - entry.startedMs);
+}
+
+/** The model and elapsed time of a working subagent, as its chip shows them. */
+function subagentChipSummary(entry: SubagentEntry, now: number): string[] {
+  const parts: string[] = [];
+  if (entry.model) parts.push(modelShortName(entry.model));
+  const elapsed = subagentElapsed(entry, now);
+  if (elapsed != null) parts.push(formatDuration(elapsed));
+  return parts;
+}
+
+/** The tone of a context percentage that nears its window, as Session Info shows it. */
+function contextToneClass(percent: number): string | undefined {
+  const tone = meterTone(percent);
+  return tone === "danger" ? styles.meterDanger : tone === "warning" ? styles.meterWarning : undefined;
+}
+
+function SubagentChip({
+  taskId,
+  entry,
+  now,
+  onOpen,
+}: {
+  taskId: string;
+  entry: SubagentEntry;
+  now: number;
+  onOpen: (id: string) => void;
+}) {
   const tx = useTx();
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const chip = useRef<HTMLDivElement>(null);
+  const info = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = chip.current;
+    const area = el?.closest<HTMLElement>(`.${styles.composerArea}`);
+    if (!el || !area) return;
+    const doc = el.ownerDocument;
+    return () => {
+      const active = doc.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- The popup portal can open after the effect runs.
+      if (!el.contains(active) && !info.current?.closest("[data-popup]")?.contains(active)) return;
+      // Wait for React to finish removing the chip, before the editor's focus timer runs.
+      queueMicrotask(() => {
+        if (!area.isConnected || (doc.activeElement && doc.activeElement !== doc.body)) return;
+        // The same update may have archived the task.
+        const task = useAgents.getState().tasks.get(taskId);
+        const input = area.querySelector<HTMLElement>("[data-agent-composer] .cm-content");
+        if (!input || !task || task.status === "archived") return;
+        // On touch, focus the surrounding area to avoid opening the keyboard.
+        const touch = useFormFactor.getState().touch;
+        if (touch) area.tabIndex = -1;
+        (touch ? area : input).focus({ preventScroll: true });
+      });
+    };
+  }, [taskId]);
+
+  const name = entry.description || subagentTitle(entry);
+  const summary = subagentChipSummary(entry, now).join(" · ");
+  return (
+    <div ref={chip} className={styles.subagentChip}>
+      <button
+        type="button"
+        className={styles.subagentChipMain}
+        onClick={() => onOpen(entry.id)}
+        title={[entry.description, entry.activity].filter(Boolean).join("\n") || undefined}
+      >
+        <SubagentStatusIcon status={entry.status} />
+        <span className={styles.subagentChipTitle}>{name}</span>
+        {entry.description && entry.title && entry.title !== entry.description && (
+          <span className={styles.subagentChipType}>{entry.title}</span>
+        )}
+      </button>
+      <button
+        type="button"
+        ref={anchor}
+        className={styles.subagentChipDetails}
+        aria-label={tx`Subagent Info for ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          // Keep focus here so Escape returns to this button, also after a mouse click.
+          anchor.current?.focus();
+          setOpen((shown) => !shown);
+        }}
+      >
+        {summary ? <span className={styles.subagentChipDetailsText}>{summary}</span> : <Icon name="info" size={11} />}
+      </button>
+      <Popup
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={anchor}
+        placement="top-end"
+        trapFocus={open}
+        role="dialog"
+        aria-label={tx("Subagent Info")}
+        className={styles.contextPopover}
+      >
+        <SubagentInfo ref={info} entry={entry} now={now} />
+      </Popup>
+    </div>
+  );
+}
+
+function SubagentInfo({ ref, entry, now }: { ref: Ref<HTMLDivElement>; entry: SubagentEntry; now: number }) {
+  const tx = useTx();
+  const model = entry.model ? modelShortName(entry.model) : null;
+  const context = entry.context ?? null;
+  const usage =
+    context && context.size != null && context.size > 0
+      ? usageLabel({ used: context.used, size: context.size, cost: null })
+      : null;
+  const percent = usage?.percent ?? null;
+  const contextDetail = usage
+    ? usage.detail
+    : context
+      ? tx("{tokens} tokens").replace("{tokens}", tokenCount(context.used))
+      : null;
+  const elapsed = subagentElapsed(entry, now);
+  return (
+    <div ref={ref} className={styles.contextDetails}>
+      <div className={styles.sessionInfoHeader}>
+        <strong>
+          <T>Subagent Info</T>
+        </strong>
+        {model && (
+          <span className={styles.sessionInfoModel} title={entry.model ?? undefined}>
+            {model}
+          </span>
+        )}
+      </div>
+      {contextDetail != null && (
+        <div className={styles.sessionInfoSection}>
+          <div className={styles.sessionInfoSectionTitle}>
+            <T>Context Window</T>
+          </div>
+          <div
+            className={clsx(styles.sessionInfoRow, percent != null && contextToneClass(percent))}
+            data-tone={percent != null ? meterTone(percent) : undefined}
+          >
+            <span>{contextDetail}</span>
+            {percent != null && <span className={styles.sessionInfoPercent}>{percent}%</span>}
+          </div>
+          {percent != null && (
+            <div className={styles.contextProgressTrack} aria-hidden>
+              <span
+                className={clsx(styles.contextProgressFill, contextToneClass(percent))}
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+      {elapsed != null && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Elapsed</T>
+          </span>
+          <span className={styles.sessionInfoValue}>{formatDuration(elapsed)}</span>
+        </div>
+      )}
+      <div className={styles.sessionInfoRow}>
+        <span>
+          <T>Tool calls</T>
+        </span>
+        <span className={styles.sessionInfoValue}>{entry.tools}</span>
+      </div>
+      {entry.activity && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Current activity</T>
+          </span>
+          <span className={clsx(styles.sessionInfoValue, styles.subagentInfoActivity)} title={entry.activity}>
+            {entry.activity}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The subagents of the conversation still at work, to look in on. */
+export function WorkingSubagents({
+  taskId,
+  entries,
+  onOpen,
+}: {
+  taskId: string;
+  entries: AgentEntry[] | null;
+  onOpen: (id: string) => void;
+}) {
   const working = (entries ?? []).filter((e): e is SubagentEntry => e.type === "subagent" && subagentWorking(e.status));
   if (!working.length) return null;
+  return <WorkingSubagentStrip taskId={taskId} working={working} onOpen={onOpen} />;
+}
+
+function WorkingSubagentStrip({
+  taskId,
+  working,
+  onOpen,
+}: {
+  taskId: string;
+  working: SubagentEntry[];
+  onOpen: (id: string) => void;
+}) {
+  const tx = useTx();
+  const now = useNow(1000);
   return (
     <div className={styles.subagentStrip} aria-label={tx("Subagents at work")}>
-      {working.map((e) => (
-        <button
-          key={e.id}
-          type="button"
-          className={styles.subagentChip}
-          onClick={() => onOpen(e.id)}
-          title={[e.description, e.activity].filter(Boolean).join("\n") || undefined}
-        >
-          <SubagentStatusIcon status={e.status} />
-          <span className={styles.subagentChipTitle}>{e.description || subagentTitle(e)}</span>
-          {e.description && e.title && e.title !== e.description && (
-            <span className={styles.subagentChipType}>{e.title}</span>
-          )}
-        </button>
+      {working.map((entry) => (
+        <SubagentChip key={entry.id} taskId={taskId} entry={entry} now={now} onOpen={onOpen} />
       ))}
     </div>
   );

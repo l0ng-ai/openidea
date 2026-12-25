@@ -622,6 +622,7 @@ lsp_open_typescript_file                     trusted_file       project_host bin
 lsp_prepare_rename                           trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
+lsp_rename_policy                            trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
 lsp_resolve_class_file                       trusted            project_host bindings async
 lsp_resolve_code_action                      trusted_file       project_host bindings async
@@ -1087,6 +1088,7 @@ term_write                                   always             project_host bin
 text_highlights                              always             project_host bindings async
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
+tools_catalog                                outside_project    project_host bindings sync
 tools_download_update                        outside_restricted project_host bindings async
 tools_install                                outside_project    project_host bindings async
 tools_install_downloaded_updates             outside_restricted project_host bindings async

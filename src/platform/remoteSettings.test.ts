@@ -519,6 +519,24 @@ describe("remote client settings", () => {
       editor: { fontSize: 19, tabSize: 8 },
     });
   });
+  it("keeps Inheritors off for SSH projects without overwriting the host's editor preferences", async () => {
+    const key = "editor.inlay.codeVisionInheritors";
+    const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify(remote) : { ...local, editor: { ...local.editor, inlay } },
+    );
+    const settings = await call(commands.settingsSet("global", key, "false"));
+    expect(invoke).toHaveBeenCalledWith("settings_set", { scope: "global", key, value: "false" }, undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set" }),
+      undefined,
+    );
+    expect(settings).toMatchObject({ editor: { inlay, tabSize: 2 } });
+    await loadSettings();
+    expect(useProject.getState().settings?.editor?.inlay).toMatchObject(inlay);
+  });
+
   it("writes a client preference only to local global settings and returns merged settings", async () => {
     const settings = await call(commands.settingsSet("project", "editor.fontSize", "19"));
     expect(invoke).toHaveBeenCalledWith(

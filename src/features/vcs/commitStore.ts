@@ -20,7 +20,7 @@ import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
 import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
-import { useVcs, vcsKindOf } from "./store";
+import { logOf, useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -505,17 +505,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     const sources = previewRoot ? [previewRoot] : amendedRepositories();
     const heads = await Promise.all(
       sources.map((repo) =>
-        call(
-          commands.vcsLog(repo, {
-            branch: "HEAD",
-            path: null,
-            author: null,
-            text: null,
-            range: null,
-            skip: 0,
-            limit: 1,
-          }),
-        ).then(
+        logOf("HEAD", 1, null, repo).then(
           ([commit]) => commit,
           // No commits yet.
           () => undefined,
@@ -621,10 +611,11 @@ export function captureCommitDraft() {
     messageChangelist: list,
     excludedHunks,
     excludedHunkLines,
+    fixupTarget,
   } = useCommit.getState();
   const { root } = useVcs.getState();
   const amendInDialog = amend && dialogList !== null;
-  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, text: draftText() };
+  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, fixupTarget, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */
@@ -644,6 +635,8 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
   const current = captureCommitDraft();
   const active =
     current.root === finished.root && current.list === finished.list && current.message === finished.message;
+  // The message may stay in the field, but Commit and Rebase was offered for this commit only, as in IDEA.
+  if (current.fixupTarget === finished.fixupTarget) useCommit.setState({ fixupTarget: null });
   flushDraft();
   if (
     finished.root &&
