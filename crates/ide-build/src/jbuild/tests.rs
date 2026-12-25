@@ -2759,6 +2759,38 @@ fn a_launch_builds_a_linked_project_that_was_never_installed() {
     assert_eq!(run_app(&built.class_paths), "workspace");
 }
 
+/// #13601: the build state of a project linked from outside the root was written into the project.
+#[test]
+fn a_project_linked_from_outside_the_root_gets_no_build_state() {
+    let cache = Path::new("cache");
+    let base = cache.join("java-build");
+    assert_eq!(model::reactor_dir(cache, ""), base.join("_root"));
+    assert_eq!(model::reactor_dir(cache, "a/b"), base.join("a/b"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let core = ide_core::canonicalize(elsewhere.path()).unwrap().join("core").to_string_lossy().replace('\\', "/");
+    let outside = [core.as_str(), "../core", "../other"].map(|dir| model::reactor_dir(cache, dir));
+    for dir in &outside {
+        assert_eq!(dir.parent(), Some(base.join("_linked").as_path()));
+    }
+    assert!(outside[0] != outside[1] && outside[1] != outside[2]);
+
+    let projects = [
+        (core.as_str(), standalone_pom("core", "1.0-SNAPSHOT", &[])),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let source = format!("{core}/src/main/java/c/C.java");
+    let files = [(source.as_str(), CORE_SRC), SOURCES[1]];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let mut left: Vec<_> =
+        fs::read_dir(&core).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["pom.xml", "src", "target"]);
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
 #[test]
 fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_each() {
     // Linked in the order that prepares `core` before the `helper` it uses.
