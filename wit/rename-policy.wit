@@ -1,0 +1,33 @@
+package openidea:plugin@1.27.0;
+
+/// Optional rename policy export. Separate from the API 1.21 rename-provider:
+/// existing components need not implement a new function.
+interface rename-policy-provider {
+    use types.{position};
+
+    record document {
+        path: string,
+        language: string,
+        version: u64,
+        text: string,
+    }
+
+    variant decision {
+        not-applicable,
+        allowed,
+        rejected(string),
+    }
+
+    /// With no new-name, checks whether the symbol can be renamed.
+    /// With a name, checks both the symbol and the proposed name.
+    check: func(doc: document, at: position, new-name: option<string>) -> decision;
+}
+
+world rename-policy-exports {
+    export rename-policy-provider;
+}
+
+world plugin-rename-policy {
+    include plugin;
+    export rename-policy-provider;
+}

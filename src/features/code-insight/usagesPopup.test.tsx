@@ -706,7 +706,7 @@ it("shows a library class's usages in Project and Libraries, and can leave the l
     channels.length = 0;
     await act(async () => void showUsagesPopup());
     await vi.waitFor(() => expect(libraries()).toBe(true));
-    act(() => channels[0]!.onmessage({ locations: [at(1), at(2)], incomplete: null, librariesSearched: true }));
+    act(() => channels.at(-1)!.onmessage({ locations: [at(1), at(2)], incomplete: null, librariesSearched: true }));
     await act(() => new Promise((r) => setTimeout(r, 350)));
     expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true, scope: "libraries" });
     expect(screen.getAllByRole("option")).toHaveLength(2);

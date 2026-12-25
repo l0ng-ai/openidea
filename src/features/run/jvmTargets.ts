@@ -159,6 +159,12 @@ interface ClassFrame {
   inheritsFrom?: { col: number; base: string };
 }
 
+/** The class the Kotlin compiler puts a file's top-level declarations in: `Order_serviceKt` for `order-service.kt`. */
+function kotlinFileClass(stem: string): string {
+  const name = stem.replace(/[^\p{L}0-9]/gu, "_");
+  return `${/^[0-9]/.test(name) ? "_" : ""}${name.charAt(0).toUpperCase()}${name.slice(1)}Kt`;
+}
+
 /** Targets of a Java (`kotlin = false`) or Kotlin source file. */
 export function scanJvmTargets(src: string, relPath: string, kotlin: boolean): JvmTarget[] {
   return scan(src, relPath, kotlin).targets;
@@ -334,7 +340,7 @@ function scan(src: string, relPath: string, kotlin: boolean) {
         if (!owner) {
           const jvmName = /@file:JvmName\(\s*"([^"]+)"\s*\)/.exec(src)?.[1];
           const stem = (relPath.split("/").pop() ?? relPath).replace(/\.kts?$/, "");
-          const facade = jvmName ?? `${stem.charAt(0).toUpperCase()}${stem.slice(1)}Kt`;
+          const facade = jvmName ?? kotlinFileClass(stem);
           out.push({ line: tokens[i]!.line, kind: "main", className: qualify(facade) });
         } else if ((owner.kind === "object" || owner.companion) && annotations.includes("JvmStatic")) {
           // Companion members become statics of the enclosing class.
