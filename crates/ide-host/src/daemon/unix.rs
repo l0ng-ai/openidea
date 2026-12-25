@@ -157,7 +157,7 @@ fn process_exists(pid: i32) -> bool {
     if !rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok()) {
         return false;
     }
-    zombie(pid)
+    !zombie(pid)
 }
 
 /// Whether `pid` is a zombie: it has exited but its parent hasn't reaped it yet. Linux reads
@@ -175,7 +175,7 @@ fn zombie(pid: i32) -> bool {
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .map_or(true, |out| !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
 }
 
 /// Processes started as `openidea-server --daemon <socket> <build>`.
@@ -336,7 +336,7 @@ impl Listener {
 
 #[cfg(test)]
 mod tests {
-    use super::daemon_pids_in;
+    use super::*;
 
     #[test]
     fn finds_the_daemon_of_a_socket_in_the_process_list() {
@@ -350,10 +350,24 @@ mod tests {
     }
 
     #[test]
+    fn an_exited_process_nobody_reaped_does_not_exist() {
+        assert!(process_exists(std::process::id() as i32));
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as i32;
+        assert!(process_exists(pid));
+        child.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_exists(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!process_exists(pid));
+        child.wait().unwrap();
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
-    fn the_running_process_is_not_a_zombie() {
-        assert!(!zombie(std::process::id() as i32));
-        // `ps` reports a `stat=` of "Z+" style states; `/proc/<pid>/stat` puts the state
-        // right after the parenthesis of a `comm` that may itself contain spaces.
+    fn lists_processes_from_proc() {
+        let own = std::process::id().to_string();
+        assert!(process_lines().unwrap().lines().any(|line| line.split(' ').next() == Some(&*own)));
     }
 }
