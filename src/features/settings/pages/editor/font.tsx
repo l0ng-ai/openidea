@@ -76,14 +76,15 @@ function SizeRow() {
     };
   }, [family, size]);
 
-  const naturalHeight = (measured?.family === family && measured.size === size ? measured.height : null) ?? size * 1.2;
+  const known = measured?.family === family && measured.size === size;
+  const naturalHeight = (known ? measured.height : null) ?? size * 1.2;
 
   // With a multiplier, the pixel line height follows the font and size.
   useEffect(() => {
-    if (spacing <= 0) return;
+    if (spacing <= 0 || !known) return;
     const next = Math.ceil(naturalHeight * spacing);
     if (next !== line) setLine(next);
-  }, [spacing, naturalHeight, line, setLine]);
+  }, [spacing, known, naturalHeight, line, setLine]);
 
   const changeUnit = async (unit: string) => {
     if (unit === "px") {
@@ -101,7 +102,7 @@ function SizeRow() {
 
   const changeSpacing = (value: number) => {
     setSpacing(value);
-    setLine(Math.ceil(naturalHeight * value));
+    if (known) setLine(Math.ceil(naturalHeight * value));
   };
 
   return (
