@@ -348,7 +348,9 @@ pub fn forget_window(app: &AppHandle, window: &str) {
 }
 
 fn automatic_enabled(app: &AppHandle) -> bool {
-    updates_configured(app) && app.state::<AppState>().global_settings.effective().general.auto_check_updates
+    let settings = &app.state::<AppState>().global_settings;
+    updates_configured(app)
+        && settings.read_effective(|s| s.general.auto_check_updates && !s.general.block_background_requests)
 }
 
 /// Called after an ordinary window has installed its event handlers. The task survives window closes and HMR.

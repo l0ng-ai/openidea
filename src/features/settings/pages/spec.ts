@@ -13,6 +13,8 @@ export type OptionSpec =
       key: string;
       label: string;
       hint?: ReactNode;
+      /** Runs in the background: disabled, with the reason, while background network requests are blocked. */
+      background?: boolean;
       /** Dependent options, indented and disabled while unchecked. */
       children?: Exclude<OptionSpec, { kind: "custom" }>[];
     }

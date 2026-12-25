@@ -80,6 +80,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["remoteDevelopment"],
     &["settingsSync"],
     &["editor", "customSchemes"],
+    // A project must not let the IDE connect again.
+    &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
