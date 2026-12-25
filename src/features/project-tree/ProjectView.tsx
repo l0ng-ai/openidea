@@ -1237,11 +1237,8 @@ export function ProjectView() {
         shortcut: shortcutLabel("project.open", "F4"),
         run: () => void openFile(menuPath),
       };
-      showContextMenu(e, [
-        jump,
-        { kind: "separator" },
-        ...menuGroupItems("projectView", { paths: [menuPath], dirs: [false] }),
-      ]);
+      const contributed = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      showContextMenu(e, contributed.length ? [jump, { kind: "separator" }, ...contributed] : [jump]);
       return;
     }
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
