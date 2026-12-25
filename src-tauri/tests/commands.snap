@@ -899,6 +899,7 @@ remote_import_local                          trusted            desktop      bin
 remote_invoke                                always             desktop      bindings async
 remote_list                                  always             project_host bindings async
 remote_mkdir                                 trusted            project_host bindings async
+remote_new_project_invoke                    always             desktop      bindings async
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
 remote_read_bytes                            trusted            project_host bindings async
