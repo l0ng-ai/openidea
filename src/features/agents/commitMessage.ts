@@ -36,13 +36,14 @@ import {
 
 const PATCH_BUDGET = 48_000;
 const FILE_BUDGET = 8_000;
+const OMITTED_BUDGET = 4_000;
 const RECENT_SUBJECTS = 5;
 const TIMEOUT_MS = 180_000;
 const NOTIFICATION_KEY = "agents.commitMessage";
 
 /**
  * `patch` within `budget` characters: files too long for `perFile` keep their beginning,
- * and the files that no longer fit are listed by name.
+ * and the files that no longer fit are listed by name, as many as `OMITTED_BUDGET` holds.
  */
 export function fitPatch(patch: string, budget = PATCH_BUDGET, perFile = FILE_BUDGET): string {
   if (patch.length <= budget) return patch;
@@ -62,7 +63,15 @@ export function fitPatch(patch: string, budget = PATCH_BUDGET, perFile = FILE_BU
       omitted.push(/ b\/(.*)$/.exec(head)?.[1] ?? head);
     }
   }
-  return omitted.length ? `${out}\nDiff omitted for: ${omitted.join(", ")}\n` : out;
+  if (!omitted.length) return out;
+  // Thousands of files can be left out: name the first ones and count the rest.
+  let names = 0;
+  for (let length = 0; names < omitted.length; names++) {
+    length += omitted[names]!.length + 2;
+    if (length > OMITTED_BUDGET) break;
+  }
+  const rest = omitted.length - names;
+  return `${out}\nDiff omitted for: ${omitted.slice(0, names).join(", ")}${rest ? ` and ${rest} more files` : ""}\n`;
 }
 
 export function commitMessagePrompt(
