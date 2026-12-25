@@ -829,9 +829,16 @@ export function recentRemotes(): RecentRemote[] {
   }
 }
 
+/** Where the last seen icon of the remote project at `location` is kept while it is a recent project. */
+export const remoteIconKey = (location: string) => `openidea.projectIcon.seen:${location}`;
+
 function saveRemotes(list: RecentRemote[]) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+    const before = recentRemotes();
+    const kept = list.slice(0, RECENT_MAX);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(kept));
+    for (const r of before)
+      if (!kept.some((k) => sameRemote(k, r))) localStorage.removeItem(remoteIconKey(remoteLocation(r.target, r.path)));
   } catch {
     /* storage unavailable */
   }
