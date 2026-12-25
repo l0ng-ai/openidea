@@ -106,6 +106,8 @@ export const commands = {
 	 *  before a task exists (skills and custom commands on disk included).
 	 */
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
+	/**  Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session. */
+	agentCompletePrompt: (service: string, model: string, protocol: AiProtocol, prompt: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_complete_prompt", { service, model, protocol, prompt })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
 	/**
@@ -9196,9 +9198,15 @@ export type CommitSettings = {
 	doubleClickOpensDiff?: boolean | null,
 	/**  Team conventions for Generate Commit Message with Agent, added to its prompt. */
 	agentInstructions?: string,
-	/**  The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent. */
+	/**
+	 *  The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+	 *  `service:<id>` asks a model of that provider directly, without an agent.
+	 */
 	agent?: string,
-	/**  That agent's model for commit messages; empty keeps the model the agent would use. */
+	/**
+	 *  That agent's model for commit messages; empty keeps the model the agent would use.
+	 *  `<protocol>:<model>` for a provider.
+	 */
 	agentModel?: string,
 	/**  That model's thinking level for commit messages; empty keeps the agent's. */
 	agentEffort?: string,

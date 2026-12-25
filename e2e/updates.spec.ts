@@ -139,7 +139,7 @@ test("Updates checks for language server updates daily and downloads them only w
   await expect(download).not.toBeChecked();
   await expect(
     dialog.getByText(
-      "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+      "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
     ),
   ).toBeVisible();
   await expect(download).toBeEnabled();

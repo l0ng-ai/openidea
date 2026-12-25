@@ -70,3 +70,71 @@ export function typedImeCommit(
 
 /** Whether a keydown is the `'` key, which Pinyin input methods take as a syllable separator. */
 export const isQuoteKey = (e: KeyboardEvent) => e.code === "Quote" || e.key === "'";
+
+declare module "react" {
+  // oxlint-disable-next-line typescript/no-unused-vars -- matches React's HTMLAttributes<T> signature
+  interface HTMLAttributes<T> {
+    /** WHATWG HTML `writingsuggestions` attribute (inline predictive text in WebKit / Chromium). */
+    writingsuggestions?: "true" | "false";
+  }
+}
+
+export type EnterKeyHint = "enter" | "done" | "go" | "next" | "previous" | "search" | "send";
+
+/**
+ * CodeMirror `contentAttributes` for natural-language prose editors (Agent composer,
+ * commit messages, PR review comments). Touch devices enable native OS autocorrect,
+ * predictive text (including inline writing suggestions, overriding `<html
+ * writingsuggestions="false">`), sentence capitalization, and spell check. Desktop
+ * keeps `writingsuggestions="false"` to avoid macOS WebKit's closing-window candidate
+ * crash (#9348).
+ */
+export function proseEditorAttributes(
+  touch: boolean,
+  { desktopSpellCheck = false, enterKeyHint }: { desktopSpellCheck?: boolean; enterKeyHint?: EnterKeyHint } = {},
+): Record<string, string> {
+  if (touch) {
+    return {
+      spellcheck: "true",
+      autocorrect: "on",
+      autocapitalize: "sentences",
+      writingsuggestions: "true",
+      ...(enterKeyHint ? { enterkeyhint: enterKeyHint } : {}),
+    };
+  }
+  return {
+    spellcheck: desktopSpellCheck ? "true" : "false",
+    autocorrect: "off",
+    autocapitalize: "off",
+    writingsuggestions: "false",
+  };
+}
+
+export interface ProseInputProps {
+  spellCheck: boolean;
+  autoComplete: "off";
+  autoCorrect: "on" | "off";
+  autoCapitalize: "sentences" | "off";
+  enterKeyHint?: EnterKeyHint;
+  writingsuggestions?: "true";
+}
+
+/**
+ * HTML attributes for native `<textarea>` / `<input>` natural-language prose fields.
+ * Touch devices enable OS autocorrect, predictive text, inline writing suggestions,
+ * sentence capitalization, and spell check; desktop leaves `writingsuggestions`
+ * inherited as `"false"` (#9348).
+ */
+export function proseInputProps(
+  touch: boolean,
+  { desktopSpellCheck = false, enterKeyHint }: { desktopSpellCheck?: boolean; enterKeyHint?: EnterKeyHint } = {},
+): ProseInputProps {
+  return {
+    spellCheck: touch ? true : desktopSpellCheck,
+    autoComplete: "off",
+    autoCorrect: touch ? "on" : "off",
+    autoCapitalize: touch ? "sentences" : "off",
+    ...(touch ? { writingsuggestions: "true" as const } : {}),
+    ...(touch && enterKeyHint ? { enterKeyHint } : {}),
+  };
+}

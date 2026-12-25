@@ -211,6 +211,19 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("keeps literal exclamation marks in required values and skips negated conditions", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"tag=go!", "!debug", "type!=test"})
+class ItemController {
+    @GetMapping(path = "/items", headers = {"X-Mode=!live", "!X-Skip", "X-Id!=bad"})
+    String list() { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?tag=go!\nX-Mode: !live\n",
+    );
+  });
+
   it("includes headers required by name while keeping bound defaults", () => {
     const [controller] = springControllers(`
 @RestController

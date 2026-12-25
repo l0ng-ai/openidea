@@ -60,10 +60,11 @@ fn files(idx: &ProjectIndex, q: &str) -> Vec<String> {
 fn assert_filename_only(idx: &ProjectIndex, path: &str) {
     assert!(files(idx, path).iter().any(|found| found == path), "{path} must be findable");
     let data = idx.shared.data.read();
-    let entry = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == path).unwrap();
-    assert!(entry.ignored, "{path} must remain classified as ignored");
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == path).unwrap();
+    let entry = data.files[slot].as_ref().unwrap();
+    assert!(data.ignored_of(slot as u32), "{path} must remain classified as ignored");
     assert_eq!(entry.hash, [0; 32], "{path} must not be content-hashed");
-    assert_eq!(entry.sym_len, 0, "{path} must not have symbols");
+    assert_eq!(data.hot.rows[slot].sym_len, 0, "{path} must not have symbols");
 }
 
 #[test]
@@ -422,7 +423,7 @@ pub(crate) fn write_at(path: &Path, text: &str, modified: std::time::SystemTime)
 
 /// The names of the symbols indexed for `path`.
 pub(crate) fn symbol_names(data: &crate::data::IndexData, path: &Path) -> Vec<String> {
-    data.get(path).map_or_else(Vec::new, |e| data.symbols_of(e).map(|s| s.name.to_owned()).collect())
+    data.slot(path).map_or_else(Vec::new, |slot| data.symbols_of(slot).map(|s| s.name.to_owned()).collect())
 }
 
 /// A file whose name is not UTF-8 and one really named with U+FFFD, which both are shown as,
@@ -576,7 +577,8 @@ fn binary_files_are_classified_from_their_head_and_text_is_read_past_it() {
     assert_eq!(symbols(&idx, "past_the_sniff", SymbolFilter::All), vec!["past_the_sniff"]);
     assert!(symbols(&idx, "head", SymbolFilter::All).is_empty());
     let data = idx.shared.data.read();
-    let logo = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == "img/logo.rs").unwrap();
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == "img/logo.rs").unwrap();
+    let logo = data.files[slot].as_ref().unwrap();
     assert_eq!(logo.hash, [0; 32], "a binary file is not read whole to be hashed");
 }
 
@@ -1219,7 +1221,7 @@ fn files_matching_until_uses_hot_files_skips_ignored_and_stops_on_lock_waits() {
 #[cfg(unix)]
 #[test]
 fn files_matching_uses_original_bytes_for_non_utf8_paths() {
-    use crate::data::{FileEntry, FileRecord};
+    use crate::data::{FileRecord, NewFile};
     use std::os::unix::ffi::OsStrExt;
 
     let f = Fixture::new(&[("src/bad-�.rs", "")]);
@@ -1227,7 +1229,7 @@ fn files_matching_uses_original_bytes_for_non_utf8_paths() {
     let rel = Path::new(OsStr::from_bytes(b"src/bad-\xff.rs"));
     let invalid = f.root.join(rel);
     // Insert directly so the case runs even on filesystems that reject this filename.
-    let (entry, symbols) = FileEntry::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
+    let (entry, symbols) = NewFile::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
     idx.shared.data.write().insert(entry, symbols);
 
     for (glob, expected) in [("bad-?.rs", invalid), ("bad-�.rs", f.root.join("src/bad-�.rs"))] {
@@ -2098,6 +2100,38 @@ fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(idx.shared.data.read().key_scans(), scans);
     assert_eq!(idx.status().files, 4);
+}
+
+/// A project attached from an ignored folder of the open one, e.g. a Git worktree in `.wt/`.
+#[test]
+fn an_ignore_rule_change_keeps_the_files_of_nested_content_roots() {
+    let fx = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".gitignore", ".wt/\n"),
+        ("src/outer.ts", "export function outer() {}\n"),
+        (".wt/feature/inner.ts", "export function inner() {}\n"),
+        (".wt/feature/gen/made.ts", "export function made() {}\n"),
+    ]);
+    let idx = fx.open();
+    let nested = fx.root.join(".wt/feature");
+    idx.set_scope(vec![nested.clone()], Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+
+    fx.write(".gitignore", ".wt/\nother/\n");
+    idx.ignore_rules_changed(std::slice::from_ref(&fx.root));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+    assert_eq!(symbols(&idx, "outer", SymbolFilter::All), ["outer"]);
+
+    // Rules that change in both at once apply to both.
+    fx.write(".gitignore", ".wt/\nsrc/\n");
+    fx.write(".wt/feature/.gitignore", "gen/\n");
+    idx.ignore_rules_changed(&[fx.root.clone(), nested.clone()]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(symbols(&idx, "outer", SymbolFilter::All).is_empty());
+    assert!(symbols(&idx, "made", SymbolFilter::All).is_empty());
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
 }
 
 #[test]
