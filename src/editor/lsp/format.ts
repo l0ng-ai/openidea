@@ -294,8 +294,36 @@ function applyFormatChanges(
   }
   const annotations = [isolateHistory.of("full")];
   if ("context" in target) target.edit(changes, "format.reformat", annotations);
-  else dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
+  else {
+    dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
+    resetHorizontalScrollIfFits(target);
+  }
   return { applied: true, changes: changes.length, lines: formattedLines(doc, changes) };
+}
+
+/**
+ * Formatting a file whose only long line just got split (e.g. pasting a long JSON string and
+ * formatting it) leaves the view horizontally scrolled into empty space: the horizontal-scroll
+ * hold spacer keeps the old scroll range alive, so the scrollbar stays at its far end and clicks
+ * land on blank area away from the caret. When the formatted content fits the viewport, reset the
+ * horizontal scroll so the view returns to its normal width (#13794).
+ */
+export function resetHorizontalScrollIfFits(view: EditorView): void {
+  view.requestMeasure({
+    read: () => {
+      const spacer = view.scrollDOM.querySelector<HTMLElement>(":scope > .cm-openidea-scrollHold");
+      // Measure the real content width: the spacer itself extends the scroll range.
+      if (spacer) spacer.style.display = "none";
+      try {
+        return view.scrollDOM.scrollWidth;
+      } finally {
+        if (spacer) spacer.style.display = "";
+      }
+    },
+    write: (contentWidth) => {
+      if (contentWidth <= view.scrollDOM.clientWidth && view.scrollDOM.scrollLeft !== 0) view.scrollDOM.scrollLeft = 0;
+    },
+  });
 }
 
 /**
