@@ -569,6 +569,8 @@ mod tests {
                 reply: Some("In \nparser.rs".into()),
                 tools: 1,
                 activity: Some("Read lib.rs".into()),
+                model: None,
+                context: None,
                 started_ms: 10.0,
                 ended_ms: Some(20.0),
                 cancellable: true,

@@ -24,13 +24,14 @@ OpenIDEA 本身不带模型或账号：它启动你已安装并登录的 agent�
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
 | CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
+| TRAE CLI           | `traecli acp serve`         | `traecli`             |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
 | Jcode              | `jcode acp`                 | `jcode login`         |
 | Mistral Vibe       | `vibe-acp`                  | `vibe`                |
 | Hermes Agent       | `hermes acp`                | `hermes model`        |
-| Google Antigravity | `agy acp`                   | `agy acp --login`     |
+| Google Antigravity | `agy acp`                   | `agy login`           |
 
 **Claude Code** 和 **Codex** 通过它们自己的协议驱动（Claude Code 的 stream-json 模式和 `codex app-server`）。它们的 ACP 适配器（`claude-acp`、`codex-acp`）不再列出；已经在用它们的任务照常运行，为这两个 id 写一个 [agent 文件](#添加自定义-agent)也会重新列出。agent 需要登录时，任务中会提示该运行哪条命令。
 

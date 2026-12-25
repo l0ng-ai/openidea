@@ -52,6 +52,7 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -112,7 +113,7 @@ import {
   type LocalAppearanceOverride,
 } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { languageInfo } from "./languages";
+import { indentationBased, languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -450,8 +451,12 @@ export function indentPastedText(
  * after nothing but whitespace starts at the line's proper indentation.
  * In YAML a paste inside an empty key stays inside it, one after a script
  * (`run: |`) stays out of it, and a pasted script keeps its own layout.
+ * In indentation-based languages (Python, GDScript) a block keeps the column
+ * it is pasted at and its own structure, in both modes; after a line that
+ * opens a block it becomes that block's body.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", languageId?: string): Extension {
+  const blocksByIndent = indentationBased(languageId);
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
@@ -472,12 +477,21 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       let above = line;
       while (above.number > 1 && !above.text.trim()) above = start.doc.line(above.number - 1);
       const isYaml = start.facet(language)?.name === "yaml";
+      // A language without a CodeMirror mode gets its indentation from
+      // `fallbackIndent`, which guesses from the previous line — for a pasted
+      // block that guess cannot know where the block's structure ends, so the
+      // paste column is kept and the block is not re-indented line by line.
+      const modelessIndent = start.languageDataAt<boolean>("indentFromFallback", from).some(Boolean);
+      // The body of a block that has none yet is certain: it goes one level in.
+      const emptyBlock = blocksByIndent && above !== line && /:\s*(?:#.*)?$/.test(above.text);
+      const keepColumn = (modelessIndent || blocksByIndent) && !emptyBlock;
       const scalar = isYaml ? yamlScalarAt(start, from, above) : null;
       const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
-      if (atIndent) {
+      if (atIndent && !keepColumn) {
         let proper = getIndentation(start, line.from);
+        if (emptyBlock && !proper) proper = leadingColumns(above.text, tabSize) + unitCols;
         // With a comment after the key the language can't tell its children's column.
         const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
         const parentCol = parent ? leadingColumns(above.text, tabSize) + (parent.groups?.markers?.length ?? 0) : null;
@@ -508,7 +522,8 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       };
       // The language would pull a script's lines out of it.
       const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
-      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
+      if (mode !== "indentEachLine" || modelessIndent || blocksByIndent || script)
+        return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
@@ -726,8 +741,15 @@ export const fontZoom = StateField.define<number>({
       EditorView.editorAttributes.compute([f], (s) => {
         const z = s.field(f);
         const attrs: Record<string, string> = {};
-        if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
+        if (z) {
+          const prefs = editorPrefs();
+          const editor = useProject.getState().settings?.editor;
+          const baseSize = editor?.fontSize || 13;
+          const baseLine = editor?.lineHeight || 22;
+          // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
+          const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / baseSize) * 100) / 100 : 1.6;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)`;
+        }
         return attrs;
       }),
     ),
@@ -1215,7 +1237,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
   if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
-    out.push(pasteReindentFilter(k.reformatOnPaste));
+    out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
   // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
   const quotes = k.pairQuotes ? languageQuotes(o.language) : null;

@@ -1,21 +1,24 @@
 import { conversationOf } from "@/test/conversation";
 import { gzipSync } from "node:zlib";
+import { Lexer } from "marked";
 import * as phoneRoute from "@/phone/route";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
+import { ThoughtEntry } from "./session/toolEntries";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
 import * as ChangesTabMod from "./session/ChangesTab";
@@ -644,9 +647,46 @@ describe("conversation rows", () => {
 });
 
 describe("process folding", () => {
+  const issueLine = "Fix update_user_status — should not touch my_config_table";
+  it.each([
+    [issueLine, issueLine],
+    ["API_KEY v2_user_ID x__y 用户_状态", "API_KEY v2_user_ID x__y 用户_状态"],
+    ["*italic* _italic_ **bold** __bold__", "italic italic bold bold"],
+    ["\n  ## **Fix _user_id_** in `my_config_table`  \nMore", "Fix user_id in my_config_table"],
+    ["- Check (_user_id_), then __API_KEY__.", "Check (user_id), then API_KEY."],
+    ["* Keep `__init__` and a * b", "Keep __init__ and a * b"],
+    ["# Read [the docs](api_v2) for _private", "Read [the docs](api_v2) for _private"],
+    ["**[user_id](api_v2)** and `user_name`", "[user_id](api_v2) and user_name"],
+    ["**" + "a".repeat(252) + "**", "a".repeat(252)],
+    ["", "Reasoning"],
+    ["  \n ", "Reasoning"],
+    ["# ***", "Reasoning"],
+  ])("previews the first non-empty line of %j", (text, expected) => {
+    const { container } = render(
+      <ThoughtEntry task={task("A")} text={text} took={null} working={false} onDiagramDrawn={vi.fn()} />,
+    );
+    expect(container.querySelector("summary")?.textContent).toBe(expected);
+  });
+
+  it("keeps long thought previews intact without lexing unbounded delimiter runs", () => {
+    const lex = vi.spyOn(Lexer, "lexInline");
+    const props = { task: task("A"), took: null, working: false, onDiagramDrawn: vi.fn() };
+    const { container, rerender } = render(<ThoughtEntry {...props} text="" />);
+    for (const line of [
+      "_".repeat(20_000) + "a",
+      "_*a".repeat(1666) + "x",
+      "a".repeat(255) + "👩🏽‍💻 [user_id](api_v2)",
+      "a".repeat(255) + "e\u0301",
+    ]) {
+      rerender(<ThoughtEntry {...props} text={`# ${line}\nMore`} />);
+      expect(container.querySelector("summary")?.textContent).toBe(line);
+    }
+    expect(lex).not.toHaveBeenCalled();
+  });
+
   it("folds reasoning and tool calls into one block", async () => {
     backend.entries.set("A", [
-      { type: "thought", text: "think one" },
+      { type: "thought", text: "**think one**\n\nCheck `update_user_status`." },
       tool("one"),
       { type: "thought", text: "think two" },
       tool("two"),
@@ -668,7 +708,9 @@ describe("process folding", () => {
     const thought = (await screen.findByText("think one")).closest("details")!;
     expect(thought.open).toBe(false);
     open(thought);
-    expect(thought.querySelector(`.${styles.thoughtBody}`)).toHaveTextContent("think one");
+    const body = thought.querySelector(`.${styles.thoughtBody}`)!;
+    expect(body.querySelector("strong")).toHaveTextContent("think one");
+    expect(body.querySelector("code")).toHaveTextContent("update_user_status");
   });
 });
 
@@ -800,6 +842,10 @@ describe("working status", () => {
     running([tool("one", { status: "running" }), { type: "agent", text: "Found it" }]);
     await act(async () => {});
     expect(status).toHaveTextContent("Writing…");
+
+    const task = useAgents.getState().tasks.get("A")!;
+    act(() => useAgents.setState({ tasks: new Map([["A", { ...task, turnEnded: true }]]) }));
+    expect(status).toHaveTextContent("Running a subagent…");
   });
 });
 
@@ -2427,6 +2473,117 @@ describe("conversation loading", () => {
     expect(screen.getByText("Answer A")).toBe(answer);
     expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
     expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
+
+  it("opens a remote conversation at its latest page, then reads the rest once", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const history = backend.entries.get("A")!;
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    let finish!: () => void;
+    const rest = new Promise<void>((resolve) => (finish = resolve));
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request.mockResolvedValueOnce(page(1, history)).mockImplementationOnce(async () => {
+      await rest;
+      return page(0, older);
+    });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    const answer = await screen.findByText("Answer A");
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    await act(async () => finish());
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1, 0],
+    ]);
+    expect(backend.fetched).toEqual([]);
+  });
+
+  it("chunks large remote history ranges and keeps loading when the host returns a shorter page", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const makeEntries = (start: number, count: number): AgentEntry[] =>
+      Array.from({ length: count }, (_, i) => ({ type: "agent", text: `Entry ${start + i}` }));
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const tail = makeEntries(1100, 1);
+    // Simulate both client range chunking (500 entries) and a server byte-budget trim (200 entries).
+    const chunk1 = makeEntries(900, 200);
+    const chunk2 = makeEntries(400, 500);
+    const chunk3 = makeEntries(0, 400);
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request
+      .mockResolvedValueOnce(page(1100, tail))
+      .mockResolvedValueOnce(page(900, chunk1))
+      .mockResolvedValueOnce(page(400, chunk2))
+      .mockResolvedValueOnce(page(0, chunk3));
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Entry 1100")).toBeInTheDocument();
+    await waitFor(() => expect(useAgents.getState().entries.get("A")).toHaveLength(1101));
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1100, 600],
+      ["A", null, 900, 400],
+      ["A", null, 400, 0],
+    ]);
+
+    request.mockClear();
+    request
+      .mockResolvedValueOnce(page(600, makeEntries(600, 2)))
+      .mockResolvedValueOnce(page(100, makeEntries(100, 500)))
+      .mockResolvedValueOnce(page(0, makeEntries(0, 100)));
+    const all = await readEntries("A", null);
+    expect(all).toHaveLength(602);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 600, 100],
+      ["A", null, 100, 0],
+    ]);
+  });
+
+  it("falls back to unpaged entries when a remote host lacks agent_entries_mobile", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile", "agent_entries"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    vi.mocked(commands.agentEntriesMobile)
+      .mockClear()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          kind: "unavailable",
+          message: "openidea-server 0.1.50: command agent_entries_mobile is not available remotely",
+        },
+      });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(backend.fetched).toEqual(["A"]);
+  });
+
+  it("waits to load a kept-alive tab's conversation until the tab is shown", async () => {
+    backend.fetched = [];
+    const session = (shown: boolean) => (
+      <EditorShownProvider value={shown}>
+        <SessionEditor input={input("A")} />
+      </EditorShownProvider>
+    );
+    const { rerender } = render(session(false));
+    await act(async () => {});
+    expect(backend.fetched).toEqual([]);
+    rerender(session(true));
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(backend.fetched).toEqual(["A"]);
   });
 
   it("reads the images a long conversation leaves out when they are needed", async () => {

@@ -13,9 +13,9 @@ use std::sync::{Arc, Weak};
 
 pub const MAX_DOCUMENT_BYTES: usize = ide_lsp::MAX_INJECTED_DOCUMENT_BYTES;
 /// Files one plugin's graph covers per project and window.
-pub const MAX_FILES: usize = 20_000;
+pub const MAX_FILES: usize = 50_000;
 const MAX_EDGES: usize = 4096;
-const MAX_GRAPH_EDGES: usize = 200_000;
+const MAX_GRAPH_EDGES: usize = 1_000_000;
 const MAX_ACTOR_CHUNK: usize = 16;
 /// Upper bound on backward alias key expansion before falling back to a full scan.
 const MAX_REVERSE_ALIAS_KEYS: usize = 8192;

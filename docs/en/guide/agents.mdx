@@ -24,13 +24,14 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
 | CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
+| TRAE CLI           | `traecli acp serve`         | `traecli`             |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
 | Jcode              | `jcode acp`                 | `jcode login`         |
 | Mistral Vibe       | `vibe-acp`                  | `vibe`                |
 | Hermes Agent       | `hermes acp`                | `hermes model`        |
-| Google Antigravity | `agy acp`                   | `agy acp --login`     |
+| Google Antigravity | `agy acp`                   | `agy login`           |
 
 **Claude Code** and **Codex** are driven through their own protocols (Claude Code's stream-json mode and `codex app-server`). Their ACP adapters (`claude-acp`, `codex-acp`) are no longer listed; tasks that already use them keep working, and an [agent file](#add-a-custom-agent) for either id lists it again. If an agent needs you to sign in, the task tells you which command to run.
 
