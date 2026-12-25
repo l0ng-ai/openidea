@@ -10419,7 +10419,7 @@
   "Run Unit Tests": "运行单元测试",
   "Run Unit Tests with Coverage": "使用覆盖率运行单元测试",
   "Run Widget": "运行微件",
-  "Run `agy acp --login` in a terminal.": "在终端中运行 `agy acp --login`。",
+  "Run `agy login` in a terminal.": "在终端中运行 `agy login`。",
   "Run `auggie login` in a terminal.": "在终端中运行 `auggie login`。",
   "Run `claude auth login` in a terminal.": "在终端中运行 `claude auth login`。",
   "Run `codebuddy` in a terminal and sign in.": "在终端中运行 `codebuddy` 并登录。",
@@ -16120,5 +16120,9 @@
   "Unresolved Django URL reference": "未解析的 Django URL 引用",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "报告 {% url %} 标签中引号内的字面 URL 名称中，项目任何 urls.py 文件都未定义的那些名称。对于命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称，不作提示。",
   "URL name '{name}' not found": "未找到 URL 名称 '{name}'",
+  "Use nullish coalescing": "使用空值合并",
+  "Expand nullish coalescing": "展开空值合并",
+  "Convert relative import to absolute": "将相对导入转换为绝对导入",
+  "Convert absolute import to relative": "将绝对导入转换为相对导入",
   "Split into multiple declarations": "拆分为多个声明"
 }
