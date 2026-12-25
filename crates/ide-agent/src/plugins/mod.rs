@@ -1495,9 +1495,23 @@ pub fn preview_plugin(
         subpath_override.filter(|s| !s.trim().is_empty()).map(str::to_owned).or(parsed.subpath).unwrap_or_default();
     let commit_sha =
         fetcher.git_commit_sha(RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &git_ref }, cancel)?;
+    // Pin the commit's real root tree, not `git_tree(commit_sha)`: GitHub's
+    // `/git/trees/{ref}` endpoint echoes the requested ref in `sha`, so when the
+    // ref is a commit SHA the response's `sha` is the commit, not its root tree.
+    // `install_plugin` compares the previewed tree against `git_commit_tree_sha`,
+    // which only matches when the preview pins the commit's actual root tree SHA.
+    let root_tree_sha = fetcher.git_commit_tree_sha(&parsed.owner, &parsed.repo, &commit_sha, cancel)?;
     let target = RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &commit_sha };
-    let scanned =
-        fetch_and_scan_subtree(fetcher, target, &subpath, None, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin", cancel)?;
+    let scanned = fetch_and_scan_subtree(
+        fetcher,
+        target,
+        &subpath,
+        Some(&root_tree_sha),
+        MAX_PLUGIN_FILES,
+        MAX_PLUGIN_BYTES,
+        "plugin",
+        cancel,
+    )?;
     let fallback_name = subpath.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&parsed.repo);
     let entries = match marketplace {
         Some(_) => remote_marketplace_entries(fetcher, &parsed.owner, &parsed.repo, cancel)?,
