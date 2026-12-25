@@ -180,6 +180,10 @@ With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Ent
 
 With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
 
+### List comprehensions
+
+With the caret in a list comprehension that is the whole value of an assignment, `⌥⏎` / `Alt+Enter` offers **Convert list comprehension to for loop**: `result = [x * 2 for x in items if x > 0]` becomes `result = []` with `for x in items:` and `if x > 0:` nested under it and `result.append(x * 2)` in the innermost block. Multiple `for` and `if` clauses are nested in the order they are written. The targets, iterable, conditions and element are kept as written, and a comment after the statement stays on the `result = []` line. The action is not offered for set, dict or generator comprehensions, for tuple or chained assignments (`a, b = …`, `a = b = …`), for annotated assignments, when the comprehension is only part of the value, when it contains a comment, or for `async for`.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

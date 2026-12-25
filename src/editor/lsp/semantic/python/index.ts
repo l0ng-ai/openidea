@@ -30,6 +30,7 @@ import { pythonNegateComparisonIntentions } from "./negateComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
+import { pythonComprehensionIntentions } from "./comprehension";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
@@ -92,6 +93,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
       ...pythonYieldFromIntentions(view),
+      ...pythonComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
