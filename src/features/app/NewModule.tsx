@@ -5,12 +5,14 @@ import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
 import {
-  linkMavenModule,
+  mavenParentDir,
   mavenParentOptions,
-  moduleBuildFiles,
-  withNewModule,
+  relativeMavenPath,
+  withMavenModule,
+  withMavenParent,
   type MavenParentOption,
-} from "@/platform/projectModules";
+} from "@/platform/mavenParent";
+import { moduleBuildFiles, withNewModule } from "@/platform/projectModules";
 import { NewProjectDialog, type GeneratorPreset } from "./NewProject";
 
 interface NewModuleRequest {
@@ -23,14 +25,14 @@ interface NewModuleRequest {
 
 const useNewModule = create<{ request: NewModuleRequest | null }>(() => ({ request: null }));
 
-async function rewriteDocument(path: string, text: string) {
+/** Edits a POM through its document, so one open in an editor changes there too. */
+async function editPom(path: string, edit: (text: string) => string) {
   const doc = await call(commands.docOpen(path));
   try {
-    const length = [...doc.text].reduce((count, character) => count + character.length, 0);
-    if (doc.text !== text) {
-      await call(commands.docEdit(doc.id, doc.version, { changes: [{ from: 0, to: length, insert: text }] }));
-      await call(commands.docSave(doc.id));
-    }
+    const insert = edit(doc.text);
+    if (insert === doc.text) return;
+    await call(commands.docEdit(doc.id, doc.version, { changes: [{ from: 0, to: doc.text.length, insert }] }));
+    await call(commands.docSave(doc.id));
   } finally {
     void commands.docClose(doc.id);
   }
@@ -79,26 +81,19 @@ export function NewModuleOverlay() {
       onClose={close}
       onCreated={async (dir, values) => {
         if (useProject.getState().project?.root !== request.root) return close();
-        const files = (await call(commands.fsReadDir(dir))).map((file) => file.name);
+        let files = (await call(commands.fsReadDir(dir))).map((file) => file.name);
         if (useProject.getState().project?.root !== request.root) return close();
         const jdk = values?.jdk ?? "";
-        const parentPath = values?.mavenParent;
-        const childPom = files.includes("pom.xml") ? `${dir}/pom.xml` : null;
-        const parent = typeof parentPath === "string" ? mavenParents.find((p) => p.value === parentPath) : undefined;
-        if (childPom && parent) {
-          const [parentDoc, childDoc] = await Promise.all([
-            call(commands.docOpen(parent.value)),
-            call(commands.docOpen(childPom)),
-          ]);
-          try {
-            const linked = linkMavenModule(parentDoc.text, childDoc.text, parent, parent.value, childPom);
-            await rewriteDocument(parent.value, linked.parentText);
-            await rewriteDocument(childPom, linked.childText);
-          } finally {
-            void commands.docClose(parentDoc.id);
-            void commands.docClose(childDoc.id);
-          }
-          await executeAction("maven.reload");
+        const parent = files.includes("pom.xml")
+          ? mavenParents.find((option) => option.value === values?.mavenParent)
+          : undefined;
+        if (parent) {
+          await editPom(`${dir}/pom.xml`, (text) =>
+            withMavenParent(text, parent, relativeMavenPath(dir, parent.value)),
+          );
+          await editPom(parent.value, (text) => withMavenModule(text, relativeMavenPath(mavenParentDir(parent), dir)));
+          // The parent brings the module in: it is no Maven project of its own.
+          files = files.filter((file) => file !== "pom.xml");
         }
         if (request.onCreated) await request.onCreated(dir, files, jdk);
         else {
@@ -128,6 +123,7 @@ export function NewModuleOverlay() {
           const updated = await call(commands.settingsSet("project", "projectStructure", JSON.stringify(structure)));
           useProject.setState({ settings: updated });
         }
+        if (parent) await executeAction("maven.reload");
         close();
       }}
     />

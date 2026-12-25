@@ -27,7 +27,8 @@ import {
 } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
 import { dirname, useProject } from "@/platform/project";
-import { isModuleLocation, type MavenParentOption } from "@/platform/projectModules";
+import { defaultMavenParent, mavenParentDir, type MavenParentOption } from "@/platform/mavenParent";
+import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { openRemoteProject } from "@/workbench/projectWindow";
@@ -376,8 +377,8 @@ export function NewProjectDialog({
   /** The project path last found taken (something other than an empty folder is there). */
   const [takenPath, setTakenPath] = useState<string | null>(null);
   const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
-  const [mavenParent, setMavenParent] = useState("");
-  const [mavenParentTouched, setMavenParentTouched] = useState(false);
+  /** The chosen parent POM (`""` = none); `null` until one is chosen. */
+  const [chosenParent, setChosenParent] = useState<string | null>(null);
   /** The result joins the open project: no repository of its own, and its location isn't kept. */
   const joins = !!moduleRoot || !!preset;
   const title = preset?.title ?? (moduleRoot ? "New Module" : "New Project");
@@ -457,22 +458,9 @@ export function NewProjectDialog({
     values.build === "maven" &&
     mavenParents.length > 0;
 
-  useEffect(() => {
-    if (!mavenParentVisible) {
-      setMavenParent("");
-      setMavenParentTouched(false);
-      return;
-    }
-    if (!mavenParentTouched && !mavenParent && mavenParents.length) setMavenParent(mavenParents[0]!.value);
-  }, [mavenParentVisible, mavenParent, mavenParentTouched, mavenParents]);
-
-  useEffect(() => {
-    if (!mavenParentVisible || !mavenParent) return;
-    const parent = mavenParents.find((p) => p.value === mavenParent);
-    if (!parent) return;
-    const slash = parent.value.lastIndexOf("/");
-    if (slash >= 0) setLocation(parent.value.slice(0, slash));
-  }, [mavenParent, mavenParentVisible, mavenParents]);
+  const mavenParent = mavenParentVisible
+    ? (chosenParent ?? defaultMavenParent(mavenParents, presetLocation ?? moduleRoot))
+    : "";
 
   useEffect(() => {
     if (!generator?.dynamic) return;
@@ -769,19 +757,13 @@ export function NewProjectDialog({
               className={`${styles.fieldSelect} ${styles.parentSelect}`}
               value={mavenParent}
               options={[
-                { value: "", label: "None" },
+                { value: "", label: tx("None") },
                 ...mavenParents.map((parent) => ({ value: parent.value, label: parent.label })),
               ]}
               onChange={(value) => {
-                setMavenParentTouched(true);
-                setMavenParent(value);
+                setChosenParent(value);
                 const parent = mavenParents.find((candidate) => candidate.value === value);
-                if (parent) {
-                  const slash = parent.value.lastIndexOf("/");
-                  if (slash >= 0) setLocation(parent.value.slice(0, slash));
-                } else if (moduleRoot) {
-                  setLocation(moduleRoot);
-                }
+                setLocation(parent ? mavenParentDir(parent) : (presetLocation ?? moduleRoot));
               }}
               aria-label={tx("Parent:")}
             />
