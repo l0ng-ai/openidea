@@ -1,5 +1,6 @@
 import { conversationOf } from "@/test/conversation";
 import { gzipSync } from "node:zlib";
+import { Lexer } from "marked";
 import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,6 +18,7 @@ import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
+import { ThoughtEntry } from "./session/toolEntries";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
 import * as ChangesTabMod from "./session/ChangesTab";
@@ -645,9 +647,46 @@ describe("conversation rows", () => {
 });
 
 describe("process folding", () => {
+  const issueLine = "Fix update_user_status — should not touch my_config_table";
+  it.each([
+    [issueLine, issueLine],
+    ["API_KEY v2_user_ID x__y 用户_状态", "API_KEY v2_user_ID x__y 用户_状态"],
+    ["*italic* _italic_ **bold** __bold__", "italic italic bold bold"],
+    ["\n  ## **Fix _user_id_** in `my_config_table`  \nMore", "Fix user_id in my_config_table"],
+    ["- Check (_user_id_), then __API_KEY__.", "Check (user_id), then API_KEY."],
+    ["* Keep `__init__` and a * b", "Keep __init__ and a * b"],
+    ["# Read [the docs](api_v2) for _private", "Read [the docs](api_v2) for _private"],
+    ["**[user_id](api_v2)** and `user_name`", "[user_id](api_v2) and user_name"],
+    ["**" + "a".repeat(252) + "**", "a".repeat(252)],
+    ["", "Reasoning"],
+    ["  \n ", "Reasoning"],
+    ["# ***", "Reasoning"],
+  ])("previews the first non-empty line of %j", (text, expected) => {
+    const { container } = render(
+      <ThoughtEntry task={task("A")} text={text} took={null} working={false} onDiagramDrawn={vi.fn()} />,
+    );
+    expect(container.querySelector("summary")?.textContent).toBe(expected);
+  });
+
+  it("keeps long thought previews intact without lexing unbounded delimiter runs", () => {
+    const lex = vi.spyOn(Lexer, "lexInline");
+    const props = { task: task("A"), took: null, working: false, onDiagramDrawn: vi.fn() };
+    const { container, rerender } = render(<ThoughtEntry {...props} text="" />);
+    for (const line of [
+      "_".repeat(20_000) + "a",
+      "_*a".repeat(1666) + "x",
+      "a".repeat(255) + "👩🏽‍💻 [user_id](api_v2)",
+      "a".repeat(255) + "e\u0301",
+    ]) {
+      rerender(<ThoughtEntry {...props} text={`# ${line}\nMore`} />);
+      expect(container.querySelector("summary")?.textContent).toBe(line);
+    }
+    expect(lex).not.toHaveBeenCalled();
+  });
+
   it("folds reasoning and tool calls into one block", async () => {
     backend.entries.set("A", [
-      { type: "thought", text: "think one" },
+      { type: "thought", text: "**think one**\n\nCheck `update_user_status`." },
       tool("one"),
       { type: "thought", text: "think two" },
       tool("two"),
@@ -669,7 +708,9 @@ describe("process folding", () => {
     const thought = (await screen.findByText("think one")).closest("details")!;
     expect(thought.open).toBe(false);
     open(thought);
-    expect(thought.querySelector(`.${styles.thoughtBody}`)).toHaveTextContent("think one");
+    const body = thought.querySelector(`.${styles.thoughtBody}`)!;
+    expect(body.querySelector("strong")).toHaveTextContent("think one");
+    expect(body.querySelector("code")).toHaveTextContent("update_user_status");
   });
 });
 

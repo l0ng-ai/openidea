@@ -628,7 +628,7 @@ function ActivityBar({
           })}
         </div>
       )}
-      <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
+      <WorkingSubagents taskId={task.id} entries={entries} onOpen={onOpenSubagent} />
       {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {(task.queue.length > 0 || !!task.steering?.length) && <Queue task={task} sendKey={sendQueuedKey} />}

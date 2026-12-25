@@ -400,3 +400,236 @@ describe("SQL list wrapping", () => {
     expect(formatted(result, "postgres", style)).toBe(result);
   });
 });
+
+describe("SQL query layout", () => {
+  const block = {
+    keywords: "keep",
+    identifiers: "keep",
+    subqueryIndentation: "indent",
+    cteIndentation: "indent",
+    closingParenthesis: "parent",
+    indent: 4,
+  } as const;
+
+  it.each([true, false])("indents query blocks independently of INSERT alignment (align=%s)", (alignColumns) => {
+    const input = [
+      "WITH RECURSIVE ancestors AS (",
+      "SELECT id FROM roots",
+      "),",
+      "descendants AS (",
+      "SELECT id FROM children",
+      ")",
+      "SELECT h.id FROM hierarchy h WHERE h.id IN (",
+      "SELECT id FROM descendants WHERE id IN (SELECT id FROM ancestors)",
+      ");",
+    ].join("\n");
+    const style = { ...block, keepExistingLineBreaks: true, alignColumns };
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      [
+        "WITH RECURSIVE ancestors AS (",
+        "    SELECT id",
+        "    FROM roots",
+        "),",
+        "descendants AS (",
+        "    SELECT id",
+        "    FROM children",
+        ")",
+        "SELECT h.id",
+        "FROM hierarchy h",
+        "WHERE h.id IN (",
+        "    SELECT id",
+        "    FROM descendants",
+        "    WHERE id IN (",
+        "        SELECT id",
+        "        FROM ancestors",
+        "    )",
+        ");",
+      ].join("\n"),
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+
+  it.each([true, false])(
+    "wraps only at projection boundaries and aligns JOIN with FROM (keep=%s)",
+    (keepExistingLineBreaks) => {
+      const style = {
+        ...block,
+        keepExistingLineBreaks,
+        hardWrapAt: 32,
+        selectColumnsWrapping: "ifLong",
+        joinIndentation: "from",
+      } as const;
+      const input = "SELECT a,b,coalesce(x,'a,b'),ARRAY[1,2],z FROM t LEFT JOIN u ON t.id=u.id;";
+      const result = formatted(input, "postgres", style);
+      expect(result).toBe(
+        "SELECT a, b, coalesce(x, 'a,b'),\n       ARRAY[1, 2], z\nFROM t\nLEFT JOIN u ON t.id = u.id;",
+      );
+      expect(formatted(result, "postgres", style)).toBe(result);
+      expect(formatted("SELECT a,b;", "postgres", { ...style, hardWrapAt: 12 })).toBe("SELECT a, b;");
+      expect(formatted("SELECT a,b;", "postgres", { ...style, hardWrapAt: 11 })).toBe("SELECT a,\n       b;");
+    },
+  );
+
+  it.each([true, false])(
+    "preserves blank lines on either side of UNION and UNION ALL (keep=%s)",
+    (keepExistingLineBreaks) => {
+      const input = "SELECT 1\n\nUNION ALL\n\n\nSELECT 2\nUNION\n\nSELECT 3;";
+      const style = { ...block, keepExistingLineBreaks, blankLinesAroundUnion: "preserve" } as const;
+      expect(formatted(input, "postgres", style)).toBe(input);
+      expect(formatted(input, "postgres", block)).toBe("SELECT 1\nUNION ALL\nSELECT 2\nUNION\nSELECT 3;");
+    },
+  );
+
+  it("keeps grouped filters deeper than their AND and normalizes PostgreSQL array casts", () => {
+    const input = [
+      "SELECT t.id FROM tasks t",
+      "WHERE (",
+      "@term IS NULL",
+      "OR t.title ILIKE '%' || @term || '%'",
+      "OR t.body ILIKE '%' || @term || '%'",
+      ")",
+      "AND (",
+      "COALESCE(cardinality(@ids::bigint [ ]), 0) = 0",
+      "OR t.id = ANY(@ids::bigint [])",
+      ")",
+      "AND (",
+      "@owners::text [ ] IS NULL",
+      "OR t.owners && @owners::text[]",
+      ");",
+    ].join("\n");
+    const style = { ...block, keepExistingLineBreaks: true };
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      [
+        "SELECT t.id",
+        "FROM tasks t",
+        "WHERE (",
+        "    @term IS NULL",
+        "    OR t.title ILIKE '%' || @term || '%'",
+        "    OR t.body ILIKE '%' || @term || '%'",
+        ")",
+        "    AND (",
+        "        COALESCE(cardinality(@ids::bigint[]), 0) = 0",
+        "        OR t.id = ANY(@ids::bigint[])",
+        "    )",
+        "    AND (",
+        "        @owners::text[] IS NULL",
+        "        OR t.owners && @owners::text[]",
+        "    );",
+      ].join("\n"),
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+
+  it("uses the parent line for nested predicates and leaves BETWEEN and subscripts intact", () => {
+    const input =
+      "SELECT ids[1] FROM t WHERE ((a OR b)) AND (ids[2:4] IS NULL OR x BETWEEN 1 AND 3) AND id IN (SELECT id FROM u);";
+    const style = { ...block, indent: 2 };
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      [
+        "SELECT ids[1]",
+        "FROM t",
+        "WHERE (",
+        "  (",
+        "    a",
+        "    OR b",
+        "  )",
+        ")",
+        "  AND (",
+        "    ids[2:4] IS NULL",
+        "    OR x BETWEEN 1 AND 3",
+        "  )",
+        "  AND id IN (",
+        "    SELECT id",
+        "    FROM u",
+        "  );",
+      ].join("\n"),
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+
+  it("resumes clauses after comments and keeps separate CTE and subquery policies", () => {
+    const style = {
+      ...block,
+      subqueryIndentation: "align",
+      joinIndentation: "from",
+      keepExistingLineBreaks: true,
+    } as const;
+    const input =
+      "WITH q AS (-- note\nSELECT x -- key\nFROM t -- source\nJOIN u ON t.id=u.id) SELECT * FROM q WHERE x IN (SELECT 1);";
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      "WITH q AS (\n    -- note\n    SELECT x -- key\n    FROM t -- source\n    JOIN u ON t.id = u.id\n)\nSELECT *\nFROM q\nWHERE x IN (SELECT 1\n);",
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+
+  it.each(["always", "ifLong"] as const)(
+    "keeps a projection's trailing comment attached (%s)",
+    (selectColumnsWrapping) => {
+      const style = { ...block, selectColumnsWrapping };
+      const result = formatted("SELECT a -- why\n, b FROM t;", "postgres", style);
+      expect(result).toBe("SELECT a, -- why\n       b\nFROM t;");
+      expect(formatted(result, "postgres", style)).toBe(result);
+    },
+  );
+
+  it("keeps the depth of continued AND, NOT and BETWEEN groups", () => {
+    const input = "SELECT * FROM t WHERE a AND\n(b OR c) AND (NOT (d OR e)) AND (\nx BETWEEN 1 AND 3\n);";
+    const style = { ...block, keepExistingLineBreaks: true };
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      [
+        "SELECT *",
+        "FROM t",
+        "WHERE a",
+        "    AND",
+        "    (",
+        "        b",
+        "        OR c",
+        "    )",
+        "    AND (",
+        "        NOT (",
+        "            d",
+        "            OR e",
+        "        )",
+        "    )",
+        "    AND (",
+        "        x BETWEEN 1 AND 3",
+        "    );",
+      ].join("\n"),
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+
+  it("distinguishes IS DISTINCT FROM from the start of a clause", () => {
+    const input = "SELECT a IS DISTINCT FROM b, c FROM t WHERE x IS NOT DISTINCT FROM y AND (a OR b);";
+    expect(formatted(input, "postgres", { ...block, selectColumnsWrapping: "ifLong" })).toBe(
+      "SELECT a IS DISTINCT FROM b, c\nFROM t\nWHERE x IS NOT DISTINCT FROM y\n    AND (\n        a\n        OR b\n    );",
+    );
+  });
+
+  it("recognizes VALUES queries and modifying CTEs", () => {
+    const input = "WITH d AS (DELETE FROM t RETURNING x) SELECT x FROM d WHERE x IN (VALUES (1), (2));";
+    expect(formatted(input, "postgres", block)).toBe(
+      "WITH d AS (\n    DELETE\n    FROM t\n    RETURNING x\n)\nSELECT x\nFROM d\nWHERE x IN (\n    VALUES (1),\n           (2)\n);",
+    );
+  });
+
+  it("keeps the blank line following a UNION ALL comment", () => {
+    const input = "SELECT 1\n\nUNION ALL -- note\n\nSELECT 2";
+    expect(formatted(input, "postgres", { ...block, blankLinesAroundUnion: "preserve" })).toBe(input);
+  });
+
+  it("distinguishes a grouped subquery from a function argument on every pass", () => {
+    const input = "SELECT x FROM t WHERE (id IN (SELECT id FROM q)) AND coalesce(a OR b, false);";
+    const style = { ...block, keepExistingLineBreaks: true };
+    const result = formatted(input, "postgres", style);
+    expect(result).toBe(
+      "SELECT x\nFROM t\nWHERE (\n    id IN (\n        SELECT id\n        FROM q\n    )\n)\n    AND coalesce(a OR b, false);",
+    );
+    expect(formatted(result, "postgres", style)).toBe(result);
+  });
+});
