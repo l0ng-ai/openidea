@@ -7,7 +7,9 @@ import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   intentionProviders,
+  libraryRootPaths,
   offsetsToRange,
+  onLibraryRootsChanged,
   quickFixProviders,
   type ContributedIntention,
   type EditorDocContext,
@@ -31,6 +33,8 @@ import { parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } fr
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
 const DELAY_MS = 300;
+/** How many files of installed packages are read for one template name. */
+const PACKAGE_MATCHES = 50;
 
 const projectRoot = () => useProject.getState().project?.root ?? null;
 
@@ -70,6 +74,35 @@ export function missingTemplates(
     out.push({ name: ref.name, from: ref.from, to: ref.to });
   }
   return out;
+}
+
+const INSTALLED = /[\\/](?:site|dist)-packages[\\/]?$/;
+
+/**
+ * The names among `names` that a file outside the project's `templates` folders may answer: an
+ * installed package's template (`admin/base_site.html`), or a file of the project in a folder that
+ * `TEMPLATES` names. All of them while the project's packages are not known.
+ */
+export async function templatesElsewhere(names: ReadonlySet<string>): Promise<Set<string>> {
+  const packages = libraryRootPaths().filter((path) => INSTALLED.test(path));
+  if (!packages.length) return new Set(names);
+  const found = new Set<string>();
+  await Promise.all(
+    [...names].map(async (name) => {
+      const [own, installed] = await Promise.all([
+        call(commands.findFilesNamed(name.slice(name.lastIndexOf("/") + 1))),
+        call(commands.findLibraryFiles(packages, `templates/${name}`, PACKAGE_MATCHES)),
+      ]).catch(() => [null, null]);
+      if (
+        !own ||
+        !installed ||
+        own.some((path) => ipcPath(String(path)).endsWith(`/${name}`)) ||
+        installed.some((match) => ipcPath(String(match.path)).endsWith(`/templates/${name}`))
+      )
+        found.add(name);
+    }),
+  );
+  return found;
 }
 
 /** The project's `templates/<name>` path, or null for a name that may not be created there. */
@@ -119,6 +152,7 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
     let offIndex = () => {};
     let offRoots = () => {};
     let offProfile = () => {};
+    let offLibraries = () => {};
 
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -151,6 +185,10 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
           if (destroyed || current !== generation || view.state.doc !== doc) return;
           // The index may still be building: report nothing rather than every template as missing.
           if (files.length) found = missingTemplates(path, text, files, projectRoot());
+          if (found.length) {
+            const elsewhere = await templatesElsewhere(new Set(found.map((problem) => problem.name)));
+            found = found.filter((problem) => !elsewhere.has(problem.name));
+          }
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -174,6 +212,7 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
         offIndex();
         offRoots();
         offProfile();
+        offLibraries();
         release();
       },
     };
@@ -193,6 +232,7 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
       schedule(0);
     });
     offProfile = subscribeInspectionProfile(() => schedule(0));
+    offLibraries = onLibraryRootsChanged(() => schedule(0));
     void check();
     return value;
   });

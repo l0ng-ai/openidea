@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
+import { contributedIntentions, contributedQuickFixes, setLibraryRoots, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor } from "@/editor/lsp/diagnostics";
 import { forgetTemplates } from "@/editor/templateResolution";
 import { commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
@@ -21,6 +21,10 @@ const BASE = "/p/app/templates/shop/base.html";
 const ITEM = "/p/templates/shop/item.html";
 
 const findFiles = vi.spyOn(commands, "findFiles");
+const findFilesNamed = vi.spyOn(commands, "findFilesNamed");
+const findLibraryFiles = vi.spyOn(commands, "findLibraryFiles");
+const PACKAGES = "/p/.venv/lib/python3.13/site-packages";
+let forgetPackages = () => {};
 const fsCreateDir = vi.spyOn(commands, "fsCreateDir");
 const fsCreateFile = vi.spyOn(commands, "fsCreateFile");
 const openFile = vi.fn(async (_path: string, _options?: unknown) => undefined);
@@ -35,6 +39,9 @@ const views: EditorView[] = [];
 beforeEach(() => {
   forgetTemplates();
   findFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  findFilesNamed.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  findLibraryFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  forgetPackages = setLibraryRoots("test", [PACKAGES]);
   fsCreateDir.mockReset().mockResolvedValue({ status: "ok", data: null });
   fsCreateFile.mockReset().mockResolvedValue({ status: "ok", data: null });
   openFile.mockReset().mockResolvedValue(undefined);
@@ -47,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
   forgetTemplates();
+  forgetPackages();
   provideEditorService(undefined as never);
   provideNotificationService(undefined as never);
   useProject.setState({ project: null, settings: null });
@@ -200,6 +208,33 @@ describe("the inspection in the editor", () => {
     expect(diagnosticsFor(PATH)).toEqual([]);
     paths.push(BASE);
     emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1, symbols: 0 });
+    await reported();
+  });
+
+  it("accepts a template of an installed package or of another template folder", async () => {
+    templates([BASE]);
+    findLibraryFiles.mockImplementation((_roots, query) =>
+      ok(
+        query === "templates/admin/base_site.html"
+          ? [{ path: `${PACKAGES}/django/contrib/admin/templates/admin/base_site.html` } as never]
+          : [{ path: `${PACKAGES}/django/contrib/admin/templates/admin/shop/item.html` } as never],
+      ),
+    );
+    findFilesNamed.mockImplementation((name) => ok(name === "page.html" ? ["/p/frontend/html/site/page.html"] : []));
+    mount(
+      `{% extends "admin/base_site.html" %}\n{% include "site/page.html" %}\n{% include "page.html" %}\n{% include "shop/item.html" %}`,
+    );
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Template 'shop/item.html' not found" }]);
+  });
+
+  it("reports nothing until the project's packages are known", async () => {
+    forgetPackages();
+    templates([BASE]);
+    mount(`{% include "shop/item.html" %}`);
+    await wait(450);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    forgetPackages = setLibraryRoots("test", [PACKAGES]);
     await reported();
   });
 
