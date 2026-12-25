@@ -128,6 +128,10 @@
   will-change: transform;
   transform: translateZ(0);
 }
+/* Windows: Chromium drops LCD text (ClearType) on a layer with will-change (#13895). */
+:global(:root[data-os="windows"]) .keptText {
+  will-change: auto;
+}
 .keptText.keptHidden {
   content-visibility: visible;
   transform: translate3d(-100vw, 0, 0);
