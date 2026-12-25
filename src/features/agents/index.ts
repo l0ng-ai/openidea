@@ -69,7 +69,7 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
-import { trackEditorCopies } from "./references";
+import { hasSelection, trackEditorCopies } from "./references";
 import { activateAgentDiffReview } from "./AgentDiffReview";
 import { registerSelectionButton } from "./selectionButton";
 import { sendToAgent } from "./terminalAgent";
@@ -498,7 +498,7 @@ export function activate(): () => void {
       order: 80,
       top: true,
       items: (menu, { paths, dirs }) =>
-        paths.length && !paths.some(isVirtualUri) && agentsHere()
+        paths.length && agentsHere() && (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
           ? [
               {
                 kind: "action",

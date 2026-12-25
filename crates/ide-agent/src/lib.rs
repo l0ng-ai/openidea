@@ -13579,7 +13579,8 @@ fn prepare_prompt_file(
         prepared.readonly_snapshot = true;
         return prepared;
     }
-    if attachments::is_within_any(path, workspace_roots) {
+    // An agent can't read inside an archive, even one of the project's.
+    if attachments::is_within_any(path, workspace_roots) && !ide_vfs::is_archive_path(path) {
         return prepare_file(path, options);
     }
     if let Ok(staged) = attachments::stage_external_file(task_stage_dir, path, workspace_roots) {
