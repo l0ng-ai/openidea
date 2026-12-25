@@ -686,6 +686,29 @@ const PATCH_CREATED: SelectOption[] = [
   { value: "reveal", label: showInFileManagerLabel() },
 ];
 
+const ON_CREATE: SelectOption[] = [
+  { value: "ask", label: "Ask" },
+  { value: "silently", label: "Add silently" },
+  { value: "never", label: "Do not add" },
+];
+
+function CreationConfirmationRows() {
+  const [onCreate] = useSetting<"ask" | "silently" | "never">("vcs.confirmation.onCreate");
+  return (
+    <>
+      <SettingSelect k="vcs.confirmation.onCreate" label="When files are created" options={ON_CREATE} />
+      <Indented>
+        <BoundToggle
+          k="vcs.confirmation.applyToExternalFiles"
+          label="Apply to files created outside OpenIDEA"
+          hint="Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected."
+          disabled={onCreate !== "silently"}
+        />
+      </Indented>
+    </>
+  );
+}
+
 const INCOMING: SelectOption[] = [
   { value: "auto", label: "Auto" },
   { value: "always", label: "Always" },
@@ -1203,14 +1226,10 @@ export const VCS_PAGES: PageSpec[] = [
         title: "Confirmation",
         options: [
           {
-            kind: "select",
-            key: "vcs.confirmation.onCreate",
+            kind: "custom",
             label: "When files are created",
-            options: [
-              { value: "ask", label: "Ask" },
-              { value: "silently", label: "Add silently" },
-              { value: "never", label: "Do not add" },
-            ],
+            keywords: ["Add silently", "Apply to files created outside OpenIDEA", "external", "unversioned"],
+            component: CreationConfirmationRows,
           },
           {
             kind: "select",

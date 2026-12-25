@@ -263,13 +263,34 @@ export function attentionRepo(
 }
 
 let gitWork = 0;
+const gitWorkListeners = new Set<(active: boolean) => void>();
+
+/** Called when IDE-initiated Git work starts and when the last such operation ends. */
+export function onGitWorkChange(listener: (active: boolean) => void): () => void {
+  gitWorkListeners.add(listener);
+  return () => gitWorkListeners.delete(listener);
+}
+
+function notifyGitWork(active: boolean) {
+  for (const listener of gitWorkListeners) {
+    try {
+      listener(active);
+    } catch (error) {
+      console.warn("Git work listener failed", error);
+    }
+  }
+}
 
 /** Marks a git command as running until the returned function is called. */
 export function beginGitWork(): () => void {
+  if (gitWork === 0) notifyGitWork(true);
   gitWork++;
   let ended = false;
   return () => {
-    if (!ended) gitWork--;
+    if (!ended) {
+      gitWork--;
+      if (gitWork === 0) notifyGitWork(false);
+    }
     ended = true;
   };
 }
