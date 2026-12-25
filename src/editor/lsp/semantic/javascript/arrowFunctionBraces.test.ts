@@ -196,6 +196,9 @@ describe("arrowFunctionBraces", () => {
 
   it.each([
     ["an expression body", "const f = (x) => x + 1;"],
+    ["a call on the next line", "const f = () => { return a }\n(b)"],
+    ["an array on the next line", "const f = () => { return a }\n\n[1].map(g)"],
+    ["a template on the next line", "const f = () => { return a }\n`x`"],
     ["a function expression", "const f = function (x) { return x + 1; };"],
     ["a method", "class A { f(x) { return x; } }"],
     ["a block with a statement first", "const f = (x) => { foo(); return x; };"],

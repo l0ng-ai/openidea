@@ -29,6 +29,9 @@ import { COMMENTS, type Source } from "./flipIf";
 
 const INTENTION_ID = "javascript.removeArrowFunctionBraces";
 const INSPECT_DELAY = 300;
+/** What follows a function without a semicolon and would become part of its body (`\n(b)`, `\n[0]`). */
+const CONTINUES = /^\s*[([`+\-/*.?]/;
+const LOOKAHEAD = 200;
 
 /** On unless the profile turns it off; the intention at the caret is offered either way. */
 const isOn = () =>
@@ -95,6 +98,9 @@ export function arrowFunctionBracesOf(node: SyntaxNode, source: Source, offset =
   const keyword = statement.firstChild;
   const value = keyword?.nextSibling ?? null;
   if (!keyword || keyword.name !== "return" || !value || value.name === ";") return null;
+
+  // After `}` a line break ends the statement; after an expression these would continue it.
+  if (CONTINUES.test(source(node.to, node.to + LOOKAHEAD))) return null;
 
   const expression = source(value.from, value.to);
   const insert = needsParens(value, expression) ? `(${expression})` : expression;
