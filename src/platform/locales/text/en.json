@@ -9525,5 +9525,12 @@
   "Closing tag without an opening tag": "Closing tag without an opening tag",
   "No opening tag for '{name}'": "No opening tag for '{name}'",
   "Start comment {# without ending #}": "Start comment {# without ending #}",
-  "End comment #} without starting {#": "End comment #} without starting {#"
+  "End comment #} without starting {#": "End comment #} without starting {#",
+  "Duplicated block names": "Duplicated block names",
+  "Reports duplicated block names in Django templates.": "Reports duplicated block names in Django templates.",
+  "Django endblock name doesn't match the block name": "Django endblock name doesn't match the block name",
+  "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.": "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.",
+  "Block name '{name}' is duplicated": "Block name '{name}' is duplicated",
+  "End block name doesn't match": "End block name doesn't match",
+  "End partialdef name doesn't match": "End partialdef name doesn't match"
 }

@@ -8,6 +8,8 @@ import {
   analyzeTemplateSyntax,
   brokenLineCommentProblems,
   closeTagProblems,
+  duplicatedBlockProblems,
+  endBlockNameProblems,
   templateSyntaxInspectionExtension,
 } from "./templateSyntaxInspections";
 
@@ -190,6 +192,147 @@ describe("brokenLineCommentProblems", () => {
   });
 });
 
+describe("duplicatedBlockProblems", () => {
+  it("reports later blocks whose name an earlier block already used", () => {
+    const text = [
+      "{% block content %}a{% endblock %}",
+      "{% block title %}b{% endblock %}",
+      "{% block content %}c{% endblock %}",
+    ].join("\n");
+    const second = text.lastIndexOf("{% block content %}");
+    expect(duplicatedBlockProblems(text)).toEqual([
+      { name: "content", from: second, to: second + "{% block content %}".length },
+    ]);
+  });
+
+  it("counts nested blocks and reports every later duplicate in source order", () => {
+    const text = [
+      "{% block content %}{% block inner %}{% endblock %}{% endblock %}",
+      "{% block inner %}{% endblock %}",
+      "{% block content %}{% endblock %}",
+    ].join("\n");
+    const secondInner = text.indexOf("{% block inner %}", text.indexOf("{% block inner %}") + 1);
+    const lastContent = text.lastIndexOf("{% block content %}");
+    expect(duplicatedBlockProblems(text)).toEqual([
+      { name: "inner", from: secondInner, to: secondInner + "{% block inner %}".length },
+      { name: "content", from: lastContent, to: lastContent + "{% block content %}".length },
+    ]);
+  });
+
+  it("skips unnamed, malformed and custom blocks and raw block content", () => {
+    const text = [
+      "{% block %}",
+      "{% block 'quoted' %}",
+      "{% block a.b %}",
+      "{% block first %}",
+      "{% mytag first %}",
+      "{% comment %}{% block first %}{% endcomment %}",
+      "{% verbatim %}{% block first %}{% endverbatim %}",
+      "{# {% block first %} #}",
+      "{% block content %}{% endblock %}",
+    ].join("\n");
+    expect(duplicatedBlockProblems(text)).toEqual([]);
+  });
+
+  it("reads plain names in tags with whitespace control", () => {
+    const text = "{%- block item_2 -%}{%- block item_2 -%}{%- endblock item_2 -%}";
+    const first = text.indexOf("{%- block item_2 -%}");
+    const second = text.indexOf("{%- block item_2 -%}", first + 1);
+    expect(duplicatedBlockProblems(text)).toEqual([
+      { name: "item_2", from: second, to: second + "{%- block item_2 -%}".length },
+    ]);
+  });
+});
+
+describe("endBlockNameProblems", () => {
+  it("reports endblock tags whose name differs from the opening block", () => {
+    const text = "{% block content %}a{% endblock title %}";
+    expect(endBlockNameProblems(text)).toEqual([
+      { kind: "block", name: "endblock", ...range(text, "{% endblock title %}") },
+    ]);
+  });
+
+  it("accepts matching, unnamed and malformed endblock names", () => {
+    const text = [
+      "{% block content %}a{% endblock content %}",
+      "{% block title %}b{% endblock %}",
+      "{% block %}c{% endblock content %}",
+      "{% block other %}d{% endblock 'other' %}",
+    ].join("\n");
+    expect(endBlockNameProblems(text)).toEqual([]);
+  });
+
+  it("skips stray closing tags and incomplete tags", () => {
+    expect(endBlockNameProblems("{% endblock content %}")).toEqual([]);
+    expect(endBlockNameProblems("{% block content %}x{% endblock other")).toEqual([]);
+  });
+
+  it("matches nested blocks to their own opening tag", () => {
+    const nested = ["{% block outer %}", "{% block inner %}x{% endblock inner %}", "{% endblock outer %}"].join("\n");
+    expect(endBlockNameProblems(nested)).toEqual([]);
+
+    // An endblock closes the innermost open block, so naming the outer block here does not match.
+    const outerOnly = "{% block outer %}{% block inner %}x{% endblock outer %}";
+    expect(endBlockNameProblems(outerOnly)).toEqual([
+      { kind: "block", name: "endblock", ...range(outerOnly, "{% endblock outer %}") },
+    ]);
+
+    const mismatch = "{% block outer %}{% block inner %}x{% endblock wrong %}{% endblock outer %}";
+    expect(endBlockNameProblems(mismatch)).toEqual([
+      { kind: "block", name: "endblock", ...range(mismatch, "{% endblock wrong %}") },
+    ]);
+  });
+
+  it("reports endpartialdef tags whose name differs and accepts matching ones", () => {
+    const text = [
+      "{% partialdef card %}<p>{% block body %}x{% endblock body %}</p>{% endpartialdef card %}",
+      "{% partialdef inline inline %}<p>x</p>{% endpartialdef %}",
+      "{% partialdef wrong %}<p>x</p>{% endpartialdef other %}",
+      "{% partialdef name %}<p>x</p>{% endpartialdef 'name' %}",
+    ].join("\n");
+    expect(endBlockNameProblems(text)).toEqual([
+      { kind: "partialdef", name: "endpartialdef", ...range(text, "{% endpartialdef other %}") },
+    ]);
+  });
+
+  it("skips comment and verbatim raw bodies and one-line comments", () => {
+    const text = [
+      "{% comment %}{% block a %}{% endblock b %}{% endcomment %}",
+      "{% verbatim %}{% block a %}{% endblock b %}{% endverbatim %}",
+      "{# {% block a %}{% endblock b %} #}",
+      "{% block c %}{% endblock c %}",
+    ].join("\n");
+    expect(endBlockNameProblems(text)).toEqual([]);
+  });
+
+  it("handles tags with whitespace control", () => {
+    const text = "{%- partialdef card -%}x{%- endpartialdef other -%}";
+    expect(endBlockNameProblems(text)).toEqual([
+      { kind: "partialdef", name: "endpartialdef", ...range(text, "{%- endpartialdef other -%}") },
+    ]);
+  });
+});
+
+describe("analyzeTemplateSyntax", () => {
+  it("returns close tags, comments, duplicated blocks and end block names", () => {
+    const text = "{% block a %}{% endblock b %}\n{% block a %}{% endblock b %}\n{# broken";
+    const found = analyzeTemplateSyntax(text);
+    expect(found.closeTags).toEqual([]);
+    expect(found.comments).toEqual([{ kind: "unclosed", from: text.indexOf("{#"), to: text.indexOf("{#") + 2 }]);
+    expect(found.duplicatedBlocks).toEqual([
+      { name: "a", ...range(text, "{% block a %}", text.indexOf("{% block a %}") + 1) },
+    ]);
+    expect(found.endBlockNames).toEqual([
+      { kind: "block", name: "endblock", ...range(text, "{% endblock b %}") },
+      {
+        kind: "block",
+        name: "endblock",
+        ...range(text, "{% endblock b %}", text.indexOf("{% endblock b %}") + 1),
+      },
+    ]);
+  });
+});
+
 const views: EditorView[] = [];
 
 beforeEach(() => {
@@ -264,6 +407,64 @@ describe("the template structure inspections in the editor", () => {
         range: { start: { line: 1, col: 0 }, end: { line: 1, col: 11 } },
       },
     ]);
+  });
+
+  it("warns about duplicated block names and mismatched endblock names", async () => {
+    mount(["{% block content %}a{% endblock %}", "{% block content %}", "b", "{% endblock other %}"].join("\n"));
+    await reported(2);
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      {
+        severity: "warning",
+        source: "Django",
+        message: "Block name 'content' is duplicated",
+        range: { start: { line: 1, col: 0 }, end: { line: 1, col: 19 } },
+      },
+      {
+        severity: "warning",
+        source: "Django",
+        message: "End block name doesn't match",
+        range: { start: { line: 3, col: 0 }, end: { line: 3, col: 20 } },
+      },
+    ]);
+  });
+
+  it("warns about mismatched endpartialdef names", async () => {
+    mount(["{% partialdef card %}", "x", "{% endpartialdef other %}"].join("\n"));
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      {
+        severity: "warning",
+        source: "Django",
+        message: "End partialdef name doesn't match",
+        range: { start: { line: 2, col: 0 }, end: { line: 2, col: 25 } },
+      },
+    ]);
+  });
+
+  it("turns the block name inspections off separately", async () => {
+    const inspections = (overrides: object) => ({
+      profile: "default",
+      default: overrides,
+      project: {},
+      ideProfiles: {},
+      projectProfiles: {},
+    });
+    useProject.setState({
+      settings: { inspections: inspections({ "builtin:django-duplicated-block-names": { enabled: false } }) } as never,
+    });
+    mount(["{% block content %}{% endblock %}", "{% block content %}", "{% endblock other %}"].join("\n"));
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "End block name doesn't match" }]);
+
+    useProject.setState({
+      settings: { inspections: inspections({ "builtin:django-end-block-names": { enabled: false } }) } as never,
+    });
+    await vi.waitFor(() =>
+      expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Block name 'content' is duplicated" }]),
+    );
+
+    useProject.setState({ settings: null });
+    await reported(2);
   });
 
   it("turns each inspection off separately and checks again when turned on", async () => {
