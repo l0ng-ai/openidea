@@ -28,7 +28,7 @@ import {
 } from "../list/SearchPanel";
 import listStyles from "../list/List.module.css";
 import { GithubConnectionGate } from "../toolwindow/GithubConnectionGate";
-import { GithubAccountBadge, useOnShown } from "../toolwindow/PullRequestsToolWindow";
+import { GithubAccountBadge, TitleTab, useOnShown } from "../toolwindow/PullRequestsToolWindow";
 import toolWindowStyles from "../toolwindow/ToolWindow.module.css";
 import { openIssue } from "./actions";
 import type { IssueRow } from "./api";
@@ -305,11 +305,12 @@ export function IssuesToolWindow() {
 export function IssuesHeaderTabs() {
   const connection = useGhRepository((s) => s.connection);
   const remotes = useGhRepository((s) => s.remotes);
-  if (!connection) return null;
+  if (!connection) return <TitleTab title="GitHub Issues" />;
   const repo = repositoryDisplayName(remotes, connection.coordinates);
   return (
     <Tabs
       variant="compact"
+      layout="fit"
       className={toolWindowStyles.tabs}
       aria-label="GitHub Issues repository"
       activeId="list"

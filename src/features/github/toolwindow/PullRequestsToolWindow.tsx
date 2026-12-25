@@ -105,18 +105,34 @@ function tabMenu(id: GhTabId, all: GhTabId[]): MenuItem[] {
   ];
 }
 
+/** The header of a window without a connection: its tabs replace the title, so one tab carries it. */
+export function TitleTab({ title }: { title: string }) {
+  return (
+    <Tabs
+      variant="compact"
+      layout="fit"
+      className={styles.tabs}
+      aria-label={title}
+      activeId="title"
+      onSelect={() => {}}
+      items={[{ id: "title", label: title, closable: false }]}
+    />
+  );
+}
+
 /** Header content: the closable content tabs while connected. */
 export function PullRequestsTabs() {
   const connection = useGhRepository((s) => s.connection);
   const remotes = useGhRepository((s) => s.remotes);
   const tabs = useGhTabs((s) => s.tabs);
   const active = useGhTabs((s) => s.active);
-  if (!connection) return null;
+  if (!connection) return <TitleTab title="Pull Requests" />;
   const repo = repositoryDisplayName(remotes, connection.coordinates);
   const ids: GhTabId[] = ["list", ...tabs.map(tabId)];
   return (
     <Tabs
       variant="compact"
+      layout="fit"
       className={styles.tabs}
       aria-label="Pull request tabs"
       activeId={active}
