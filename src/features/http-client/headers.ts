@@ -4,7 +4,7 @@ import type { EditorState } from "@codemirror/state";
 import { METHODS } from "./language";
 import { isDirectivePosition } from "./scriptScan";
 
-const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|https?://|\\{\\{)`);
+const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")}|GRPC)\\s+\\S|https?://|\\{\\{)`);
 const COMMENT = /^\s*(?:#|\/\/)/;
 
 const HEADERS = [

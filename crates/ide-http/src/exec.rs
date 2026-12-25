@@ -154,6 +154,9 @@ pub struct HttpResponse {
     pub ttfb_ms: f64,
     /// Request start → body fully read.
     pub total_ms: f64,
+    /// How a gRPC call ended; `None` for HTTP requests.
+    #[serde(default)]
+    pub grpc: Option<crate::grpc::GrpcStatus>,
 }
 
 /// Live progress of a single HTTP request, emitted as response headers and body chunks arrive.
@@ -257,7 +260,8 @@ pub(crate) fn prepare_with(
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
-    if !raw.body.is_empty() {
+    // A gRPC body is the message as JSON, not what goes on the wire.
+    if !raw.body.is_empty() && raw.block.method != crate::grpc::METHOD {
         infer_json_content_type(raw, &mut headers, &body);
     }
     Ok((
@@ -1194,6 +1198,7 @@ pub(crate) async fn execute_with_sink(
             stopped,
             ttfb_ms: ttfb.as_secs_f64() * 1000.0,
             total_ms: total.as_secs_f64() * 1000.0,
+            grpc: None,
         },
         error: stream_error,
     })
