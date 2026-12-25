@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ToolInfo } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -869,6 +870,28 @@ describe("LanguageServersPage", () => {
     vi.spyOn(backend, "list").mockRejectedValueOnce(new Error("boom"));
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+  });
+
+  it("shows the language list before the tool status list finishes, then loads details", async () => {
+    let resolveList!: (tools: ToolInfo[]) => void;
+    vi.spyOn(backend, "list").mockImplementationOnce(
+      () =>
+        new Promise<ToolInfo[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(language("Go")).not.toBeNull());
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show Only Languages Missing Tools" })).toBeDisabled();
+    await user.click(language("Go")!);
+    expect(language("Go")).toHaveAttribute("aria-current", "true");
+    await act(async () => {
+      resolveList(sampleTools());
+    });
+    await waitFor(() => expect(toolItem("gopls")).toHaveAttribute("aria-current", "true"));
+    expect(screen.getByLabelText("Go tools")).toContainElement(toolItem("gopls"));
   });
 });
 
