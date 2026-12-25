@@ -7847,6 +7847,10 @@ export type AutoImportSettings = {
 	addUnambiguous?: boolean,
 	optimizeOnTheFly?: boolean,
 	importsOnPaste?: ImportsOnPaste,
+	/**  Python: show the import popup while the caret is on an unresolved name. */
+	showImportPopup?: boolean,
+	/**  Python: rank the preferred import statement first when a server offers both styles. */
+	preferredImportStyle?: PreferredImportStyle,
 };
 
 /**  How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`). */
@@ -19580,6 +19584,9 @@ export type PrListQuery = {
 export type PrState = "open" | "closed" | "merged";
 
 export type PrStateFilter = "open" | "closed" | "merged" | "all";
+
+/**  PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`. */
+export type PreferredImportStyle = "from" | "import";
 
 export type PreparedPartialCommit = {
 	/**  LF version of the selected text before running the language server. */

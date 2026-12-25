@@ -1,12 +1,14 @@
 /**
- * Django templates: reading `extends`, `include` and `block` tags, Python view template
- * references, views that render a template, and block navigation between a template and the
- * templates it extends or overrides. Templates resolve in the project's and apps' `templates`
- * folders through the shared `templateFiles` cache.
+ * Django templates: reading `extends`, `include`, `block` and `url` tags, Python view template
+ * references, views that render a template, URL name completion and navigation in `{% url %}`,
+ * and block navigation between a template and the templates it extends or overrides. Templates
+ * resolve in the project's and apps' `templates` folders through the shared `templateFiles` cache.
  */
+import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { EditorState, type Extension } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
-import { editorsFor, openEditorPaths, type NavigationMatch } from "@/editor/api";
+import { editorsFor, openEditorPaths, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { invalidateNavigationProviders } from "@/editor/navigationProviders";
 import { resolveTemplateInProject, templateFiles, templateName } from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
@@ -15,6 +17,7 @@ import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { streamSearch } from "@/platform/textSearch";
 import { callArgs, masks, position, type PyArg } from "./pyscan";
+import { projectUrlNames } from "./urls";
 
 /** How deep an `extends` chain is followed. */
 const MAX_EXTENDS_DEPTH = 16;
@@ -63,6 +66,8 @@ export interface ParsedTemplate {
   extends: TemplateReference | null;
   includes: TemplateReference[];
   blocks: BlockDefinition[];
+  /** The quoted first argument of each `{% url %}` tag; empty inside `{% url '' %}`. */
+  urls: TemplateReference[];
 }
 
 export type TemplateTarget = Location & { name?: string };
@@ -99,27 +104,27 @@ function walk(node: SyntaxNode, visit: (node: SyntaxNode) => void) {
   for (let child = node.firstChild; child; child = child.nextSibling) walk(child, visit);
 }
 
-function templateString(node: SyntaxNode, text: string): TemplateReference | null {
+function templateString(node: SyntaxNode, text: string, allowEmpty = false): TemplateReference | null {
   if (node.name !== "String") return null;
   const raw = text.slice(node.from, node.to);
   const quote = raw[0];
   if (quote !== '"' && quote !== "'") return null;
   const closed = raw.length > 1 && raw.endsWith(quote);
   const name = raw.slice(1, closed ? -1 : undefined);
-  if (!name) return null;
+  if (!name && !allowEmpty) return null;
   const from = node.from + 1;
   const at = position(text, from);
   return { name, from, to: from + name.length, line: at.line, col: at.col };
 }
 
-/** The first argument of `{% extends %}` / `{% include %}`, when it is a string. */
-function firstArgumentString(tag: SyntaxNode, text: string): TemplateReference | null {
+/** The first argument of `{% extends %}`, `{% include %}` or `{% url %}`, when it is a string. */
+function firstArgumentString(tag: SyntaxNode, text: string, allowEmpty = false): TemplateReference | null {
   const tagName = tag.getChild("TagName");
   if (!tagName) return null;
   for (let arg = tagName.nextSibling; arg; arg = arg.nextSibling) {
     if (arg.name === "TagStart" || arg.name === "TagEnd") continue;
     if (arg.name === "with" || arg.name === "only" || arg.name === "as") return null;
-    return templateString(arg, text);
+    return templateString(arg, text, allowEmpty);
   }
   return null;
 }
@@ -142,13 +147,14 @@ function firstTagArgument(tag: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
-/** The `extends`, `include` and `block` tags of a Django template, without parsing raw blocks. */
+/** The `extends`, `include`, `block` and `url` tags of a Django template, without parsing raw blocks. */
 export function parseDjangoTemplate(text: string): ParsedTemplate {
   const tree = djangoTemplateParser.parse(text);
   let seenExtends = false;
   let extendsRef: TemplateReference | null = null;
   const includes: TemplateReference[] = [];
   const blocks: BlockDefinition[] = [];
+  const urls: TemplateReference[] = [];
   walk(tree.topNode, (node) => {
     if (node.name === "Tag") {
       const tagName = node.getChild("TagName");
@@ -161,6 +167,9 @@ export function parseDjangoTemplate(text: string): ParsedTemplate {
       } else if (name === "include") {
         const ref = firstArgumentString(node, text);
         if (ref) includes.push(ref);
+      } else if (name === "url") {
+        const ref = firstArgumentString(node, text, true);
+        if (ref) urls.push(ref);
       }
     } else if (node.name === "OpenTag") {
       const tagName = node.getChild("TagName");
@@ -181,7 +190,7 @@ export function parseDjangoTemplate(text: string): ParsedTemplate {
       });
     }
   });
-  return { extends: extendsRef, includes, blocks };
+  return { extends: extendsRef, includes, blocks, urls };
 }
 
 interface LiteralValue {
@@ -703,14 +712,91 @@ export async function blockTargetsFor(
 
 const within = (ref: TemplateReference, offset: number) => offset >= ref.from && offset <= ref.to;
 
-/** Go to Declaration on `extends` / `include` names and on `{% block %}` names. */
+const urlTagAt = (info: ParsedTemplate, offset: number) => info.urls.find((ref) => within(ref, offset)) ?? null;
+
+/** Whether `offset` is inside a `{# … #}` comment or the raw content of `{% comment %}` / `{% verbatim %}`. */
+function rawTemplateRegion(text: string, offset: number): boolean {
+  let inside = false;
+  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+    if (
+      (node.name === "Comment" || node.name === "CommentBody" || node.name === "VerbatimBody") &&
+      node.from <= offset &&
+      offset <= node.to
+    )
+      inside = true;
+  });
+  return inside;
+}
+
+/** A quoted `{% url %}` name still being typed, before the tag or its quote closes. */
+function inProgressUrlRef(text: string, offset: number): TemplateReference | null {
+  const start = text.lastIndexOf("{%", offset - 1);
+  if (start < 0) return null;
+  const head = text.slice(start, offset);
+  if (head.includes("%}")) return null;
+  const match = /^\{%\s*url(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
+  if (!match || rawTemplateRegion(text, offset)) return null;
+  const name = match[2]!;
+  const from = offset - name.length;
+  const at = position(text, from);
+  return { name, from, to: offset, line: at.line, col: at.col };
+}
+
+function relativePath(path: string): string {
+  const root = projectRoot();
+  return root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+}
+
+/** URL names of the project in the first quoted argument of `{% url %}`. */
+export async function djangoTemplateUrlCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
+  const text = ctx.state.doc.toString();
+  const parsed = urlTagAt(parseDjangoTemplate(text), ctx.pos);
+  // A quote the parser left open can swallow the tag's `%}` or later lines; read the tag up to the caret.
+  const ref =
+    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name) ? parsed : inProgressUrlRef(text, ctx.pos);
+  if (!ref) return null;
+  const names = await projectUrlNames();
+  if (ctx.aborted || !names.length) return null;
+  return {
+    from: ref.from,
+    to: ref.to,
+    validFor: /^[\w:.-]*$/,
+    options: names.map((u) => ({
+      label: u.name,
+      type: "constant",
+      typeText: relativePath(u.path),
+      boost: 50,
+    })),
+  };
+}
+
+export function djangoTemplateUrlCompletionExtension(doc: EditorDocContext): Extension {
+  return doc.language === "django-html" && !doc.virtual && !doc.readOnly
+    ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateUrlCompletion }])
+    : [];
+}
+
+async function templateUrlTargets(ref: TemplateReference): Promise<NavigationMatch | null> {
+  if (!ref.name) return null;
+  const names = (await projectUrlNames().catch(() => [])).filter((u) => u.name === ref.name);
+  if (!names.length) return null;
+  return {
+    from: ref.from,
+    to: ref.to,
+    targets: names.map(({ path, range, name }) => ({ path, range, name })),
+  };
+}
+
+/** Go to Declaration on `extends` / `include` names, `{% url %}` URL names and `{% block %}` names. */
 export async function djangoTemplateNavigation(
   path: string,
   text: string,
   offset: number,
 ): Promise<NavigationMatch | null> {
-  const from = ipcPath(path);
   const info = parseDjangoTemplate(text);
+  const url = urlTagAt(info, offset);
+  if (url) return templateUrlTargets(url);
+  const from = ipcPath(path);
   const files = await templateFiles();
   const root = projectRoot();
   let tag = info.includes.find((ref) => within(ref, offset));

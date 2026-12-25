@@ -138,6 +138,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "find.usagesInFile": [],
   "find.showUsages": ["Shift+F12"],
   "find.recentUsages": [],
+  "find.usagesSettings": [],
   "find.highlightUsages": [],
 
   // Code
