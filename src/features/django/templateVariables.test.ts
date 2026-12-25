@@ -139,7 +139,7 @@ describe("templateVariableCompletion", () => {
     expect(complete("{% for item in items %}{% url 'x' as href %}{% empty %}{{ hr<caret> }}{% endfor %}")).toBeNull();
   });
 
-  it("binds variables assigned with as in url, trans, cycle, firstof, regroup and widthratio", () => {
+  it("binds variables assigned with as in url, trans, cycle, firstof, regroup, widthratio and other tags", () => {
     const cases: Array<[string, string]> = [
       ["{% url 'shop:item' id as href %}{{ hr<caret> }}", "href"],
       ["{% trans 'Hello' as greeting %}{{ gr<caret> }}", "greeting"],
@@ -148,6 +148,9 @@ describe("templateVariableCompletion", () => {
       ["{% firstof a b 'x' as chosen %}{{ ch<caret> }}", "chosen"],
       ["{% regroup items by kind as groups %}{{ gr<caret> }}", "groups"],
       ["{% widthratio value max 100 as width %}{{ wi<caret> }}", "width"],
+      ["{% static 'shop/logo.png' as logo %}{{ lo<caret> }}", "logo"],
+      ["{% get_current_language as LANGUAGE_CODE %}{{ LA<caret> }}", "LANGUAGE_CODE"],
+      ["{% my_tag item.id limit=3 as related %}{{ re<caret> }}", "related"],
     ];
     for (const [marked, name] of cases) {
       const result = complete(marked);
