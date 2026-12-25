@@ -3,7 +3,9 @@
 
 use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
 use ide_index::SymbolFilter;
-use ide_index::bench_support::{SyntheticIndex, class_files, hydrate_snapshot};
+use ide_index::bench_support::{SyntheticIndex, class_files, hydrate_snapshot, namesakes, project_with};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 
 fn bench(c: &mut Criterion) {
     let mut index = SyntheticIndex::new(100_000, 10);
@@ -81,5 +83,51 @@ fn bench(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench);
+/// The operations on files themselves, over 100k of them and 1,000 more that share a name.
+fn files(c: &mut Criterion) {
+    let mut all = class_files(100_000, 1, 0);
+    all.append(namesakes("mod.rs", 1_000));
+    let every = || all.copy_where(|_| true);
+
+    let mut g = c.benchmark_group("files_100k");
+    g.sample_size(10);
+    assert_eq!(SyntheticIndex::insert_all(every()).file_count(), 101_000);
+    g.bench_function("insert", |b| b.iter_batched(every, SyntheticIndex::insert_all, BatchSize::LargeInput));
+    // Each removal starts from the whole index: what it took is put back outside the timing.
+    let index = RefCell::new(SyntheticIndex::insert_all(every()));
+    // 1,000 files with names of their own.
+    let spread = all.copy_where(|i| i < 100_000 && i.is_multiple_of(100));
+    let paths: Vec<PathBuf> = spread.paths().map(Path::to_path_buf).collect();
+    assert_eq!((paths.len(), index.borrow_mut().remove(&paths)), (1_000, 1_000));
+    g.bench_function("remove", |b| {
+        b.iter_batched(
+            || index.borrow_mut().insert(spread.copy_where(|_| true)),
+            |()| index.borrow_mut().remove(&paths),
+            BatchSize::PerIteration,
+        )
+    });
+    index.borrow_mut().insert(spread);
+
+    g.sample_size(20);
+    let index = index.into_inner();
+    assert_eq!(index.file_count(), 101_000);
+    // A tenth of the lookups miss.
+    let lookups: Vec<PathBuf> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| if i % 10 == 0 { path.with_extension("gone") } else { path.clone() })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let project = project_with(every(), dir.path());
+    let names: Vec<&str> = lookups.iter().map(|path| path.file_name().unwrap().to_str().unwrap()).collect();
+    let named = || {
+        let unique: usize = names.iter().map(|name| project.files_named(name).len()).sum();
+        (unique, project.files_named("mod.rs").len())
+    };
+    assert_eq!(named(), (900, 1_000));
+    g.bench_function("files_named", |b| b.iter(|| black_box(named())));
+    g.finish();
+}
+
+criterion_group!(benches, bench, files);
 criterion_main!(benches);
