@@ -210,6 +210,18 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(row.contains(within(dialog()).getByRole("tree", { name: "Changes" }))).toBe(true);
   });
 
+  it("keeps the other lists' changes included when a file is unticked before choosing them", () => {
+    open(twoLists, kind);
+    const untick = (name: string) =>
+      fireEvent.mouseDown(within(dialog()).getByRole("checkbox", { name: `Include ${name} in commit` }));
+    untick("a.ts");
+    expect(included()).toEqual(["gone.ts"]);
+    choose("Changes");
+    expect(included()).toEqual(["b.ts"]);
+    choose("Feature");
+    expect(included()).toEqual(["gone.ts"]);
+  });
+
   it("works with a single list", () => {
     open(initialChangelists(), kind);
     expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
