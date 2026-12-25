@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId, TextChange};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -706,25 +706,88 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     .await
 }
 
+/// `read` for each of `items`, on a few threads: `None` where it panicked.
+fn read_each<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let read = &read;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|(len, h)| h.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    })
+}
+
 /// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
 /// each of hundreds of files): `None` for one that can't be read.
 #[command(trust = always)]
 pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
     let project = host.project(window).ok();
     host.blocking(move || {
-        let read = |path: &PathBuf| match &project {
+        Ok(read_each(&paths, |path| match &project {
             Some(p) => p.text_of(path).ok(),
             None => ide_vfs::load_text(path).ok().map(|t| t.text),
-        };
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-        let chunk = paths.len().div_ceil(workers).max(1);
-        Ok(std::thread::scope(|scope| {
-            let parts: Vec<_> = paths
-                .chunks(chunk)
-                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                .collect();
-            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
         }))
+    })
+    .await
+}
+
+/// A file and the text it had when last read.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownText {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What [`fs_diff_texts`] says of a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "changes")]
+pub enum TextDiff {
+    Changes(Vec<TextChange>),
+    /// Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`].
+    NoText,
+    /// Missing, or it can't be read now.
+    Unread,
+}
+
+/// Changes when a file does: its modification time and size. `None` for one that is missing.
+#[command(trust = always)]
+pub async fn fs_stamps(host: &Host, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let stamp = |path: &PathBuf| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(format!("{}:{}", ide_vfs::mtime_ms(&meta), meta.len()))
+    };
+    host.blocking(move || Ok(paths.iter().map(stamp).collect())).await
+}
+
+/// What changed in each file on disk since it had `text`, as an open document gets it when it is
+/// reloaded.
+#[command(trust = always)]
+pub async fn fs_diff_texts(host: &Host, window: &str, files: Vec<KnownText>) -> IdeResult<Vec<TextDiff>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let diff = |file: &KnownText| {
+            let meta = std::fs::metadata(&file.path).ok().filter(|meta| meta.is_file())?;
+            if meta.len() > ide_vfs::LARGE_FILE_THRESHOLD {
+                return Some(TextDiff::NoText);
+            }
+            let loaded = match &project {
+                Some(p) => p.documents.load_file(&file.path),
+                None => ide_vfs::load_text(&file.path),
+            }
+            .ok()?;
+            if loaded.binary {
+                return Some(TextDiff::NoText);
+            }
+            Some(TextDiff::Changes(ide_text::Document::new(&file.text).diff(&loaded.text).changes))
+        };
+        Ok(read_each(&files, diff).into_iter().map(|found| found.unwrap_or(TextDiff::Unread)).collect())
     })
     .await
 }
@@ -760,15 +823,7 @@ pub async fn fs_read_file_lines(
                 }?;
                 Some(lines_at(&text, &query.lines))
             };
-            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-            let chunk = files.len().div_ceil(workers).max(1);
-            let out = std::thread::scope(|scope| {
-                let parts: Vec<_> = files
-                    .chunks(chunk)
-                    .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                    .collect();
-                parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect::<Vec<_>>()
-            });
+            let out = read_each(&files, read);
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
@@ -1142,6 +1197,7 @@ ide_command::domain!(
     fs_delete,
     fs_delete_many,
     fs_delete_with_undo,
+    fs_diff_texts,
     fs_entry_kind,
     fs_find_package_dir,
     fs_has_trash,
@@ -1155,6 +1211,7 @@ ide_command::domain!(
     fs_same_file,
     fs_scratches_dir,
     fs_set_writable,
+    fs_stamps,
     fs_synchronize_directories,
     fs_undo_delete,
 );

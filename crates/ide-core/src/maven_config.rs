@@ -28,7 +28,7 @@ impl MavenConfig {
     /// names (see [`MavenConfig::file`] and [`MavenConfig::user_settings`]).
     pub fn user_settings_in(dir: &Path) -> Option<PathBuf> {
         let file = Self::file(dir);
-        Self::read(&file).user_settings(&file)
+        Self::read(&file).user_settings(dir, &file)
     }
 
     /// The local repository that `-Dmaven.repo.local` gives a Maven run in `dir`, which wins over
@@ -72,13 +72,12 @@ impl MavenConfig {
         std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
-    /// The existing user `settings.xml` that `-s` in the `maven.config` at `file` names:
-    /// absolute, or relative to the build's base directory (the folder holding `.mvn`), as
-    /// IDEA reads it.
-    fn user_settings(&self, file: &Path) -> Option<PathBuf> {
-        let path = Path::new(self.settings.as_deref()?);
-        let path = if path.is_absolute() { path.to_path_buf() } else { file.parent()?.parent()?.join(path) };
-        path.is_file().then_some(path)
+    /// The existing user `settings.xml` that `-s` in the `maven.config` at `file` names: absolute,
+    /// or relative to `dir`, the folder Maven runs in. Without one there, where Maven would fail,
+    /// relative to the build's base directory (the folder holding `.mvn`), as IDEA reads it.
+    fn user_settings(&self, dir: &Path, file: &Path) -> Option<PathBuf> {
+        let path = self.settings.as_deref()?;
+        [dir, file.parent()?.parent()?].iter().map(|base| base.join(path)).find(|path| path.is_file())
     }
 
     pub fn apply_properties(&self, props: &mut HashMap<String, String>) {
@@ -193,6 +192,22 @@ fn interpolate_with(s: &str, props: &HashMap<String, String>, env: impl Fn(&str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Maven 3.8.4, 3.9.16, 3.10.3 and 4.0.0-rc-7 take a relative `-s` from the folder they run in.
+    #[test]
+    fn relative_settings_are_those_of_the_folder_maven_runs_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (build, module) = (tmp.path().join("build"), tmp.path().join("build/module"));
+        std::fs::create_dir_all(build.join(".mvn")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(build.join(".mvn/maven.config"), "-s\nsettings.xml\n").unwrap();
+        assert_eq!(MavenConfig::user_settings_in(&module), None);
+        std::fs::write(build.join("settings.xml"), "<settings/>").unwrap();
+        assert_eq!(MavenConfig::user_settings_in(&build), Some(build.join("settings.xml")));
+        assert_eq!(MavenConfig::user_settings_in(&module), Some(build.join("settings.xml")), "Maven would fail");
+        std::fs::write(module.join("settings.xml"), "<settings/>").unwrap();
+        assert_eq!(MavenConfig::user_settings_in(&module), Some(module.join("settings.xml")));
+    }
 
     #[test]
     fn short_options_accept_an_equals_sign_before_the_value() {
