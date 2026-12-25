@@ -35,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.26.0";
+pub const ENGINE_VERSION: &str = "1.27.0";
 /// The most `[[screenshots]]` a plugin may have.
 pub const MAX_SCREENSHOTS: usize = 5;
 /// The longest `alt` of a screenshot, in characters.

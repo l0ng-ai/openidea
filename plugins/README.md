@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.27.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -488,10 +488,14 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.27
+
+API 1.27.0 is in development on `main`. Use `engines.openidea = "^1.27"` and the
+matching SDK. Plugins for 1.26 and earlier keep working.
+
 ### API 1.26
 
-API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
-matching SDK. Plugins for 1.25 and earlier keep working.
+API 1.26.0 shipped with OpenIDEA 0.1.63. New in 1.26:
 
 **Gated status bar items.** `when` on a `[[contributes.statusBar]]` entry hides the
 declared item while the clause is false (same expressions as `views.when`, including
