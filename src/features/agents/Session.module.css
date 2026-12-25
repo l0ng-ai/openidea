@@ -2276,13 +2276,9 @@
 .subagentChip {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1-5);
-  max-width: 240px;
+  max-width: 280px;
   height: 22px;
-  padding: 0 var(--space-1);
-  border: 0;
   border-radius: var(--radius-toolbar-button);
-  background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   font-size: var(--fs-small);
@@ -2290,6 +2286,44 @@
 .subagentChip:hover {
   background: var(--bg-toolbar-hover);
   color: var(--fg);
+}
+.subagentChipMain,
+.subagentChipDetails {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.subagentChipMain {
+  min-width: 0;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button) 0 0 var(--radius-toolbar-button);
+}
+.subagentChipDetails {
+  flex-shrink: 0;
+  gap: var(--space-1);
+  max-width: 168px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
+  border-left: 1px solid var(--border);
+  border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.subagentChipMain:hover,
+.subagentChipDetails:hover {
+  color: var(--fg);
+}
+.subagentChipDetailsText {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .subagentChipTitle,
 .subagentChipType {
@@ -2958,6 +2992,12 @@
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);
+}
+.subagentInfoActivity {
+  min-width: 0;
+  max-width: 200px;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .sessionInfoPercent {
   color: var(--fg);

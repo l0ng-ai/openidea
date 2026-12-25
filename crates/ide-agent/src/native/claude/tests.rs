@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::conversation::Conversation;
-use crate::model::AgentSubagentStatus;
+use crate::model::{AgentSubagentContext, AgentSubagentStatus};
 use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -2622,6 +2622,35 @@ fn tool_calls_plans_and_subagents() {
     assert_eq!(finished[0].update["state"], json!({"state": "idle", "stopReason": "end_turn"}));
     assert_eq!(finished[1].update["content"][0]["text"], "It is x");
     assert_eq!(finished[1].update["senderSessionId"], "ag");
+}
+
+fn subagent_context(c: &Conversation) -> Option<AgentSubagentContext> {
+    c.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { context, .. } => *context,
+        _ => None,
+    })
+}
+
+#[test]
+fn a_claude_subagent_reports_its_model_and_context_use_without_the_main_window() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    apply_updates(&mut c, t.on_message(&agent_launch()));
+    let child = json!({"type": "assistant", "parent_tool_use_id": "child",
+        "message": {"id": "m1", "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}}});
+    apply_updates(&mut c, t.on_message(&child));
+    let AgentEntry::Subagent { model, .. } = &c.main.entries[0] else { panic!("{:?}", c.main.entries[0]) };
+    assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // A result that reports only the main session's model learns no window for the subagent's model.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-sonnet-5-5": {"contextWindow": 1_000_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // Its own model's window is reported once a result names it.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: Some(200_000) }));
 }
 
 #[tokio::test]

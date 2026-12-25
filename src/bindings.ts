@@ -5014,7 +5014,11 @@ reply: string | null;
 /**  Tool calls it made. */
 tools: number; 
 /**  Title of its latest tool call. */
-activity: string | null; startedMs: number | null; 
+activity: string | null; 
+/**  The model it runs on, as its agent reports it. */
+model?: string | null; 
+/**  Its context use, as its agent reports it. */
+context?: AgentSubagentContext | null; startedMs: number | null; 
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
@@ -6712,6 +6716,14 @@ export type AgentStatus =
 export type AgentStatusline = {
 	text: string | null,
 	refreshIntervalSeconds: number | null,
+};
+
+/**  How full a subagent's context window is, as its agent reports it. */
+export type AgentSubagentContext = {
+	/**  Tokens in its context window, as its latest request counted them. */
+	used: number,
+	/**  Size of its model's context window, when known. */
+	size?: number | null,
 };
 
 /**  What a subagent is doing, as its parent reports it. */
