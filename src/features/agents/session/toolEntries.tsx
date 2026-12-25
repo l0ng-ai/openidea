@@ -5,6 +5,7 @@ import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, Popup, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
+import { Lexer, type Token } from "marked";
 import { memo, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
@@ -45,13 +46,21 @@ const TOOL_ICONS: Record<string, string> = {
   think: "todo",
 };
 
+// Marked can rescan unmatched emphasis delimiters quadratically. Show longer lines as plain text.
+const MAX_THOUGHT_MARKDOWN_LENGTH = 256;
+
 /** The first line of reasoning, without its Markdown emphasis: what a folded thought was about. */
 function thoughtPreview(text: string): string {
   const line = text.split("\n").find((l) => l.trim()) ?? "";
-  return line
-    .replace(/^\s*(#+\s*|[-*]\s+)?/, "")
-    .replace(/[*_`]+/g, "")
-    .trim();
+  const content = line.replace(/^\s*(#+\s*|[-*]\s+)?/, "");
+  if (/^[*_`\s]*$/.test(content)) return "";
+  if (content.length > MAX_THOUGHT_MARKDOWN_LENGTH) return content.trim();
+
+  function inlineText(token: Token): string {
+    if ((token.type === "em" || token.type === "strong") && token.tokens) return token.tokens.map(inlineText).join("");
+    return token.type === "codespan" ? token.text : token.raw;
+  }
+  return Lexer.lexInline(content).map(inlineText).join("").trim();
 }
 
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
