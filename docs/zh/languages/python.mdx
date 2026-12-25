@@ -245,7 +245,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 
