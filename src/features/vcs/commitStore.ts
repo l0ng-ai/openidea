@@ -611,10 +611,11 @@ export function captureCommitDraft() {
     messageChangelist: list,
     excludedHunks,
     excludedHunkLines,
+    fixupTarget,
   } = useCommit.getState();
   const { root } = useVcs.getState();
   const amendInDialog = amend && dialogList !== null;
-  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, text: draftText() };
+  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, fixupTarget, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */
@@ -634,6 +635,8 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
   const current = captureCommitDraft();
   const active =
     current.root === finished.root && current.list === finished.list && current.message === finished.message;
+  // The message may stay in the field, but Commit and Rebase was offered for this commit only, as in IDEA.
+  if (current.fixupTarget === finished.fixupTarget) useCommit.setState({ fixupTarget: null });
   flushDraft();
   if (
     finished.root &&
