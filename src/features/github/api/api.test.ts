@@ -11,7 +11,8 @@ const spreads = (text: string) => new Set([...text.matchAll(/^\s*\.\.\.([A-Za-z_
 describe("GraphQL documents", () => {
   it("ports every IntelliJ fragment and query", () => {
     expect(Object.keys(FRAGMENTS)).toHaveLength(39);
-    expect(Object.keys(Q)).toHaveLength(40);
+    // And `pullRequestSquashMessage`, which IntelliJ doesn't have.
+    expect(Object.keys(Q)).toHaveLength(41);
     for (const [name, text] of Object.entries(FRAGMENTS)) expect(definitions(text), name).toEqual([name]);
   });
 
