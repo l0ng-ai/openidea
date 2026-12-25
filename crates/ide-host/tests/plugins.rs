@@ -1778,19 +1778,23 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     host.close_project_detached("main");
 }
 
+fn install_decorations_for_api(f: &Fixture, version: &str) {
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let path = pkg.join("plugin.toml");
+    let mut manifest: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_ne!(manifest["engines"]["openidea"].as_str(), Some(version));
+    manifest["engines"]["openidea"] = version.into();
+    std::fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    f.install(&pkg);
+}
+
 /// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
 /// an older API keeps the limit of 4.
 #[test]
 fn api26_allows_eight_actions_per_decoration() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-old");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
-    assert_ne!(old, text);
-    std::fs::write(&manifest, old).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.25");
     let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
     assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
     assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
@@ -8822,6 +8826,71 @@ fn ungranted_actionable_decoration_is_denied_not_trapped() {
     assert_eq!(info.stats.errors, 0, "a missing grant is not the plugin failing");
 }
 
+#[test]
+fn editor_notices_follow_files_and_do_not_collide_with_range_decorations() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    let run = |command, path| f.run("decorations", command, path).unwrap();
+    let sets = || f.host.decoration_sets().remove("decorations").unwrap_or_default();
+    let a = Some("src/notes.txt");
+    let b = Some("other.txt");
+    std::fs::write(f.project.join("other.txt"), "other").unwrap();
+    assert!(f.run("decorations", "notice", Some("../escape")).is_err());
+    run("publish", a);
+    run("notice", a);
+    run("notice", b);
+    assert_eq!(sets().len(), 3);
+    run("clear", None);
+    assert_eq!(sets().len(), 2);
+    f.take_events();
+    run("clear-notice", a);
+    let current = sets();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].path.0, f.project.join("other.txt"));
+    let notice = current[0].notice.as_ref().unwrap();
+    assert_eq!(notice.source, "Decoration example");
+    assert_eq!(notice.content.actions[0].command, "continue");
+    assert_eq!(notice.content.actions[0].argument.as_deref(), b);
+    assert!(
+        f.take_events().iter().any(|(window, e)| window.is_none()
+            && matches!(e, PluginEvent::DecorationsChanged { sets, .. } if sets == &current))
+    );
+    run("notice", a);
+    run("clear-notice", None);
+    assert!(sets().is_empty());
+    run("notice", a);
+    f.host.reload("decorations").unwrap();
+    assert!(sets().is_empty());
+    run("notice", a);
+    f.host.set_enabled("decorations", false).unwrap();
+    assert!(sets().is_empty());
+    f.host.set_enabled("decorations", true).unwrap();
+    run("notice", a);
+    f.host.uninstall("decorations").unwrap();
+    assert!(sets().is_empty());
+}
+
+#[test]
+fn editor_notices_require_api_1_27_and_project_read() {
+    let old = fixture(Limits::default());
+    install_decorations_for_api(&old, "^1.26");
+    let denied = fixture(Limits::default());
+    let pkg = denied._tmp.path().join("notice-gate");
+    copy_dir(&sample("decorations"), &pkg);
+    let path = pkg.join("plugin.toml");
+    let mut manifest: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    manifest["capabilities"]["required"] = toml::Value::Array(Vec::new());
+    std::fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    denied.install(&pkg);
+    for (f, expected) in [(old, "new in plugin API 1.27"), (denied, "project.read")] {
+        for cmd in ["notice", "clear-notice"] {
+            let err = f.run("decorations", cmd, Some("src/notes.txt")).unwrap_err();
+            assert!(err.contains(expected), "{err}");
+        }
+        assert!(f.host.decoration_sets().is_empty());
+    }
+}
+
 /// API 1.21: with the grant the actionable set reaches storage and `DecorationsChanged`
 /// carries the actions, each naming a command the plugin declares.
 #[test]
@@ -8931,13 +9000,7 @@ fn actionable_decoration_bounds_are_enforced() {
 #[test]
 fn actionable_decoration_requires_api_1_21() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-117");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.17\"");
-    std::fs::write(&manifest, text).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.17");
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.21"), "{err}");
@@ -9036,13 +9099,7 @@ fn font_decoration_size_bounds_are_enforced() {
 #[test]
 fn font_decorations_require_api_1_26() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-125");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
-    std::fs::write(&manifest, text).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.25");
     let err = f.run("decorations", "fonts", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.26"), "{err}");
