@@ -517,6 +517,27 @@ fn jdtls_m2e_gets_effective_settings_with_local_repository() {
 }
 
 #[test]
+fn maven_settings_expand_environment_variables_for_java_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("settings.xml"),
+        "<settings><localRepository>${env.CARGO_MANIFEST_DIR}/cache</localRepository></settings>",
+    )
+    .unwrap();
+    let mut s = Settings::default();
+    s.languages.java.maven.user_settings = "settings.xml".into();
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/cache");
+    let mut analyzer = server("java-analyzer");
+    configure_server(&mut analyzer, root, root, &s);
+    let options = serde_json::to_value(analyzer.initialization_options).unwrap();
+    assert_eq!(options["maven"]["localRepository"], repo);
+    let mut jdtls = server("jdtls");
+    configure_server(&mut jdtls, root, root, &s);
+    assert!(jdtls.args.contains(&format!("--jvm-arg=-Dmaven.repo.local={repo}")));
+}
+
+#[test]
 fn maven_config_settings_name_the_local_repository_and_jdtls_user_settings() {
     fn user_settings(cfg: &LanguageServerConfig) -> Option<std::path::PathBuf> {
         let opts = serde_json::to_value(cfg.initialization_options.clone()?).ok()?;

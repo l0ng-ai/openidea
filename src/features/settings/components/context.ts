@@ -1,5 +1,5 @@
 /** Page context for the form components: which page / scope they edit and the search query. */
-import { createContext, useCallback, useContext, useMemo } from "react";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import type { SettingsForm } from "@/workbench/contributions";
 import {
   applySettings,
@@ -32,6 +32,14 @@ export function useSetting<T>(key: string, scopeOverride?: Scope): [T, (value: T
   const value = useStagedValue(scope, key) as T;
   const set = useCallback((v: T) => stage(pageId, scope, key, v), [pageId, scope, key]);
   return [value, set];
+}
+
+/** The hint and state of an option that does nothing while background network requests are blocked. */
+export function useBackgroundOption(hint: ReactNode): { hint: ReactNode; disabled: boolean } {
+  const [blocked] = useSetting<boolean>("general.blockBackgroundRequests", "global");
+  return blocked
+    ? { hint: "Paused while background network requests are blocked in System Settings.", disabled: true }
+    : { hint, disabled: false };
 }
 
 /** The value of a settings key as last applied, without this dialog's staged edits. */

@@ -6,7 +6,10 @@ export const PROJECT = "acme-api";
 /** Boots the workbench and returns a check that no uncaught page error arrived during the test. */
 const bootWorkbench = async (page: Page) => {
   const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  page.on("pageerror", (e) => {
+    // Not an error: the observer reports the rest in the next frame (platform/boot.ts skips it too).
+    if (!e.message.startsWith("ResizeObserver loop")) errors.push(e.stack || e.message);
+  });
   await page.goto("/");
   await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();

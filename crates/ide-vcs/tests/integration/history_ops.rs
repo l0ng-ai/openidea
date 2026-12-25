@@ -994,6 +994,26 @@ fn staging_patch_handles_unborn_head_and_an_index_with_intent_to_add() {
 }
 
 #[test]
+fn reverse_patches_keep_paths_without_text_hunks() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("empty file", "");
+    fx.write("image.bin", "\0data");
+    let repo = fx.repo();
+    let working = repo.create_patch(&[fx.path("empty file"), fx.path("image.bin")], true).unwrap();
+    let commit = fx.commit_all("add files");
+    let committed = repo.create_commits_patch(&[commit], true).unwrap();
+    for patch in [&working, &committed] {
+        let files = repo.patch_preview(patch).unwrap();
+        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["empty file", "image.bin"]);
+    }
+    repo.apply_selected_patch(&committed, &["image.bin".into()]).unwrap();
+    assert!(!fx.path("image.bin").exists());
+    assert!(fx.path("empty file").exists());
+}
+
+#[test]
 fn patch_from_commits_applies_elsewhere() {
     let fx = Fixture::new();
     fx.write("a.txt", "1\n");

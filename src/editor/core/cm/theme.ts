@@ -40,6 +40,11 @@ export function textCursorFor(os: string): Extension {
   return os === "windows" ? windowsTextCursor : [];
 }
 
+/** The empty lines below the last one in a file's editor; Show virtual space at the bottom has its own. */
+export const bottomSpace = EditorView.theme({
+  ".cm-content": { paddingBottom: "calc(5 * var(--openidea-editor-line-height, var(--lh-code)))" },
+});
+
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
   "--editor-search": "var(--bg-search-match, color-mix(in srgb, var(--warning) 30%, transparent))",

@@ -106,6 +106,8 @@ export const commands = {
 	 *  before a task exists (skills and custom commands on disk included).
 	 */
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
+	/**  Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session. */
+	agentCompletePrompt: (service: string, model: string, protocol: AiProtocol, prompt: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_complete_prompt", { service, model, protocol, prompt })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
 	/**
@@ -2308,6 +2310,16 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**
+	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+	 */
+	pluginDownloadUpdate: (id: string) => typedError<{
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+} | null, IdeError>(__TAURI_INVOKE("plugin_download_update", { id })),
 	/**  Optional plugin label and tooltip. The editor shows the normal title while this runs. */
 	pluginEditorTabTitle: (path: string) => typedError<{
 	title: string | null,
@@ -2531,6 +2543,11 @@ export const commands = {
 	 *  window does not have, or an invalid snapshot answers with no marks.
 	 */
 	pluginSyntaxDecorations: (request: RequestId, doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { request, doc, ranges, nodes, epoch })),
+	/**
+	 *  The plugin updates downloaded ahead, for the first window of this process to install;
+	 *  later calls get none, so updates downloaded while the IDE runs wait for the next start.
+	 */
+	pluginTakeDownloadedUpdates: () => typedError<DownloadedPluginUpdate[], IdeError>(__TAURI_INVOKE("plugin_take_downloaded_updates")),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
@@ -9201,9 +9218,15 @@ export type CommitSettings = {
 	doubleClickOpensDiff?: boolean | null,
 	/**  Team conventions for Generate Commit Message with Agent, added to its prompt. */
 	agentInstructions?: string,
-	/**  The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent. */
+	/**
+	 *  The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+	 *  `service:<id>` asks a model of that provider directly, without an agent.
+	 */
 	agent?: string,
-	/**  That agent's model for commit messages; empty keeps the model the agent would use. */
+	/**
+	 *  That agent's model for commit messages; empty keeps the model the agent would use.
+	 *  `<protocol>:<model>` for a provider.
+	 */
 	agentModel?: string,
 	/**  That model's thinking level for commit messages; empty keeps the agent's. */
 	agentEffort?: string,
@@ -12001,6 +12024,14 @@ export type DownloadProgress = {
 	total: number,
 };
 
+/**  A plugin update downloaded ahead, installed from `dir` (its checked package). */
+export type DownloadedPluginUpdate = {
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+};
+
 export type DuplicateGroup = {
 	tokens: number,
 	/**  Lines of the first fragment. */
@@ -13394,6 +13425,18 @@ export type GeneralSettings = {
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
 	updateChannel?: string,
 	autoCheckUpdates?: boolean,
+	/**
+	 *  System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+	 *  plugins. The daily marketplace read (revocations) happens either way.
+	 */
+	autoCheckPluginUpdates?: boolean,
+	/**  Download those updates without asking; they are installed the next time OpenIDEA starts. */
+	autoDownloadPluginUpdates?: boolean,
+	/**
+	 *  System Settings › Block background network requests: OpenIDEA itself connects only for what
+	 *  the user opened or started. The settings of the individual checks keep their values.
+	 */
+	blockBackgroundRequests?: boolean,
 	/**  System Settings › Updates: open the What's New page after the app starts a new version. */
 	showWhatsNewAfterUpdate?: boolean,
 	/**  The version the app last started with, so the first start after an update is recognisable. */
@@ -13855,6 +13898,14 @@ export type GradleTestTask = {
 	name: string,
 	/**  Project-relative. */
 	sourceFolders: string[],
+};
+
+/**  How a call ended: `grpc-status` and `grpc-message`. */
+export type GrpcStatus = {
+	code: number,
+	/**  The code's name, `NOT_FOUND`. */
+	name: string,
+	message: string,
 };
 
 export type GtkFilter = {
@@ -14343,6 +14394,8 @@ export type HttpHistoryEntry = {
 	/**  `None` when the request failed. */
 	status: number | null,
 	totalMs: number | null,
+	/**  The status name a gRPC call ended with (`OK`, `NOT_FOUND`); `None` for HTTP requests. */
+	grpcStatus?: string | null,
 	/**  The `.http` file the request came from. */
 	file: IpcPath | null,
 	error: string | null,
@@ -14412,6 +14465,8 @@ export type HttpResponse_Deserialize = {
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
 	totalMs: number | null,
+	/**  How a gRPC call ended; `None` for HTTP requests. */
+	grpc?: GrpcStatus | null,
 };
 
 export type HttpResponse_Serialize = {
@@ -14446,6 +14501,8 @@ export type HttpResponse_Serialize = {
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
 	totalMs: number | null,
+	/**  How a gRPC call ended; `None` for HTTP requests. */
+	grpc: GrpcStatus | null,
 };
 
 /**  Logs, tests and errors from the handlers of one request. */
