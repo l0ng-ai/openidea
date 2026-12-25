@@ -821,13 +821,19 @@ fn install_uv(
     exe.ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{spec} installed no command named {name}")))
 }
 
-/// Deletes a registry agent's file and installed files.
+/// Deletes a registry agent's file and installed files. An agent whose file is already gone
+/// counts as removed, so removing it after its folder was deleted by hand still clears what is left.
 pub fn remove(paths: &RegistryPaths, id: &str) -> IdeResult<()> {
-    let id = canonical_id(id);
     if !safe_segment(id) {
         return Err(IdeError::invalid(format!("invalid agent id {id}")));
     }
+    // An agent installed before its id became an alias of a built-in one keeps its own file.
+    let id = if paths.agent_file(id).exists() { id } else { canonical_id(id) };
     let file = paths.agent_file(id);
+    if !file.exists() {
+        let _ = fs::remove_dir_all(paths.tools_dir.join(id));
+        return Ok(());
+    }
     let agent = CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("{id} is not installed")))?;
     if agent.registry.is_none() {
         return Err(IdeError::invalid(format!("{id} was not installed from the ACP Registry")));
@@ -1237,7 +1243,26 @@ printf '{{"bin":"cli.js"}}\n' > "$prefix/node_modules/@acme/agent-acp/package.js
         remove(&p, "demo").unwrap();
         assert!(!p.agent_file("demo").exists());
         assert!(!p.tools_dir.join("demo").exists());
-        assert!(remove(&p, "demo").is_err());
+        // Removing again after the agent file is gone still succeeds and clears what is left.
+        fs::create_dir_all(p.tools_dir.join("demo/1.0.0")).unwrap();
+        remove(&p, "demo").unwrap();
+        assert!(!p.tools_dir.join("demo").exists());
+    }
+
+    #[test]
+    fn removes_an_agent_installed_before_its_id_became_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        fs::create_dir_all(&p.agents_dir).unwrap();
+        fs::create_dir_all(p.tools_dir.join("codebuddy-code/2.188.1")).unwrap();
+        fs::write(
+            p.agent_file("codebuddy-code"),
+            "command = \"codebuddy-code\"\n[registry]\nid = \"codebuddy-code\"\nversion = \"2.188.1\"\n",
+        )
+        .unwrap();
+        remove(&p, "codebuddy-code").unwrap();
+        assert!(!p.agent_file("codebuddy-code").exists());
+        assert!(!p.tools_dir.join("codebuddy-code").exists());
     }
 
     #[test]
