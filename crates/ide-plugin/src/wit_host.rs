@@ -2619,7 +2619,12 @@ fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> ca
 #[test]
 fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
     let queued = Instant::now();
-    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let caller = CallerDeadline::Soft {
+        call: Some("code-actions"),
+        queued_at: queued,
+        budget: Duration::from_millis(50),
+        deadline: queued + Duration::from_millis(50),
+    };
     let started = queued + Duration::from_millis(40);
     let deadline = started + Duration::from_millis(500);
     let entry = call_budget_at(caller, deadline, started);

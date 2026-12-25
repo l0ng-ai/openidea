@@ -3640,8 +3640,11 @@ export const commands = {
 	 *  through `on_event` and left out. Cancel with `cancel_request(request)`.
 	 */
 	toolsInstallDownloadedUpdates: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_install_downloaded_updates", { request, onEvent })),
-	/**  Status of every known language server / debug adapter and the languages using it. */
-	toolsList: () => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list")),
+	/**
+	 *  Status of every known language server / debug adapter and the languages using it; of `names`
+	 *  only when given, which doesn't wait for the other tools' version checks.
+	 */
+	toolsList: (names: string[] | null) => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list", { names })),
 	/**  Removes a tool the IDE installed. */
 	toolsUninstall: (name: string) => typedError<ToolInfo, IdeError>(__TAURI_INVOKE("tools_uninstall", { name })),
 	/**

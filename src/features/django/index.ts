@@ -23,6 +23,7 @@ import {
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { forgetTemplateLibraries } from "./templatetags";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
@@ -159,6 +160,15 @@ export function activate(): () => void {
       return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
     }),
     registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return templateVariableNavigation(doc.path, view.state.doc.toString(), offset);
+    }),
+    registerEditorContribution({
+      id: "django.templateVariables",
+      extensions: djangoTemplateVariableCompletionExtension,
+    }),
   ];
   if (useProject.getState().project) void checkProject();
   return () => disposers.reverse().forEach((d) => d());
