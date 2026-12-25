@@ -76,6 +76,8 @@ import {
   useDatabase,
   withConnection,
 } from "./store";
+import { targetOf } from "./model";
+import { databaseSearchIndex } from "./search";
 import { completionSource } from "./console";
 import { provideToolWindowService } from "@/workbench/contributions";
 import { RECENT_DATABASE_VENDORS_KEY, readRecentVendors } from "./recentVendors";
@@ -708,6 +710,61 @@ describe("connection and metadata continuations", () => {
   }
 });
 
+it("searches project sources without the tree and deduplicates only the same qualified table", async () => {
+  const table = { name: "users", kind: "table" as const };
+  useDatabase.setState({
+    loaded: false,
+    sources: [],
+    completion: { pg: { ...completion, tables: [{ ...table, schema: "public", columns: [] }] } },
+    tables: Object.fromEntries(
+      ["pg", "pg:archive", "pg2"].map((id) => [tablesKey(id, "public"), { status: "ok" as const, value: [table] }]),
+    ),
+  });
+  const index = await databaseSearchIndex();
+  expect(index?.consoleFolderLabel("pg.archive")).toBe("Database: archive");
+  expect(index?.consoleFolderLabel("pg2")).toBe("Other");
+  const objects = await index?.objects();
+  expect(objects?.map((o) => o.name)).toEqual(["Database", "Other", "users", "users", "users"]);
+  expect(objects?.slice(2).map((o) => o.container)).toEqual([
+    "Database · public",
+    "Database · archive · public",
+    "Other · public",
+  ]);
+  expect(backend.connect).not.toHaveBeenCalled();
+  expect(backend.completion).not.toHaveBeenCalled();
+  expect(ui.show).not.toHaveBeenCalled();
+});
+
+it.each(["mysql", "postgres", "sqlite"] as const)("searches the tables of a connected %s source", async (driver) => {
+  const orders = { schema: "shop", name: "orders", kind: "table", columns: [] };
+  backend.completion.mockResolvedValue(ok({ ...completion, tables: [orders] }));
+  const database = targetOf("pg", "archive", null);
+  useDatabase.setState({
+    loaded: true,
+    sources: [{ ...pg, driver }, other],
+    connected: new Set(["pg", database]),
+  });
+  const index = await databaseSearchIndex();
+  // The labels alone (file search) read no metadata.
+  expect(backend.completion).not.toHaveBeenCalled();
+  const objects = await index?.objects();
+  expect(objects?.filter((o) => o.name === "orders")).toHaveLength(2);
+  expect(backend.completion.mock.calls).toEqual([["pg"], [database]]);
+  expect(backend.connect).not.toHaveBeenCalled();
+});
+
+it("reads no tables for paused or Snowflake connections when searching", async () => {
+  useDatabase.setState({
+    loaded: true,
+    sources: [pg, { ...other, driver: "snowflake" }],
+    connected: new Set(["pg", "pg2"]),
+    pausedConsoleMetadata: new Set(["pg"]),
+    catalogs: { pg2: { databases: {} } as never },
+  });
+  await (await databaseSearchIndex())?.objects();
+  expect(backend.completion).not.toHaveBeenCalled();
+});
+
 describe("completion requests", () => {
   it("deduplicates requests in the same lifetime", async () => {
     const response = deferred();
@@ -744,6 +801,28 @@ describe("completion requests", () => {
     fresh.resolve(ok(completion));
     expect(await next).toEqual(completion);
     expect(backend.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates cached and pending MySQL completion on either Schemas scope change", async () => {
+    const mysql: DataSource = { ...pg, driver: "mysql" };
+    savedSources = [mysql, other];
+    await loadSources();
+    await loadCompletion("pg");
+    await loadCompletion("pg2");
+    const restricted = { ...mysql, introspection: { allDatabases: false, databases: ["shop"] } };
+    await saveSource(restricted, undefined);
+    expect(useDatabase.getState().completion.pg).toBeUndefined();
+    const old = deferred();
+    backend.completion.mockReturnValueOnce(old.promise);
+    const pending = loadCompletion("pg");
+    await saveSource(
+      { ...mysql, introspection: { ...restricted.introspection, allSchemas: false, schemas: [] } },
+      undefined,
+    );
+    old.resolve(ok(completion));
+    expect(await pending).toBeNull();
+    expect(useDatabase.getState().completion.pg2).toEqual(completion);
+    expect(useDatabase.getState().connected.has("pg")).toBe(true);
   });
 
   it("drops only the edited JDBC completion model when its schema rules change", async () => {

@@ -8,6 +8,7 @@ import type {
   Isolation,
 } from "@/bindings";
 import { canSend, type ComposerDraft, type FileRef } from "./composerModel";
+import type { CompareAttemptTarget, CompareJudgeTarget } from "./compareModel";
 
 /** New Task page settings (its text lives in the `HOME` composer). */
 export interface Draft {
@@ -32,6 +33,12 @@ export interface Draft {
   memoryOverrides?: AgentMemoryOverrides;
   /** The next task coordinates a swarm. */
   swarm?: boolean;
+  /** Configured parallel model attempts (when length >= 2, Compare Models mode is active). */
+  compareTargets?: CompareAttemptTarget[];
+  /** Optional pre-configured Judge model for Compare Models mode. */
+  compareJudge?: CompareJudgeTarget | null;
+  /** True once the user explicitly chooses isolation while Compare Models mode is active. */
+  compareIsolationChosen?: boolean;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -54,6 +61,27 @@ export interface StashedPrompt {
 }
 
 export const DRAFT_KEY = "openidea.agents.draft.v2";
+export const lastMemberKey = (location: string) => `${DRAFT_KEY}:member:${location}`;
+export const projectDraftKey = (location: string, member?: string | null) =>
+  `${DRAFT_KEY}:${JSON.stringify([location, member])}`;
+
+// Older versions stored the entire draft globally. Only the agent and model can
+// follow the user to another project: even a provider-specific mode may grant access.
+export function saveLastChoice(draft: Draft, modelId = "model") {
+  const model = draft.config[modelId];
+  save(DRAFT_KEY, { provider: draft.provider, modelId, config: model === undefined ? {} : { [modelId]: model } });
+}
+
+export function lastDraft(fallback: Partial<Draft> = {}): Draft {
+  const saved = load<Partial<Draft> & { modelId?: string }>(DRAFT_KEY, fallback);
+  const id = saved.modelId ?? "model";
+  const model = saved.config?.[id];
+  return savedDraft({
+    ...(saved.provider ? { provider: saved.provider } : {}),
+    config: typeof model === "string" ? { [id]: model } : {},
+  });
+}
+
 const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
 const MAX_SAVED_DRAFTS = 50;
@@ -62,7 +90,28 @@ export const MAX_STASHES = 50;
 export const HISTORY_KEY = "openidea.agents.history.v1";
 export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
+export const HIDDEN_PROVIDERS_KEY = "openidea.agents.hiddenProviders.v1";
+
+export function loadHiddenProviders(): string[] {
+  const ids = load<unknown>(HIDDEN_PROVIDERS_KEY, []);
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+}
+
 export const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
+
+// Phone projects can have identical paths and task ids on different machines.
+let workspace: string | null = null;
+
+export const draftWorkspace = () => workspace;
+
+export function setDraftWorkspace(key: string | null) {
+  flushComposerDrafts();
+  workspace = key;
+}
+
+export function draftStorageKey(key: string) {
+  return workspace ? `${key}:${workspace}` : key;
+}
 
 export function load<T>(key: string, fallback: T): T {
   try {
@@ -82,15 +131,17 @@ export function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  removedEditor?: ComposerDraft["removedEditor"];
   targetProvider?: string;
   targetConfig?: AgentConfigChoice[];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
 }
 
 /** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
 export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
-  const saved = load<Record<string, SavedComposerDraft>>(COMPOSER_DRAFTS_KEY, {});
+  const saved = load<Record<string, SavedComposerDraft>>(draftStorageKey(COMPOSER_DRAFTS_KEY), {});
   const out = new Map<string, ComposerDraft>();
   if (!saved || typeof saved !== "object") return out;
   for (const [key, entry] of Object.entries(saved)) {
@@ -102,9 +153,11 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       : [];
     const draft: ComposerDraft = {
       text: entry.text,
+      ...(typeof entry.removedEditor?.path === "string" && { removedEditor: entry.removedEditor }),
       files,
       images: [],
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(entry.swarm === true && { swarm: true }),
       ...(Array.isArray(entry.targetConfig) && {
         targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
       }),
@@ -131,11 +184,18 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     }
     entries.push([
       key,
-      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+      {
+        text: draft.text,
+        files: draft.files,
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+        ...(draft.swarm && { swarm: true }),
+        removedEditor: draft.removedEditor,
+      },
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
-  save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
+  save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
 }
 
 /** Immediately writes any debounced composer draft changes to localStorage. */
@@ -177,13 +237,13 @@ if (typeof window !== "undefined") {
 export function saveStashes(stashes: readonly StashedPrompt[]) {
   // Omit base64 images from localStorage to respect storage quota while keeping them in memory.
   save(
-    STASHES_KEY,
+    draftStorageKey(STASHES_KEY),
     stashes.map(({ images: _images, ...persisted }) => persisted),
   );
 }
 
 export function loadSavedStashes(): StashedPrompt[] {
-  const saved = load<StashedPrompt[]>(STASHES_KEY, []);
+  const saved = load<StashedPrompt[]>(draftStorageKey(STASHES_KEY), []);
   if (!Array.isArray(saved)) return [];
   return saved
     .filter(
@@ -216,11 +276,16 @@ const fallbackDraft: Draft = {
 };
 
 /**
- * The saved New Task settings. A worktree is used only when the user picked it: drafts
- * saved before that choice was recorded carried the old default (`worktree`) instead.
+ * The saved New Task settings. A worktree is used only when the user picked it or models are
+ * being compared: drafts saved before that choice was recorded carried the old default
+ * (`worktree`) instead.
  */
 export function savedDraft(saved: Partial<Draft>): Draft {
   const { worktreePath: _ignored, ...rest } = saved;
   const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
+  // Comparing models always runs in worktrees unless the user picked otherwise while comparing.
+  if ((draft.compareTargets?.length ?? 0) >= 2 && !draft.compareIsolationChosen) {
+    return { ...draft, isolation: "worktree" };
+  }
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }

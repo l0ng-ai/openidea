@@ -2,7 +2,9 @@
  * IDEA editing commands on top of @codemirror/commands.
  */
 import {
+  CharCategory,
   EditorSelection,
+  Facet,
   StateEffect,
   StateField,
   countColumn,
@@ -14,7 +16,7 @@ import {
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, type Command } from "@codemirror/view";
+import { Direction, EditorView, type Command } from "@codemirror/view";
 import {
   foldedRanges,
   forceParsing,
@@ -38,32 +40,94 @@ import {
   selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
-import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
+import { lineContinuation } from "./lineContinuation";
+import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { documentLanguage } from "./renderedDocs";
+import { stringSeam } from "./joinStrings";
+import { isYamlEntry, planYamlMove } from "./yamlMove";
+import { charAround } from "@/platform/codePoints";
+import type { WordMoveStops } from "@/platform/editorSettings";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
 
-// --- CamelHumps -------------------------------------------------------------
+// --- moves and deletes by word ------------------------------------------------
 
-function humpTarget(state: EditorState, pos: number, forward: boolean, camel = true): number {
+/** Where a move stops for each "When moving by words" choice. */
+function wordEdges(stops: WordMoveStops, forward: boolean): WordEdges {
+  return {
+    start: stops === "both" || stops === "start" || stops === (forward ? "neighbor" : "current"),
+    end: stops === "both" || stops === "end" || stops === (forward ? "current" : "neighbor"),
+  };
+}
+
+function humpTarget(
+  state: EditorState,
+  pos: number,
+  forward: boolean,
+  camel = true,
+  edges = wordEdges("current", forward),
+): number {
   const line = state.doc.lineAt(pos);
   const col = pos - line.from;
   if (forward) {
     if (col >= line.length) return Math.min(state.doc.length, line.to + 1);
-    return line.from + humpRight(line.text, col);
+    return line.from + humpRight(line.text, col, edges);
   }
   if (col <= 0) return Math.max(0, line.from - 1);
-  return line.from + (camel ? humpLeft(line.text, col) : wordStartLeft(line.text, col));
+  return line.from + (camel ? humpLeft(line.text, col, edges) : wordStartLeft(line.text, col));
 }
 
-function moveHump(forward: boolean, extend: boolean): Command {
+/** Like CodeMirror's moves by group, where the whitespace between words includes line breaks. */
+function wordTarget(view: EditorView, range: SelectionRange, forward: boolean, edges: WordEdges): SelectionRange {
+  const categorize = view.state.charCategorizer(range.head);
+  const entering = forward ? edges.start : edges.end;
+  const leaving = forward ? edges.end : edges.start;
+  return view.moveByChar(range, forward, (first) => {
+    let current = categorize(first);
+    return (next) => {
+      const category = categorize(next);
+      if (category === current) return true;
+      if (current === CharCategory.Space ? entering : leaving || category !== CharCategory.Space) return false;
+      current = category;
+      return true;
+    };
+  });
+}
+
+function moveWord(right: boolean, extend: boolean, stops: WordMoveStops): Command {
+  return (view) => {
+    const { selection } = view.state;
+    const forward = right === (view.textDirectionAt(selection.main.head) === Direction.LTR);
+    const edges = wordEdges(stops, forward);
+    const next = EditorSelection.create(
+      selection.ranges.map((r) => {
+        if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
+        // As CodeMirror extends a selection without a direction (a double click on macOS).
+        const flip = extend && r.undirectional && r.head >= r.anchor !== forward;
+        const from = flip ? EditorSelection.range(r.head, r.anchor) : r;
+        const target = wordTarget(view, from, forward, edges);
+        if (!extend) return target;
+        const { head, goalColumn, bidiLevel, assoc } = target;
+        return EditorSelection.range(from.anchor, head, goalColumn, bidiLevel ?? undefined, assoc);
+      }),
+      selection.mainIndex,
+    );
+    if (next.eq(selection)) return false;
+    view.dispatch({ selection: next, scrollIntoView: true, userEvent: "select" });
+    return true;
+  };
+}
+
+function moveHump(forward: boolean, extend: boolean, stops: WordMoveStops): Command {
+  const edges = wordEdges(stops, forward);
   return (view) => {
     const sel = EditorSelection.create(
       view.state.selection.ranges.map((r) => {
         if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
-        const head = humpTarget(view.state, r.head, forward);
+        const head = humpTarget(view.state, r.head, forward, true, edges);
         return extend ? EditorSelection.range(r.anchor, head) : EditorSelection.cursor(head);
       }),
       view.state.selection.mainIndex,
@@ -73,10 +137,19 @@ function moveHump(forward: boolean, extend: boolean): Command {
   };
 }
 
-export const cursorHumpLeft = moveHump(false, false);
-export const cursorHumpRight = moveHump(true, false);
-export const selectHumpLeft = moveHump(false, true);
-export const selectHumpRight = moveHump(true, true);
+export interface WordMoveMode {
+  camelHumps: boolean;
+  stops: WordMoveStops;
+}
+
+/** The caret move (`extend`: the selection move) by word to the left or right. */
+export function moveByWord(side: "left" | "right", extend: boolean, { camelHumps, stops }: WordMoveMode): Command {
+  const right = side === "right";
+  if (camelHumps) return moveHump(right, extend, stops);
+  if (stops !== "current") return moveWord(right, extend, stops);
+  if (extend) return right ? selectGroupRight : selectGroupLeft;
+  return right ? cursorGroupRight : cursorGroupLeft;
+}
 
 function deleteHump(forward: boolean, camel = true): Command {
   return (view) => {
@@ -100,19 +173,20 @@ export const deleteHumpForward = deleteHump(true);
 /** ⌥⌫ / Ctrl+Backspace without CamelHumps: the whitespace before the caret and the word (or punctuation run) before it. */
 export const deleteWordBackward = deleteHump(false, false);
 
-/** The word moves and deletes the editor keys run in each mode (`caretExtension`): `[without CamelHumps, with CamelHumps]`. */
-const WORD_COMMANDS = {
-  left: [cursorGroupLeft, cursorHumpLeft],
-  right: [cursorGroupRight, cursorHumpRight],
-  selectLeft: [selectGroupLeft, selectHumpLeft],
-  selectRight: [selectGroupRight, selectHumpRight],
+/** The deletes by word the editor keys run in each mode: `[without CamelHumps, with CamelHumps]`. */
+const WORD_DELETES = {
   deleteToStart: [deleteWordBackward, deleteHumpBackward],
   deleteToEnd: [deleteGroupForward, deleteHumpForward],
 } satisfies Record<string, [Command, Command]>;
 
 /** IDEA's "… in Different "CamelHumps" Mode": the word command of the mode "Use CamelHumps words" is not set to. */
-export function inDifferentHumpsMode(op: keyof typeof WORD_COMMANDS, camelHumps: boolean): Command {
-  return WORD_COMMANDS[op][camelHumps ? 0 : 1];
+export function inDifferentHumpsMode(
+  op: "left" | "right" | "selectLeft" | "selectRight" | keyof typeof WORD_DELETES,
+  { camelHumps, stops }: WordMoveMode,
+): Command {
+  if (op === "deleteToStart" || op === "deleteToEnd") return WORD_DELETES[op][camelHumps ? 0 : 1];
+  const side = op === "left" || op === "selectLeft" ? "left" : "right";
+  return moveByWord(side, op !== side, { camelHumps: !camelHumps, stops });
 }
 
 // --- lines / selections -------------------------------------------------------
@@ -262,9 +336,16 @@ export const occurrenceSearch = StateField.define<OccurrenceSearch | null>({
   },
 });
 
-const IDENT = /[\p{L}\p{N}_$]/u;
-const identAt = (state: EditorState, pos: number) =>
-  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, pos + 1));
+const IDENT = /^[\p{L}\p{N}_$]$/u;
+
+/** Both UTF-16 offsets of a supplementary character have the same word membership. */
+function identAt(state: EditorState, pos: number): boolean {
+  if (pos < 0 || pos >= state.doc.length) return false;
+  const ch = state.sliceDoc(pos, pos + 1);
+  if (!/[\ud800-\udfff]/.test(ch)) return IDENT.test(ch);
+  const from = ch.charCodeAt(0) < 0xdc00 ? pos : pos - 1;
+  return from >= 0 && from + 2 <= state.doc.length && IDENT.test(state.sliceDoc(from, from + 2));
+}
 
 /** The identifier at or right before `pos`. */
 export function identifierAt(state: EditorState, pos: number): { from: number; to: number } | null {
@@ -323,7 +404,7 @@ export function nextOccurrence(view: EditorView): "selected" | "added" | "notFou
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: true }) });
     return "notFound";
   }
-  if (state.selection.ranges.some((r) => r.from === hit.from && r.to === hit.to)) {
+  if (state.selection.ranges.some((r) => r.from < hit.to && hit.from < r.to)) {
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: !!run?.notFound }) });
     return "none";
   }
@@ -568,6 +649,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const cur = statementAround(state, head);
   if (!cur) return "line";
   if (CASE_LABEL.test(cur.type.name) && cur.parent) return planCaseMove(state, cur, up);
+  if (isYamlEntry(cur)) return planYamlMove(state, cur, up);
   const doc = state.doc;
   if (/^[{}]$/.test(cur.type.name)) {
     for (let g: Node | null = cur.parent; g; g = g.parent)
@@ -883,6 +965,22 @@ function missingClosers(code: string): string {
   return quote ? "" : open.reverse().join("");
 }
 
+/**
+ * Closers for brackets left open before a block header's `{` (`if (foo(x) {`),
+ * with the offset in `code` right before the `{`. `null` for non-header `{`
+ * lines (`foo({`, `items.map((x) => {`) and balanced headers (`if (x) {`).
+ */
+export function closersBeforeBrace(code: string, language: string): { offset: number; closers: string } | null {
+  if (!code.endsWith("{") || KEYWORD_BLOCK_LANGS.has(language)) return null;
+  const before = code.slice(0, -1).trimEnd();
+  if (!before || /(?:[([,=]|=>|->)$/.test(before)) return null;
+  const head = before.replace(/^\s*\}\s*/, "");
+  const closers = missingClosers(head);
+  if (!closers || closers.includes("}")) return null;
+  if (!isBlockHead(head + closers, language)) return null;
+  return { offset: before.length, closers };
+}
+
 /** Offset in `text` where a trailing line comment starts (outside string literals), else `text.length`. */
 export function codeEnd(text: string, lineComment: string | undefined): number {
   if (!lineComment) return text.length;
@@ -903,21 +1001,453 @@ export function lineCommentToken(state: EditorState, pos: number): string | unde
   return tokens?.line;
 }
 
-/**
- * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
- * (before a trailing comment), a `{ }` block after a block header, `:` in
- * Python, then a new line. `null` on an empty line.
- */
-export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+interface CompleteContext {
+  state: EditorState;
+  language: string;
+  line: Line;
+  full: string;
+  /** The line's code without its trailing line comment. */
+  text: string;
+  comment: boolean;
+  unit: string;
+  baseIndent: string;
+  br: string;
+}
+
+function completionContext(state: EditorState, language: string): CompleteContext | null {
   const line = state.doc.lineAt(state.selection.main.head);
   const full = line.text.trimEnd();
   const trimmed = full.trim();
   if (!trimmed) return null;
   const comment = /^(\/\/|#|\*|\/\*|--)/.test(trimmed);
   const text = comment ? full : full.slice(0, codeEnd(full, lineCommentToken(state, line.from)));
-  const unit = indentString(state, getIndentUnit(state));
-  const baseIndent = /^\s*/.exec(line.text)![0];
-  const br = state.lineBreak;
+  return {
+    state,
+    language,
+    line,
+    full,
+    text,
+    comment,
+    unit: indentString(state, getIndentUnit(state)),
+    baseIndent: /^\s*/.exec(line.text)![0],
+    br: state.lineBreak,
+  };
+}
+
+const JS_COLLECTION_LANGS = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
+const PYTHON_DEF = /^\s*(?:async\s+)?def\s+[\p{L}\p{N}_]+/u;
+
+/** The index of the `)` matching the `(` at `open` in `text`, or -1 when it is missing. */
+function matchParen(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** The nearest less-indented line above is a `class ...:` header (not a nested `def`, `if`…). */
+function pythonClassMember(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own >= indent) continue;
+    return /^class\s+[\p{L}\p{N}_]+/u.test(code) && code.endsWith(":");
+  }
+  return false;
+}
+
+/** A `@staticmethod` decorator directly above the `def` (other decorators may sit between). */
+function pythonStaticMethodAbove(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own !== indent || !code.startsWith("@")) break;
+    if (/^@staticmethod\b/.test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Complete a Python `def` header: give a bare name its `()` and an empty parameter
+ * list `self` inside a class body (unless `@staticmethod`), close it and add `:`,
+ * then move to the indented body line.
+ */
+function pythonDefCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, line, full, text, unit, baseIndent, br } = ctx;
+  const m = PYTHON_DEF.exec(text);
+  if (!m) return null;
+  const nameEnd = m[0].length;
+  const rest = text.slice(nameEnd).trimStart();
+  if (rest && !rest.startsWith("(")) return null;
+  const comment = lineCommentToken(state, line.from) ?? "#";
+  const indent = /^\s*/.exec(line.text)![0].length;
+  const classMember =
+    pythonClassMember(state, line.number, indent, comment) &&
+    !pythonStaticMethodAbove(state, line.number, indent, comment);
+  const colon = text.endsWith(":") ? "" : ":";
+  // A complete header (`def f():`) only moves to its body; an unfinished one gets `self`.
+  const wantSelf = classMember && !text.endsWith(":");
+  const newline = br + baseIndent + unit;
+  const changes: ChangeSpec[] = [];
+  let delta = 0;
+  if (!rest) {
+    const insert = `${wantSelf ? "(self)" : "()"}${colon}`;
+    changes.push({ from: line.from + nameEnd, insert });
+    delta += insert.length;
+  } else {
+    const open = text.indexOf("(", nameEnd);
+    const close = matchParen(text, open);
+    if (close < 0) {
+      const empty = text.slice(open + 1).trim() === "";
+      const insert = `${empty && wantSelf ? "self" : ""})${colon}`;
+      changes.push({ from: line.from + text.length, insert });
+      delta += insert.length;
+    } else {
+      if (text.slice(open + 1, close).trim() === "" && wantSelf) {
+        changes.push({ from: line.from + open + 1, to: line.from + close, insert: "self" });
+        delta += "self".length - (close - open - 1);
+      }
+      if (colon) {
+        changes.push({ from: line.from + text.length, insert: colon });
+        delta += colon.length;
+      }
+    }
+  }
+  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + delta + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Whether a JS/TS `{` opens an object literal rather than a block, class or interface body. */
+function isObjectLiteralBrace(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return false;
+  if (/\)$/.test(s)) return false;
+  if (/\b(else|try|finally|do|function|class|interface|enum|switch|for|while|if|catch|with)$/.test(s)) return false;
+  if (/^\s*(case\b|default\s*:)/.test(s)) return false;
+  return /(?:=|\(|\[|,|:|\?|&&|\|\||\.\.\.|\breturn\b|\byield\b|\bawait\b|\bdefault\b)$/.test(s);
+}
+
+/** Whether a Python `(` opens a tuple/grouping expression rather than a call. */
+function isTupleOpener(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return true;
+  if (/[\p{L}\p{N}_$)\]"'`]$/u.test(s)) return /\b(return|yield|await|not|and|or|in|is)$/.test(s);
+  return true;
+}
+
+/** Brackets and quotes on one line are balanced. */
+function bracketsBalanced(code: string): boolean {
+  const open: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "(" || c === "[" || c === "{") open.push(c);
+    else if (c === ")" || c === "]" || c === "}") {
+      const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+      if (open.pop() !== want) return false;
+    }
+  }
+  return !quote && !open.length;
+}
+
+interface EnclosingCollection {
+  ch: string;
+  /** The opener line's text before the bracket. */
+  before: string;
+  line: number;
+}
+
+/** Brackets still open before `line` (innermost last), from a text scan ignoring strings and comments. */
+function enclosingCollections(state: EditorState, line: Line, comment: string | undefined): EnclosingCollection[] {
+  const stack: EnclosingCollection[] = [];
+  let quote: string | null = null;
+  for (let n = 1; n < line.number; n++) {
+    const text = state.doc.line(n).text;
+    if (quote !== "`") quote = null;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]!;
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (comment && text.startsWith(comment, i)) break;
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "(" || c === "[" || c === "{") stack.push({ ch: c, before: text.slice(0, i), line: n });
+      else if (c === ")" || c === "]" || c === "}") {
+        const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+        let at = stack.length - 1;
+        while (at >= 0 && stack[at]!.ch !== want) at--;
+        if (at >= 0) stack.length = at;
+        else stack.length = 0;
+      }
+    }
+  }
+  return stack;
+}
+
+/** The next non-blank, non-comment line starts with `ch`. */
+function nextLineStartsWith(state: EditorState, lineNo: number, ch: string, comment: string | undefined): boolean {
+  for (let n = lineNo + 1; n <= state.doc.lines; n++) {
+    const text = state.doc.line(n).text.trim();
+    if (!text || (comment && text.startsWith(comment))) continue;
+    return text.startsWith(ch);
+  }
+  return false;
+}
+
+/** A simple key on its own line in a `{...}` literal: string, number, identifier or dotted name. */
+function isCollectionKey(code: string): boolean {
+  if (/^[rbfuRBFU]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$/.test(code)) return true;
+  if (/^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u.test(code)) return true;
+  return /^-?\d+(?:\.\d+)?$/.test(code);
+}
+
+/**
+ * Complete an element of a multiline Python/JS/TS collection: a dict/object key
+ * gets `: ` (caret stays on the line for the value), any other element without a
+ * trailing comma gets `,` and a new line at the element indent.
+ */
+function collectionCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, language, line, full, text, baseIndent, br } = ctx;
+  const trimmedCode = text.trim();
+  if (!trimmedCode || /^[)\]}]/.test(trimmedCode)) return null;
+  const comment =
+    lineCommentToken(state, line.from) ??
+    (language === "python" ? "#" : JS_COLLECTION_LANGS.has(language) ? "//" : undefined);
+  const stack = enclosingCollections(state, line, comment);
+  const open = stack[stack.length - 1];
+  if (!open) return null;
+  let kind: "brace" | "bracket" | "paren";
+  if (open.ch === "{") {
+    if (language !== "python" && !isObjectLiteralBrace(open.before)) return null;
+    kind = "brace";
+  } else if (open.ch === "[") {
+    kind = "bracket";
+  } else if (open.ch === "(" && language === "python" && isTupleOpener(open.before)) {
+    kind = "paren";
+  } else {
+    return null;
+  }
+  // `{ name }` is a whole property in JavaScript, so a bare name there is an element, not a key.
+  const shorthand = language !== "python" && /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(trimmedCode);
+  // The element above has no `:` in a Python set.
+  const above = line.number - 1 > open.line ? state.doc.line(line.number - 1).text.trim() : "";
+  const inSet = language === "python" && above.endsWith(",") && !above.includes(":") && !above.startsWith("**");
+  if (kind === "brace" && !shorthand && !inSet && !trimmedCode.includes(":") && isCollectionKey(trimmedCode)) {
+    const at = line.from + text.length;
+    return {
+      changes: { from: at, insert: ": " },
+      selection: { anchor: at + 2 },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
+  if (trimmedCode.endsWith(",")) return null;
+  if (!bracketsBalanced(text)) return null;
+  if (/[,[{(:;=+\-*/%&|^<>!?~\\]$/.test(trimmedCode)) return null;
+  if (
+    language === "python" &&
+    /^(?:async\s+)?(?:for|if|elif|else|while|with|def|class|try|except|finally|import|from|return|raise|assert|pass|break|continue|global|nonlocal|del|match|case)\b/.test(
+      trimmedCode,
+    )
+  )
+    return null;
+  // A parenthesized expression's last element is not given a trailing comma before its `)`.
+  if (kind === "paren" && nextLineStartsWith(state, line.number, ")", comment)) return null;
+  const newline = br + baseIndent;
+  const changes: ChangeSpec[] = [
+    { from: line.from + text.length, insert: "," },
+    { from: line.from + full.length, to: line.to, insert: newline },
+  ];
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + 1 + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Languages whose syntax tree tells {@link continuesBelow} where a statement ends. */
+const TREE_STATEMENT_LANGS = new Set([...JS_COLLECTION_LANGS, "python", "php"]);
+/** Nodes that hold whole statements or members: a line ending inside one may still end a statement. */
+const STATEMENT_LIST =
+  /^(?:DeclareStatement|Block|Body|ClassBody|SwitchBody|EnumBody|ObjectType|DeclarationList|ColonBlock|MatchBody)$/;
+
+/** Where the code after `pos` starts, past blank space and comments (an unfinished node may span those). */
+function nextCode(state: EditorState, tree: Tree, pos: number): number {
+  for (;;) {
+    pos += /^\s*/.exec(state.sliceDoc(pos))![0].length;
+    const node = tree.resolveInner(pos, 1);
+    if (!node.name.endsWith("Comment") || node.to <= pos) return pos;
+    pos = node.to;
+  }
+}
+
+/**
+ * The statement on the line already goes on below, so the line needs no closer or `;`:
+ * `open` when a construct begun on this line does (`foo(` with its `)` further down),
+ * `inside` when the line may be a whole element of brackets opened above it.
+ */
+function continuesBelow({ state, language, line, text, comment }: CompleteContext): "open" | "inside" | null {
+  if (comment || !TREE_STATEMENT_LANGS.has(language)) return null;
+  const end = line.from + text.length;
+  // A partly parsed tree has nodes that end wherever parsing stopped.
+  const tree = ensureSyntaxTree(state, state.doc.length, 200);
+  if (!tree) return null;
+  const next = nextCode(state, tree, line.to);
+  let node: Node | null = tree.resolveInner(end, -1);
+  while (node && (node.from >= end || node.to <= next)) {
+    // The statement ends here even if an `else` or `while` goes on with the one around it.
+    if (node.name.endsWith("Statement") && node.parent && !STATEMENT_LIST.test(node.parent.name)) return null;
+    node = node.parent;
+  }
+  if (!node || node.type.isTop) return null;
+  const list = STATEMENT_LIST.test(node.name);
+  // A block opened on this line (`run(() => { a();`) has its brackets closed below as well.
+  if (list && (node.from < line.from || !missingClosers(text))) return null;
+  // An error further out may mean the parser took this line for something else (JSX text).
+  let outer: Node = node;
+  while (outer.parent && !outer.parent.type.isTop) outer = outer.parent;
+  let broken = false;
+  outer.cursor().iterate((n) => {
+    if (n.type.isError) broken = true;
+    return !broken;
+  });
+  if (broken) return null;
+  // `foo()` above a line starting with `(` or `[` parses as one expression but is rarely meant as one.
+  if (/[\p{L}\p{N}_$)\]"'`]$/u.test(text) && !missingClosers(text) && "([`".includes(state.sliceDoc(next, next + 1)))
+    return null;
+  const inBrackets = node.from < line.from && /^[([{]/.test(state.sliceDoc(node.from, node.from + 1));
+  // `"a"` above `"b"`, or `a` above `*rest` or `-1`: more likely a new element than one expression.
+  const newElement = node.name === "ContinuedString" || /^(?:\*\*?|[-+])[^\s*]/.test(state.sliceDoc(next, next + 3));
+  return inBrackets || newElement ? "inside" : "open";
+}
+
+/** A backslash at the end of `code` joins the next line to it; an even number of them does not. */
+function endsInBackslash(code: string): boolean {
+  return /\\*$/.exec(code)![0].length % 2 === 1;
+}
+
+/** A statement that is no expression, so no arrow function's body. */
+const STATEMENT_ONLY = /^\s*(?:break|continue|return|let|var|if|for|while|do|try|case)\b/;
+
+/** The code below `line` is indented deeper and can be the body of an arrow function `line` ends with. */
+function arrowBodyBelow(state: EditorState, line: Line): boolean {
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const { text } = state.doc.line(n);
+    const indent = text.search(/\S/);
+    if (indent < 0 || /^\s*(?:\/[/*]|\*)/.test(text)) continue;
+    return indent > line.text.search(/\S/) && !/^\s*[.?)\]},;:]/.test(text) && !STATEMENT_ONLY.test(text);
+  }
+  return false;
+}
+
+/** The Python line ends an expression begun above it, so its `for` or `if` is no block header. */
+function endsPythonExpression(state: EditorState, line: Line, text: string): boolean {
+  // `for a in b]`: a closer without its opener.
+  if (!bracketsBalanced(text + missingClosers(text))) return true;
+  if (line.number === 1) return false;
+  const above = state.doc.line(line.number - 1).text;
+  return endsInBackslash(above.slice(0, codeEnd(above, "#")));
+}
+
+/** Python/JS/TS completions that must run before the generic line rules (and before tree-sitter's token fixes). */
+function specialCompletion(ctx: CompleteContext): TransactionSpec | null {
+  if (ctx.comment) return null;
+  if (ctx.language === "python") {
+    const def = pythonDefCompletion(ctx);
+    if (def) return def;
+  }
+  if (ctx.language === "python" || JS_COLLECTION_LANGS.has(ctx.language)) return collectionCompletion(ctx);
+  return null;
+}
+
+/** The Python-specific part of Complete Current Statement, for callers that consult tree-sitter first. */
+export function pythonCompleteStatementSpec(state: EditorState): TransactionSpec | null {
+  const ctx = completionContext(state, "python");
+  return ctx ? specialCompletion(ctx) : null;
+}
+
+/** Add `insert` after the line's code, then a new line indented for the next statement. */
+function newLineCompletion(ctx: CompleteContext, insert: string): TransactionSpec {
+  const { state, language, line, full, text, unit, baseIndent, br } = ctx;
+  const opensBlock =
+    text.endsWith("{") ||
+    insert === ":" ||
+    text.endsWith(":") ||
+    (KEYWORD_BLOCK_LANGS.has(language) &&
+      KEYWORD_HEAD.test(text) &&
+      !(language === "python" && endsPythonExpression(state, line, text)) &&
+      !/^\s*module\b.*\bwhere$/.test(text));
+  const nextIndent = baseIndent + (opensBlock ? unit : "");
+  // Indent the new line as the finished statement's next line: without the `;` the line is
+  // still an unfinished statement and gets a continuation indent.
+  let finished = state;
+  let lineEnd = line.to;
+  if (insert) {
+    finished = state.update({ changes: { from: line.from + text.length, insert } }).state;
+    lineEnd += insert.length;
+    ensureSyntaxTree(finished, lineEnd, 50);
+  }
+  const indentHere = getIndentation(finished, lineEnd);
+  const newline = br + (indentHere !== null && !opensBlock ? indentString(state, indentHere) : nextIndent);
+  const changes: ChangeSpec[] = [];
+  if (insert) changes.push({ from: line.from + text.length, insert });
+  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + insert.length + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/**
+ * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
+ * (before a trailing comment), a `{ }` block after a block header, `:` in
+ * Python, then a new line. `null` on an empty line.
+ */
+export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+  const ctx = completionContext(state, language);
+  if (!ctx) return null;
+  const { line, full, text, comment, unit, baseIndent, br } = ctx;
+  // `if a and \` goes on below, and so does `(x) =>` above its body.
+  if (
+    (language === "python" && endsInBackslash(text)) ||
+    (ARROW_LANGS.has(language) && text.endsWith("=>") && arrowBodyBelow(state, line))
+  )
+    return newLineCompletion(ctx, "");
+  const continues = continuesBelow(ctx);
+  const special = continues === "open" ? null : specialCompletion(ctx);
+  if (special) return special;
+  // A header still gets its block, unless the `{` is on the next line.
+  const head = BARE_CONDITION.test(text) || /=>$/.test(text) || isBlockHead(text, language);
+  if (continues && (!head || missingClosers(text) || nextLineStartsWith(state, line.number, "{", undefined)))
+    return newLineCompletion(ctx, "");
   const braces = !KEYWORD_BLOCK_LANGS.has(language);
   if (braces && !comment && PAREN_CONDITION_LANGS.has(language) && BARE_CONDITION.test(text)) {
     // `for` → `for (|) {` + `}`: the condition comes first.
@@ -947,13 +1477,14 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
-  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
-  let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
+  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`, `if (foo(x) {`) close first.
+  const beforeBrace = comment ? null : closersBeforeBrace(text, language);
+  let closers = beforeBrace ? beforeBrace.closers : comment || /[{,]$/.test(text) ? "" : missingClosers(text);
   if (closers) {
     // `{ name: "Ada"` → `{ name: "Ada" }`: the brace spaced like its opener, then the `;`.
     if (closers.endsWith("}") && /\{\s/.test(text)) closers = closers.replace(/\}$/, " }");
     if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
-    const at = line.from + text.length;
+    const at = line.from + (beforeBrace ? beforeBrace.offset : text.length);
     const first = state.changes({ from: at, insert: closers });
     const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
     const rest = completeStatementSpec(next, language);
@@ -990,37 +1521,12 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
   if (SEMICOLON_LANGS.has(language) && !comment && text.trim() && !/[;{},:]$/.test(text))
     insert = (unclosedQuote(text, language) ?? "") + ";";
   if (
-    ((language === "python" && PYTHON_HEAD.test(text)) ||
+    ((language === "python" && PYTHON_HEAD.test(text) && !endsPythonExpression(state, line, text)) ||
       (language === "gdscript" && BLOCK_HEAD.test(text.replace(/^\s*(def|elif|static\s+func)\b/, "if")))) &&
     !text.endsWith(":")
   )
     insert = ":";
-  const opensBlock =
-    text.endsWith("{") ||
-    insert === ":" ||
-    text.endsWith(":") ||
-    (KEYWORD_BLOCK_LANGS.has(language) && KEYWORD_HEAD.test(text) && !/^\s*module\b.*\bwhere$/.test(text));
-  const nextIndent = baseIndent + (opensBlock ? unit : "");
-  // Indent the new line as the finished statement's next line: without the `;` the line is
-  // still an unfinished statement and gets a continuation indent.
-  let finished = state;
-  let lineEnd = line.to;
-  if (insert) {
-    finished = state.update({ changes: { from: line.from + text.length, insert } }).state;
-    lineEnd += insert.length;
-    ensureSyntaxTree(finished, lineEnd, 50);
-  }
-  const indentHere = getIndentation(finished, lineEnd);
-  const newline = br + (indentHere !== null && !opensBlock ? indentString(state, indentHere) : nextIndent);
-  const changes: ChangeSpec[] = [];
-  if (insert) changes.push({ from: line.from + text.length, insert });
-  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
-  return {
-    changes,
-    selection: { anchor: line.from + full.length + insert.length + newline.length },
-    scrollIntoView: true,
-    userEvent: "input.complete",
-  };
+  return newLineCompletion(ctx, insert);
 }
 
 /** ⌘⇧↵: finish the current line (closing `;` or a `{ }` block) and move to the next line. */
@@ -1039,6 +1545,9 @@ export function completeStatement(language: string): Command {
 export { commentBlock, commentLine } from "./comments";
 
 // --- smart keys ------------------------------------------------------------------
+
+/** What Start New Line inserts instead of an empty line at a single caret, null for the usual line. */
+export const newLineOverride = Facet.define<(state: EditorState) => TransactionSpec | null>();
 
 function newLineCommand(before: boolean): Command {
   return (view) => {
@@ -1061,6 +1570,14 @@ function newLineCommand(before: boolean): Command {
       });
       view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
       return true;
+    }
+    if (state.selection.ranges.length === 1) {
+      for (const override of state.facet(newLineOverride)) {
+        const spec = override(state);
+        if (!spec) continue;
+        view.dispatch({ ...spec, scrollIntoView: true, userEvent: "input" });
+        return true;
+      }
     }
     // Put each caret at the end of its line, then break and indent there.
     const atEnd = state.update({
@@ -1118,6 +1635,43 @@ function endLineComment(state: EditorState, tree: Tree, line: Line): EndComment 
   return null;
 }
 
+/** The line comment (`//`, `#`, `--`) the parser sees around `pos` on `line`, not a block comment. */
+function lineCommentAt(state: EditorState, tree: Tree, line: Line, pos: number, side: -1 | 1): Node | null {
+  for (let n: Node | null = tree.resolveInner(pos, side); n; n = n.parent) {
+    if (!/comment/i.test(n.type.name)) continue;
+    const text = state.sliceDoc(n.from, n.to);
+    const block = blockCommentTokens(state, n.from);
+    return n.from >= line.from && /^(?:\/\/|#|--)/.test(text) && !(block && text.startsWith(block.open)) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Whether joining `next` to `cur` continues a line comment, so the next line's marker goes. With a parsed
+ * tree, only a line comment ending `cur` followed by a comment line counts: not `#define`, a Markdown
+ * `#123` or a `"#"` string.
+ */
+function continuesLineComment(
+  state: EditorState,
+  tree: Tree,
+  cur: Line,
+  next: Line,
+  lead: number,
+  carried: boolean,
+  curTrim: string,
+  marker: string,
+): boolean {
+  if (state.facet(languageFacet) && tree.length >= next.to) {
+    const start = next.from + lead;
+    return (
+      !carried &&
+      !!lineCommentAt(state, tree, cur, cur.from + curTrim.length, -1) &&
+      lineCommentAt(state, tree, next, start, 1)?.from === start
+    );
+  }
+  return new RegExp(`(^|\\s)${marker.replace(/[-/#]/g, "\\$&")}`).test(curTrim);
+}
+
 /** The end comments of lines `first`..`last` that would turn code joined after them into comment text. */
 function commentsBeforeCode(state: EditorState, tree: Tree, first: number, last: number): Map<number, EndComment> {
   const found = new Map<number, EndComment>();
@@ -1140,6 +1694,50 @@ function asBlockComment(text: string, token: string, block: CommentPair): string
   return block.open + body + block.close;
 }
 
+/** Languages where a line starting with `.` goes on with a member access; elsewhere it may start a word. */
+const LEADING_DOT_MEMBER = new Set([
+  "arduino",
+  "arkts",
+  "astro",
+  "c",
+  "cpp",
+  "csharp",
+  "dart",
+  "fsharp",
+  "gdscript",
+  "groovy",
+  "java",
+  "javascript",
+  "javascriptreact",
+  "kotlin",
+  "objective-c",
+  "objective-cpp",
+  "python",
+  "ruby",
+  "rust",
+  "scala",
+  "swift",
+  "typescript",
+  "typescriptreact",
+  "zig",
+]);
+
+/** Whether `before` and `after`, trimmed at the line break between them, join without a space. */
+function joinsTight(language: string, before: string, after: string): boolean {
+  if (!before.trim() || !after) return true;
+  // `{` and `[[` are words in a shell, so `{echo` is another command.
+  if (
+    language === "shellscript" &&
+    (/(?:(?:^|[\s();&|])\{|(?:^|\s)\[\[?)$/.test(before) || /^(?:\}|\]\]?)/.test(after))
+  )
+    return false;
+  if (/[([{]$/.test(before)) return true;
+  // `a.b()`, not `= .red` or `x ?? .red` in Swift, nor `[a, ...b]`.
+  if (after.startsWith("."))
+    return LEADING_DOT_MEMBER.has(language) && /(?:[\p{L}\p{N}_$)\]}"'`]|\S[!>/]|[^\s?]\?)$/u.test(before);
+  return /^[)\]},;]/.test(after);
+}
+
 /** Where a carried comment goes: into a block comment in place, or to the end of the joined line. */
 type Carry = "block" | "end";
 
@@ -1154,6 +1752,7 @@ interface JoinedRange {
 
 function joinRange(
   state: EditorState,
+  tree: Tree,
   r: SelectionRange,
   first: Line,
   last: Line,
@@ -1164,10 +1763,18 @@ function joinRange(
   const blocks: Array<{ line: number; from: number; text: string }> = [];
   const moved: Array<{ line: number; gap: string; text: string }> = [];
   let caret = r.head;
+  // The text above a run of blank lines that no space follows yet.
+  let above = "";
   for (let n = first.number; n < last.number; n++) {
     const cur = state.doc.line(n);
     const next = state.doc.line(n + 1);
     const trail = /[ \t]*$/.exec(cur.text)![0].length;
+    const seam = comments.has(n) ? null : stringSeam(state, cur, next);
+    if (seam) {
+      changes.push(seam);
+      if (n === first.number) caret = seam.from;
+      continue;
+    }
     const lead = /^[ \t]*/.exec(next.text)![0].length;
     const nextText = next.text.slice(lead);
     let curTrim = cur.text.slice(0, cur.length - trail);
@@ -1191,16 +1798,21 @@ function joinRange(
       });
       curTrim = state.sliceDoc(cur.from, codeTo);
     }
+    const continuation = lineContinuation(state, cur, next);
+    const codeEnd = continuation?.from ?? cur.to - trail;
+    if (continuation) curTrim = state.sliceDoc(cur.from, codeEnd);
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
-    const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
+    const marker = continuation || carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
-      marker && new RegExp(`(^|\\s)${marker[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? marker[0].length : 0;
+      marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
+        ? marker[0].length
+        : 0;
+    if (curTrim.trim()) above = curTrim;
     const sep =
-      !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
-        ? ""
-        : " ";
-    changes.push({ from: cur.to - trail, to: next.from + lead + skip, insert: sep });
-    if (n === first.number) caret = cur.to - trail;
+      continuation?.separator ?? (joinsTight(state.facet(documentLanguage), above, nextText.slice(skip)) ? "" : " ");
+    if (sep) above = "";
+    changes.push({ from: codeEnd, to: next.from + lead + skip, insert: sep });
+    if (n === first.number) caret = codeEnd;
   }
   const at = last.to - /[ \t]*$/.exec(last.text)![0].length;
   const tail = moved.map((m) => (m.gap || " ") + m.text).join("");
@@ -1237,6 +1849,7 @@ function misread(state: EditorState, joined: JoinedRange): number[] {
  * ⌃⇧J: Join Lines — the next line (or the selected lines) joined with single spaces. A line
  * comment that code would follow becomes a block comment, as in IDEA, or moves to the end of
  * the joined line where the language has no block comment the parser reads back as one there.
+ * The halves of a string split over the lines become one literal (`stringSeam`).
  */
 export const joinLines: Command = (view) => {
   const { state } = view;
@@ -1254,7 +1867,7 @@ export const joinLines: Command = (view) => {
     const comments = commentsBeforeCode(state, tree, first.number, last.number);
     const carry = new Map<number, Carry>();
     for (const [n, c] of comments) carry.set(n, blockCommentTokens(state, c.from) ? "block" : "end");
-    let joined = joinRange(state, r, first, last, comments, carry);
+    let joined = joinRange(state, tree, r, first, last, comments, carry);
     // Ruby's `=begin` needs a line of its own, and Lua's mode closes block comments with `]]--`,
     // which starts a line comment: such a comment moves to the end instead. One that would land in
     // a string there (the last line opens a multi-line string) stays where it was.
@@ -1265,7 +1878,7 @@ export const joinLines: Command = (view) => {
         if (carry.get(n) === "block") carry.set(n, "end");
         else carry.delete(n);
       }
-      joined = joinRange(state, r, first, last, comments, carry);
+      joined = joinRange(state, tree, r, first, last, comments, carry);
     }
     const { changes, caret, end } = joined;
     return {
@@ -1302,6 +1915,36 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
   return out + conv(text.slice(pos));
 }
 
+interface CaseEdit {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** A caret's word can overlap another caret's word or part of a selection. Merge before converting. */
+function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange | null): EditorSelection {
+  const ranges = state.selection.ranges.map((r) => (r.empty ? (expand(r.head) ?? r) : r));
+  return EditorSelection.create(ranges, state.selection.mainIndex);
+}
+
+function changeCase(
+  view: EditorView,
+  targets: EditorSelection,
+  edit: (range: SelectionRange) => CaseEdit | null,
+): boolean {
+  const edits: CaseEdit[] = [];
+  for (const range of targets.ranges) {
+    if (range.empty) continue;
+    const change = edit(range);
+    if (change) edits.push(change);
+  }
+  if (!edits.length) return false;
+  const changes = view.state.changes(edits);
+  const selection = targets.map(changes);
+  view.dispatch({ changes, selection, userEvent: "input.case" });
+  return true;
+}
+
 /**
  * ⌘⇧U: Toggle Case of the selections (the word at a caret, which stays
  * selected): lower case when any of them has an upper-case letter, else upper.
@@ -1309,22 +1952,34 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
 export const toggleCase: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
-  const targets = state.selection.ranges.map((r) => (r.empty ? state.wordAt(r.head) : r));
-  const lower = targets.some((t) => t && state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
-  const tr = state.changeByRange((r) => {
-    const t = targets[state.selection.ranges.indexOf(r)];
-    if (!t) return { range: r };
-    const insert = caseOf(state, t.from, t.to, lower);
-    const range = r.empty
-      ? EditorSelection.range(t.from, t.from + insert.length)
-      : EditorSelection.range(r.anchor, r.head);
-    return { changes: { from: t.from, to: t.to, insert }, range };
-  });
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  const targets = caseTargets(state, (pos) => state.wordAt(pos));
+  // Escapes keep their spelling (`\u00AF`), so only the letters lower-casing would change count.
+  const lower = targets.ranges.some((t) => caseOf(state, t.from, t.to, true) !== state.sliceDoc(t.from, t.to));
+  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
-const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+/** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
+export const toggleCaseText = (text: string): string =>
+  text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
+
+/** A word for Toggle Case at a text field's caret. */
+export const CASE_WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
+
+const NAME_CHAR = /[\p{L}\p{M}\p{N}_$-]/u;
+
+/** A name for Cycle Identifier Case at a text field's caret. */
+export const CYCLE_NAME_CHAR = NAME_CHAR;
+
+/** Cycle Identifier Case of the name in plain text, as in a text field; null when it has none. */
+export const cycleCaseText = (
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null => {
+  const span = wordSpan(text);
+  if (!span) return null;
+  const next = cycleIdentifierCase(text.slice(span.from, span.to), enabled);
+  return next === null ? null : text.slice(0, span.from) + next + text.slice(span.to);
+};
 
 /**
  * ⇧⌥U: Cycle the Case of the identifier at each caret (which stays selected)
@@ -1339,7 +1994,11 @@ export const cycleCase = (
   if (state.readOnly) return false;
   /** The `-`-joined name at or right before `pos`. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
-    const char = (at: number) => at >= 0 && at < state.doc.length && NAME_CHAR.test(state.sliceDoc(at, at + 1));
+    const char = (at: number) => {
+      if (at < 0 || at >= state.doc.length) return false;
+      const line = state.doc.lineAt(at);
+      return NAME_CHAR.test(charAround(line.text, at - line.from));
+    };
     if (!char(pos) && !char(pos - 1)) return null;
     let from = pos;
     let to = pos;
@@ -1347,27 +2006,20 @@ export const cycleCase = (
     while (char(to)) to++;
     return { from, to };
   };
-  let changed = false;
-  const tr = state.changeByRange((r) => {
-    const name = r.empty ? nameAt(r.head) : r;
-    if (!name) return { range: r };
+  const edit = (name: { from: number; to: number }) => {
     const span = wordSpan(state.sliceDoc(name.from, name.to));
-    if (!span) return { range: r };
+    if (!span) return null;
     const from = name.from + span.from;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to), enabled);
-    if (insert === null) return { range: r };
-    changed = true;
-    const set = state.changes({ from, to: name.from + span.to, insert });
-    return {
-      changes: set,
-      range: r.empty
-        ? EditorSelection.range(from, from + insert.length)
-        : EditorSelection.range(set.mapPos(r.anchor), set.mapPos(r.head)),
-    };
+    const to = name.from + span.to;
+    const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
+    return insert === null ? null : { from, to, insert };
+  };
+  const targets = caseTargets(state, (pos) => {
+    const name = nameAt(pos);
+    const change = name && edit(name);
+    return change && EditorSelection.range(change.from, change.to);
   });
-  if (!changed) return false;
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  return changeCase(view, targets, edit);
 };
 
 export const transpose: Command = (view) => {
@@ -1393,22 +2045,15 @@ export const transpose: Command = (view) => {
       return -1;
     };
     let changed = false;
-    const ranges = selection.ranges.map((range) => {
-      if (range.head === 0) return range;
+    const caretIndices = selection.ranges.map((range) => {
       const at = indexAt(range.head);
-      if (at < 0) return range;
-      let lineEnd = at;
-      while (lineEnd < chars.length && chars[lineEnd] !== "\n") lineEnd++;
-      if (at < lineEnd) {
-        const after = chars[at]!;
-        [chars[at - 1], chars[at]] = [after, chars[at - 1]!];
-        changed = true;
-        return EditorSelection.cursor(range.head + after.length);
-      }
-      if (at < 2) return range;
-      [chars[at - 2], chars[at - 1]] = [chars[at - 1]!, chars[at - 2]!];
+      if (at <= 0) return at;
+      const lineEnd = at === chars.length || chars[at] === "\n";
+      const end = lineEnd ? at : at + 1;
+      if (end < 2) return at;
+      [chars[end - 2], chars[end - 1]] = [chars[end - 1]!, chars[end - 2]!];
       changed = true;
-      return range;
+      return end;
     });
     if (!changed) return false;
     const changes: { from: number; to: number; insert: string }[] = [];
@@ -1422,6 +2067,14 @@ export const transpose: Command = (view) => {
       while (at < chars.length && chars[at] !== original[at]) at++;
       changes.push({ from: offsets[start]!, to: offsets[at]!, insert: chars.slice(start, at).join("") });
     }
+    // A later swap can change the UTF-16 width of the character before an earlier caret.
+    let index = 0;
+    let offset = 0;
+    const ranges = caretIndices.map((end, i) => {
+      if (end < 0) return selection.ranges[i]!;
+      while (index < end) offset += chars[index++]!.length;
+      return EditorSelection.cursor(offset);
+    });
     view.dispatch({
       changes,
       selection: EditorSelection.create(ranges, selection.mainIndex),

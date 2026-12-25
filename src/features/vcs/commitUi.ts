@@ -7,6 +7,7 @@ import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
+import { projectSession } from "@/platform/projectSession";
 import { toolWindowService } from "@/workbench/contributions";
 import { useCommit, type CommitTab } from "./commitStore";
 import type { FileStatus } from "@/bindings";
@@ -37,12 +38,14 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 }
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
-export function openCommit(preferredList: string | null = null) {
+export async function openCommit(preferredList: string | null = null) {
   if (!isModalCommit()) {
     useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
     return showLocalChanges("changes");
   }
-  void import("./CommitDialog").then((m) => m.showCommitDialog(preferredList));
+  const session = projectSession();
+  const { showCommitDialog } = await import("./CommitDialog");
+  if (session === projectSession()) showCommitDialog(preferredList);
 }
 
 /**
@@ -50,24 +53,46 @@ export function openCommit(preferredList: string | null = null) {
  * for either commit interface; otherwise the modal dialog keeps its Local Changes rule.
  */
 export function commitFromContext({ arg }: Pick<ActionContext, "arg"> = {}) {
-  const explicit = pathArgs(arg);
+  const explicit = parsePathArgs(arg);
   const fromLocalChanges = !!(document.activeElement as HTMLElement | null)?.closest?.('[data-changes-tree="local"]');
-  const selection = (explicit.length ? explicit : fromLocalChanges ? useCommit.getState().selection : []).map(
-    stripSlash,
-  );
+  const selection = (explicit ?? (fromLocalChanges ? useCommit.getState().selection : [])).map(stripSlash);
   const { status } = useVcs.getState();
   const modal = isModalCommit();
-  if (explicit.length || modal)
-    useCommit.setState({ checks: selection.length ? includeOnly(status, selection) : new Map() });
+  // With the dialog already open, Commit… only focuses its message: its checkboxes are the user's choice.
+  if (modal && explicit === null && !selection.length && useCommit.getState().dialogList !== null) {
+    useCommit.setState((s) => ({ focusTick: s.focusTick + 1 }));
+    return;
+  }
+  if (explicit !== null || modal)
+    useCommit.setState({ checks: explicit !== null || selection.length ? includeOnly(status, selection) : new Map() });
   const first = modal ? firstSelectedChange(status, selection) : undefined;
   openCommit(first ? listOf(useChangelists.getState().state, relOf(first.path)) : null);
 }
 
-/** Explicit Project view paths; keyboard and toolbar invocations have no scope of their own. */
-function pathArgs(arg: unknown): string[] {
-  return (Array.isArray(arg) ? arg : [arg]).filter(
-    (path): path is string => typeof path === "string" && path.length > 0,
-  );
+/**
+ * Explicit paths from the Project view or a plugin (`host::execute_command("vcs.commit", arg)`).
+ * Plugins pass a single string, so a JSON array string (`["a.rs","b.rs"]`) is parsed into an exact
+ * list of paths (including `[]` to uncheck all changes); non-JSON strings stay a single path.
+ * Returns `null` when no explicit scope was supplied.
+ */
+export function parsePathArgs(arg: unknown): string[] | null {
+  if (Array.isArray(arg)) {
+    const paths = arg.filter((path): path is string => typeof path === "string" && path.length > 0);
+    return paths.length ? paths : null;
+  }
+  if (typeof arg !== "string" || arg.length === 0) return null;
+  const trimmed = arg.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((p) => typeof p === "string")) {
+        return parsed.filter((path) => path.length > 0);
+      }
+    } catch {
+      // Not a JSON array; treat as a literal path below.
+    }
+  }
+  return [arg];
 }
 
 function firstSelectedChange(status: readonly FileStatus[], paths: readonly string[]): FileStatus | undefined {
@@ -114,6 +139,7 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
   const git = workflowSettings().vcs.git;
   const review = () => showPushDialog({ selected: committed.map(({ repo }) => repo) });
   if (git.showPushDialog && !git.pushDialogOnlyProtected) return review();
+  const session = projectSession();
 
   const planned = (
     await Promise.all(
@@ -123,10 +149,12 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
       }),
     )
   ).filter((target) => target !== null);
+  if (session !== projectSession()) return;
   if (planned.length !== committed.length || planned.some(({ selection }) => pushDialogNeeded(git, selection.target)))
     return review();
 
   let inspected = await inspectPushTargets(planned);
+  if (session !== projectSession()) return;
   if (!inspected || inspected.some((result, i) => !result.remoteChecked || result.localTip !== planned[i]!.id))
     return review();
   const missing = planned.filter((_, i) => inspected![i]!.state === "fetchRequired");
@@ -137,8 +165,10 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
         op: { op: "fetchPushTarget" as const, selection },
       })),
     );
+    if (session !== projectSession()) return;
     if (!failures || failures.length) return review();
     inspected = await inspectPushTargets(planned);
+    if (session !== projectSession()) return;
   }
   if (
     !inspected ||

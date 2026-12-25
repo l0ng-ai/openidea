@@ -43,7 +43,7 @@ struct Flow {
 impl Flow {
     async fn new(fixture: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join(fixture);
         copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(fixture), &root);
         git(&root, &["init", "-q", "-b", "main"]);
@@ -97,7 +97,9 @@ impl Flow {
         let paths = files.iter().map(|f| self.root.join(f)).collect();
         ops::vcs::vcs_stage(&self.host, WINDOW, paths).await.unwrap();
         let options = CommitOptions { run_hooks: true, ..Default::default() };
-        ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options).await.unwrap()
+        ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options, ide_core::RequestId::next())
+            .await
+            .unwrap()
     }
 
     async fn head(&self) -> ide_vcs::Commit {
@@ -205,6 +207,20 @@ async fn change_commit_branch_stash_and_merge_a_conflict() {
     assert_eq!(std::fs::read_to_string(&lib_path).unwrap(), resolved);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_list_does_not_open_the_log_index() {
+    let flow = Flow::new("rust-app").await;
+    let index = flow.host.local_data_dir.join("cache/git-log");
+    let log = |list_only| {
+        let query = LogQuery { list_only, limit: 10, ..Default::default() };
+        ops::vcs::vcs_log(&flow.host, WINDOW, Some(flow.root.clone()), query)
+    };
+    assert_eq!(log(true).await.unwrap().len(), 1);
+    assert!(!index.exists());
+    assert_eq!(log(false).await.unwrap().len(), 1);
+    assert!(index.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn checkout_reports_a_branch_held_by_another_worktree() {
     let f = Flow::new("rust-app").await;
@@ -216,7 +232,7 @@ async fn checkout_reports_a_branch_held_by_another_worktree() {
         outcome,
         ide_vcs::CheckoutOutcome::CheckedOutInWorktree {
             branch: "topic".into(),
-            path: dunce::canonicalize(&linked).unwrap()
+            path: ide_core::canonicalize(&linked).unwrap()
         }
     );
     // Nothing changed: the project is still on main.

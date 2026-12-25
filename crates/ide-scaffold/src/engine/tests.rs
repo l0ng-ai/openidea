@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::{defs, parse};
+use crate::catalog::{def, defs, parse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -101,6 +101,51 @@ fn php_namespace_is_escaped_in_json() {
     assert!(index.contains(r"new \Acme\Shop\App()"), "{index}");
 }
 
+#[test]
+fn android_empty_activity_tree() {
+    let read = |dir: &Path, path: &str| std::fs::read_to_string(dir.join(path)).unwrap().replace("\r\n", "\n");
+    let (_tmp, dir) = create_template("android", "My Application", &[("jdk", "/opt/jdk-17")]);
+    let src = "app/src/main/java/com/example/myapplication";
+    let files = tree(&dir);
+    for path in [
+        "settings.gradle.kts",
+        "build.gradle.kts",
+        "gradle.properties",
+        "gradle/libs.versions.toml",
+        "gradle/wrapper/gradle-wrapper.properties",
+        "app/build.gradle.kts",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/res/values/strings.xml",
+        "app/src/main/res/values/themes.xml",
+        "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+        &format!("{src}/MainActivity.kt"),
+        &format!("{src}/ui/theme/Theme.kt"),
+        "app/src/test/java/com/example/myapplication/ExampleUnitTest.kt",
+        ".gitignore",
+    ] {
+        assert!(files.iter().any(|f| f == path), "{path} missing from {files:#?}");
+    }
+    let app = read(&dir, "app/build.gradle.kts");
+    assert!(app.contains("namespace = \"com.example.myapplication\""), "{app}");
+    assert!(app.contains("applicationId = \"com.example.myapplication\""), "{app}");
+    assert!(app.contains("minSdk = 24"), "{app}");
+    assert!(read(&dir, "settings.gradle.kts").contains("rootProject.name = \"My Application\""));
+    assert!(read(&dir, "app/src/main/res/values/strings.xml").contains(">My Application</string>"));
+    assert!(read(&dir, "app/src/main/AndroidManifest.xml").contains("@style/Theme.MyApplication"));
+    let main = read(&dir, &format!("{src}/MainActivity.kt"));
+    assert!(main.starts_with("package com.example.myapplication\n"), "{main}");
+    assert!(main.contains("import com.example.myapplication.ui.theme.MyApplicationTheme"), "{main}");
+    assert!(read(&dir, &format!("{src}/ui/theme/Theme.kt")).contains("fun MyApplicationTheme("));
+    assert_eq!(read(&dir, ".openidea/settings.toml").trim(), "[java]\njdk = \"/opt/jdk-17\"");
+
+    // A chosen package and minimum SDK; a name that starts with a digit still makes Kotlin names.
+    let (_tmp, dir) = create_template("android", "2048 game", &[("package", "org.acme.game"), ("min-sdk", "37")]);
+    assert!(read(&dir, "app/build.gradle.kts").contains("minSdk = 37"));
+    let main = read(&dir, "app/src/main/java/org/acme/game/MainActivity.kt");
+    assert!(main.contains("_2048GameTheme {"), "{main}");
+    assert!(read(&dir, "app/src/main/res/values/themes.xml").contains("name=\"Theme._2048Game\""));
+}
+
 /// The command lines of every command generator, with the field defaults.
 #[test]
 fn command_lines() {
@@ -125,7 +170,7 @@ fn command_lines() {
 fn package_steps_use_the_chosen_runner() {
     let def = def("vite").unwrap();
     let step = &def.steps[0];
-    let mut values = with_defaults(def, "web", &Values::new());
+    let mut values = with_defaults(&def, "web", &Values::new());
     assert_eq!(argv(step, &values)[..3], ["npx", "--yes", "create-vite@latest"]);
     values.insert("pm".into(), "pnpm".into());
     assert_eq!(argv(step, &values)[..3], ["pnpm", "dlx", "create-vite@latest"]);
@@ -136,7 +181,7 @@ fn package_steps_use_the_chosen_runner() {
 #[test]
 fn create_vue_runs_without_prompting() {
     let def = def("vue").unwrap();
-    let mut values = with_defaults(def, "My App", &Values::new());
+    let mut values = with_defaults(&def, "My App", &Values::new());
     // A valid package name, or create-vue asks for one.
     assert_eq!(argv(&def.steps[0], &values)[2..], ["create-vue@latest", "my-app", "--ts"]);
     values.insert("ts".into(), "false".into());
@@ -150,7 +195,7 @@ fn create_vue_runs_without_prompting() {
 #[test]
 fn hono_and_elysia_run_without_prompting() {
     let hono = def("hono").unwrap();
-    let mut values = with_defaults(hono, "api", &Values::new());
+    let mut values = with_defaults(&hono, "api", &Values::new());
     assert_eq!(
         argv(&hono.steps[0], &values),
         ["npx", "--yes", "create-hono@latest", "api", "--template", "nodejs", "--pm", "npm", "--install"]
@@ -163,17 +208,33 @@ fn hono_and_elysia_run_without_prompting() {
     );
 
     let elysia = def("elysia").unwrap();
-    let mut values = with_defaults(elysia, "api", &Values::new());
+    let mut values = with_defaults(&elysia, "api", &Values::new());
     assert_eq!(argv(&elysia.steps[0], &values), ["bun", "create", "--no-install", "--no-git", "elysia", "api"]);
     assert!(elysia.after[0].applies(&values));
     values.insert("install".into(), "false".into());
     assert!(!elysia.after[0].applies(&values));
 }
 
+/// `gleam new` writes either target with Gleam alone: neither Erlang nor Node.js is required.
+#[test]
+fn gleam_creates_either_target_with_gleam_alone() {
+    let def = def("gleam").unwrap();
+    let mut values = with_defaults(&def, "web-demo", &Values::new());
+    values.insert("target".into(), "javascript".into());
+    values.insert("package".into(), "web_app".into());
+    assert_eq!(argv(&def.steps[0], &values), ["gleam", "new", ".", "--name", "web_app", "--template", "javascript"]);
+    for target in ["erlang", "javascript"] {
+        values.insert("target".into(), target.into());
+        let required: Vec<&str> =
+            def.requires.iter().filter(|r| matches(&r.when, &values)).map(|r| r.program.as_str()).collect();
+        assert_eq!(required, ["gleam"], "{target}");
+    }
+}
+
 #[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
-    let mut values = with_defaults(def, "app", &Values::new());
+    let mut values = with_defaults(&def, "app", &Values::new());
     assert!(!argv(&def.steps[0], &values).contains(&"--python".to_owned()));
     values.insert("python".into(), "3.13".into());
     assert!(argv(&def.steps[0], &values).ends_with(&["--python".to_owned(), "3.13".to_owned()]));
@@ -185,9 +246,9 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert!(def.steps.is_empty(), "dotnet commands must run after writing global.json");
     let render = |pairs: &[(&str, &str)]| {
         let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let values = with_defaults(def, "Shop", &given);
+        let values = with_defaults(&def, "Shop", &given);
         let project = tempfile::tempdir().unwrap();
-        write_files(def, &values, project.path()).unwrap();
+        write_files(&def, &values, project.path()).unwrap();
         let pin = std::fs::read_to_string(project.path().join("global.json"))
             .ok()
             .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap());
@@ -209,6 +270,11 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     let (pin, lines) = render(&[("solution", "false")]);
     assert_eq!(pin, None);
     assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#", "dotnet new gitignore"]);
+
+    // A project for an open solution: no solution, pin or .gitignore of its own.
+    let (pin, lines) = render(&[("solution", "existing"), ("sdk", "8.0.404")]);
+    assert_eq!(pin, None);
+    assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#"]);
 
     // With the installed templates listed, the chosen template's options follow, and the fixed
     // language field (hidden then, so it renders empty) is replaced by the template's own.
@@ -233,11 +299,12 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     // Rider and Visual Studio; without a solution `solution-name` isn't sent and it is the project's.
     let folder = |pairs: &[(&str, &str)]| {
         let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        project_folder(def, "Shop", &with_defaults(def, "Shop", &given))
+        project_folder(&def, "Shop", &with_defaults(&def, "Shop", &given))
     };
     assert_eq!(folder(&[("solution-name", "Store")]), "Store");
     assert_eq!(folder(&[]), "Shop");
     assert_eq!(folder(&[("solution", "false")]), "Shop");
+    assert_eq!(folder(&[("solution", "existing")]), "Shop");
     assert_eq!(folder(&[("solution-name", " ")]), "Shop");
 }
 
@@ -286,11 +353,14 @@ fn a_failing_version_command_does_not_meet_a_minimum() {
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let search = Toolchain { search: bin.path().as_os_str().to_owned(), goroot: None };
     let def = |min: &str| -> RequireDef { toml::from_str(&format!("program = \"fake-dotnet\"\n{min}")).unwrap() };
-    let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search);
+    let (req, denied) = check_requirement(&def(r#"min = "8.0""#), &Values::new(), &search, None);
     assert!(!req.satisfied);
     assert_eq!(req.found, None);
+    assert_eq!(denied, None);
     // Only a minimum asks for a usable version; the program alone is found.
-    assert!(requirement(&def(""), &Values::new(), &search).satisfied);
+    let (req, denied) = check_requirement(&def(""), &Values::new(), &search, None);
+    assert!(req.satisfied);
+    assert_eq!(denied, None);
 }
 
 fn failing_def(steps: &str) -> Def {

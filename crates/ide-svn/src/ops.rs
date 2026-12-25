@@ -664,9 +664,10 @@ impl WorkingCopy {
                 return Ok(());
             }
 
-            let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+            let scope_canon = ide_core::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
             let status_out =
                 self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let mut link_cache = self.link_cache();
             let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
                 .into_iter()
                 .filter(|e| {
@@ -675,15 +676,23 @@ impl WorkingCopy {
                 .filter_map(|e| {
                     let raw = PathBuf::from(&e.path);
                     let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
-                    let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
-                    (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+                    // The folder's real path and the name: a link counts where it is, not where it
+                    // points; what is behind one is not this working copy's.
+                    let canon = match (abs.parent().map(ide_core::canonicalize), abs.file_name()) {
+                        (Some(Ok(parent)), Some(name)) => parent.join(name),
+                        _ => abs.clone(),
+                    };
+                    (link_cache.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
+                        .then_some(abs)
                 })
                 .collect();
             // Sort longest-first so nested children are handled safely if both parent and child appear.
             targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
             for path in targets_to_delete {
                 let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                if meta.file_type().is_symlink() {
+                    let _ = crate::backend::remove_link(&path);
+                } else if meta.file_type().is_file() {
                     let _ = std::fs::remove_file(&path);
                 } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
                     let _ = std::fs::remove_dir_all(&path);
@@ -1806,7 +1815,7 @@ impl WorkingCopy {
         let mut switched_paths: Vec<PathBuf> = self
             .switched_paths(cancel)?
             .into_iter()
-            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+            .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
             .filter(|p| p != self.root() && p.starts_with(self.root()))
             .collect();
         switched_paths.sort();
@@ -1888,7 +1897,7 @@ impl WorkingCopy {
             return Ok(self.root().to_path_buf());
         };
         let joined = if path.is_absolute() { path.to_path_buf() } else { self.root().join(path) };
-        let resolved = dunce::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
+        let resolved = ide_core::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
         if !resolved.starts_with(self.root()) {
             return Err(IdeError::invalid("selected path is outside this Subversion working copy"));
         }

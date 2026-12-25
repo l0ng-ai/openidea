@@ -17,10 +17,9 @@ vi.mock(import("@/workbench/contributions"), async (importOriginal) => ({
 }));
 
 const { buildFindTree } = await import("../find/findTree");
-const { canExportFind, exportFindToTextFile, findReportText, setFindMarks, useFindMarks } =
-  await import("../find/findExport");
+const { canExportFind, exportFindToTextFile, findReportText } = await import("../find/findExport");
 const { toggleExcluded } = await import("../find/replaceFlow");
-const { disposeFindWindow, useFindWindow } = await import("../find/windowStore");
+const { disposeFindWindow, setFindMarks, useFindMarks, useFindWindow } = await import("../find/windowStore");
 
 const query: SearchQuery = {
   pattern: "total",
@@ -124,6 +123,34 @@ describe("findReportText", () => {
     });
     expect(findReportText(t, buildFindTree(t.state.files), NO_MARKS)).toBe(
       ["needle", "1 match in 1 file", "    a.ts  (1 match)", "        1  needle", ""].join("\n"),
+    );
+  });
+
+  it("counts every occurrence on a matching line and writes the line once", () => {
+    const roots = buildFindTree([
+      file("sample.txt", [
+        line(0, "foo foo foo", [
+          [0, 3],
+          [4, 7],
+          [8, 11],
+        ]),
+      ]),
+    ]);
+    expect(findReportText(tab({ title: "foo" }), roots, NO_MARKS)).toBe(
+      ["foo", "3 matches in 1 file", "    sample.txt  (3 matches)", "        1  foo foo foo", ""].join("\n"),
+    );
+  });
+
+  it("counts only included occurrences on a partially excluded line", () => {
+    const f = file("sample.txt", [
+      line(0, "foo foo", [
+        [0, 3],
+        [4, 7],
+      ]),
+    ]);
+    const marks = toggleExcluded(NO_MARKS, [{ key: "first", path: f.path, starts: [{ line: 0, col: 0 }] }]);
+    expect(findReportText(tab({ title: "foo" }), buildFindTree([f]), marks)).toBe(
+      ["foo", "1 match in 1 file", "    sample.txt  (1 match)", "        1  foo foo", ""].join("\n"),
     );
   });
 

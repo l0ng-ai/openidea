@@ -31,7 +31,7 @@ import {
   type ServiceTreeItem,
   type ServiceItemAction,
 } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   addServiceMenu,
   clearProviderRoots,
@@ -49,10 +49,14 @@ export const SERVICES_VIEW_FOCUS = "servicesViewFocus";
 
 /** Reports one provider's roots into the tree store (hooks can't run in a loop over providers). */
 function ProviderRoots({ provider }: { provider: ServiceProviderContribution }) {
+  const shown = usePaneShown();
   const roots = provider.useRoots();
   useEffect(() => setProviderRoots(provider.id, roots), [provider.id, roots]);
   useEffect(() => () => clearProviderRoots(provider.id), [provider.id]);
-  useEffect(() => provider.watch?.(), [provider]);
+  useEffect(() => {
+    if (!shown) return;
+    return provider.watch?.();
+  }, [provider, shown]);
   return null;
 }
 
@@ -128,7 +132,7 @@ export function ServicesTreeView() {
   const selectedKey = useServicesTree((s) => s.selectedKey);
   const selectedKeys = useServicesTree((s) => s.selectedKeys);
   const expanded = useServicesTree((s) => s.expanded);
-  const anchor = useToolWindowLayout((s) => s.placements[SERVICES_WINDOW]?.anchor ?? "bottom");
+  const anchor = useToolWindowPanelAnchor(SERVICES_WINDOW, "bottom");
   const sideDocked = anchor !== "bottom";
   const orientation = sideDocked ? "vertical" : "horizontal";
   const addRef = useRef<HTMLButtonElement>(null);
@@ -276,6 +280,7 @@ export function ServicesTreeView() {
               <Tree<ServiceTreeItem>
                 key={location}
                 focusContext={SERVICES_VIEW_FOCUS}
+                jumpToSourceAction={owner?.id === "docker" ? "docker.jumpToSource" : undefined}
                 reorder={reorder}
                 roots={roots}
                 getKey={(n) => n.key}

@@ -4,12 +4,14 @@
  * results grids, and a table data editor. Connections, introspection and
  * statements run in Rust (`ide-db`).
  */
-import { lazyComponent, lazyWhen, type MenuItem } from "@/ui";
+import { fileIconName, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
+import { setContext } from "@/platform/context";
+import { databaseSearchIndex } from "./search";
 import { activeCellGrid } from "./cellActions";
 import {
   activeTableEditor,
@@ -18,11 +20,14 @@ import {
   type TableCommand,
   type TableCommandTarget,
 } from "./tableEditorFocus";
-import { useProject } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
+  registerEditorDropHandler,
   registerEditorKind,
+  registerFileEditorProvider,
+  registerMenuGroup,
   registerOverlay,
   registerProjectViewRoot,
   registerServiceView,
@@ -35,15 +40,19 @@ import {
   notifyTabTintsChanged,
   provideDatabaseService,
 } from "@/workbench/contributions";
+import { DB_COLUMNS_DRAG, dropColumnNames, hideDropCursor, showDropCursor } from "./columnDrop";
 import { installCellActions } from "./cellActions";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { offerProjectDataSources } from "./projectDataSources";
+import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
+import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
+import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
@@ -52,6 +61,16 @@ import {
   DB_TOOL_WINDOW,
   consoleSource,
   consoleDecorations,
+  alternateRowColors,
+  setAlternateRowColors,
+  TABLE_COLOR_MAPPINGS,
+  tableColorMapping,
+  setTableColorMapping,
+  TABLE_COLOR_MAPPING_SCOPES,
+  tableColorMappingScope,
+  setTableColorMappingScope,
+  colorBooleanColumns,
+  setColorBooleanColumns,
   inEditorResults,
   setInEditorResults,
   loadSources,
@@ -132,9 +151,11 @@ function consoleStartSchema(arg: unknown, id: string): string | undefined {
 function useDatabaseHeaderMenu(): MenuItem[] {
   const separate = useDatabase((s) => s.separateProceduresAndFunctions);
   const comments = useDatabase((s) => s.showTableComments);
+  const sizes = useDatabase((s) => s.showTableSizes);
   return [
     { kind: "action", action: "db.separateProceduresAndFunctions", checked: separate },
     { kind: "action", action: "db.showTableComments", checked: comments },
+    { kind: "action", action: "db.showTableSizes", checked: sizes },
   ];
 }
 
@@ -148,10 +169,12 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["nextPage", "db.nextPage", "Next Page", ["pagination"]],
   ["lastPage", "db.lastPage", "Last Page", ["pagination"]],
   ["addRow", "db.addRow", "Add Row", ["insert row", "new row"]],
+  ["duplicateRows", "db.duplicateRows", "Duplicate Row", ["clone row", "copy row", "insert row"]],
   ["exportData", "db.exportData", "Export Data", ["export", "save as"]],
   ["deleteRows", "db.deleteRows", "Delete Rows", ["remove rows"]],
   ["restoreRows", "db.restoreRows", "Restore Rows", ["undelete rows"]],
   ["revertRows", "db.revertSelected", "Revert Selected", ["revert rows", "discard row changes", "undo"]],
+  ["relatedRows", "db.goToRelatedRows", "Go to Related Rows", ["foreign key", "referenced", "referencing"]],
 ];
 
 /** The editor and rows a menu passed (focus has moved to the menu), else the focused grid's. */
@@ -223,7 +246,7 @@ export function activate(): () => void {
         if (disposed || current !== consolesRootGeneration) return;
         consolesDir = path;
         unregisterConsolesRoot = registerProjectViewRoot({
-          id: "db-consoles",
+          id: DB_CONSOLES_ROOT,
           label: tx("Database Consoles"),
           icon: "db-consoles",
           path,
@@ -251,6 +274,14 @@ export function activate(): () => void {
     }),
     registerDatabaseWindow(),
     registerResultsDestination(),
+    offerProjectDataSources(),
+    // Dropping column rows on an editor inserts their names at the drop position, one per caret.
+    registerEditorDropHandler({
+      accepts: (type) => type === DB_COLUMNS_DRAG,
+      over: (_data, target) => showDropCursor(target),
+      leave: () => hideDropCursor(),
+      drop: (data, target) => dropColumnNames(data.payload, target),
+    }),
     registerEditorKind({
       kind: "db-workspace",
       singleton: true,
@@ -271,9 +302,31 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "database.csv",
+      title: "CSV editor view",
+      fallback: true,
       matches: isCsvPath,
       component: lazyComponent(() => import("./CsvEditor").then((m) => m.CsvEditor)),
       useSourceHidden: useCsvSourceHidden,
+    }),
+    registerEditorKind({
+      kind: CSV_PREVIEW_KIND,
+      component: lazyComponent(() => import("./CsvPreviewEditor").then((m) => m.CsvPreviewEditor)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      keepAlive: true,
+    }),
+    // Oversized non-binary CSV/TSV files open as a partial read-only table preview instead of Hex View.
+    registerFileEditorProvider({
+      id: "database.csvPreview",
+      order: 45,
+      resolve: async (path, ctx) => {
+        if (!isCsvPath(path)) return null;
+        const found = await ctx.probe().catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && !found.binary && found.tooLarge ? csvPreviewInput(path, found.size) : null;
+      },
     }),
     registerCsvLiveSource(),
     registerEditorKind({
@@ -290,7 +343,7 @@ export function activate(): () => void {
       id: "database.console",
       order: 57,
       extensions: lazyEditorExtension(
-        (ctx) => ctx.language === SQL_LANGUAGE && !ctx.virtual && !ctx.readOnly,
+        (ctx) => ctx.language === SQL_LANGUAGE && !ctx.virtual,
         () => import("./console").then((m) => m.consoleExtension),
       ),
     }),
@@ -300,6 +353,22 @@ export function activate(): () => void {
       extensions: lazyEditorExtension(
         (ctx) => /\.xml$/i.test(ctx.path) && !ctx.virtual,
         () => import("./mybatis").then((m) => m.mapperExtension),
+      ),
+    }),
+    registerEditorContribution({
+      id: "database.javaSql",
+      order: 58,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "java" && !ctx.virtual,
+        () => import("./javaSql").then((m) => m.javaSqlExtension),
+      ),
+    }),
+    registerEditorContribution({
+      id: "database.csharp",
+      order: 59,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./csharpSql").then((m) => m.csharpSqlExtension),
       ),
     }),
     // A reopened project starts with a fresh backend: forget the old one's state.
@@ -315,6 +384,8 @@ export function activate(): () => void {
         catalogs: {},
         schemas: {},
         tables: {},
+        ddlFiles: {},
+        tableSizes: {},
         details: {},
         objects: {},
         completion: {},
@@ -348,13 +419,36 @@ export function activate(): () => void {
       }
     }),
     () => setFileDecorations("database", new Map()),
+    // An unfinished session (a manual commit, a pending transaction, a running query) keeps the tab awake.
+    useDatabase.subscribe((s) =>
+      setContext(
+        "databaseSessionState",
+        s.manualCommit.size > 0 ||
+          s.pendingTx.size > 0 ||
+          s.consoleModes.size > 0 ||
+          s.consolePendingTx.size > 0 ||
+          Object.keys(s.running).length > 0,
+      ),
+    ),
     watchConsoleSessions(),
     watchIdleConnections(),
     installTableEditorFocus(),
+    installTableNavigation(),
     installValueEditorActions(),
     installCellActions(),
     registerResultTabActions(),
     registerDatabaseTreeActions(),
+    registerMenuGroup({
+      id: "database.runSqlScript",
+      menus: ["projectView"],
+      order: 45,
+      items: (_menu, ctx) => {
+        if (ctx.paths.length !== 1 || ctx.dirs?.[0]) return [];
+        const path = ctx.paths[0]!;
+        if (!/\.(sql|ddl)$/i.test(path)) return [];
+        return [{ kind: "action", action: "db.runSqlScriptFile", arg: path, label: "Run SQL Script" }];
+      },
+    }),
     registerActions([
       {
         id: "db.pluginConnect",
@@ -485,6 +579,46 @@ export function activate(): () => void {
         run: () => setInEditorResults(!inEditorResults()),
       },
       {
+        id: "db.toggleAlternateRowColors",
+        title: "Alternate Row Colors",
+        description: "Shade every second row of data grids",
+        category: "Tools",
+        keywords: ["striped", "zebra", "rows", "grid"],
+        toggled: () => alternateRowColors(),
+        run: () => setAlternateRowColors(!alternateRowColors()),
+      },
+      ...TABLE_COLOR_MAPPINGS.map(({ mapping, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "numbers", "grid"],
+        toggled: () => tableColorMapping() === mapping,
+        run: () => setTableColorMapping(mapping),
+      })),
+      // The range and the boolean switch apply to a mapping: while it is Off they are disabled and
+      // unchecked, as IDEA's are before a mode is picked.
+      ...TABLE_COLOR_MAPPING_SCOPES.map(({ scope, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "range", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && tableColorMappingScope() === scope,
+        run: () => setTableColorMappingScope(scope),
+      })),
+      {
+        id: "db.toggleColorBooleanColumns",
+        title: "Color Boolean Columns",
+        description: "Table Color Mapping also shades the true and false cells of boolean columns",
+        category: "Tools",
+        keywords: ["heatmap", "color", "boolean", "true", "false", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && colorBooleanColumns(),
+        run: () => setColorBooleanColumns(!colorBooleanColumns()),
+      },
+      {
         id: "db.executeScript",
         title: "Execute SQL Script",
         category: "Tools",
@@ -510,7 +644,26 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "file structure", "columns"],
         when: "dbTableEditorFocus",
+        keyWhen: "dbTableEditorFocus",
         run: () => activeTableEditor()?.showColumns(),
+      },
+      {
+        id: "db.editFilterCriteria",
+        title: "Edit Filter Criteria",
+        category: "Tools",
+        keywords: ["table editor", "where", "filter", "data editor"],
+        when: "dbTableEditorFocus",
+        enabled: () => !!focusedTableEditor()?.editFilter,
+        run: () => activeTableEditor()?.editFilter?.("where"),
+      },
+      {
+        id: "db.editOrdering",
+        title: "Edit Ordering",
+        category: "Tools",
+        keywords: ["table editor", "order by", "sort", "data editor"],
+        when: "dbTableEditorFocus",
+        enabled: () => !!focusedTableEditor()?.editFilter,
+        run: () => activeTableEditor()?.editFilter?.("order"),
       },
       {
         id: "db.submitChanges",
@@ -584,6 +737,7 @@ export function activate(): () => void {
     ]),
   ];
   provideDatabaseService({
+    searchIndex: databaseSearchIndex,
     openConsole,
     openConsoleWith,
     openTableData,

@@ -270,6 +270,7 @@ mod tests {
             cwd: dir.to_path_buf(),
             env: Vec::new(),
             server_host: None,
+            server_preamble: None,
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,

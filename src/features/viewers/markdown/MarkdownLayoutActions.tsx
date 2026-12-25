@@ -1,8 +1,10 @@
 import { tx } from "@/platform/i18n";
+import { isMdxPath } from "../fileKinds";
 import { LayoutActions } from "../LayoutActions";
-import { modeOf, useMarkdownModes } from "./modes";
+import { DRAFT_SCHEME, useMarkdownMode } from "./modes";
 
-export function MarkdownLayoutActions({ tabId }: { path: string; tabId: string }) {
-  const mode = useMarkdownModes((s) => modeOf(s, tabId));
-  return <LayoutActions tabId={tabId} mode={mode} label={tx("Markdown editor layout")} />;
+export function MarkdownLayoutActions({ path, tabId }: { path: string; tabId: string }) {
+  const isMdx = !path.startsWith(DRAFT_SCHEME) && isMdxPath(path);
+  const mode = useMarkdownMode(tabId, path);
+  return <LayoutActions tabId={tabId} mode={mode} label={tx("Markdown editor layout")} livePreview={!isMdx} />;
 }

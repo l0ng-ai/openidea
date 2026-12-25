@@ -9,6 +9,7 @@ import {
   unbindTerminals,
   useTerminals,
 } from "./store";
+import type { IDecoration } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIT_SETTLE_MS } from "./fit";
 import { findTerminalLinks, type TerminalLink } from "./links";
@@ -30,6 +31,7 @@ const ipc = vi.hoisted(() => ({
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
     termWrite: vi.fn(),
+    showSystemNotification: vi.fn(),
   },
 }));
 const workbench = vi.hoisted(() => ({
@@ -226,6 +228,15 @@ describe("terminal clear output", () => {
     session.term.resize(20, 4);
     return session;
   };
+  /** Disposed decorations xterm would still colour cells with. */
+  const staleDecorations = (session: TerminalSession) => {
+    const { _lineCache } = (
+      session.term as unknown as {
+        _core: { _decorationService: { _lineCache: { _decorationsByLine: Map<number, IDecoration[]> } } };
+      }
+    )._core._decorationService;
+    return [..._lineCache._decorationsByLine.values()].flat().filter((d) => d.isDisposed).length;
+  };
   const start = async (session: TerminalSession) => {
     let onmessage: ((chunk: string) => void) | null = null;
     ipc.commands.termSpawn.mockImplementationOnce(
@@ -309,6 +320,47 @@ describe("terminal clear output", () => {
     }
   });
 
+  it.each(["\x1b[H\x1b[2J", "\x1b[H\x1b[2J\x1b[3J", "\x1b[H\x1b[J"])(
+    "drops the decorations of the rows a program erases with %j (#12283)",
+    async (erase) => {
+      const session = create();
+      const { term } = session;
+      try {
+        term.resize(20, 8);
+        await write(session, "link\r\n".repeat(6));
+        for (let y = 0; y < 6; y++) {
+          const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+          term.registerDecoration({ marker, x: 0, width: 4, foregroundColor: "#112233" });
+        }
+        await write(session, erase);
+        await write(session, "text\r\n".repeat(6));
+        expect(staleDecorations(session)).toBe(0);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
+  it("drops decorations whose markers are disposed right after them, as the search addon does (#8547)", async () => {
+    const session = create();
+    const { term } = session;
+    try {
+      await write(session, "dede\r\ndede\r\n");
+      const found = [0, 0, 1, 1].map((y, i) => {
+        const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+        return { marker, decoration: term.registerDecoration({ marker, x: i % 2, backgroundColor: "#112233" })! };
+      });
+      // The second one of a row first: its line turns -1 between the others while its deletion is pending.
+      for (const i of [1, 0, 2, 3]) {
+        found[i]!.decoration.dispose();
+        found[i]!.marker.dispose();
+      }
+      expect(staleDecorations(session)).toBe(0);
+    } finally {
+      session.dispose();
+    }
+  });
+
   it("keeps scrollback for partial row erases and alternate-screen redraws", async () => {
     const session = create();
     try {
@@ -373,6 +425,19 @@ describe("openFileLink", () => {
     await openFileLink(fileLink("at run (D:\\lib\\index.js:3:7)"), "C:\\p");
     expect(ipc.commands.fsReadDir).toHaveBeenCalledWith("D:/lib");
     expect(workbench.openFile).toHaveBeenCalledWith("D:/lib/index.js", { selection: { line: 2, col: 6 }, focus: true });
+  });
+
+  it("opens the file under a non-ASCII folder, not a same-named one elsewhere", async () => {
+    ipc.commands.fsReadDir.mockImplementation(async (dir: string) =>
+      dir === "/p/src/组件" ? [{ name: "App.tsx", kind: "file" }] : [],
+    );
+    ipc.commands.findFiles.mockResolvedValue([{ path: "/p/src/App.tsx", relPath: "src/App.tsx" }]);
+    await openFileLink(fileLink("error at src/组件/App.tsx:12:5"), "/p");
+    expect(workbench.openFile).toHaveBeenCalledWith("/p/src/组件/App.tsx", {
+      selection: { line: 11, col: 4 },
+      focus: true,
+    });
+    expect(ipc.commands.findFiles).not.toHaveBeenCalled();
   });
 
   it("falls back to the bare name for a basename-only link", async () => {
@@ -454,6 +519,7 @@ describe("terminal start directory fallback", () => {
     session.input("paste");
     await vi.waitFor(() =>
       expect(workbench.notify).toHaveBeenCalledWith({
+        key: "terminal-write-s-input-error",
         level: "error",
         title: "Cannot write to terminal",
         body: "input queue full",
@@ -461,6 +527,88 @@ describe("terminal start directory fallback", () => {
     );
     session.dispose();
   });
+
+  it("shows one error per terminal while input keeps failing", async () => {
+    const { notify, useNotifications } = await import("@/workbench/notificationStore");
+    workbench.notify.mockImplementation(notify);
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    ipc.commands.termWrite.mockRejectedValue(new Error("connection lost"));
+    const open = (key: string) =>
+      new TerminalSession({ key, cwd: "/repo", onChange: () => undefined, onFocus: () => undefined });
+    const first = open("s-error-first");
+    const second = open("s-error-second");
+    const type = async (session: TerminalSession) => {
+      const before = workbench.notify.mock.calls.length;
+      session.input("x");
+      await vi.waitFor(() => expect(workbench.notify).toHaveBeenCalledTimes(before + 1));
+    };
+    try {
+      await first.start();
+      await second.start();
+      await type(first);
+      await type(first);
+      await type(first);
+      await type(second);
+      const shown = useNotifications.getState().items.filter((n) => n.title === "Cannot write to terminal");
+      expect(shown).toHaveLength(2);
+    } finally {
+      useNotifications.setState({ items: [] });
+      workbench.notify.mockReset();
+      ipc.commands.termWrite.mockReset();
+      first.dispose();
+      second.dispose();
+    }
+  });
+
+  it("sends keys typed during a write after it, in one write, in typing order (#9346)", async () => {
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const settle: Array<() => void> = [];
+    ipc.commands.termWrite.mockImplementation(() => new Promise<void>((resolve) => settle.push(() => resolve())));
+    const session = new TerminalSession({
+      key: "s-write-order",
+      cwd: "/repo",
+      onChange: () => undefined,
+      onFocus: () => undefined,
+    });
+    await session.start();
+    for (const key of "sleep 5 &") session.input(key);
+    const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string);
+    expect(sent()).toEqual(["s"]);
+    settle.shift()!();
+    await vi.waitFor(() => expect(sent()).toEqual(["s", "leep 5 &"]));
+    session.input("\r");
+    expect(sent()).toHaveLength(2);
+    settle.shift()!();
+    await vi.waitFor(() => expect(sent()).toEqual(["s", "leep 5 &", "\r"]));
+    settle.shift()!();
+    ipc.commands.termWrite.mockReset();
+    session.dispose();
+  });
+
+  it.each([
+    { kind: "default shell", command: undefined, enabled: true },
+    { kind: "shell profile", command: { program: "pwsh", args: [], shell: true }, enabled: true },
+    { kind: "command tab", command: { program: "tool", args: [] }, enabled: false },
+  ])(
+    "applies the project SDK preference to a $kind independently of shell integration",
+    async ({ command, enabled }) => {
+      ipc.commands.fsEntryKind.mockResolvedValue("dir");
+      ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "shell" });
+      const settings = useProject.getState().settings;
+      const session = new TerminalSession({ key: "sdk", cwd: "/repo", command, onChange() {}, onFocus() {} });
+      try {
+        useProject.setState({ settings: { terminal: { useProjectSdks: true, shellIntegration: false } } } as never);
+        await session.start();
+        expect(ipc.commands.termSpawn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ useProjectSdks: enabled, shellIntegration: false }),
+          expect.anything(),
+        );
+      } finally {
+        session.dispose();
+        useProject.setState({ settings });
+      }
+    },
+  );
 
   it("spawns a restored session in the project root when its saved directory is gone", async () => {
     ipc.commands.fsEntryKind.mockRejectedValue(new Error("gone"));
@@ -492,7 +640,7 @@ describe("terminal start directory fallback", () => {
     });
     await session.start();
     expect(ipc.commands.termSpawn).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: "/repo/logs" }),
+      expect.objectContaining({ cwd: "/repo/logs", useProjectSdks: false }),
       expect.anything(),
     );
     expect(session.state.cwd).toBe("/repo/logs");
@@ -853,5 +1001,131 @@ describe("terminal tab spinner state (#3831)", () => {
     await session.start();
     expect(session.state).toMatchObject({ status: "error", commandRunning: false, progress: null });
     session.dispose();
+  });
+});
+
+describe("composed text", () => {
+  const initialPlatform = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState(initialPlatform);
+    ipc.commands.termWrite.mockReset();
+  });
+
+  async function withTerminal(os: string, type: (textarea: HTMLTextAreaElement) => Promise<void> | void) {
+    usePlatform.setState({ os });
+    ipc.commands.termWrite.mockReset();
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const session = new TerminalSession({ key: `s-ime-${os}`, cwd: "/repo", onChange() {}, onFocus() {} });
+    Object.defineProperty(session.host, "offsetWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(session.host, "offsetHeight", { configurable: true, get: () => 300 });
+    // jsdom has no canvas for the marks beside the scrollbar.
+    session.term.options.scrollbar = { width: 0 };
+    try {
+      session.attach(container);
+      await session.start();
+      await vi.waitFor(() => expect(session.term.textarea).toBeTruthy());
+      await type(session.term.textarea!);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
+    } finally {
+      session.dispose();
+      container.remove();
+    }
+  }
+
+  function composition(textarea: HTMLTextAreaElement, type: string, data: string) {
+    textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+  }
+
+  function insertText(textarea: HTMLTextAreaElement, data: string) {
+    textarea.value += data;
+    textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText", data, bubbles: true, composed: true }));
+  }
+
+  function keyDown(textarea: HTMLTextAreaElement, key: string, keyCode: number) {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, composed: true }));
+  }
+
+  it("does not send DEL after Enter clears a WebView2 commit with a preceding IME keydown", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      insertText(textarea, "ab");
+      keyDown(textarea, "Process", 229);
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "文");
+      textarea.value += "文";
+      composition(textarea, "compositionend", "文");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe("ab文\r");
+  });
+
+  it("does not resend punctuation that follows a WebView2 commit before xterm's timer", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "你好");
+      textarea.value = "你好";
+      composition(textarea, "compositionend", "你好");
+      insertText(textarea, "，");
+    });
+    expect(sent).toBe("你好，");
+  });
+
+  it("keeps the next WebView2 preedit out of a pending read after Latin text", async () => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      insertText(textarea, "ab");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "中");
+      textarea.value += "中";
+      composition(textarea, "compositionend", "中");
+      insertText(textarea, "cd");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "wen");
+      textarea.value += "wen";
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      textarea.value = textarea.value.slice(0, -3) + "文";
+      composition(textarea, "compositionend", "文");
+    });
+    expect(sent).toBe("ab中cd文");
+  });
+
+  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+    const sent = await withTerminal(os, async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      for (const last of [false, false, true]) {
+        composition(textarea, "compositionupdate", "ㅋ");
+        textarea.value += "ㅋ";
+        composition(textarea, "compositionend", "ㅋ");
+        // Korean input begins the next syllable right after the one it ends.
+        if (!last) composition(textarea, "compositionstart", "");
+        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+    expect(sent).toBe("ㅋㅋㅋ");
+  });
+
+  it.each([
+    ["再说一次", "再说一次"],
+    ["zai", "再"],
+    ["zai", ""],
+  ])("sends only the WebView2 commit (%j → %j) and the next syllable before immediate Enter", async (shown, commit) => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", shown);
+      textarea.value = shown;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      keyDown(textarea, "Meta", 91);
+      textarea.value = commit;
+      composition(textarea, "compositionend", commit);
+      // Enter arrives before xterm's deferred composition updates and sends.
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "完");
+      textarea.value += "完";
+      composition(textarea, "compositionend", "完");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe(commit + "完\r");
   });
 });

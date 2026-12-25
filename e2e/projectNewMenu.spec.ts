@@ -108,6 +108,59 @@ test("offers file templates for the selected workspace member", async ({ workben
   await expect(page.locator(".cm-content")).toContainText("<script>");
 });
 
+test("judges non-member directories by their nearest project-marker ancestor", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const markers: Record<string, string[]> = {
+      "/work": ["go.mod"],
+      "/work/frontend": ["package.json", "vue.config.js"],
+      "/work/src-tauri": ["Cargo.toml"],
+    };
+    const entry = (dir: string, name: string, kind: string) => ({
+      name,
+      path: `${dir}/${name}`,
+      kind,
+      size: 0,
+      mtimeMs: 0,
+    });
+    window.__ipc.handlers.fs_read_dir = ({ path }) => {
+      const files = (markers[String(path)] ?? []).map((name) => entry(String(path), name, "file"));
+      // The subprojects are folders of the window's one project, not workspace members.
+      return path === "/work"
+        ? [entry("/work", "frontend", "dir"), entry("/work", "src-tauri", "dir"), ...files]
+        : files;
+    };
+    window.__ipc.handlers.run_configs = () => [];
+    window.__ipc.handlers.project_roots = () => ({ folders: [] });
+    const module = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ module);
+    useProject.setState({
+      project: {
+        ...useProject.getState().project,
+        name: "Monorepo",
+        root: "/work",
+        workspace: { version: 1, name: "Monorepo", projects: ["/work"] },
+      },
+    });
+  });
+  const newMenu = async (path: string) => {
+    await page.locator(`[data-project-path="${path}"]`).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await expect(page.getByRole("menuitem", { name: "From Template…", exact: true })).toBeVisible();
+  };
+  await newMenu("/work/frontend");
+  await expect(page.getByRole("menuitem", { name: "Vue Component", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Go File", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  await newMenu("/work/src-tauri");
+  await expect(page.getByRole("menuitem", { name: "Rust File", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Vue Component", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+});
+
 test("uses the single project's type in the keyboard New popup", async ({ workbench: page }) => {
   await stubDesktop(page);
   await page.evaluate(async () => {
@@ -217,4 +270,54 @@ test("names a file from a template and keeps keyboard kind selection visible in 
   await expect(dialog).toBeHidden();
   await expect.poll(() => ipcCalls(page, "fs_create_file")).toEqual([{ path: `${root}/OrderSummary.kt` }]);
   await expect(page.getByRole("tab", { name: "OrderSummary.kt" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("creates a resource bundle from the keyboard New popup", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const entry = (path: string) => ({ name: path.split("/").pop()!, path, kind: "file", size: 0, mtimeMs: 0 });
+    window.__ipc.handlers.fs_read_dir = ({ path }) => (path === "/work/shop" ? [entry("/work/shop/pom.xml")] : []);
+    window.__ipc.handlers.find_files = () =>
+      ["texts.properties", "texts_de.properties", "texts_pt_BR.properties"].map((name) => ({
+        path: `/work/shop/${name}`,
+        relPath: name,
+        score: 0,
+        indices: [],
+      }));
+    window.__ipc.handlers.run_configs = () => [];
+    window.__ipc.handlers.project_roots = () => ({ folders: [] });
+    const backend = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backend);
+    window.__ipc.handlers.fs_create_file = ({ path }) => {
+      docBackend().files.set(String(path), "");
+      return null;
+    };
+    const module = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ module);
+    useProject.setState({ project: { ...useProject.getState().project, name: "shop", root: "/work/shop" } });
+  });
+  await page.locator('[data-project-path="/work/shop"]').click();
+  await page.keyboard.press("Meta+n");
+  const popup = page.getByRole("dialog", { name: "New", exact: true });
+  await popup.getByRole("textbox", { name: "Search for file type" }).fill("resource bundle");
+  await page.keyboard.press("Enter");
+
+  const dialog = page.getByRole("dialog", { name: "Create Resource Bundle", exact: true });
+  await expect(dialog.getByRole("textbox", { name: "Base name" })).toBeFocused();
+  await page.keyboard.type("i18n/messages");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("en");
+  await dialog.getByRole("button", { name: "pt_BR", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "Locales, separated by commas" })).toHaveValue("en, pt_BR");
+  await expect(dialog.getByRole("list", { name: "Files to create" }).getByRole("listitem")).toHaveText([
+    "i18n/messages.properties",
+    "i18n/messages_en.properties",
+    "i18n/messages_pt_BR.properties",
+  ]);
+  await dialog.getByRole("textbox", { name: "Base name" }).press("Enter");
+  await expect(dialog).toBeHidden();
+  expect(await ipcCalls(page, "fs_create_file")).toEqual(
+    ["messages", "messages_en", "messages_pt_BR"].map((stem) => ({ path: `/work/shop/i18n/${stem}.properties` })),
+  );
+  await expect(page.getByRole("tab", { name: "messages.properties" })).toHaveAttribute("aria-selected", "true");
 });

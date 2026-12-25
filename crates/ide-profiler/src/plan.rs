@@ -56,12 +56,18 @@ pub fn prepare(
 ) -> ProfilePrepared {
     let dir = wrap::run_dir(root, config);
     let program = program_name(&config.command);
+    if config.kind == "gradle" || matches!(program.as_str(), "gradle" | "gradlew") {
+        return gradle(root, config, out, mode);
+    }
     if mode != ProfileMode::Cpu && program != "java" {
         let py = wrap::python_command(config).filter(|_| mode == ProfileMode::Allocations && config.kind != "native");
         return match py {
             Some(py) => memray(config, &dir, out, py),
             None => unsupported("Allocation profiling is available for JVM and Python programs."),
         };
+    }
+    if config.kind == "dotnet" {
+        return dotnet(config, out);
     }
     match program.as_str() {
         "node" | "npx" | "tsx" | "ts-node" | "npm" | "pnpm" | "yarn" => node(root, config, out),
@@ -74,6 +80,51 @@ pub fn prepare(
             None => unsupported(format!("No profiler is known for '{}'.", config.name)),
         },
     }
+}
+
+/// Runs a .NET project's built program under `dotnet-trace collect`, which writes a speedscope
+/// file when the program exits or is stopped. The caller resolves the configuration
+/// (`ide_run::dotnet::resolve`) and puts the program into `targetPath` and dotnet-trace into
+/// `dotnetTrace`: `dotnet run` would leave the traced process the SDK, not the program.
+/// The first dotnet-trace with the `dotnet-common` and `dotnet-sampled-thread-time` profiles.
+pub const DOTNET_TRACE_MIN: &str = "9.0.661903";
+
+/// Whether a `dotnet-trace --version` (`10.0.750501+<commit>`) is at least [`DOTNET_TRACE_MIN`].
+pub fn dotnet_trace_supported(version: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(['+', '-']).next().unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0)).collect()
+    };
+    parts(version) >= parts(DOTNET_TRACE_MIN)
+}
+
+fn dotnet(config: &RunConfig, out: &Path) -> ProfilePrepared {
+    let params = &config.extras.params;
+    let (Some(target), Some(trace)) = (params.get("targetPath"), params.get("dotnetTrace")) else {
+        return unsupported("The .NET program to profile was not resolved.");
+    };
+    let program_args = params.get("programArgs").filter(|a| !a.trim().is_empty()).or(params.get("profileArgs"));
+    let mut args = vec![
+        s("collect"),
+        s("--format"),
+        s("Speedscope"),
+        s("--profile"),
+        s("dotnet-common,dotnet-sampled-thread-time"),
+        // Method loads at the verbose level name the methods as they are compiled. Without them
+        // the names come from the rundown at the end, which a program ended by Stop never sends.
+        s("--providers"),
+        s("Microsoft-Windows-DotNETRuntime:0x100003801D:5"),
+        s("-o"),
+        path(&out.join("trace.nettrace")),
+        s("--show-child-io"),
+        s("--"),
+        config.command.clone(),
+        target.clone(),
+    ];
+    args.extend(program_args.map(|a| ide_run::import::split_args(a)).unwrap_or_default());
+    // `shell`: the `.NET Project` type would rebuild these arguments into `dotnet run`.
+    let launch = RunConfig { command: trace.clone(), args, kind: s("shell"), ..config.clone() };
+    let spec = ProfileSpec::Speedscope { file: out.join("trace.speedscope.json").into(), tracer: Some(trace.clone()) };
+    ready("dotnet-trace", launch, spec)
 }
 
 fn node(root: &Path, config: &RunConfig, out: &Path) -> ProfilePrepared {
@@ -155,11 +206,9 @@ fn python(
 fn has_yappi(config: &RunConfig, dir: &Path, py: &wrap::PythonCommand) -> bool {
     const PROBE_SECS: u64 = 20;
     let Some((command, args)) = py.interpreter.split_first() else { return false };
-    let Ok(mut child) = ide_core::process::prepare(&mut Command::new(command))
+    let Ok(mut child) = ide_core::process::prepare_tool(Command::new(command).current_dir(dir).envs(&config.env), None)
         .args(args)
         .args(["-c", "import yappi"])
-        .current_dir(dir)
-        .envs(&config.env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -333,25 +382,104 @@ fn live_objects_jdk_too_old(config: &RunConfig) -> Option<ProfilePrepared> {
     })
 }
 
+/// JVM programs: async-profiler where it is installed (macOS, Linux), else Java Flight Recorder,
+/// which every JDK since 8u262 has. Live objects need async-profiler.
 fn jvm(root: &Path, config: &RunConfig, dir: &Path, out: &Path, mode: ProfileMode) -> ProfilePrepared {
-    if cfg!(windows) {
-        return unsupported("async-profiler, used to profile JVM applications, does not run on Windows.");
+    if mode == ProfileMode::LiveObjects {
+        if cfg!(windows) {
+            return unsupported("Profiling live objects needs async-profiler, which does not run on Windows.");
+        }
+        if let Some(refusal) = live_objects_jdk_too_old(config) {
+            return refusal;
+        }
     }
-    if mode == ProfileMode::LiveObjects
-        && let Some(refusal) = live_objects_jdk_too_old(config)
-    {
-        return refusal;
-    }
-    let Some(lib) = async_profiler_lib(config) else {
-        return ProfilePrepared::MissingTool {
+    let lib = if cfg!(windows) { None } else { async_profiler_lib(config) };
+    match lib {
+        Some(lib) => async_profiler(root, config, dir, out, mode, &lib),
+        None if mode != ProfileMode::LiveObjects => jfr(root, config, out, mode),
+        None => ProfilePrepared::MissingTool {
             tool: s("async-profiler"),
             message: s(
-                "Profiling JVM applications needs async-profiler: unpack a release and put its bin/asprof on the PATH (or set ASYNC_PROFILER_HOME).",
+                "Profiling live objects needs async-profiler: unpack a release and put its bin/asprof on the PATH (or set ASYNC_PROFILER_HOME).",
             ),
             install: None,
             homepage: Some(ASYNC_PROFILER_HOME.into()),
-        };
-    };
+        },
+    }
+}
+
+/// Starts a flight recording with the JDK's `profile` settings (CPU samples every 10 ms, allocation
+/// samples) that the JVM writes into `out` when it exits. The option goes on the command line, not
+/// into `JAVA_TOOL_OPTIONS`, so JVMs the program starts don't write over the recording.
+fn jfr(root: &Path, config: &RunConfig, out: &Path, mode: ProfileMode) -> ProfilePrepared {
+    let file = out.join("recording.jfr");
+    let file_name = path(&file);
+    // The option is split at commas.
+    if file_name.contains(',') {
+        return unsupported(format!("Java Flight Recorder cannot write to a path with a comma: {file_name}"));
+    }
+    let mut launch = config.clone();
+    let options = [
+        format!(
+            "-XX:StartFlightRecording=name={},settings=profile,dumponexit=true,filename={file_name}",
+            crate::jfr_dump::RECORDING_NAME
+        ),
+        // The default 64 frames cut deep stacks short, and a cut stack has no root.
+        s("-XX:FlightRecorderOptions=stackdepth=512"),
+    ];
+    ide_run::java_agent::add_to_args(&mut launch.args, &options);
+    let spec = ProfileSpec::Jfr { dir: out.to_path_buf().into(), root: root.to_path_buf().into(), mode };
+    ready("JFR", launch, spec)
+}
+
+/// Gradle builds: the JVMs of the `JavaExec` tasks the build runs (`run`, `bootRun`, Loom's
+/// `runClient`) record with Java Flight Recorder through an init script, each into
+/// `<task path>.jfr` beside the others; the profile merges them. Gradle's own JVMs (the daemon,
+/// the wrapper) and `Test` tasks are not recorded.
+fn gradle(root: &Path, config: &RunConfig, out: &Path, mode: ProfileMode) -> ProfilePrepared {
+    if mode == ProfileMode::LiveObjects {
+        return unsupported("Profiling live objects of a Gradle build is not supported.");
+    }
+    let dir = path(out);
+    // The recording option is split at commas.
+    if dir.contains(',') {
+        return unsupported(format!("Java Flight Recorder cannot write to a path with a comma: {dir}"));
+    }
+    let script = out.join("jfr.init.gradle");
+    if let Err(e) = std::fs::create_dir_all(out).and_then(|()| std::fs::write(&script, gradle_jfr_script(out))) {
+        return unsupported(format!("Cannot write the Gradle init script for Java Flight Recorder: {e}"));
+    }
+    let mut launch = config.clone();
+    launch.args.splice(0..0, [s("--init-script"), path(&script)]);
+    let spec = ProfileSpec::Jfr { dir: out.to_path_buf().into(), root: root.to_path_buf().into(), mode };
+    ready("JFR", launch, spec)
+}
+
+/// The init script adding the recording to every `JavaExec` task: the file is named by the
+/// task's path (`:app:run` → `app_run.jfr`), so tasks of one build don't write over each other.
+fn gradle_jfr_script(out: &Path) -> String {
+    use ide_run::gradle_jvm::{groovy_string, java_exec_script};
+    let recording = format!(
+        "-XX:StartFlightRecording=name={},settings=profile,dumponexit=true,filename={}",
+        crate::jfr_dump::RECORDING_NAME,
+        path(&out.join("")),
+    );
+    let action = format!(
+        "t.jvmArgs([{} + t.path.substring(1).replace(':', '_') + '.jfr', {}])",
+        groovy_string(&recording),
+        groovy_string("-XX:FlightRecorderOptions=stackdepth=512"),
+    );
+    java_exec_script("Java Flight Recorder for the profiled run.", &action)
+}
+
+fn async_profiler(
+    root: &Path,
+    config: &RunConfig,
+    dir: &Path,
+    out: &Path,
+    mode: ProfileMode,
+    lib: &Path,
+) -> ProfilePrepared {
     let mut launch = config.clone();
     let file = out.join("profile-%p.collapsed");
     // One event per run: async-profiler cannot combine `cpu` with `alloc` in collapsed output.
@@ -360,7 +488,7 @@ fn jvm(root: &Path, config: &RunConfig, dir: &Path, out: &Path, mode: ProfileMod
         ProfileMode::Allocations => "alloc,total",
         ProfileMode::LiveObjects => "alloc,live",
     };
-    let agent = format!("-agentpath:{}=start,event={event},collapsed,file={}", path(&lib), path(&file));
+    let agent = format!("-agentpath:{}=start,event={event},collapsed,file={}", path(lib), path(&file));
     if mode == ProfileMode::LiveObjects {
         // The IDE reaches the running JVM through its attach listener, never by SIGQUIT.
         let jvm_args = format!("{} {}", env_base(config, "JAVA_TOOL_OPTIONS"), config.args.join(" "));
@@ -444,6 +572,19 @@ fn cargo(config: &RunConfig, dir: &Path, out: &Path) -> ProfilePrepared {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dotnet_trace_needs_the_profiles_of_9_0_661903() {
+        for (version, ok) in [
+            ("10.0.750501+ad724c4b85e7ae775e42f393c6e95a7557a57954", true),
+            ("9.0.661903", true),
+            ("9.0.652701", false),
+            ("8.0.547301+abc", false),
+            ("10.0.0-preview.1", true),
+        ] {
+            assert_eq!(dotnet_trace_supported(version), ok, "{version}");
+        }
+    }
 
     fn cfg(kind: &str, command: &str, args: &[&str]) -> RunConfig {
         RunConfig {
@@ -640,18 +781,115 @@ mod tests {
     }
 
     #[test]
-    fn jvm_without_async_profiler_points_to_releases() {
+    fn jvm_without_async_profiler_records_with_jfr() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = cfg("application", "java", &["-Xmx1g", "-cp", "${classpath}", "com.x.App", "-v"]);
+        c.env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        c.env.insert("ASYNC_PROFILER_HOME".into(), dir.path().join("none").to_string_lossy().into_owned());
+        for mode in [ProfileMode::Cpu, ProfileMode::Allocations] {
+            match prepare(dir.path(), &c, dir.path(), mode, "auto") {
+                ProfilePrepared::Ready { profiler, launch, spec } => {
+                    assert_eq!(profiler, "JFR");
+                    let file = dir.path().join("recording.jfr");
+                    let recording = format!(
+                        "-XX:StartFlightRecording=name=openidea,settings=profile,dumponexit=true,filename={}",
+                        file.display()
+                    );
+                    // VM options, then the program's own: the recording goes before the main class.
+                    assert_eq!(
+                        launch.args,
+                        v(&[
+                            "-Xmx1g",
+                            "-cp",
+                            "${classpath}",
+                            &recording,
+                            "-XX:FlightRecorderOptions=stackdepth=512",
+                            "com.x.App",
+                            "-v"
+                        ])
+                    );
+                    assert!(!launch.env.contains_key("JAVA_TOOL_OPTIONS"));
+                    assert_eq!(
+                        spec,
+                        ProfileSpec::Jfr {
+                            dir: dir.path().to_path_buf().into(),
+                            root: dir.path().to_path_buf().into(),
+                            mode
+                        }
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let live = prepare(dir.path(), &c, dir.path(), ProfileMode::LiveObjects, "auto");
+        if cfg!(windows) {
+            assert!(matches!(live, ProfilePrepared::Unsupported { .. }), "{live:?}");
+        } else {
+            assert!(matches!(live, ProfilePrepared::MissingTool { install: None, .. }), "{live:?}");
+        }
+    }
+
+    #[test]
+    fn gradle_records_the_java_exec_tasks_with_jfr() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("profiles").join("1");
+        let c = cfg("gradle", "/p/gradlew", &[":runClient", "--offline"]);
+        for mode in [ProfileMode::Cpu, ProfileMode::Allocations] {
+            let ProfilePrepared::Ready { profiler, launch, spec } = prepare(dir.path(), &c, &out, mode, "auto") else {
+                panic!("not ready");
+            };
+            let script = out.join("jfr.init.gradle");
+            assert_eq!(profiler, "JFR");
+            assert_eq!(launch.args, v(&["--init-script", &script.to_string_lossy(), ":runClient", "--offline"]));
+            assert!(!launch.env.contains_key("JAVA_TOOL_OPTIONS"));
+            assert_eq!(spec, ProfileSpec::Jfr { dir: out.clone().into(), root: dir.path().to_path_buf().into(), mode });
+            let text = std::fs::read_to_string(&script).unwrap();
+            assert!(text.contains("each(p.tasks.withType(JavaExec))"), "{text}");
+            assert!(!text.contains("withType(Test)"), "{text}");
+            assert!(text.contains("t.path.substring(1).replace(':', '_') + '.jfr'"), "{text}");
+            assert!(text.contains("'-XX:FlightRecorderOptions=stackdepth=512'"), "{text}");
+        }
+        // A Gradle command of another kind of configuration (`gradle build` typed as a shell command).
+        let typed = cfg("shell", "gradle.bat", &["run"]);
+        assert!(matches!(prepare(dir.path(), &typed, &out, ProfileMode::Cpu, "auto"), ProfilePrepared::Ready { .. }));
+        let live = prepare(dir.path(), &c, &out, ProfileMode::LiveObjects, "auto");
+        assert!(matches!(live, ProfilePrepared::Unsupported { .. }), "{live:?}");
+        let comma = prepare(dir.path(), &c, &dir.path().join("a,b"), ProfileMode::Cpu, "auto");
+        assert!(matches!(comma, ProfilePrepared::Unsupported { ref reason } if reason.contains("comma")), "{comma:?}");
+    }
+
+    #[test]
+    fn gradle_jfr_script_names_each_recording_after_its_task() {
+        let out = Path::new(r"C:\Users\me\it's\profiles\1");
+        let text = gradle_jfr_script(out);
+        let file_prefix = r"filename=C:\\Users\\me\\it\'s\\profiles\\1\\' + t.path";
+        let file_prefix = if cfg!(windows) { file_prefix.to_owned() } else { file_prefix.replace(r"1\\'", r"1/'") };
+        assert!(text.contains(&file_prefix), "{text}");
+        assert!(text.contains("-XX:StartFlightRecording=name=openidea,settings=profile,dumponexit=true,"), "{text}");
+    }
+
+    #[test]
+    fn jfr_refuses_a_recording_path_with_a_comma() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("a,b");
+        let mut c = cfg("application", "java", &["com.x.App"]);
+        c.env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        c.env.insert("ASYNC_PROFILER_HOME".into(), dir.path().join("none").to_string_lossy().into_owned());
+        let prepared = prepare(dir.path(), &c, &out, ProfileMode::Cpu, "auto");
+        assert!(
+            matches!(prepared, ProfilePrepared::Unsupported { ref reason } if reason.contains("comma")),
+            "{prepared:?}"
+        );
+    }
+
+    #[test]
+    fn jvm_with_async_profiler_keeps_using_it() {
         if cfg!(windows) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
         let mut c = cfg("application", "java", &["-cp", "${classpath}", "com.x.App"]);
         c.env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
-        c.env.insert("ASYNC_PROFILER_HOME".into(), dir.path().join("none").to_string_lossy().into_owned());
-        assert!(matches!(
-            prepare(dir.path(), &c, dir.path(), ProfileMode::Cpu, "auto"),
-            ProfilePrepared::MissingTool { install: None, .. }
-        ));
         let home = fake_async_profiler(dir.path());
         c.env.insert("ASYNC_PROFILER_HOME".into(), home.to_string_lossy().into_owned());
         match prepare(dir.path(), &c, dir.path(), ProfileMode::Cpu, "auto") {
@@ -765,7 +1003,7 @@ mod tests {
         // Allocations do not need the attach listener, so JDK 8 is fine.
         assert!(matches!(
             prepare(dir.path(), &c, dir.path(), ProfileMode::Allocations, "auto"),
-            ProfilePrepared::MissingTool { .. }
+            ProfilePrepared::Ready { .. }
         ));
 
         std::fs::write(dir.path().join("jdk8/release"), "JAVA_VERSION=\"11.0.29\"\n").unwrap();

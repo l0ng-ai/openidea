@@ -1,20 +1,39 @@
 import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
+import { usePaneShown } from "@/ui/paneShown";
 import { useEffect, useMemo, useState } from "react";
 import { commandPreview, splitLeadingCd } from "../shellCommand";
 import { shellSummary } from "../shellSummary";
 import { useAgents } from "../store";
+import {
+  claudeWorktreeLabel,
+  compactClaudeWorktreeName,
+  parseClaudeWorktreePath,
+  resolveToolPath,
+  sameFolder,
+  sameWorktreeName,
+  windowsPath,
+} from "../worktreePath";
+
+export { claudeWorktreeLabel, parseClaudeWorktreePath, resolveToolPath, sameFolder };
 
 export function providerName(id: string) {
   return useAgents.getState().providers.find((p) => p.id === id)?.name ?? id;
 }
 
-/** `Date.now()`, updated every `interval` ms. */
+/** `Date.now()`, updated every `interval` ms while the pane is shown. */
 export function useNow(interval: number): number {
+  const shown = usePaneShown();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!shown) return;
+    // Shown again after a while: don't keep the old time for another interval.
+    const catchUp = setTimeout(() => setNow((last) => (Date.now() - last >= interval ? Date.now() : last)));
     const t = setInterval(() => setNow(Date.now()), interval);
-    return () => clearInterval(t);
-  }, [interval]);
+    return () => {
+      clearTimeout(catchUp);
+      clearInterval(t);
+    };
+  }, [interval, shown]);
   return now;
 }
 
@@ -23,22 +42,48 @@ export type UserEntry = Extract<AgentEntry, { type: "user" }>;
 /** The fields conversation rows read: usage, queue and settings updates must not render every row again. */
 export type RowTask = Pick<
   AgentTask,
-  "id" | "provider" | "cwd" | "status" | "error" | "isolation" | "branch" | "base"
+  "id" | "provider" | "cwd" | "status" | "error" | "isolation" | "branch" | "base" | "expiredCheckpoints"
 > & {
+  projectRoot?: AgentTask["projectRoot"];
   capabilities?: Pick<AgentCapabilities, "fork" | "rollback">;
 };
 
 export function useRowTask(task: AgentTask): RowTask {
-  const { id, provider, cwd, status, error, isolation, branch, base } = task;
+  const { id, provider, cwd, projectRoot, status, error, isolation, branch, base } = task;
+  const expiredTurns = task.expiredCheckpoints?.turns;
+  const expiredBaseline = task.expiredCheckpoints?.baseline;
   const { fork, rollback } = task.capabilities ?? {};
   return useMemo(
-    () => ({ id, provider, cwd, status, error, isolation, branch, base, capabilities: { fork, rollback } }),
-    [id, provider, cwd, status, error, isolation, branch, base, fork, rollback],
+    () => ({
+      id,
+      provider,
+      cwd,
+      projectRoot,
+      status,
+      error,
+      isolation,
+      branch,
+      base,
+      expiredCheckpoints: expiredTurns === undefined ? undefined : { turns: expiredTurns, baseline: !!expiredBaseline },
+      capabilities: { fork, rollback },
+    }),
+    [
+      id,
+      provider,
+      cwd,
+      projectRoot,
+      status,
+      error,
+      isolation,
+      branch,
+      base,
+      expiredTurns,
+      expiredBaseline,
+      fork,
+      rollback,
+    ],
   );
 }
-
-/** A Windows path (`C:\\…`, `\\\\server\\…`): separators and letter case don't tell paths apart. */
-const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 
@@ -51,16 +96,29 @@ function folderPrefix(dir: string): RegExp | null {
   return new RegExp(`${parts.join("[\\\\/]+")}[\\\\/]`, "gi");
 }
 
-/** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */
-function sameFolder(a: string, b: string): boolean {
-  const norm = (p: string) => (windowsPath(p) ? p.replace(/[\\/]+/g, "/").toLowerCase() : p).replace(/\/+$/, "");
-  return norm(a) === norm(b);
-}
+/** Matches a `.claude/worktrees/<name>` token (optionally followed by `/<inner>`) inside a title. */
+const CLAUDE_WT_IN_TITLE = /(^|[\s"'(=])\.claude[\\/]worktrees[\\/]([^\\/\s"'():]+)(?:([\\/])([^\s"'()]*))?/g;
 
-/** Agent-written titles with the task's own folder dropped from paths. */
-export function shortTitle(task: Pick<AgentTask, "cwd">, title: string): string {
+/** Agent-written titles with the task's own folder dropped and nested Claude worktree paths compacted. */
+export function shortTitle(task: Pick<AgentTask, "cwd"> & { projectRoot?: string | null }, title: string): string {
   const prefix = task.cwd ? folderPrefix(task.cwd) : null;
-  return prefix ? title.replace(prefix, "") : title;
+  let out = prefix ? title.replace(prefix, "") : title;
+  const cwdWt = task.cwd ? parseClaudeWorktreePath(task.cwd) : null;
+  if (cwdWt && task.projectRoot && !sameFolder(task.projectRoot, task.cwd)) {
+    const rootPrefix = folderPrefix(task.projectRoot);
+    if (rootPrefix) out = out.replace(rootPrefix, "");
+  }
+  const ignoreCase = windowsPath(task.cwd);
+  out = out.replace(CLAUDE_WT_IN_TITLE, (match, lead: string, name: string, sep?: string, inner?: string) => {
+    if (!name || name === "." || name === "..") return match;
+    if (cwdWt && cwdWt.inner === "" && sameWorktreeName(cwdWt.name, name, ignoreCase)) {
+      return inner ? `${lead}${inner}` : `${lead}.`;
+    }
+    const label = `wt:${compactClaudeWorktreeName(name)}`;
+    if (!sep || !inner) return `${lead}${label}`;
+    return `${lead}${label}/${inner.replace(/\\/g, "/")}`;
+  });
+  return out;
 }
 
 /**

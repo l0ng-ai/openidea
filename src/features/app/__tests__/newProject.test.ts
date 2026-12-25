@@ -21,6 +21,7 @@ describe("Manage IDE Settings › Export Settings…", () => {
   it("exports templates, macros, layouts and view options, not per-project state", () => {
     const data: Record<string, string> = {
       "openidea.liveTemplates.v1": "[]",
+      "openidea.emmet.settings": '{"enabled":true}',
       "openidea.macros.v1": "{}",
       "openidea.toolWindowLayouts.v1": "{}",
       "openidea.projectTree.options": '{"singleClickOpen":true}',
@@ -34,6 +35,7 @@ describe("Manage IDE Settings › Export Settings…", () => {
       getItem: (k: string) => data[k] ?? null,
     };
     expect(Object.keys(exportedStorage(storage)).sort()).toEqual([
+      "openidea.emmet.settings",
       "openidea.liveTemplates.v1",
       "openidea.macros.v1",
       "openidea.projectTree.options",

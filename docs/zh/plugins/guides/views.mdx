@@ -166,7 +166,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 个文件名通配符，不能含目录
 priority = "default"            # 或 "option"：只能通过“打开方式”使用
-layout = "tab"                  # 或 "split" / "preview"：显示在文本编辑器旁边
+layout = "tab"                  # "tab"、"split"、"preview"，或 "tabs"（API 1.24 底部 Text/视图标签页）
 # web = "web/index.html"        # 用网页代替代码渲染的内容
 ```
 
@@ -174,8 +174,10 @@ layout = "tab"                  # 或 "split" / "preview"：显示在文本编�
   **作为文本打开** 会打开文本编辑器；插件自己的“查看源码”可以用 `host::open_editor_as_text(path, selection)`
   （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
-  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
-  `"tab"`（默认）是独立的标签页。
+  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局；用户切换后，之后打开的文件使用上次选择的布局。
+  `"tabs"`（API 1.24）在文本编辑器底部显示 `Text` | `<标题>` 切换标签栏，默认停留在 **Text** 页，点击底部标签（或调用
+  `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。
+  在 `priority = "default"` 时，这些包裹文本编辑器的布局会优先于 OpenIDEA 内置的文本预览（如 HTML、Markdown、SVG、reStructuredText 和 CSV）；用户仍可通过 **打开方式** 切回内置预览。`"tab"`（默认）是独立的标签页。
 - 在 `render` 和 `handle` 中，`ctx.editor()` 就是该编辑器的文档。用 `document()` 读取，
   用 `apply_edits(version, edits)` 修改。同一文件的文本编辑器会同步变化，撤销/重做共用一份历史，
   保存、修改标记和关闭提示都归文档所有。
@@ -244,20 +246,90 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
   只能访问页面自己的文件。请使用相对路径构建（Vite：`base: "./"`）。
 - 页面脚本运行前就能用到与 HTML 主体相同的 `openidea` 对象，另外还有：
 
-| `window.openidea`                    | 作用                                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                    |
-| `document.size()`                    | 当前二进制文件的字节数                                                                      |
-| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短       |
-| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝 |
-| `document.replace(version, text)`    | 同上，但替换整个文本                                                                        |
-| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                      |
-| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                     |
-| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                           |
-| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                |
+| `window.openidea`                    | 作用                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                                                                                                              |
+| `document.size()`                    | 当前二进制文件的字节数                                                                                                                                                                |
+| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短                                                                                                 |
+| `document.resolveLanguage()`         | API 1.26：文本编辑器会为当前二进制文件使用的语言 ID，例如 `xml`；无法识别时为 `plaintext`                                                                                             |
+| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝                                                                                           |
+| `document.replace(version, text)`    | 同上，但替换整个文本                                                                                                                                                                  |
+| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                                                                                                                |
+| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                                                                                                               |
+| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                                                                                                                     |
+| `onFileDrop(fn)`                     | 显式订阅拖入的文件（`Array<{ name, data }>` 字节数组，单次最多 10 个文件、每个最大 16 MiB，不含宿主机路径），支持项目视图、提交变更、Remote Host 及操作系统窗口拖放；返回取消订阅函数 |
+| `onFileDragState(fn)`                | 文件拖过已订阅的页面时回调 `{ active: boolean }`，用于展示拖放遮罩；返回取消订阅函数                                                                                                  |
+| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                                                                                                          |
+
+独立标签页中的 Web 自定义编辑器可以通过 Structure 工具窗口和 File Structure 弹窗展示层级结构。
+调用 `document.setOutline(nodes)`，传入形如 `{ id, label, detail?, children }` 的节点数组。
+每棵树中的 ID 必须唯一，标签为纯文本，子节点为嵌套数组。传入空数组即可清空结构树。
+通过 `document.onOutlineNavigate(fn)` 接收用户选择的节点 ID，并在编辑器中定位。
 
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。
+
+### 在移动后保留临时视图状态
+
+网页视图移动到另一个窗口或文档（例如分离或重新停靠）时页面会重新加载，`HTML` 主体在视图重新渲染时
+也会重新加载。IDE 不会为 frame 保存快照，分离、重新停靠、隐藏、全部隐藏和原生关闭也不会等待页面或
+插件回应。如果页面有需要在移动后保留的临时界面状态，请在用户正常操作期间缓存到插件实例内存，并在
+页面启动时恢复。
+
+快照应保持小巧、非敏感，并以项目和视图为键（例如插件拥有 `project.read` 时使用
+`ctx.project()?.root()?`，再加上视图 id）。只保留最新一份，恢复时校验结构和版本；缺失、格式错误或
+已不适用时应回退到默认状态。不要为此调用 `host::storage`、文件或网络，也不要保存密钥、凭据或未保存的
+草稿文本。实例内存在空闲回收、重载、崩溃和重启后会丢失，因此恢复始终只能是尽力而为。
+
+在正常交互过程中发送更新，不要在 `pagehide` 或移动回调中发送；页面先绘制默认状态，收到 `ready` 后再
+请求快照：
+
+```js
+openidea.onMessage((text) => {
+  try {
+    const message = JSON.parse(text);
+    if (message.op === "restore" && message.state?.version === 1) applyState(message.state);
+  } catch {
+    // Keep the defaults.
+  }
+});
+
+openidea.postMessage(JSON.stringify({ op: "ready" }));
+
+function remember(state) {
+  openidea.postMessage(JSON.stringify({ op: "state", state }));
+}
+```
+
+插件在 `Views::handle` 中处理 `ViewEvent::Message`，并用 `host::post_view_message(view, …)` 回复：
+
+```rust
+// snapshots: HashMap<(String, String), serde_json::Value>, kept in instance memory only.
+fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    let ViewEvent::Message(text) = event else { return Ok(()) };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+    let Some(project) = ctx.project() else { return Ok(()) };
+    let key = (project.root()?, view.to_owned()); // needs project.read
+    match message["op"].as_str() {
+        Some("ready") => {
+            if let Some(state) = self.snapshots.get(&key) {
+                let reply = serde_json::json!({ "op": "restore", "state": state });
+                host::post_view_message(view, &reply.to_string())?;
+            }
+        }
+        Some("state") => {
+            if let Some(state) = message.get("state").filter(|state| state.is_object()) {
+                self.snapshots.insert(key, state.clone());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+`host::post_view_message` 同样是尽力而为：视图隐藏或尚未挂载时，消息只会短暂缓存。页面从默认状态
+启动，并且必须能接受没有回复；页面始终不回应或插件失败时，绝不能阻塞移动。
 
 **自定义顶栏**（API 1.3）。不分组的工具窗口网页视图可以声明 `header = "none"`：页面就绪后，IDE 用右上角的
 **选项**、**隐藏** 按钮取代标准的工具窗口标题栏，并设置 `--openidea-corner-inset-width`（`64px`）和
@@ -305,6 +377,28 @@ frames = ["https://play.example.com"]   # 最多 16 个来源
 消息字段和限制见 [插件指南](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13)；
 `crates/ide-plugin/tests/fixtures/` 下已构建的 `web-pty`、`web-log`、`web-content` 测试插件演示了这些协议。
 
+## 光标特效
+
+从 API 1.26 起，可以通过 `[[contributes.caretEffects]]` 声明 `id`、插件包内的 `web` 页面和可选的 `when` 条件。IDE 选用第一个符合条件的特效，为每个文本编辑器创建独立的透明页面。页面不接收鼠标或键盘输入。受限模式下不加载特效。
+
+调用 `openidea.caret.render(fn)` 注册绘制函数。回调收到可见光标的矩形、滚动偏移、视口尺寸、焦点和输入法组字状态。坐标以绘制页面左上角为原点，单位为 CSS 像素，已计入滚动偏移。绘制完所有光标后同步返回 `true`。
+
+拖选时 `dragging` 为 `true`，光标矩形跟随每个选区的活动端。矩形选区增减行数时，可以通过 `primary` 跟踪主光标。选区稳定后若仍有选中文本，或输入法正在组字，IDE 会发送空数组并恢复原生光标。此时应停止绘制。若要在确认输入时播放动画，可以保留组字前的光标位置，待组字结束后再绘制到新位置的动画。
+
+主光标矩形可能包含 `fromX` 和 `fromY`，每份快照只使用一次该起点。单击另一个分屏时，起点位于进入当前分屏的边界。在行号栏拖选整行时，起点是可见的选区锚点。快速拖选时，最后的位置可能在松开鼠标后才送达，此时 `dragging` 为 `false`。
+
+在同一编辑器内单击，将选区收起为单个光标时，若原主选区的活动端仍可见，IDE 会把它作为起点。完整字段和示例见 [Caret effects](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#caret-effects)。
+
+特效页面可通过只读的 `openidea.caret.settings` 读取本插件声明的布尔值、数值、整数、字符串枚举和颜色。这个对象初始为空。页面加载和用户应用设置时，IDE 会先替换该对象，再调用 `openidea.onThemeChange`。在回调中重新读取设置即可更新画面。缺失或无效的值会回退到声明的默认值。页面无法读取自由文本、集合、密钥或其他插件的设置。
+
+若字符串设置 `ink` 指定了 `"presentation": "color"`，还可以通过 `openidea.theme.vars["--openidea-plugin-color-ink"]` 或同名 CSS 变量读取颜色。
+
+## 进度条皮肤
+
+从 API 1.23 起，`[[contributes.progressBar]]` 允许用插件包内的网页绘制状态栏后台任务的进度指示器。省略 `surfaces` 或填写 `surfaces = ["status-bar"]`，IDE 会使用第一个符合条件的皮肤。任务列表、项目打开、启动和设置仍使用原生指示器。
+
+IDE 决定每个指示器何时出现和消失，并处理点击和取消操作。每个皮肤页面通过 `openidea.progress.get()` 读取自身指示器的状态，通过 `onChange(fn)` 订阅变化，每个动画帧最多收到一次更新。绘制完成后调用 `ready()`；在此之前或皮肤无法加载时，IDE 显示原生指示器。调用 `ready(false)` 可以恢复原生指示器。此功能无需声明权限，但受限模式下不会加载皮肤。完整的清单字段和桥接协议见 [进度条皮肤](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins)。
+
 ## 服务视图与详情面板
 
 `location = "services"`（API 1.3）把视图的树放进 **服务** 工具窗口，与 Docker 和运行配置并列，而不是单独开一个工具窗口：
@@ -351,18 +445,19 @@ impl Details for MyPlugin {
 
 以下函数需在窗口的命令或事件中调用：
 
-| 函数                                                    | 打开什么                                                                                                                          |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `host::open_location(path, line, column)`               | 在编辑器中打开项目文件并定位光标（`project.read`；插件私有目录中的文件也可以）。                                                  |
-| `host::open_editor(path, selection)`                    | API 1.4：打开项目文件并选中一个范围。                                                                                             |
-| `host::open_terminal(title, program, args)`             | 在项目根目录运行已批准 `process:<program>` 的终端标签页。                                                                         |
-| `host::open_terminal_session(key, title, &cmd)`         | API 1.4：带 key 的终端；再次使用同一 key 会聚焦它。用 `host::write_terminal(key, text)` 写入；退出时收到 `terminal-exited` 事件。 |
-| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18：同上，但在 `cwd` 中启动；`cwd` 是相对项目根目录的目录，必须位于项目内。                                                 |
-| `host::open_log_tab(key, title, &log)`                  | API 1.3：基于 `ProcessLog` 的只读日志标签页。每个窗口最多 32 个；暂不支持远程项目。                                               |
-| `host::open_content_tab(&ContentTab { .. })`            | API 1.4：不依赖网页视图的内容编辑器标签页；操作以 `content-tab-action` 事件送达，用 `host::reply_content_tab` 回复。              |
-| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7：在差异查看器中对比两段文本，例如评审中某个文件的修改前后；`file_name` 决定语法高亮。                                     |
-| `host::open_file_diff(&diff, file_name)`                | API 1.10：同上，参数为 `FileDiff`，某一侧为 `None` 表示该侧文件不存在；新增或删除的文件只显示存在的一侧。                         |
-| `host::output_append(channel, text)`                    | API 1.4：每个通道一个只读 **输出** 标签页（32 个通道，各 1 MiB）；另有 `output_clear`、`output_reveal`。                          |
+| 函数                                                    | 打开什么                                                                                                                                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host::open_location(path, line, column)`               | 在编辑器中打开项目文件并定位光标（`project.read`；插件私有目录中的文件也可以）。                                                                                          |
+| `host::open_editor(path, selection)`                    | API 1.4：打开项目文件并选中一个范围。                                                                                                                                     |
+| `host::open_terminal(title, program, args)`             | 在项目根目录运行已批准 `process:<program>` 的终端标签页。                                                                                                                 |
+| `host::open_terminal_session(key, title, &cmd)`         | API 1.4：带 key 的终端；再次使用同一 key 会聚焦它。用 `host::write_terminal(key, text)` 写入；退出时收到 `terminal-exited` 事件。                                         |
+| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18：同上，但在 `cwd` 中启动；`cwd` 是相对项目根目录的目录，必须位于项目内。                                                                                         |
+| `host::open_log_tab(key, title, &log)`                  | API 1.3：基于 `ProcessLog` 的只读日志标签页。每个窗口最多 32 个；暂不支持远程项目。                                                                                       |
+| `host::open_content_tab(&ContentTab { .. })`            | API 1.4：不依赖网页视图的内容编辑器标签页；操作以 `content-tab-action` 事件送达，用 `host::reply_content_tab` 回复。                                                      |
+| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7：在差异查看器中对比两段文本，例如评审中某个文件的修改前后；`file_name` 决定语法高亮。                                                                             |
+| `host::open_file_diff(&diff, file_name)`                | API 1.10：同上，参数为 `FileDiff`，某一侧为 `None` 表示该侧文件不存在；新增或删除的文件只显示存在的一侧。                                                                 |
+| `host::open_file_diff_at(&diff, file_name, line, side)` | API 1.24：同 `open_file_diff`，并把差异查看器滚动到 `side`（`ReviewSide::Left` / `Right`）一侧从 0 开始的第 `line` 行，例如评审评论所在的行；超出该侧末尾时显示最后一行。 |
+| `host::output_append(channel, text)`                    | API 1.4：每个通道一个只读 **输出** 标签页（32 个通道，各 1 MiB）；另有 `output_clear`、`output_reveal`。                                                                  |
 
 ```rust
 use openidea_plugin::{ContentAction, ContentTab, host};
@@ -379,6 +474,24 @@ host::open_content_tab(&ContentTab {
 ```
 
 Markdown 标签页（`language` 为 `markdown`，或 `file_name` 以 `.md` 结尾）提供与 Markdown 编辑器相同的布局（仅编辑器、编辑器和预览、仅预览），只读时直接打开渲染后的预览，适合合并请求的描述这类内容。预览中的网页链接在浏览器中打开。
+
+### 在差异视图中评审
+
+API 1.24 新增 `host::open_review_diff(&file_diff, key, path, &review)`，API 1.25 新增
+`host::open_review_diff_at(&file_diff, key, path, &review, line, side)`，打开时直接滚动到
+`side` 一侧从 0 开始的第 `line` 行（超出该侧行数时显示末行）。传入版本标识和
+`DiffReview` 快照，其中包含讨论 ID、左右侧、从 0 开始且包含首尾的行范围及操作权限。
+打开差异视图的插件通过 `event.diff_review_action()` 接收行评论、回复和解决状态变更，
+事件带有原版本标识、文件路径和请求 ID。调用
+`host::reply_diff_review(&request_id, Ok(&snapshot))` 返回完整的新快照，或传入
+`Err("消息")` 保留草稿。普通差异视图仍然只读。
+
+从变更评审树激活文件时，调用一次该接口即可，无需再调用普通的差异打开接口。
+此时「定位当前文件」会回到原来的评审树和对比项。通过其他入口打开的评审页独立显示。
+
+评审会话属于打开它的项目窗口。分屏共享草稿，最后一个评审标签关闭前，宿主会保留插件实例。
+评审标签仍打开时，以相同的版本标识、路径和差异内容再次打开，会聚焦该标签并显示新的快照，未发送的草稿保留；
+新的版本标识（新的修订）或不同的差异内容会打开各自的标签。关闭后可从插件重新打开评审。评审页暂不支持移至独立的差异窗口。
 
 ## 装饰
 

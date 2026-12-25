@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Selecting a repository loads its status and branches over IPC; here it only selects.
@@ -30,12 +30,13 @@ import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { currentChangeTree, registerVcsActions } from "../actions";
 import type { ChangeNode } from "../changes";
-import { currentPlan, installDraftRevision, useCommitTargetsGit } from "../commitSelection";
+import { commitTargetsGit, currentPlan, installDraftRevision, useCommitTargetsGit } from "../commitSelection";
 import { buildChangeTree } from "../changes";
 import { useProject } from "@/platform/project";
-import { nodeMenu } from "../CommitView";
+import { CommitToolWindow, nodeMenu, useIncludedFiles } from "../CommitView";
 import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
+import { useChangelists } from "../changelists";
 import { useCommit } from "../commitStore";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
@@ -84,6 +85,108 @@ const labels = (paths: string[]) =>
     .map((item) => item.label);
 
 describe("a project with Git and Subversion roots", () => {
+  it("includes the changes anew when Include changes in the commit by default changes", () => {
+    const settings = (includeChangesByDefault: boolean) =>
+      ({ vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault } } }) as never;
+    useProject.setState({ settings: settings(true) });
+    try {
+      const included = renderHook(() => useIncludedFiles().map((f) => f.path));
+      const git = renderHook(() => useCommitTargetsGit());
+      // The working copy's file is included by default: a choice, so Git commits what is staged.
+      expect(included.result.current).toEqual([svnFile]);
+      expect(git.result.current).toBe(false);
+      act(() => useProject.setState({ settings: settings(false) }));
+      // Nothing chosen in the working copy: Git's Commit All.
+      expect(included.result.current).toEqual([gitFile]);
+      expect(git.result.current).toBe(true);
+      act(() => useProject.setState({ settings: settings(true) }));
+      expect(included.result.current).toEqual([svnFile]);
+      expect(git.result.current).toBe(false);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("follows the changelist chosen in the Commit dialog", () => {
+    const lists = useChangelists.getState().state;
+    useChangelists.setState({
+      state: {
+        lists: [
+          { id: "git", name: "Git", comment: "" },
+          { id: "svn", name: "Subversion", comment: "" },
+        ],
+        active: "git",
+        files: { "app/src/main.ts": "git", "wc/notes.txt": "svn" },
+      },
+    });
+    try {
+      useCommit.setState({ dialogList: "git" });
+      const git = renderHook(() => useCommitTargetsGit());
+      expect(git.result.current).toBe(true);
+      act(() => useCommit.setState({ dialogList: "svn" }));
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ dialogList: "git" }));
+      expect(git.result.current).toBe(true);
+    } finally {
+      useCommit.setState({ dialogList: null });
+      useChangelists.setState({ state: lists });
+    }
+  });
+
+  it("follows the staged repositories checked again, or no longer grouped", () => {
+    const staged = (path: string): FileStatus => ({ ...file(path), staged: "modified", unstaged: null });
+    useProject.setState({
+      settings: {
+        vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault: false } },
+      } as never,
+    });
+    useVcs.setState({
+      roots: ["/p/app", "/p/lib", "/p/wc"],
+      kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
+      status: [staged(gitFile), staged("/p/lib/util.ts"), file(svnFile)],
+    });
+    const both = new Set(["/p/app", "/p/lib"]);
+    const grouped = useCommit.getState().groupByRepo;
+    useCommit.setState({ groupByRepo: true, excludedStagedRepos: both, checks: new Map([[svnFile, "all" as const]]) });
+    try {
+      const git = renderHook(() => useCommitTargetsGit());
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ excludedStagedRepos: new Set(["/p/lib"]) }));
+      expect(git.result.current).toBe(true);
+      act(() => useCommit.setState({ excludedStagedRepos: both }));
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ groupByRepo: false }));
+      expect(git.result.current).toBe(true);
+    } finally {
+      useCommit.setState({ groupByRepo: grouped, excludedStagedRepos: new Set() });
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("lets the user turn Amend off when settings retarget the commit to Subversion", () => {
+    const settings = (includeChangesByDefault: boolean) =>
+      ({ vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault } } }) as never;
+    useProject.setState({ settings: settings(false) });
+    useCommit.setState({ amend: true });
+    try {
+      render(<CommitToolWindow />);
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeEnabled();
+      act(() => useProject.setState({ settings: settings(true) }));
+      expect(screen.getByRole("checkbox", { name: "Amend" })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Amend and Push…" })).toBeNull();
+
+      act(() => useProject.setState({ settings: settings(false) }));
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeEnabled();
+      act(() => useProject.setState({ settings: settings(true) }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Amend" }));
+      expect(screen.queryByRole("checkbox", { name: "Amend" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Commit" })).toBeEnabled();
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("gives a Git file Git's menu while the Subversion root is selected, and back", () => {
     expect(vcsMenuLabel([gitFile])).toBe("Git");
     expect(labels([gitFile])).toEqual(expect.arrayContaining(["Pull…", "Merge…", "Annotate with Git Blame"]));
@@ -248,6 +351,26 @@ describe("a project with Git and Subversion roots", () => {
     expect(menu(svnFile)).not.toContain("Annotate with Git Blame");
     expect(menu(svnFile)).not.toContain("Stash Selected Files…");
     expect(menu(gitFile)).toEqual(expect.arrayContaining(["Annotate with Git Blame", "Stash Selected Files…"]));
+  });
+
+  it("follows the staging area and Include changes by default switched one after the other", async () => {
+    const settings = (stagingArea: boolean, includeChangesByDefault: boolean) =>
+      ({ vcs: { git: { stagingArea }, commit: { nonModal: true, includeChangesByDefault } } }) as never;
+    useProject.setState({ settings: settings(false, false) });
+    const off = installDraftRevision();
+    try {
+      const git = renderHook(() => useCommitTargetsGit());
+      act(() => useProject.setState({ settings: settings(true, false) }));
+      // Git's Commit All, amended.
+      expect(git.result.current).toBe(true);
+      act(() => useProject.setState({ settings: settings(true, true) }));
+      expect(git.result.current).toBe(false);
+      act(() => useProject.setState({ settings: settings(false, true) }));
+      expect(git.result.current).toBe(commitTargetsGit());
+    } finally {
+      off();
+      useProject.setState({ settings: null });
+    }
   });
 
   it("turns Amend off once only Subversion files are checked (Review N10)", async () => {

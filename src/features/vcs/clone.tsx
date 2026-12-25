@@ -6,11 +6,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import { openProject, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { useRemote } from "@/platform/remote";
+import { commandSession } from "@/platform/hostCommands";
 import {
   Button,
   Checkbox,
@@ -25,6 +28,7 @@ import {
   type DialogButton,
 } from "@/ui";
 import { cloneSourceList, notifications, useCloneSources } from "@/workbench/contributions";
+import { openRemoteProject } from "@/workbench/projectWindow";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
@@ -37,7 +41,7 @@ import {
   type SvnCheckoutPlan,
   type SvnTreeSelection,
 } from "./svnCheckout";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";
@@ -82,8 +86,7 @@ export function validateClone(url: string, dir: string): string | null {
   if (/\s/.test(u)) return "The URL must not contain spaces";
   if (u.startsWith("-")) return "Invalid repository URL";
   if (!dir.trim()) return "Choose a directory";
-  if (!dir.trim().startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(dir.trim()))
-    return "The directory must be an absolute path";
+  if (!isAbsolutePath(dir.trim())) return "The directory must be an absolute path";
   return null;
 }
 
@@ -176,7 +179,7 @@ export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subver
   }
   const inPage = () =>
     openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} initialSystem={initialSystem} />);
-  if (isRemoteWindow() || initialSystem === "subversion") {
+  if (commandSession() || initialSystem === "subversion") {
     inPage();
     return;
   }
@@ -194,17 +197,30 @@ export function runSvnCheckout(plan: SvnCheckoutPlan) {
   openDialog((close) => <CloneDialog onClose={close} initialUrl="" initialSystem="subversion" svnCheckout={plan} />);
 }
 
-/** Opens a cloned folder as this window's project. */
-async function openCloned(dir: string) {
-  try {
-    await openProject(dir);
-  } catch (e) {
+/**
+ * Opens a cloned folder as File › Open does, following "Open project in". `remote`: the host it
+ * was cloned on, from a remote window.
+ */
+async function openCloned(dir: string, remote = useRemote.getState().session?.target) {
+  const failed = (e: unknown) => {
+    if (isCancelled(e)) return;
     notifications().notify({
       group: "vcs",
       level: "error",
       title: "Cloned, but the project could not be opened",
       body: e instanceof Error ? e.message : String(e),
     });
+  };
+  try {
+    // A folder in a WSL distro's share is that distro's project: the remote host knows it by its Linux path.
+    const wsl = remote ? await commands.wslResolve(dir).catch(() => null) : null;
+    // The phone has one window: the clone opens in it.
+    if (import.meta.env.VITE_OPENIDEA_PHONE) await openProject(dir);
+    else if (wsl) await openRemoteProject(wsl.target, wsl.path);
+    else if (remote) await openRemoteProject(remote, dir);
+    else await executeAction("file.openProjectPath", { path: dir, onFailed: failed });
+  } catch (e) {
+    failed(e);
   }
 }
 
@@ -223,6 +239,8 @@ export function installCloneFinishedEvents(): () => void {
       return;
     }
     writeParent(parentOf(dest));
+    // Where it was cloned, however the window has changed by the time Open is picked.
+    const remote = useRemote.getState().session?.target;
     notifications().notify({
       group: "vcs",
       level: "info",
@@ -232,11 +250,11 @@ export function installCloneFinishedEvents(): () => void {
         {
           label: tx("Open"),
           run: () => {
-            if (useProject.getState().project || useProject.getState().lightEdit) {
-              void call(commands.windowOpenProject(dest, true, [], false));
-            } else {
-              void openCloned(dest);
-            }
+            const { project, lightEdit } = useProject.getState();
+            // On a phone, as a recent project opens there.
+            if (import.meta.env.VITE_OPENIDEA_PHONE && (project || lightEdit))
+              void executeAction("file.openRecentProject", { path: dest, window: "new" });
+            else void openCloned(dest, remote);
           },
         },
       ],
@@ -277,6 +295,7 @@ interface FrameProps {
 }
 
 function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps) {
+  const logo = useAppIcon();
   if (standalone)
     return (
       <WindowDialogFrame
@@ -408,7 +427,7 @@ export function CloneDialog({
     });
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (!path) return;
-    setParent(path);
+    setParent(ipcPath(path));
     setCustomDir(null);
   };
 
@@ -493,7 +512,7 @@ export function CloneDialog({
       await openCloned(target);
     } catch (e) {
       if (backgrounded.current) return;
-      if (isCancelled(e)) setError("Clone cancelled");
+      if (isCancelled(e)) setError(tx("Clone cancelled"));
       else {
         const message = e instanceof Error ? e.message : String(e);
         setError(message);
@@ -627,6 +646,8 @@ export function CloneDialog({
                 <T>URL:</T>
               </label>
               <div ref={urlField} className={styles.comboField}>
+                {/* The Clone button lives outside this multi-field form. Give Enter a native submit target. */}
+                <button type="submit" hidden disabled={!!invalid || busy} />
                 <Input
                   id="vcs-clone-url"
                   data-autofocus

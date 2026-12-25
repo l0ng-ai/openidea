@@ -5,12 +5,56 @@ describe("isReadOnlyQuery", () => {
   it("accepts queries that only read", () => {
     for (const text of [
       "SELECT * FROM t",
+      "-- lead\nSELECT * FROM t",
+      "/* lead */ SELECT * FROM t",
       "with x as (select 1) select * from x",
       "VALUES (1), (2)",
+      "TABLE t",
+      "describe t",
       "show tables",
       "(select 1) union (select 2)",
     ])
       expect(isReadOnlyQuery(text, "postgres"), text).toBe(true);
+  });
+
+  it("allows only SQLite metadata pragmas", () => {
+    for (const text of [
+      "PRAGMA table_info(t)",
+      "-- lead\nPRAGMA /* c */ main.table_xinfo(t)",
+      "PRAGMA table_list",
+      "PRAGMA index_list(t)",
+      "PRAGMA foreign_key_list(t)",
+      "PRAGMA database_list",
+      "PRAGMA compile_options",
+    ])
+      expect(isReadOnlyQuery(text, "sqlite"), text).toBe(true);
+    for (const text of [
+      "PRAGMA journal_mode = WAL",
+      "PRAGMA journal_mode(WAL)",
+      "PRAGMA foreign_keys = ON",
+      "PRAGMA user_version = 5",
+      "PRAGMA query_only = ON",
+      "PRAGMA writable_schema = ON",
+      "PRAGMA optimize",
+      "PRAGMA wal_checkpoint(TRUNCATE)",
+      "PRAGMA main.journal_mode = WAL",
+      "PRAGMA table_info(t); DELETE FROM t",
+    ])
+      expect(isReadOnlyQuery(text, "sqlite"), text).toBe(false);
+    expect(isReadOnlyQuery("PRAGMA table_info(t)", "postgres")).toBe(false);
+  });
+
+  it("rejects MySQL executable comments without mistaking string literals", () => {
+    for (const text of [
+      "SELECT 1 /*! ; DELETE FROM t */",
+      "SELECT 1 /*M! DELETE FROM t */",
+      "SELECT /*!50000 1 */",
+      "SELECT /* comment /*! x */ 1 */",
+    ])
+      expect(isReadOnlyQuery(text, "mysql"), text).toBe(false);
+    for (const text of ["SELECT '/*! DELETE FROM t */'", 'SELECT "/*M! DELETE FROM t */"'])
+      expect(isReadOnlyQuery(text, "mysql"), text).toBe(true);
+    expect(isReadOnlyQuery("SELECT '/*! DELETE FROM t */'", "postgres")).toBe(true);
   });
 
   it("rejects statements that change data", () => {
@@ -22,6 +66,7 @@ describe("isReadOnlyQuery", () => {
       "select * into t2 from t",
       "select * from t for update",
       "select nextval('s')",
+      "select set_config('x', 'y', true)",
     ])
       expect(isReadOnlyQuery(text, "postgres"), text).toBe(false);
   });
@@ -74,5 +119,21 @@ describe("isReadOnlyQuery", () => {
       expect(isReadOnlyQuery(text, "snowflake"), text).toBe(false);
     // Stage listings are Snowflake's alone.
     expect(isReadOnlyQuery("LIST @my_stage", "postgres")).toBe(false);
+  });
+
+  it("accepts DuckDB's FROM-first queries and still refuses writes", () => {
+    for (const text of [
+      "from orders select total",
+      "from orders",
+      "from orders limit 3",
+      "from orders select total order by total",
+    ])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(true);
+    for (const text of ["from orders; delete from orders", "from orders select nextval('s')"])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(false);
+    // FROM-first is DuckDB's alone: other drivers do not have it, and a jdbc source whose
+    // dialect is not resolved to DuckDB keeps the conservative answer.
+    expect(isReadOnlyQuery("from orders select total", "postgres")).toBe(false);
+    expect(isReadOnlyQuery("from orders select total", "jdbc")).toBe(false);
   });
 });

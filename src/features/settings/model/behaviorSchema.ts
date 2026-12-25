@@ -5,7 +5,7 @@
  */
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
-import type { FileIconThemeOptions } from "@/bindings";
+import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
@@ -35,6 +35,8 @@ export const BACKGROUND_IMAGE_ANCHORS = [
 ] as const;
 export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
+export type BackgroundImageScope = "surfaces" | "window";
+
 /** Appearance › Background Image; an empty `path` shows no image. */
 export interface BackgroundImageValid {
   path: string;
@@ -42,7 +44,25 @@ export interface BackgroundImageValid {
   opacity: number;
   fill: BackgroundImageFill;
   anchor: BackgroundImageAnchor;
+  scope: BackgroundImageScope;
 }
+
+/** Appearance › Glass. Solidity is percent; 100 is opaque. */
+export interface GlassSettingsValid {
+  enabled: boolean;
+  uiSolidity: number;
+  popupSolidity: number;
+  blur: number;
+  saturation: number;
+}
+
+export const DEFAULT_GLASS: GlassSettingsValid = {
+  enabled: false,
+  uiSolidity: 30,
+  popupSolidity: 50,
+  blur: 24,
+  saturation: 180,
+};
 export type PresentationAssistantSize = "small" | "medium" | "large";
 export const PRESENTATION_ASSISTANT_POSITIONS = [
   "top-left",
@@ -85,16 +105,30 @@ export interface AppearanceExtras {
   compactMode: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
+  /**
+   * Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+   */
+  treeStickyScroll: boolean;
+  /**
+   * Most folders the sticky stack holds, within `TREE_STICKY_MAX_ROWS`.
+   */
+  treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
+  /** macOS: distance of a mouse wheel step, in percent of the system's; the backend applies it. */
+  mouseWheelSpeed: number;
   fullPathInTitle: boolean;
+  /** Project tabs of a window group take the width of their names instead of sharing the row. */
+  projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
+  projectColorFullWidth: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
   /** A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
   mainMenuAlt: boolean;
+  menuMnemonics: boolean;
   /** Settings open in a native window of their own; off opens the in-page dialog (#3797). */
   settingsInSeparateWindow: boolean;
   ideAntialiasing: Antialiasing;
@@ -105,13 +139,20 @@ export interface AppearanceExtras {
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
   toggleToolWindowsOnShortcut: boolean;
+  toolWindowOpenIn: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
+  /** The tab bar switching between open project windows. */
+  showProjectTabs: boolean;
+  /** The project window switcher in the left sidebar; opt-in, off by default. */
+  showProjectWindowRail: boolean;
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
   backgroundImage: BackgroundImageValid;
+  /** `null` follows the selected theme (`effectiveGlass`). */
+  glass: GlassSettingsValid | null;
   presentationAssistant: PresentationAssistantValid;
 }
 
@@ -130,12 +171,20 @@ export const BUILD_UPDATE_CHANNEL: UpdateChannelSetting = appVersion.includes("-
 
 export interface GeneralExtras {
   openProjectIn: OpenProjectIn;
+  /** macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+  cycleWindowsOnCurrentDesktop: boolean;
   /** Remote Development › When closing a remote window: ask, or always keep / stop the backend. */
   closeRemoteWindow: CloseRemoteWindow;
   updateSource: UpdateSourceSetting;
   /** System Settings › Updates › Update channel; defaults to the running build's channel. */
   updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
+  /** System Settings › Updates › Plugins: announce newer versions of installed plugins. */
+  autoCheckPluginUpdates: boolean;
+  /** Download them without asking; they are installed the next time OpenIDEA starts. */
+  autoDownloadPluginUpdates: boolean;
+  /** System Settings: no network requests the user did not ask for. */
+  blockBackgroundRequests: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
   showWhatsNewAfterUpdate: boolean;
   /** Version the app last started with; empty on the first run. */
@@ -143,6 +192,11 @@ export interface GeneralExtras {
   defaultProjectDirectory: string;
   saveOnIdle: boolean;
   idleSeconds: number;
+  /** General › Project: keep at most this many recent projects; 0 uses the default cap of 30. */
+  recentProjectsLimit: number;
+  /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
+  hibernateInactiveTabs: boolean;
+  hibernateInactiveTabsMinutes: number;
   dateFormat: DateFormatValid;
 }
 
@@ -159,15 +213,42 @@ export interface NotificationsValid {
   sound: boolean;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
   systemNotifications: boolean;
+  /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
+  flashTaskbarOnAgentRequest: boolean;
   /** Terminal command completions: off, long-running ones only (default), or every one. */
   terminalCompletion: TerminalCompletionMode;
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
   terminalThresholdSeconds: number;
   groups: Record<string, NotificationGroupValid>;
+  muted: MutedNotificationValid[];
+}
+
+/** A notification muted with Don't Show Again: matched by `id`, listed by `title`. */
+export interface MutedNotificationValid {
+  id: string;
+  title: string;
+  verbatim: boolean;
+}
+
+function validateMuted(raw: unknown): MutedNotificationValid[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): MutedNotificationValid[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const { id, title, verbatim } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !id.trim()) return [];
+    return [{ id, title: typeof title === "string" && title.trim() ? title : id, verbatim: verbatim === true }];
+  });
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
+export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
+export const MOUSE_WHEEL_SPEED = { min: 10, max: 400 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
+/**
+ * Range of the "Maximum number of folders" setting for sticky folders in trees.
+ */
+export const TREE_STICKY_MAX_ROWS = { min: 1, max: 20 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -185,14 +266,20 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   differentToolWindowBackground: false,
   compactMode: false,
   smallTreeIndents: false,
+  treeStickyScroll: false,
+  treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
+  mouseWheelSpeed: 100,
   fullPathInTitle: false,
+  projectTabsFitNames: false,
   projectColorsInToolbar: true,
+  projectColorFullWidth: false,
   projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
   mainMenuStyle: "hamburger",
   mainMenuAlt: true,
+  menuMnemonics: true,
   settingsInSeparateWindow: true,
   ideAntialiasing: defaultAntialiasing(),
   editorAntialiasing: defaultAntialiasing(),
@@ -202,10 +289,14 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
   toggleToolWindowsOnShortcut: false,
+  toolWindowOpenIn: false,
   showMainToolbar: true,
   showStatusBar: true,
+  showProjectTabs: true,
+  showProjectWindowRail: false,
   navigationBar: "statusBar",
-  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
+  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
+  glass: null,
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -219,15 +310,22 @@ const NAV_BAR_POSITIONS: readonly NavigationBarPosition[] = ["top", "statusBar",
 
 export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   openProjectIn: "ask",
+  cycleWindowsOnCurrentDesktop: false,
   closeRemoteWindow: "ask",
   updateSource: "auto",
   updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
+  autoCheckPluginUpdates: true,
+  autoDownloadPluginUpdates: false,
+  blockBackgroundRequests: false,
   showWhatsNewAfterUpdate: true,
   lastRunVersion: "",
   defaultProjectDirectory: "",
   saveOnIdle: false,
   idleSeconds: 15,
+  recentProjectsLimit: 0,
+  hibernateInactiveTabs: false,
+  hibernateInactiveTabsMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
 };
 
@@ -235,9 +333,11 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
   systemNotifications: true,
+  flashTaskbarOnAgentRequest: true,
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
+  muted: [],
 };
 
 type Obj = Record<string, unknown>;
@@ -275,14 +375,20 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
     smallTreeIndents: b("smallTreeIndents"),
+    treeStickyScroll: b("treeStickyScroll"),
+    treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
+    mouseWheelSpeed: int(a.mouseWheelSpeed, d.mouseWheelSpeed, MOUSE_WHEEL_SPEED),
     fullPathInTitle: b("fullPathInTitle"),
+    projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorFullWidth: b("projectColorFullWidth"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
     mainMenuAlt: b("mainMenuAlt"),
+    menuMnemonics: b("menuMnemonics"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
     ideAntialiasing: oneOf(a.ideAntialiasing, AA, defaultAntialiasing()),
     editorAntialiasing: oneOf(a.editorAntialiasing, AA, defaultAntialiasing()),
@@ -292,8 +398,11 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
     toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
+    toolWindowOpenIn: b("toolWindowOpenIn"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
+    showProjectTabs: b("showProjectTabs"),
+    showProjectWindowRail: b("showProjectWindowRail"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,
     // which was the status bar); `navigationBar` is the three-state key.
     navigationBar: (() => {
@@ -302,6 +411,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
+    glass: validateGlass(a.glass),
     presentationAssistant: validatePresentationAssistant(a.presentationAssistant),
   };
 }
@@ -318,6 +428,35 @@ function validatePresentationAssistant(raw: unknown): PresentationAssistantValid
   };
 }
 
+/** The glass in effect: the user's own, else the theme's over the defaults, else off. */
+export function effectiveGlass(own: GlassSettingsValid | null, theme: ThemeGlass | undefined): GlassSettingsValid {
+  if (own) return own;
+  return theme ? (validateGlass({ ...DEFAULT_GLASS, ...theme }) ?? DEFAULT_GLASS) : DEFAULT_GLASS;
+}
+
+function validateGlass(raw: unknown): GlassSettingsValid | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const value = obj(raw);
+  const d = DEFAULT_GLASS;
+  return {
+    enabled: value.enabled === true,
+    uiSolidity: int(value.uiSolidity, d.uiSolidity, { min: 0, max: 100 }),
+    popupSolidity: int(value.popupSolidity, d.popupSolidity, { min: 0, max: 100 }),
+    blur: int(value.blur, d.blur, { min: 0, max: 40 }),
+    saturation: int(value.saturation, d.saturation, { min: 100, max: 300 }),
+  };
+}
+
+/** The background image in effect: the user's own, else the theme's (with the user's "Apply to"). */
+export function effectiveBackgroundImage(
+  own: BackgroundImageValid,
+  theme: ThemeBackgroundImage | undefined,
+): BackgroundImageValid {
+  if (own.path || !theme) return own;
+  const set = Object.fromEntries(Object.entries(theme).filter(([, v]) => v !== null && v !== undefined));
+  return validateBackgroundImage({ ...DEFAULT_APPEARANCE_EXTRAS.backgroundImage, ...set, scope: own.scope });
+}
+
 function validateBackgroundImage(raw: unknown): BackgroundImageValid {
   const b = obj(raw);
   const d = DEFAULT_APPEARANCE_EXTRAS.backgroundImage;
@@ -326,6 +465,7 @@ function validateBackgroundImage(raw: unknown): BackgroundImageValid {
     opacity: int(b.opacity, d.opacity, { min: 0, max: 100 }),
     fill: oneOf(b.fill, ["scale", "plain", "tile"], d.fill),
     anchor: oneOf(b.anchor, BACKGROUND_IMAGE_ANCHORS, d.anchor),
+    scope: oneOf(b.scope, ["surfaces", "window"] as const, d.scope),
   };
 }
 
@@ -335,15 +475,26 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
   const df = obj(g.dateFormat);
   return {
     openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same", "tab"] as const, d.openProjectIn),
+    cycleWindowsOnCurrentDesktop: bool(g.cycleWindowsOnCurrentDesktop, d.cycleWindowsOnCurrentDesktop),
     closeRemoteWindow: oneOf(g.closeRemoteWindow, ["ask", "keep", "stop"] as const, d.closeRemoteWindow),
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
+    autoCheckPluginUpdates: bool(g.autoCheckPluginUpdates, d.autoCheckPluginUpdates),
+    autoDownloadPluginUpdates: bool(g.autoDownloadPluginUpdates, d.autoDownloadPluginUpdates),
+    blockBackgroundRequests: bool(g.blockBackgroundRequests, d.blockBackgroundRequests),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),
     lastRunVersion: typeof g.lastRunVersion === "string" ? g.lastRunVersion : d.lastRunVersion,
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",
     saveOnIdle: bool(g.saveOnIdle, d.saveOnIdle),
     idleSeconds: int(g.idleSeconds, d.idleSeconds, IDLE_LIMITS),
+    recentProjectsLimit: int(g.recentProjectsLimit, d.recentProjectsLimit, RECENT_PROJECTS_LIMIT),
+    hibernateInactiveTabs: bool(g.hibernateInactiveTabs, d.hibernateInactiveTabs),
+    hibernateInactiveTabsMinutes: int(
+      g.hibernateInactiveTabsMinutes,
+      d.hibernateInactiveTabsMinutes,
+      HIBERNATE_TAB_MINUTES_LIMITS,
+    ),
     dateFormat: {
       overrideSystem: bool(df.overrideSystem, d.dateFormat.overrideSystem),
       pattern: typeof df.pattern === "string" && df.pattern.trim() ? df.pattern : d.dateFormat.pattern,
@@ -364,11 +515,13 @@ export function validateNotifications(raw: unknown): NotificationsValid {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
+    flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
     terminalCompletion: oneOf(n.terminalCompletion, TERMINAL_COMPLETIONS, DEFAULT_NOTIFICATIONS.terminalCompletion),
     terminalThresholdSeconds: int(n.terminalThresholdSeconds, DEFAULT_NOTIFICATIONS.terminalThresholdSeconds, {
       min: 1,
       max: 86_400,
     }),
     groups,
+    muted: validateMuted(n.muted),
   };
 }

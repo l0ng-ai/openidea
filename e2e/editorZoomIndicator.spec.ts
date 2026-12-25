@@ -69,8 +69,10 @@ test("editor zoom shows a local size indicator with reset and settings", async (
 
   await zoom();
   await indicator.getByRole("button", { name: "Open Editor Settings" }).click();
-  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
-  await expect(page.getByText("Mouse Control", { exact: true })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Size", { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("Size", { exact: true })).toBeFocused();
   await expect(indicator).toBeHidden();
 });
 
@@ -84,7 +86,7 @@ test("LightEdit resets wheel zoom from its font size indicator", async ({ workbe
     const { editorController } = await import(/* @vite-ignore */ editorPath);
     const editor = editorController();
     const file = editor.activePath()!;
-    window.__ipc.handlers.light_edit_open = () => ({ editor: { general: { wheelZoom: true } } });
+    window.__ipc.handlers.light_edit_open = () => ({ settings: { editor: { general: { wheelZoom: true } } } });
     await openLightEdit(file);
     await editor.openFile(file);
   });

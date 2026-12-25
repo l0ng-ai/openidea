@@ -201,7 +201,7 @@ fn parent_pom(pom: &Path, text: &str, maven_repo: Option<&Path>) -> Option<PathB
         let is_parent = std::fs::read_to_string(&local)
             .is_ok_and(|t| own_artifact_id(&strip_xml_comments(&t)).as_deref() == Some(artifact.as_str()));
         if is_parent {
-            return Some(dunce::canonicalize(&local).unwrap_or(local));
+            return Some(ide_core::canonicalize(&local).unwrap_or(local));
         }
     }
     let version = coord("version").filter(|v| !v.contains("${"))?;
@@ -496,7 +496,7 @@ mod tests {
         let cache = repo.join("org/projectlombok/lombok/1.18.48");
         fs::create_dir_all(&cache).unwrap();
         fs::write(cache.join("lombok-1.18.48.jar"), b"official agent").unwrap();
-        let patched = PathBuf::from("/managed/lombok-1.18.48-openidea.3.jar");
+        let patched = PathBuf::from("/managed/lombok-1.18.48-openidea.4.jar");
         let selected = lombok_agent(tmp.path(), None, Some(patched.clone()), Some(repo.clone()));
         assert_eq!(selected.jar(), Some(patched.as_path()));
         assert_eq!(selected.problem(), None);

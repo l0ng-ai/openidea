@@ -4,7 +4,7 @@
 
 `src/ui/brands/*.svg` use the unmodified logo paths from
 [Simple Icons](https://github.com/simple-icons/simple-icons), retrieved through
-Iconify (`simple-icons:angular`, `simple-icons:astro`, `simple-icons:cplusplus`, `simple-icons:dart`, `simple-icons:deepseek`, `simple-icons:django`, `simple-icons:dotnet`, `simple-icons:elixir`, `simple-icons:express`, `simple-icons:fastapi`, `simple-icons:flask`, `simple-icons:flutter`, `simple-icons:go`, `simple-icons:haskell`, `simple-icons:html5`, `simple-icons:kotlin`, `simple-icons:ktor`, `simple-icons:laravel`, `simple-icons:nestjs`, `simple-icons:nextdotjs`, `simple-icons:nodedotjs`, `simple-icons:nuxt`, `simple-icons:odin`, `simple-icons:openjdk`, `simple-icons:phoenixframework`, `simple-icons:php`, `simple-icons:python`, `simple-icons:quarkus`, `simple-icons:ruby`, `simple-icons:rubyonrails`, `simple-icons:rust`, `simple-icons:scala`, `simple-icons:springboot`, `simple-icons:svelte`, `simple-icons:swift`, `simple-icons:symfony`, `simple-icons:vite`, `simple-icons:xcode`, `simple-icons:zig`) and filled with the brand colors (the standard icon grey for black logos; `dotnet_dark.svg` lightens .NET's purple for dark themes). Licensed under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
+Iconify (`simple-icons:android`, `simple-icons:angular`, `simple-icons:astro`, `simple-icons:cplusplus`, `simple-icons:dart`, `simple-icons:deepseek`, `simple-icons:django`, `simple-icons:dotnet`, `simple-icons:elixir`, `simple-icons:express`, `simple-icons:fastapi`, `simple-icons:flask`, `simple-icons:flutter`, `simple-icons:go`, `simple-icons:haskell`, `simple-icons:html5`, `simple-icons:kotlin`, `simple-icons:ktor`, `simple-icons:laravel`, `simple-icons:nestjs`, `simple-icons:nextdotjs`, `simple-icons:nodedotjs`, `simple-icons:nuxt`, `simple-icons:odin`, `simple-icons:openjdk`, `simple-icons:phoenixframework`, `simple-icons:php`, `simple-icons:python`, `simple-icons:quarkus`, `simple-icons:ruby`, `simple-icons:rubyonrails`, `simple-icons:rust`, `simple-icons:scala`, `simple-icons:springboot`, `simple-icons:svelte`, `simple-icons:swift`, `simple-icons:symfony`, `simple-icons:vite`, `simple-icons:xcode`, `simple-icons:zig`) and filled with the brand colors (the standard icon grey for black logos; `dotnet_dark.svg` lightens .NET's purple for dark themes). Licensed under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
 
 ## DuckDB symbol
 
@@ -23,6 +23,9 @@ The `src/ui/openidea/agents/` logos of agents listed in the
 moved onto a group. The registry is licensed under Apache-2.0; the logos remain trademarks of
 their owners.
 
+The `trae` logo is the unmodified path from [Lobe Icons](https://github.com/lobehub/lobe-icons), licensed
+under MIT. TRAE is a trademark of its owner.
+
 ## Microsoft ConPTY
 
 `crates/ide-core/resources/conpty/` contains the unmodified Microsoft Windows Console
@@ -32,9 +35,10 @@ and [package provenance](crates/ide-core/resources/conpty/README.md).
 
 ## Project Lombok
 
-`java/lombok/lombok-1.18.48-openidea.3.jar` contains Project Lombok v1.18.48 with the Equinox
+`java/lombok/lombok-1.18.48-openidea.4.jar` contains Project Lombok v1.18.48 with the Equinox
 classloader fix from [projectlombok/lombok#4059](https://github.com/projectlombok/lombok/pull/4059),
-the [compact record constructor builder fix](java/lombok/patches/builder-compact-constructor.patch)
+the [compact record constructor builder fix](java/lombok/patches/builder-compact-constructor.patch),
+the [`@SneakyThrows` interface method fix](java/lombok/patches/sneaky-throws-interface-method.patch)
 and the ECJ constructor-call fix from [projectlombok/lombok#4089](https://github.com/projectlombok/lombok/pull/4089).
 Copyright (C) 2009-2021 The Project Lombok Authors. MIT license and bundled component
 notices are retained in [java/lombok/LICENSE](java/lombok/LICENSE) and inside the jar.
@@ -52,7 +56,7 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
   `python/python-requirements` (`fileTypes/requirements`); `python/pipenv`
   (`fileTypes/pipenv`); `python/python-pyproject` (`expui/toml.svg` →
   `fileTypes/pyprojectToml`); `plugins/kotlin/base` (`fileTypes/kotlin`,
-  `kotlinScript`, `kotlinGradleScript`, `icons/expui/objectKotlin` → `kotlin/objectKotlin`); `java/openapi` (`fileTypes/maven`);
+  `kotlinScript`, `kotlinGradleScript`, `icons/expui/{objectKotlin,classKotlin,abstractClassKotlin,interfaceKotlin,enumKotlin,annotationKotlin}{,_dark}` → `kotlin/`, at intellij-community commit `2ff93ed27f55`); `java/openapi` (`fileTypes/maven`);
   `plugins/markdown` (`fileTypes/markdown`); `plugins/toml` (`fileTypes/toml`);
   `plugins/terminal` (`toolwindows/terminal`); `plugins/maven`
   (`images/expui/toolwindow/maven` → `toolwindows/maven`, `images/expui/build/maven*`
@@ -60,7 +64,8 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
   `icons/expui/gradleLoadChanges` → `build/gradleLoadChanges`,
   `icons/expui/gradle`, `icons/gradleSubproject` → `gradle/`);
   `platform/external-system-impl` (`icons/newui/task` → `externalSystem/task`);
-  `platform/dvcs-impl` (`icons/new/cherryPick` → `vcs/cherryPick`).
+  `platform/dvcs-impl` (`icons/new/cherryPick` → `vcs/cherryPick`);
+  `grid/core-impl` (`icons/expui/tableHeatmap{,_dark}` → `grid/`, at intellij-community commit `542a2419e789`).
   Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
 - [intellij-plugins](https://github.com/JetBrains/intellij-plugins) (each plugin
   carries its own licence): `protobuf/protoeditor-core` (`newui/protoFile` →
@@ -71,6 +76,11 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
 - [dart-intellij-third-party](https://github.com/flutter/dart-intellij-third-party)
   (commit `ca4064e312b2`), the JetBrains Dart plugin: `third_party/src/main/resources/icons/expui/dart{,_dark}.svg`
   → `fileTypes/dart{,_dark}.svg`. Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
+
+- [resharper-unity](https://github.com/JetBrains/resharper-unity) (commit `11754076cb09`), the JetBrains Unity
+  plugin: `rider/src/main/resources/expui/unityIcons/actions/{step,refreshInUnity}` and
+  `expui/resharper/Toolbar/UnityToolbar{Connected,Disconnected}` → `unity/`. Copyright 2000-2024 JetBrains s.r.o.
+  Apache License 2.0 (below).
 
 The read/write usage filter assets (`actions/showReadAccess{,_dark}.svg` and
 `actions/showWriteAccess{,_dark}.svg`) are copied unmodified from
@@ -165,7 +175,8 @@ Svelte, …). Those using the page-with-corner-badge layout (`goMod`, `goWork`,
 expui `fileTypes/h.svg`; that outline is modified from the original by JetBrains.
 `goTest` adds a scaled copy of the Apache-2.0 expui `nodes/test.svg` as its badge.
 `src/ui/openidea/runConfigurations/springBoot*.svg` (the Spring Boot run configuration
-leaf) is OpenIDEA's own drawing.
+leaf) and `src/ui/openidea/fileTypes/springConfig*.svg` (the badge-free leaf for Spring
+configuration files) are OpenIDEA's own drawings.
 
 The lettering in `src-tauri/icons/source/openidea-wordmark*.svg` is outlined from
 Inter Tight (Copyright 2022 The Inter Project Authors, SIL Open Font License 1.1,

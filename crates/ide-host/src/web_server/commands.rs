@@ -8,12 +8,11 @@
 use crate::Host;
 use crate::catalogue::TrustClass::{self, Always, Trusted};
 use crate::menu;
-use crate::ops::project::ProjectInfo;
+use crate::ops::project::{LightEditInfo, ProjectInfo};
 use crate::rpc::Dispatcher;
-use ide_core::settings::Settings;
 use ide_core::{IdeError, IpcPath};
 use ide_language::LanguageInfo;
-use ide_workspace::{RecentProject, RecentProjectGroup, RecentProjects};
+use ide_workspace::{RecentProjectGroup, RecentProjects};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,6 +86,7 @@ struct AppInfo {
     config_dir: IpcPath,
     data_dir: IpcPath,
     wayland: bool,
+    webkit_version: Option<String>,
     window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
@@ -134,13 +134,6 @@ struct LogLocation {
     file: Option<IpcPath>,
 }
 
-/// The menu bar the browser draws: the desktop spec as on Windows and Linux, without the
-/// update check (updates are managed with the server).
-fn web_menu_model(recent: &[RecentProject]) -> Vec<menu::MenuNode> {
-    let spec = menu::without_action(menu::spec(menu::Os::Linux), "app.checkForUpdates");
-    menu::model(&spec, &menu::recent_items(recent, &[], dirs::home_dir().as_deref()), &menu::MenuConfig::default())
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum LogLevel {
@@ -159,9 +152,9 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         let s = s.clone();
         async move {
             let path: PathBuf = c.arg("path")?;
-            let project = crate::ops::project::open(&c.host, &c.window, &path).await?;
-            s.record_project(&project);
-            Ok(crate::ops::project::info(&project))
+            let opened = crate::ops::project::open_with_untitled(&c.host, &c.window, &path).await?;
+            s.record_project(&opened.project);
+            Ok(crate::ops::project::opened_info(opened))
         }
     });
 
@@ -174,6 +167,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             config_dir: c.host.config_dir.clone().into(),
             data_dir: c.host.data_dir.clone().into(),
             wayland: false,
+            webkit_version: None,
             window_buttons: ide_core::platform::WindowButtonLayout { left: vec![], right: vec![] },
         })
     });
@@ -265,14 +259,14 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     dispatcher.add("light_edit_open", TrustClass::Always, |c| async move {
         let path: PathBuf = c.arg("path")?;
         let (host, window) = (c.host.clone(), c.window.clone());
-        let project = c.host.blocking(move || host.open_light(&window, &path)).await?;
-        Ok::<Settings, IdeError>(project.settings.effective())
+        let opened = c.host.blocking(move || host.open_light_with_untitled(&window, Some(&path))).await?;
+        Ok::<LightEditInfo, IdeError>(opened.into())
     });
 
     dispatcher.add("light_edit_open_untitled", TrustClass::Always, |c| async move {
         let (host, window) = (c.host.clone(), c.window.clone());
-        let project = c.host.blocking(move || host.open_light_empty(&window)).await?;
-        Ok::<Settings, IdeError>(project.settings.effective())
+        let opened = c.host.blocking(move || host.open_light_with_untitled(&window, None)).await?;
+        Ok::<LightEditInfo, IdeError>(opened.into())
     });
 
     // Project rename & trust locations.
@@ -352,6 +346,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("window_set_titlebar_height", Always),
         ("window_set_smooth_scrolling", Always),
         ("window_flash_taskbar", Always),
+        ("window_request_attention", Always),
         ("window_cycle", Always),
         ("menu_configure", Always),
         ("menu_refresh", Always),
@@ -373,6 +368,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
+        ("clipboard_has_text", Always),
     ] {
         dispatcher.add(noop_false, trust, |_| async move { Ok(false) });
     }
@@ -380,7 +376,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     let s = shell.clone();
     dispatcher.add("menu_model", TrustClass::Always, move |_| {
         let s = s.clone();
-        async move { Ok(web_menu_model(&s.recent.list())) }
+        async move { Ok(menu::served_model(&s.recent.list(), &[])) }
     });
 
     // Empty desktop-only collections so UI components render cleanly without errors.
@@ -426,12 +422,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("caches_schedule_invalidation", TrustClass::Always, |_| async move { Ok(Value::Null) });
 
-    dispatcher.add("lsp_restart_named", TrustClass::Trusted, |c| async move {
-        let name: String = c.arg("name")?;
-        crate::ops::lsp::lsp_restart_named(&c.host, &name).await?;
-        Ok(Value::Null)
-    });
-
     dispatcher.add("web_serves_page", TrustClass::Trusted, |c| async move {
         let url: String = c.arg("url")?;
         Ok(crate::ops::web::serves_page(&url).await)
@@ -466,16 +456,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             }
             Ok(root)
         }
-    });
-
-    dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
-        let text: String = c.arg("text")?;
-        Ok(ide_http::parse::requests(&text))
-    });
-
-    dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {
-        let command: String = c.arg("command")?;
-        Ok(ide_http::curl::from_curl(&command))
     });
 
     dispatcher.add("ssh_askpass_answer", TrustClass::Always, |_| async move { Ok(Value::Null) });

@@ -13,7 +13,7 @@ import { pickItems } from "@/workbench/inputDialogs";
 import { exportedStorage, isExported } from "./projectActions";
 
 /** localStorage keys by sync category; everything else exported with the settings is `ui`. */
-const TEMPLATES = ["openidea.liveTemplates.", "openidea.fileTemplates.", "openidea.postfix."];
+const TEMPLATES = ["openidea.emmet.", "openidea.liveTemplates.", "openidea.fileTemplates.", "openidea.postfix."];
 const MACROS = "openidea.macros.";
 
 function storageCategory(key: string): "templates" | "macros" | "ui" {
@@ -65,6 +65,24 @@ async function chooseMode(): Promise<SettingsSyncMode | null> {
     ],
   });
   return button === "merge" || button === "replaceLocal" || button === "replaceRemote" ? button : null;
+}
+
+/** Settings Sync's overwrite entries: confirm what the overwrite drops, then sync in that mode. */
+async function overwriteSettings(mode: SettingsSyncMode) {
+  const local = mode === "replaceLocal";
+  const { button } = await ask({
+    title: tx("Settings Sync"),
+    body: local
+      ? tx(
+          "Replace the settings on this computer with the ones in the repository? Changes made here since the last sync are lost. Passwords, paths and other machine-specific settings stay on this computer.",
+        )
+      : tx(
+          "Replace the settings in the repository with this computer's? Settings only other computers have are removed from the repository. Those computers keep their values and may push them back on their next sync.",
+        ),
+    buttons: [{ id: "ok", label: local ? tx("Overwrite This Computer") : tx("Overwrite Repository"), primary: true }],
+    focusCancel: true,
+  });
+  if (button === "ok") await syncSettings({ auto: false, mode });
 }
 
 /** The plugins installed here (`id → name`), not development or linked ones. */
@@ -161,14 +179,13 @@ let changedWhileRunning = false;
 const syncNowAction = () => ({ label: tx("Sync Now"), run: () => void executeAction("file.syncSettings") });
 
 /** Sync Now, or an automatic sync: that one never asks and stays quiet when nothing changed. */
-async function syncSettings({ auto }: { auto: boolean }) {
+async function syncSettings({ auto, mode }: { auto: boolean; mode?: SettingsSyncMode }) {
   if (running) return;
   running = true;
   try {
-    let mode: SettingsSyncMode | null = null;
     let sent = await syncRequest();
     // Only Sync Now may ask for credentials; automatic syncs use saved ones.
-    let outcome = await call(commands.settingsSyncNow(sent, mode, !auto));
+    let outcome = await call(commands.settingsSyncNow(sent, mode ? { mode, target: "" } : null, !auto));
     if (outcome.result.needsChoice) {
       if (auto) {
         notifications().notify({
@@ -181,10 +198,11 @@ async function syncSettings({ auto }: { auto: boolean }) {
         });
         return;
       }
-      mode = await chooseMode();
+      const mode = await chooseMode();
       if (!mode) return;
       sent = await syncRequest();
-      outcome = await call(commands.settingsSyncNow(sent, mode, true));
+      const answer = { mode, target: outcome.result.target ?? "" };
+      outcome = await call(commands.settingsSyncNow(sent, answer, true));
     }
     const { result, settings } = outcome;
     if (settings) useProject.setState({ settings });
@@ -240,7 +258,8 @@ export function claimAutoSync(within: number, now = Date.now(), storage: Storage
 
 const autoSyncOn = () => {
   const sync = useProject.getState().settings?.settingsSync;
-  return !!sync?.auto && !!sync.repository?.trim();
+  const target = sync?.backend === "webdav" ? sync.webdavUrl : sync?.repository;
+  return !!sync?.auto && !!target?.trim();
 };
 
 /**
@@ -295,6 +314,28 @@ export function settingsSyncActions(): Action[] {
       run: () =>
         isTauri()
           ? syncSettings({ auto: false })
+          : notifications().notify({ level: "warning", title: "This needs the desktop app" }),
+    },
+    {
+      id: "file.syncSettingsReplaceLocal",
+      title: "Overwrite This Computer's Settings…",
+      category: "File",
+      icon: "download",
+      keywords: ["settings sync", "force fetch", "overwrite", "repository"],
+      run: () =>
+        isTauri()
+          ? overwriteSettings("replaceLocal")
+          : notifications().notify({ level: "warning", title: "This needs the desktop app" }),
+    },
+    {
+      id: "file.syncSettingsReplaceRemote",
+      title: "Overwrite Repository Settings…",
+      category: "File",
+      icon: "export",
+      keywords: ["settings sync", "force push", "overwrite", "repository"],
+      run: () =>
+        isTauri()
+          ? overwriteSettings("replaceRemote")
           : notifications().notify({ level: "warning", title: "This needs the desktop app" }),
     },
   ];

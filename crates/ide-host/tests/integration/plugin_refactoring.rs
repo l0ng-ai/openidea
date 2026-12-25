@@ -14,7 +14,7 @@ use std::{path::Path, sync::Arc};
 async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let first = root.join("definition.idx");
     let second = root.join("usage.idx");
     let source = "def 😀route\nref 😀route\n";
@@ -32,6 +32,8 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         ..common::host_config(&root)
     });
     let project = host.open_light("main", &first).unwrap();
+    // Its language servers serve trusted files only.
+    host.set_file_trust(&first, true, false).await.unwrap();
     let doc = project.documents.open(&first).unwrap();
     let plugins =
         Arc::new(PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap());
@@ -115,8 +117,23 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         )
         .await
         .unwrap();
-        assert_eq!(refs.locations.len(), 3, "definitions and references, deduplicated across plugins");
-        assert_eq!(partial.lock()[0].locations.len(), 3);
+        // Find Usages leaves out the declaration the plugin indexed (#9487).
+        assert_eq!(refs.locations.len(), 2, "references only, deduplicated across plugins");
+        assert_eq!(partial.lock()[0].locations.len(), 2);
+        let with_declaration = ops::lsp::lsp_references(
+            &host,
+            "main",
+            RequestId(3),
+            doc.id,
+            pos,
+            true,
+            true,
+            false,
+            ops::Channel::new(|_| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_declaration.locations.len(), 3, "definitions and references, deduplicated across plugins");
     }
     assert!(
         ops::lsp::lsp_prepare_rename(&host, "main", doc.id, Pos::new(0, 0)).await.is_err(),
@@ -224,6 +241,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         range: ide_core::Range::new(Pos::new(0, 4), Pos::new(0, 5)),
         definition: true,
         bases: Vec::new(),
+        flavor: None,
     };
     plugins
         .index_navigation(
@@ -291,7 +309,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         )
         .await
         .unwrap();
-        assert_eq!(refs.locations.len(), 3, "open-then-closed {encoding} BOM={bom}");
+        assert_eq!(refs.locations.len(), 2, "open-then-closed {encoding} BOM={bom}");
         plugins.invalidate_client_navigation(&project.root, Some("main"), Some(std::slice::from_ref(&second)));
         ide_host::plugins::index_ops::plugin_navigation_index(
             &host,
@@ -417,6 +435,7 @@ async fn code_identifier_rename(host: &Host, plugins: &PluginHost, root: &Path, 
     std::fs::write(&model, source).unwrap();
     std::fs::write(&usage, used).unwrap();
     let project = host.open_light("ruby", &model).unwrap();
+    host.set_file_trust(&model, true, false).await.unwrap();
     let doc = project.documents.open(dunce::simplified(&model)).unwrap();
     for (path, text, version) in [(&model, source, Some(doc.version)), (&usage, used, None)] {
         plugins
@@ -557,4 +576,92 @@ async fn code_identifier_rename(host: &Host, plugins: &PluginHost, root: &Path, 
         peer.kill();
     }
     host.close_project("ruby");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indexed_rename_policy_vetoes_and_validates_before_edit_computation() {
+    let _providers = crate::common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let first = root.join("definition.idx");
+    let guarded = root.join("guarded.idx");
+    let other = root.join("other.idx");
+    let source = "def route\nref route\n";
+    let protected = "def protected\n";
+    let unrelated = "def other\nref protected\n";
+    for (path, text) in [(&first, source), (&guarded, protected), (&other, unrelated)] {
+        std::fs::write(path, text).unwrap();
+    }
+    let host = Host::new(HostConfig { local_data_dir: root.join("local"), ..common::host_config(&root) });
+    let project = host.open_light("main", &first).unwrap();
+    for path in [&first, &guarded, &other] {
+        host.set_file_trust(path, true, false).await.unwrap();
+    }
+    let plugins = Arc::new(
+        PluginHost::new(
+            root.join("plugins"),
+            Arc::new(|_: Option<&str>, _| {}),
+            Limits {
+                edit_soft: std::time::Duration::from_secs(3),
+                edit_hard: std::time::Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    plugins.set_project_policy(Arc::new(|_| true));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures");
+    plugins.install_from_dir(&fixtures.join("indexer"), &Consent::all()).unwrap();
+    plugins.install_from_dir(&fixtures.join("rename-policy"), &Consent::all()).unwrap();
+    set_editor_providers(Some(&plugins));
+    struct ClearPolicy;
+    impl Drop for ClearPolicy {
+        fn drop(&mut self) {
+            set_editor_providers(None);
+        }
+    }
+    let _clear = ClearPolicy;
+    let a = project.documents.open(&first).unwrap();
+    let b = project.documents.open(&guarded).unwrap();
+    let c = project.documents.open(&other).unwrap();
+    for (path, text, version) in
+        [(&first, source, a.version), (&guarded, protected, b.version), (&other, unrelated, c.version)]
+    {
+        plugins
+            .index_navigation(
+                &project.root,
+                Snapshot { path, text, version: Some(version), symbols: &[], scope: "app" },
+                Invocation {
+                    client: Some("main".into()),
+                    workspace_root: Some(project.root.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let at = Pos::new(0, 4);
+    let veto = ops::lsp::lsp_prepare_rename(&host, "main", b.id, at).await.unwrap_err();
+    assert_eq!(veto.kind, ErrorKind::InvalidInput);
+    assert!(veto.message.contains("generated alias"));
+    let referenced_veto = ops::lsp::lsp_prepare_rename(&host, "main", c.id, Pos::new(1, 4)).await.unwrap_err();
+    assert_eq!(referenced_veto.kind, ErrorKind::InvalidInput, "a reference may not bypass its definition policy");
+    let allowed = ops::lsp::lsp_rename_policy(&host, "main", a.id, at, None).await.unwrap();
+    assert!(allowed.applies && allowed.reason.is_none());
+    assert!(ops::lsp::lsp_prepare_rename(&host, "main", a.id, at).await.unwrap().is_some());
+    let invalid = ops::lsp::lsp_rename_policy(&host, "main", a.id, at, Some("bad name".into())).await.unwrap();
+    assert!(invalid.reason.as_deref().unwrap().contains("lowercase alias"));
+    assert_eq!(
+        ops::lsp::lsp_rename(&host, "main", RequestId(100), a.id, at, "bad name".into()).await.unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        ops::lsp::lsp_rename(&host, "main", RequestId(101), b.id, at, "newname".into()).await.unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+    let valid = ops::lsp::lsp_rename(&host, "main", RequestId(102), a.id, at, "new.route".into()).await.unwrap();
+    assert!(!valid.edit.files.is_empty(), "indexed symbol still supplies its rename edits");
+    let excluded = ops::lsp::lsp_rename_policy(&host, "main", c.id, at, Some("bad name".into())).await.unwrap();
+    assert!(!excluded.applies && excluded.reason.is_none());
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), source);
+    assert_eq!(std::fs::read_to_string(&guarded).unwrap(), protected);
 }

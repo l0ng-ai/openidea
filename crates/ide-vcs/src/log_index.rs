@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice;
 use ide_core::IdeResult;
 use redb::{Database, ReadOnlyTable, ReadableDatabase, TableDefinition};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
@@ -70,8 +70,9 @@ pub(crate) struct LogIndex {
     /// `.mailmap` as of `mailmap_stamp`: kept out of the caches, so an edit shows on the next
     /// Log refresh without a restart.
     mailmap: gix::mailmap::Snapshot,
-    mailmap_stamp: Option<(SystemTime, u64)>,
-    mailmap_loaded: bool,
+    mailmap_stamp: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    /// Bumped when the mailmap is reloaded: views filtered by author belong to one mapping.
+    pub mailmap_generation: u64,
 }
 
 impl LogIndex {
@@ -101,12 +102,26 @@ impl LogIndex {
         }
         let cg = repo.commit_graph_if_enabled().ok().flatten();
         let db = self.db.clone();
-        let txn = db.as_ref().and_then(|db| db.begin_read().ok());
-        let table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        let mut txn = db.as_ref().and_then(|db| db.begin_read().ok());
+        let mut table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        if table.is_none() {
+            // A fresh database has no table yet: the read transaction can't serve the walk,
+            // and holding it across `flush()` keeps redb from reusing pages.
+            txn = None;
+        }
         let mut stack: Vec<(ObjectId, Option<NodeEntry>)> =
             tips.iter().copied().filter(|id| !self.nodes.contains_key(id)).map(|id| (id, None)).collect();
         let mut visiting: HashSet<ObjectId> = HashSet::new();
         while let Some((id, state)) = stack.pop() {
+            if self.dirty.len() >= MAX_DIRTY_BATCH {
+                // Without a commit-graph the walk stores a record for every commit; a read
+                // transaction held across those writes keeps redb from reusing old pages.
+                drop(table.take());
+                drop(txn);
+                self.flush();
+                txn = db.as_ref().and_then(|db| db.begin_read().ok());
+                table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+            }
             if cancel.is_cancelled() {
                 return Err(ide_core::IdeError::cancelled());
             }
@@ -191,15 +206,45 @@ impl LogIndex {
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
     ) -> IdeResult<Vec<Vec<String>>> {
+        self.branches_reaching_batch(repo, commits, shallow, cancel, false)
+    }
+
+    /// The branch that colours each commit in the graph: among those whose own first-parent line
+    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
+    /// line is the spine a branch stands for, without the side branches merged into it, so a small
+    /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
+    ///
+    /// Only that one is returned: old commits are on every branch, and a repository can have
+    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
+    pub fn colour_branches_batch(
+        &mut self,
+        repo: &gix::Repository,
+        commits: &[ObjectId],
+        shallow: &HashSet<ObjectId>,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<Vec<Vec<String>>> {
+        // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
+        // that stretch by, so it is kept here; the details panel lists branches only.
+        self.branches_reaching_batch(repo, commits, shallow, cancel, true)
+    }
+
+    fn branches_reaching_batch(
+        &mut self,
+        repo: &gix::Repository,
+        commits: &[ObjectId],
+        shallow: &HashSet<ObjectId>,
+        cancel: &ide_core::CancellationToken,
+        colour: bool,
+    ) -> IdeResult<Vec<Vec<String>>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut branch_tips: Vec<(String, ObjectId)> = Vec::new();
+        let mut branch_tips: Vec<(u8, String, ObjectId)> = Vec::new();
         let mut unique_tips: Vec<ObjectId> = Vec::new();
         let platform = repo.references().map_err(gx)?;
         for reference in platform.all().map_err(gx)? {
             let Ok(mut reference) = reference else { continue };
-            if reference.target().try_name().is_some() {
+            if !colour && reference.target().try_name().is_some() {
                 continue;
             }
             let full = reference.name().as_bstr().to_owned();
@@ -214,7 +259,10 @@ impl LogIndex {
             if !unique_tips.contains(&id) {
                 unique_tips.push(id);
             }
-            branch_tips.push((label, id));
+            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
+        }
+        if colour {
+            branch_tips.sort_unstable();
         }
         self.ensure_nodes(repo, &unique_tips, shallow, cancel)?;
         let mut out = Vec::with_capacity(commits.len());
@@ -236,7 +284,8 @@ impl LogIndex {
                     if !expanded {
                         stack.push((node, true));
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            for &p in parents.iter().rev() {
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            for &p in walked.iter().rev() {
                                 if !reaches.contains_key(&p) {
                                     stack.push((p, false));
                                 }
@@ -250,7 +299,8 @@ impl LogIndex {
                             }
                         }
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            for &p in parents {
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            for &p in walked {
                                 mask |= reaches.get(&p).copied().unwrap_or(0);
                             }
                         }
@@ -264,11 +314,15 @@ impl LogIndex {
                     continue;
                 }
                 let flag = 1u64 << bit;
-                let mut names: Vec<String> = branch_tips
+                let mut reaching = branch_tips
                     .iter()
-                    .filter(|(_, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
-                    .map(|(name, _)| name.clone())
-                    .collect();
+                    .filter(|(_, _, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
+                    .map(|(_, name, _)| name.clone());
+                if colour {
+                    out.push(reaching.next().into_iter().collect());
+                    continue;
+                }
+                let mut names: Vec<String> = reaching.collect();
                 names.sort();
                 names.dedup();
                 out.push(names);
@@ -303,19 +357,33 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
-    /// Reloads `.mailmap` when the file changed since the last read, so a Log refresh applies an
-    /// edit with no restart. Called once per top-level operation, not per commit.
-    pub(crate) fn mailmap(&mut self, repo: &gix::Repository) -> &gix::mailmap::Snapshot {
-        let stamp = repo
-            .workdir()
-            .and_then(|root| std::fs::metadata(root.join(".mailmap")).ok())
-            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
-        if !self.mailmap_loaded || stamp != self.mailmap_stamp {
+    /// Reloads the mailmap when one of [`crate::Repo::mailmap_files`] changed since
+    /// the last read, so a Log refresh applies an edit with no restart. Called once per top-level
+    /// operation, not per commit.
+    pub(crate) fn mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo) {
+        let dirty = r.mailmap_dirty.swap(false, std::sync::atomic::Ordering::Acquire);
+        self.load_mailmap(repo, r, dirty);
+    }
+
+    /// [`Self::mailmap`] without taking the watcher's mark, which is for the shared index.
+    pub(crate) fn load_mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo, dirty: bool) {
+        let files = r.mailmap_files();
+        let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(&files)).collect();
+        if dirty || stamp != self.mailmap_stamp {
+            // gix opens relative mailmap.file paths from the process directory. Point its
+            // in-memory snapshot at the same worktree-relative file we watch.
+            let mut repo = repo.clone();
+            if let Ok(Some(path)) = repo.config_snapshot().trusted_path("mailmap.file")
+                && path.is_relative()
+                && let Some(file) = files.get(1)
+                && let Ok(path) = gix::path::into_bstr(file.as_path())
+            {
+                let _ = repo.config_snapshot_mut().set_value(&gix::config::tree::Mailmap::FILE, path.as_ref());
+            }
             self.mailmap = repo.open_mailmap();
             self.mailmap_stamp = stamp;
-            self.mailmap_loaded = true;
+            self.mailmap_generation += 1;
         }
-        &self.mailmap
     }
 
     /// The commit with the author mapped through `.mailmap`, as `git log --format=%aN` shows it.
@@ -378,6 +446,7 @@ impl LogIndex {
                 graph_dashed: Vec::new(),
                 dashed: Vec::new(),
                 on_current_branch: None,
+                containing_branches: Vec::new(),
                 author: text(author.name),
                 email: text(author.email),
                 committer: text(committer.name),
@@ -496,6 +565,17 @@ pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
 }
 
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
+/// The branch order of the graph's colours, as `refKindRank` in the frontend's `graph.ts`: the main
+/// branch of `origin`, other remote branches, the local main branch, other local branches.
+fn colour_rank(name: &str, remote: bool) -> u8 {
+    match (remote, name) {
+        (true, "origin/main" | "origin/master") => 0,
+        (true, _) => 1,
+        (false, "main" | "master") => 2,
+        (false, _) => 3,
+    }
+}
+
 fn drop_stale_tables(db: &Database) {
     let Ok(txn) = db.begin_write() else { return };
     let mut dropped = false;
@@ -628,6 +708,108 @@ mod tests {
     }
 
     #[test]
+    fn user_filter_follows_a_mailmap_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // The query the Log's User filter sends.
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(
+            dir.join(".mailmap"),
+            "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n",
+        )
+        .unwrap();
+        assert_eq!(repo.log(&canonical).unwrap().len(), 2);
+
+        // A watcher event is authoritative even when the writer preserves size and mtime.
+        let file = ide_core::canonicalize(dir).unwrap().join(".mailmap");
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "Different Name <different@example.com> Variant Name <variant@example.com>\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        assert!(repo.mailmap_changed(&[file]));
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_list_leaves_the_log_index_and_its_mailmap_change_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let first = commit(&dir, "a.txt", "first");
+        let second = commit(&dir, "a.txt", "second");
+        let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+        repo.enable_log_index(&tmp.path().join("cache"));
+        let range = crate::LogQuery {
+            range: Some(format!("{first}..HEAD")),
+            list_only: true,
+            limit: 1000,
+            ..Default::default()
+        };
+        let one = crate::LogQuery { list_only: true, limit: 1, ..Default::default() };
+        for list in [range, one] {
+            let index = repo.log_index.lock().unwrap();
+            std::thread::scope(|scope| {
+                let (done, listed) = std::sync::mpsc::channel();
+                let (repo, list) = (&repo, &list);
+                scope.spawn(move || done.send(repo.log(list).unwrap()));
+                let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
+                // Before the assertions: a list that waits for the index must fail, not hang.
+                drop(index);
+                assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
+            });
+        }
+        assert!(
+            repo.mailmap_dirty.load(std::sync::atomic::Ordering::Acquire),
+            "the list took the mailmap change meant for the Log"
+        );
+    }
+
+    #[test]
+    fn user_filter_follows_an_edit_of_the_file_mailmap_file_names() {
+        check_configured_mailmap(false);
+        check_configured_mailmap(true);
+    }
+
+    fn check_configured_mailmap(relative: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.as_path();
+        git(dir, &["init", "-q"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "--allow-empty", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let mailmap = if relative { dir } else { tmp.path() }.join("authors.map");
+        std::fs::write(&mailmap, "# none yet\n").unwrap();
+        git(dir, &["config", "mailmap.file", if relative { "authors.map" } else { mailmap.to_str().unwrap() }]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // Restricted Mode reads no repository config, `mailmap.file` included.
+        repo.set_execution_allowed(true);
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(&mailmap, "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n")
+            .unwrap();
+        let commits = repo.log(&canonical).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Canonical Name", "Canonical Name"]);
+    }
+
+    #[test]
     fn mailmap_shows_canonical_authors_and_refreshes_after_an_edit() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -659,17 +841,24 @@ mod tests {
         let all = repo.log(&crate::LogQuery::default()).unwrap();
         let other = all.iter().find(|c| c.author == "Other Name").expect("the unmapped author stays raw");
         assert_eq!(other.email, "other@example.com");
-        // The User filter lists the canonical identity once, without the variant duplicate.
+        // The User filter lists the canonical identity once, without the variant duplicate,
+        // newest first.
         assert_eq!(
             repo.log_users().unwrap(),
-            ["Canonical Name <canonical@example.com>", "Other Name <other@example.com>"]
+            ["Other Name <other@example.com>", "Canonical Name <canonical@example.com>"]
         );
+        // A filter run before the edit finds nothing under the name the edit introduces.
+        let renamed = crate::LogQuery { authors: vec!["renamed".into()], summary_only: true, ..Default::default() };
+        assert!(repo.log(&renamed).unwrap().is_empty());
         // Editing `.mailmap` takes effect on the next Log refresh, with no restart.
         std::fs::write(
             dir.join(".mailmap"),
             "Renamed Canonical <canonical@example.com> Variant Name <variant@example.com>\n",
         )
         .unwrap();
+        // The same filter matches the new name, not the view cached under the old mapping.
+        let commits = repo.log(&renamed).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
         let commits = repo.log(&canonical).unwrap();
         assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
     }

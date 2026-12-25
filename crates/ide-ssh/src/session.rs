@@ -22,7 +22,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+#[cfg(target_os = "macos")]
+mod gssapi;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -41,6 +45,11 @@ pub trait KeyPassphrases: Send + Sync {
     /// Asks for `key`'s passphrase (`retry`: the previous one was wrong); `None` when nobody can
     /// be asked.
     fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer>;
+    /// An additional server password after public-key authentication; the answer is not saved.
+    /// `None` when nobody can be asked.
+    fn ask_password(&self, _user: &str, _host: &str) -> Option<PromptAnswer> {
+        None
+    }
     /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
 }
@@ -159,8 +168,10 @@ pub struct Session {
     label: String,
     /// The config's `LocalForward` / `RemoteForward`s, started by [`Session::start_forwards`].
     forwards: Vec<PortForward>,
-    /// `LocalForward` listeners, stopped with the session.
-    listeners: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// `LocalForward` listeners, stopped with the session or when the configuration changes.
+    listeners: Mutex<Vec<JoinHandle<()>>>,
+    /// Serialises [`Session::stop_config_forwards`] so a reconnect can wait for the ports.
+    stopping_forwards: tokio::sync::Mutex<bool>,
     /// The `RemoteForward`s the client accepts connections for, the config's and those added
     /// by [`Session::forward_remote`].
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
@@ -200,7 +211,7 @@ impl Session {
     }
 
     /// [`Session::connect`], unlocking encrypted identity files with `keys`. Time spent waiting
-    /// for a passphrase doesn't count towards the connect timeout.
+    /// for a credential doesn't count towards the connect timeout.
     pub async fn connect_with(
         target: &SshTarget,
         secret: Option<&str>,
@@ -259,7 +270,25 @@ impl Session {
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
-            authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
+                && remaining_methods.contains(&russh::MethodKind::Password)
+            {
+                let question = keys.and_then(|k| k.ask_password(&hop.user, &hop.host)).ok_or_else(|| {
+                    denied(format!(
+                        "SSH server requires a password after public key authentication for {}",
+                        hop.label()
+                    ))
+                })?;
+                let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
+                auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
+                if !auth.success() {
+                    return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
+                }
+            }
+            if !auth.success() {
+                return Err(denied(format!("SSH authentication failed for {}", hop.label())).into());
+            }
             sessions.push(handle);
             remote_forwards = forwards;
         }
@@ -271,6 +300,7 @@ impl Session {
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
+            stopping_forwards: tokio::sync::Mutex::new(false),
             remote_forwards,
         })
     }
@@ -288,11 +318,7 @@ impl Session {
                     Err(e) => tracing::warn!("{}: RemoteForward {what} failed: {e}", self.label),
                 },
                 ForwardDirection::Local => {
-                    let bind = match f.bind.as_str() {
-                        "localhost" => "127.0.0.1",
-                        "" => "0.0.0.0",
-                        b => b,
-                    };
+                    let bind = local_bind(&f.bind);
                     match tokio::net::TcpListener::bind((bind, f.port)).await {
                         Ok(listener) => {
                             let task = tokio::spawn(local_forward(
@@ -301,7 +327,7 @@ impl Session {
                                 f.host.clone(),
                                 f.host_port,
                             ));
-                            self.listeners.lock().push(task.abort_handle());
+                            self.listeners.lock().push(task);
                             tracing::info!("{}: LocalForward {what}", self.label);
                         }
                         Err(e) => tracing::warn!("{}: LocalForward {what} failed: {e}", self.label),
@@ -326,6 +352,38 @@ impl Session {
         Ok(RemoteForward { port: bound, session: Arc::downgrade(self), runtime: tokio::runtime::Handle::current() })
     }
 
+    /// Aborts configuration `LocalForward` listeners without waiting for the ports to close.
+    pub(crate) fn abort_config_listeners(&self) {
+        for listener in self.listeners.lock().iter() {
+            listener.abort();
+        }
+    }
+
+    /// Stops this session's configuration `LocalForward` / `RemoteForward`s and waits until each
+    /// local port can be bound again. Dynamic [`Session::forward_remote`] leases stay, and the
+    /// SSH connection itself stays open.
+    pub(crate) async fn stop_config_forwards(&self) {
+        let mut stopped = self.stopping_forwards.lock().await;
+        if *stopped {
+            return;
+        }
+        let handles: Vec<_> = self.listeners.lock().drain(..).collect();
+        for handle in &handles {
+            handle.abort();
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+        for f in self.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote) {
+            let _ = self.handle.cancel_tcpip_forward(f.bind.clone(), u32::from(f.port)).await;
+            self.remote_forwards.lock().retain(|r| r.port != f.port || r.bind != f.bind);
+        }
+        for f in self.forwards.iter().filter(|f| f.direction == ForwardDirection::Local) {
+            wait_until_port_free(local_bind(&f.bind), f.port).await;
+        }
+        *stopped = true;
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -344,15 +402,25 @@ impl Session {
     /// Starts `command` and returns its stdin / stdout as one byte stream (stderr is dropped).
     /// Commands are POSIX shell, run by `sh` whatever the login shell ([`crate::shell::posix_command`]).
     pub async fn exec_stream(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
+        self.exec_stream_raw(&crate::shell::posix_command(command)).await
+    }
+
+    /// [`Self::exec_stream`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_stream_raw(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
         let channel = self.handle.channel_open_session().await?;
-        channel.exec(true, crate::shell::posix_command(command)).await?;
+        channel.exec(true, command).await?;
         Ok(channel.into_stream())
     }
 
     /// Runs `command` (POSIX shell, run by `sh` whatever the login shell) and collects its output.
     pub async fn exec(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
+        self.exec_raw(&crate::shell::posix_command(command), stdin).await
+    }
+
+    /// [`Self::exec`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_raw(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
         let mut channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
+        channel.exec(true, command).await.map_err(|e| self.failed(e))?;
         if let Some(input) = stdin {
             channel.data(input).await.map_err(|e| self.failed(e))?;
         }
@@ -492,10 +560,16 @@ impl Session {
         data: &[u8],
         progress: &(dyn Fn(f64) + Send + Sync),
     ) -> IdeResult<()> {
-        use std::io::Write as _;
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(data)?;
-        self.put_gzip_with_progress(remote, &gz.finish()?, progress).await
+        let data = data.to_vec();
+        let packed = tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(&data)?;
+            gz.finish()
+        })
+        .await
+        .map_err(|e| io(e.to_string()))??;
+        self.put_gzip_with_progress(remote, &packed, progress).await
     }
 
     /// Sends an already compressed gzip stream; the remote file contains the decoded bytes.
@@ -527,24 +601,37 @@ impl Session {
         };
         // A command that exits early (no gzip, a folder it cannot write) stops reading: a
         // write would wait for channel window forever, so each one races the exit.
-        let mut exit = std::pin::pin!(process.wait());
-        let mut sent = 0;
-        for chunk in packed.chunks(256 * 1024) {
+        let uploaded = async {
+            let mut exit = std::pin::pin!(process.wait());
+            let mut sent = 0;
+            for chunk in packed.chunks(256 * 1024) {
+                tokio::select! {
+                    written = process.write(chunk) => written?,
+                    code = &mut exit => return Err(failed(code)),
+                }
+                sent += chunk.len();
+                progress(sent as f64 / packed.len().max(1) as f64);
+            }
             tokio::select! {
-                written = process.write(chunk) => written?,
+                closed = process.eof() => closed?,
                 code = &mut exit => return Err(failed(code)),
             }
-            sent += chunk.len();
-            progress(sent as f64 / packed.len().max(1) as f64);
+            match exit.await {
+                Some(0) => Ok(()),
+                code => Err(failed(code)),
+            }
         }
-        tokio::select! {
-            closed = process.eof() => closed?,
-            code = &mut exit => return Err(failed(code)),
+        .await;
+        if uploaded.is_err() {
+            self.remove_remote_file(remote).await;
         }
-        match exit.await {
-            Some(0) => Ok(()),
-            code => Err(failed(code)),
-        }
+        uploaded
+    }
+
+    /// Best effort: an SSH drop does not guarantee the host removes a `.part` immediately.
+    async fn remove_remote_file(&self, remote: &str) {
+        let q = crate::shell::quote;
+        let _ = self.exec(&format!("rm -f {}", q(remote)), None).await;
     }
 
     /// An SFTP session on its own channel.
@@ -577,13 +664,27 @@ pub struct RemoteProcess {
     hangup: Arc<tokio::sync::Notify>,
 }
 
+/// Forces the next upload `write` / `eof` to fail while the SSH session stays up.
+#[cfg(test)]
+static FAIL_UPLOAD_WRITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static FAIL_UPLOAD_EOF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl RemoteProcess {
     pub async fn write(&self, data: &[u8]) -> IdeResult<()> {
+        #[cfg(test)]
+        if FAIL_UPLOAD_WRITE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io("test write failure"));
+        }
         self.write.data(data).await.map_err(|e| io(e.to_string()))
     }
 
     /// Closes stdin.
     pub async fn eof(&self) -> IdeResult<()> {
+        #[cfg(test)]
+        if FAIL_UPLOAD_EOF.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io("test eof failure"));
+        }
         self.write.eof().await.map_err(|e| io(e.to_string()))
     }
 
@@ -624,6 +725,28 @@ fn io(message: impl Into<String>) -> IdeError {
     IdeError::new(ErrorKind::Io, message)
 }
 
+fn local_bind(bind: &str) -> &str {
+    match bind {
+        "localhost" => "127.0.0.1",
+        "" => "0.0.0.0",
+        b => b,
+    }
+}
+
+/// Waits until `bind:port` can be bound, so a replacement session can take the same `LocalForward`.
+async fn wait_until_port_free(bind: &str, port: u16) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        match tokio::net::TcpListener::bind((bind, port)).await {
+            Ok(listener) => {
+                drop(listener);
+                return;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
 /// A `LocalForward` listener: each connection goes through a `direct-tcpip` channel to
 /// `host:port` from the SSH host, while the session lives.
 async fn local_forward(listener: tokio::net::TcpListener, session: std::sync::Weak<Session>, host: String, port: u16) {
@@ -661,7 +784,7 @@ async fn remote_forward(channel: russh::Channel<Msg>, reply: client::ChannelOpen
 
 #[derive(Debug)]
 enum HostKeyIssue {
-    Unknown(PublicKey),
+    Unknown(Box<PublicKey>),
     Changed(usize),
 }
 
@@ -692,7 +815,7 @@ impl client::Handler for Client {
             Ok(false) | Err(_) if self.host_key_policy == HostKeyPolicy::AcceptNew && self.learn(&key) => {
                 return Ok(true);
             }
-            Ok(false) | Err(_) => HostKeyIssue::Unknown(key),
+            Ok(false) | Err(_) => HostKeyIssue::Unknown(Box::new(key)),
         };
         *self.issue.lock() = Some(issue);
         Ok(false)
@@ -898,7 +1021,7 @@ where
         Some(HostKeyIssue::Unknown(key)) => ConnectError::UnknownHostKey(Box::new(UnknownHostKey {
             host: hop.host.clone(),
             port: hop.port,
-            key,
+            key: *key,
             known_hosts: hop.known_hosts.clone(),
         })),
         Some(HostKeyIssue::Changed(line)) => ConnectError::Other(IdeError::new(
@@ -947,15 +1070,18 @@ async fn rsa_hash(handle: &Handle<Client>) -> Option<HashAlg> {
     handle.best_supported_rsa_hash().await.ok().flatten().flatten()
 }
 
-async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<bool> {
+async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<client::AuthResult> {
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash(handle).await);
-    let r = handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))?;
-    Ok(r.success())
+    handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))
 }
 
-/// What the SSH agent's identities did: one was accepted, or these public keys were refused.
+fn auth_progress(result: &client::AuthResult) -> bool {
+    matches!(result, client::AuthResult::Success | client::AuthResult::Failure { partial_success: true, .. })
+}
+
+/// What the agent's identities did: accepted (including partial success), or these keys refused.
 enum AgentAuth {
-    Accepted,
+    Accepted(client::AuthResult),
     Refused(Vec<PublicKey>),
 }
 
@@ -975,14 +1101,16 @@ async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> AgentAuth {
         let ok = match id {
             keys::agent::AgentIdentity::PublicKey { key, .. } => {
                 refused.push(key.clone());
-                handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map(|r| r.success())
+                handle.authenticate_publickey_with(user, key, hash, &mut agent).await
             }
             keys::agent::AgentIdentity::Certificate { certificate, .. } => {
-                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await.map(|r| r.success())
+                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await
             }
         };
-        if ok.unwrap_or(false) {
-            return AgentAuth::Accepted;
+        if let Ok(result) = ok
+            && auth_progress(&result)
+        {
+            return AgentAuth::Accepted(result);
         }
     }
     AgentAuth::Refused(refused)
@@ -1063,7 +1191,7 @@ async fn authenticate(
     secret: Option<&str>,
     passphrases: Option<&dyn KeyPassphrases>,
     waited: &UserWait,
-) -> IdeResult<()> {
+) -> IdeResult<client::AuthResult> {
     let user = hop.user.as_str();
     let failed = || denied(format!("SSH authentication failed for {}", hop.label()));
     match mode {
@@ -1071,8 +1199,7 @@ async fn authenticate(
             let Some(password) = secret else {
                 return Err(denied(format!("SSH password required for {}", hop.label())));
             };
-            let r = handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))?;
-            if r.success() { Ok(()) } else { Err(failed()) }
+            handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))
         }
         SshAuth::KeyPair => {
             if key_file.trim().is_empty() {
@@ -1080,14 +1207,22 @@ async fn authenticate(
             }
             let path = expand(key_file.trim());
             let key = load_key(&path, secret)?;
-            if with_key(handle, user, key).await? { Ok(()) } else { Err(failed()) }
+            with_key(handle, user, key).await
         }
         SshAuth::OpenSsh => {
-            if handle.authenticate_none(user).await.map(|r| r.success()).unwrap_or(false) {
-                return Ok(());
+            if let Ok(result) = handle.authenticate_none(user).await {
+                if auth_progress(&result) {
+                    return Ok(result);
+                }
+                #[cfg(target_os = "macos")]
+                if let client::AuthResult::Failure { remaining_methods, .. } = result
+                    && let Some(auth) = gssapi::authenticate(handle, hop, &remaining_methods).await?
+                {
+                    return Ok(auth);
+                }
             }
             let refused = match with_agent(handle, hop).await {
-                AgentAuth::Accepted => return Ok(()),
+                AgentAuth::Accepted(result) => return Ok(result),
                 AgentAuth::Refused(keys) => keys,
             };
             let files: Vec<PathBuf> = if hop.identity_files.is_empty() {
@@ -1119,8 +1254,9 @@ async fn authenticate(
                         continue;
                     }
                 };
-                if with_key(handle, user, key).await? {
-                    return Ok(());
+                let result = with_key(handle, user, key).await?;
+                if auth_progress(&result) {
+                    return Ok(result);
                 }
             }
             match locked {
@@ -1149,6 +1285,7 @@ fn load_key(path: &Path, passphrase: Option<&str>) -> IdeResult<keys::PrivateKey
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::server::Server as _;
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ssh").join(name)
@@ -1188,5 +1325,162 @@ mod tests {
             .await;
         assert_eq!(answered, ());
         assert!(waited.deadline(start).unwrap() >= start + CONNECT_TIMEOUT + Duration::from_millis(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn user_wait_preserves_the_remaining_connection_budget() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        waited.answer(tokio::time::sleep(Duration::from_secs(120))).await;
+        let deadline = waited.deadline(start).unwrap();
+        assert!(deadline > Instant::now() + Duration::from_secs(24));
+        assert!(deadline <= Instant::now() + Duration::from_secs(25));
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        assert!(deadline <= Instant::now());
+    }
+
+    /// SSH server that keeps a gzip upload channel open so `wait` cannot hide a write/eof error.
+    #[derive(Clone)]
+    struct UploadSshd {
+        exec_log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl russh::server::Server for UploadSshd {
+        type Handler = UploadSshd;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> UploadSshd {
+            self.clone()
+        }
+    }
+
+    impl russh::server::Handler for UploadSshd {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(if user == "dev" && password == "secret" {
+                russh::server::Auth::Accept
+            } else {
+                russh::server::Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let command = String::from_utf8_lossy(data).into_owned();
+            self.exec_log.lock().push(command.clone());
+            session.channel_success(channel)?;
+            if command.contains("gzip -dc") {
+                return Ok(());
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    async fn upload_sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
+        let config = Arc::new(russh::server::Config {
+            keys: vec![keys::decode_secret_key(include_str!("../tests/fixtures/ssh/host"), None).unwrap()],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = UploadSshd { exec_log };
+        tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+        port
+    }
+
+    async fn connect_upload_sshd(port: u16, known_hosts: PathBuf) -> Session {
+        let files = SshFiles { known_hosts: known_hosts.clone(), config: None };
+        let target = SshTarget {
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "dev".into(),
+            auth: SshAuth::Password,
+            ..Default::default()
+        };
+        match Session::connect(&target, Some("secret"), &files).await {
+            Err(ConnectError::UnknownHostKey(k)) => {
+                k.trust(&known_hosts).unwrap();
+                Session::connect(&target, Some("secret"), &files).await.unwrap()
+            }
+            other => other.unwrap(),
+        }
+    }
+
+    async fn wait_for_command(log: &Mutex<Vec<String>>, needle: &str) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let commands = log.lock().clone();
+            if commands.iter().any(|c| c.contains(needle)) {
+                return commands;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "timed out waiting for {needle}, got: {commands:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn assert_removed_own_part(commands: &[String], own: &str, other: &str) {
+        assert!(
+            commands.iter().any(|c| c.contains("rm -f") && c.contains(own)),
+            "expected rm of the failed upload's .part {own}, got: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|c| c.contains("rm -f") && c.contains(other)),
+            "must not rm another upload's .part {other}, got: {commands:?}"
+        );
+    }
+
+    /// A write or eof error must still drop this upload's `.part`, and leave any other `.part` alone.
+    #[tokio::test]
+    async fn a_write_or_eof_failure_removes_its_own_partial_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_log = Arc::new(Mutex::new(Vec::new()));
+        let port = upload_sshd(exec_log.clone()).await;
+        let session = connect_upload_sshd(port, tmp.path().join("known_hosts")).await;
+        let other = "openidea-server.other-1-2.part";
+        let data = b"server binary bytes";
+
+        let write_part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.writefail-4242-99.part";
+        FAIL_UPLOAD_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = tokio::time::timeout(Duration::from_secs(10), session.put(write_part, data))
+            .await
+            .expect("the upload must end when the write fails")
+            .unwrap_err();
+        assert!(err.message.contains("test write failure"), "{}", err.message);
+        wait_for_command(&exec_log, "openidea-server.writefail-4242-99.part").await;
+        let commands = wait_for_command(&exec_log, "rm -f").await;
+        assert_removed_own_part(&commands, "openidea-server.writefail-4242-99.part", other);
+
+        exec_log.lock().clear();
+        let eof_part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.eoffail-4242-99.part";
+        FAIL_UPLOAD_EOF.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = tokio::time::timeout(Duration::from_secs(10), session.put(eof_part, data))
+            .await
+            .expect("the upload must end when eof fails")
+            .unwrap_err();
+        assert!(err.message.contains("test eof failure"), "{}", err.message);
+        wait_for_command(&exec_log, "openidea-server.eoffail-4242-99.part").await;
+        let commands = wait_for_command(&exec_log, "rm -f").await;
+        assert_removed_own_part(&commands, "openidea-server.eoffail-4242-99.part", other);
     }
 }

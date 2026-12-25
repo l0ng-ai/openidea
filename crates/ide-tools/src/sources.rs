@@ -203,11 +203,11 @@ fn file_name(url: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `http(s)://…` tokens in markdown / plain text.
+/// `https://…` tokens in markdown / plain text.
 fn extract_links(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(i) = rest.find("https://").or_else(|| rest.find("http://")) {
+    while let Some(i) = rest.find("https://") {
         let tail = &rest[i..];
         let end = tail
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | '(' | '"' | '\'' | '<' | '>' | ']' | '[' | '`'))
@@ -401,6 +401,11 @@ pub fn sha256_file(path: &std::path::Path) -> IdeResult<String> {
     let mut hasher = sha2::Sha256::new();
     std::io::copy(&mut f, &mut hasher)?;
     Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
 }
 
 #[cfg(test)]

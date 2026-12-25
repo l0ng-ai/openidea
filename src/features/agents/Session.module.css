@@ -1,22 +1,25 @@
 .session {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --session-content-width: var(--agent-conversation-width);
   --session-card-width: 80%;
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
 }
 
 .conversation {
-  container-type: inline-size;
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -25,8 +28,8 @@
 .docked {
   overflow: hidden;
 }
-.fitWidth .stream > * {
-  width: 100%;
+.fitWidth .stream {
+  --session-content-width: 100%;
 }
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
@@ -177,9 +180,30 @@
   padding: 2px var(--space-2);
   --icon-color: currentColor;
 }
+.timeDivider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--agent-chat-head-gap);
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.timeDividerRule {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.timeDividerLabel {
+  flex: none;
+  white-space: nowrap;
+}
 
 /* The conversation with its find bar. */
 .streamArea {
+  --nav-size: var(--toolbar-icon-button-size, var(--h-control));
   min-width: 0;
   position: relative;
   flex: 1;
@@ -196,9 +220,17 @@
   overflow-x: hidden;
   overscroll-behavior-y: none;
   overflow-anchor: none;
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
+  /* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+     measure) without toggling `content-visibility: hidden` on the scroll container, which forces
+     WebKit to discard and synchronously re-lay out every row when returning to a kept-alive tab. */
+  contain: strict;
+  /* Keep the navigation gutter stable when Jump to Latest appears. */
+  padding: var(--agent-chat-stream-padding);
+  padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -206,16 +238,16 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
-  max-width: 100%;
-  margin-inline: auto;
+  /* Centre capped rows across the whole pane, including the navigation gutter. */
+  margin-left: auto;
+  margin-right: max(0px, (100% - var(--session-content-width) - var(--nav-size)) / 2);
   box-sizing: border-box;
   /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
      never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
@@ -223,13 +255,24 @@
      40 crossings. */
   will-change: transform;
 }
+/* The one-line working row has no 2048px crossings to guard against, and in its own layer
+   WebKit left old frames of the elapsed time painted under the new ones (#11337). */
+.stream > .working {
+  will-change: auto;
+}
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
-/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
+/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`),
+   and releases its compositing layer while skipped so long histories don't bloat WebKit's layer tree. */
 .conversationRow[data-measured]:not([data-near]) {
   content-visibility: auto;
+  will-change: auto;
 }
 /* WebKit leaves a stale selection highlight on rows that skipped rendering (`useOffscreenRows`). */
 .conversationRow[data-measured][data-selection] {
@@ -239,51 +282,43 @@
    universal adjacent-sibling rule makes Chromium restyle whole sibling subtrees on every
    DOM insertion anywhere in the window, which costs every editor scroll frame. */
 .stream > :where(:not(:first-child)) {
-  margin-top: var(--space-3);
+  margin-top: var(--agent-chat-row-gap);
 }
 .stream > [data-process] + [data-process] {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .stream:focus {
   outline: none;
 }
-/* Scrolled up: one click back to the latest message, centred over the stream's end like the conversation. */
 .jumpToLatest {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  right: var(--space-3);
   bottom: var(--space-2);
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--h-control-small);
-  height: var(--h-control-small);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-toolbar-button);
-  background: var(--bg-app);
-  color: var(--fg-muted);
-}
-/* Over the stream's text: keep it opaque against the icon button's translucent hover fill. */
-.streamArea .jumpToLatest:not(:disabled):hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
 }
 
-/* Minimal right-edge turn navigation rail for long multi-turn conversations. */
-.turnRail {
+/* Quiet right-edge position rail that expands into a scrollable outline popover on hover. */
+.turnNav {
   position: absolute;
-  top: 50%;
-  right: var(--space-1-5);
-  transform: translateY(-50%);
-  z-index: 3;
+  top: var(--space-3);
+  bottom: calc(var(--space-3) + var(--nav-size));
+  left: 0;
+  right: var(--space-3);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.turnRail {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: var(--space-0-5);
-  max-height: calc(100% - 24px);
-  padding: var(--space-1) 2px;
+  max-height: 100%;
+  /* Left padding acts as an invisible hover bridge between the outline popover and the rail. */
+  padding: var(--space-1-5) 2px var(--space-1-5) var(--space-2);
 }
 .turnRailTick {
   position: relative;
@@ -296,7 +331,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
 }
 .turnRailTick:focus-visible {
   outline: 1px solid var(--focus-ring);
@@ -304,15 +338,21 @@
 }
 .turnRailBar {
   display: block;
-  width: 8px;
+  width: 10px;
   height: 2px;
   border-radius: 1px;
   background: var(--fg-faint);
-  opacity: 0.55;
+  opacity: 0.5;
   transition:
     width var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick[data-steered] .turnRailBar {
+  width: 6px;
+}
+.turnNavOpen .turnRailBar {
+  opacity: 0.35;
 }
 .turnRailTick:hover .turnRailBar,
 .turnRailTick:focus-visible .turnRailBar {
@@ -320,44 +360,165 @@
   background: var(--fg-secondary);
   opacity: 1;
 }
-.turnRailTickActive .turnRailBar {
+.turnRailTick.turnRailTickActive .turnRailBar,
+.turnRailTick.turnRailTickActive:hover .turnRailBar,
+.turnRailTick.turnRailTickActive:focus-visible .turnRailBar {
   width: 14px;
   background: var(--accent);
   opacity: 1;
 }
-.turnRailLabel {
-  position: absolute;
-  right: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-1);
-  max-width: 240px;
-  padding: 3px var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+.turnOutline {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(312px, calc(100% - 32px));
+  max-height: min(420px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup);
   background: var(--bg-popup);
   box-shadow: var(--shadow-popup);
   color: var(--fg);
-  font-size: var(--fs-tiny, 11px);
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
 }
-.turnRailNum {
+.turnOutlineHeader {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-1) var(--space-1-5);
+}
+.turnOutlineTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 22px;
+  padding: 0 var(--space-1);
+}
+.turnOutlineTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.turnOutlineFilter {
+  width: 100%;
+  min-height: 24px;
+  font-size: var(--fs-small);
+}
+.turnOutlineCount {
   flex: none;
   color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turnOutlineList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  outline: none;
+}
+.turnOutlineSpacer {
+  position: relative;
+  width: 100%;
+}
+.turnOutlineItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2) 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  text-align: left;
+}
+.turnOutlineItem:hover {
+  background: var(--bg-tree-hover);
+}
+.turnOutlineItem:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.turnOutlineItemSteered {
+  padding-left: 22px;
+  color: var(--fg-secondary);
+}
+.turnOutlineItemSteered::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.turnOutlineItemActive {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.turnOutlineItemActive::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.turnOutlineItemHighlighted,
+.turnOutlineItemActive:not(:hover) {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineItemHighlighted:hover,
+.turnOutlineItemActive:hover {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineNum {
+  flex: none;
+  min-width: 34px;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-.turnRailPreview {
+.turnOutlineItemSteered .turnOutlineNum {
+  color: var(--fg-faint);
+}
+.turnOutlineItemActive .turnOutlineNum {
+  color: var(--link);
+  font-weight: 600;
+}
+.turnOutlineItemActive.turnOutlineItemSteered::after {
+  background: var(--link);
+  opacity: 0.4;
+}
+.turnOutlineText {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-@container (max-width: 560px) {
-  .turnRail {
-    display: none;
-  }
+.turnOutlineEmpty {
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.session[data-narrow-560] .turnRail {
+  display: none;
+}
+.session[data-narrow-560] .turnNavPinned .turnOutline {
+  width: min(312px, calc(100% - 4px));
 }
 /* Your message with its actions, shown on hover. */
 .message {
@@ -373,7 +534,7 @@
   justify-content: flex-start;
   gap: var(--space-2);
   min-height: var(--h-control-small);
-  margin-bottom: calc(var(--space-2) / 2);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .messageTime {
   -webkit-user-select: none;
@@ -428,9 +589,37 @@
   user-select: none;
 }
 .agentMessage {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--agent-chat-agent-gap);
+}
+/* Quiet clock badge on intermediate agent updates, revealed on hover/focus without shifting flow. */
+.stepTime {
+  position: absolute;
+  bottom: calc(100% + var(--space-0-5));
+  right: 0;
+  z-index: 1;
+  padding: 1px var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+  background: var(--bg-elev);
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.agentMessage:hover > .stepTime,
+.agentMessage:focus-within > .stepTime {
+  opacity: 1;
+  pointer-events: auto;
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -439,12 +628,10 @@
   display: flex;
   align-items: center;
   min-height: var(--h-control-small);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .agentAuthor > .role {
   margin-bottom: 0;
-}
-:where(.conversationRow[data-author]) > :nth-child(2) {
-  margin-top: calc(var(--space-2) / 2);
 }
 .conversationRow > .process,
 .conversationRow > .permissionLine {
@@ -457,32 +644,27 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@container (max-width: 640px) {
-  .stream {
-    --session-card-width: 96%;
-  }
+.session[data-narrow-640] .stream {
+  --session-card-width: 96%;
 }
 /* A narrower session: the provider shows its icon alone. */
-@container (max-width: 560px) {
-  .providerName {
-    display: none;
-  }
+.session[data-narrow-560] .providerName {
+  display: none;
 }
 /* A narrow docked session: what the IDE shows elsewhere (the project's branch) is left out. */
-@container (max-width: 420px) {
-  .shownElsewhere {
-    display: none;
-  }
-  .processBody {
-    padding-left: var(--space-2);
-  }
-  .processBody > .thoughtEntry ~ .toolEntry {
-    padding-left: var(--space-3);
-  }
-  .processBody > .thoughtEntry ~ .toolCard {
-    padding-left: 0;
-    margin-left: var(--space-3);
-  }
+.session[data-narrow-420] .shownElsewhere {
+  display: none;
+}
+.session[data-narrow-420] .processBody,
+.session[data-narrow-420] .planBody {
+  padding-left: var(--space-2);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolEntry {
+  padding-left: var(--space-3);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolCard {
+  padding-left: 0;
+  margin-left: var(--space-3);
 }
 .messageActions {
   display: inline-flex;
@@ -567,13 +749,16 @@
 .user {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: var(--agent-chat-bubble-padding-y) var(--agent-chat-bubble-padding-x);
   border-radius: var(--radius-tab);
   background: var(--bg-hover);
   color: var(--fg);
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Each line takes the direction of its first strong character (Persian, Arabic, Hebrew). */
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
 /* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
@@ -625,11 +810,11 @@
 }
 
 .markdown {
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
 .markdown :global(p) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global(p:last-child) {
   margin-bottom: 0;
@@ -656,8 +841,8 @@
     2px 0 0 var(--md-code-bg);
 }
 .markdown :global(pre) {
-  margin: 0 0 8px;
-  padding: 8px 10px;
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding: var(--agent-chat-code-padding-y) var(--agent-chat-code-padding-x);
   border-radius: var(--radius-small);
   background: var(--md-code-bg);
   overflow: auto;
@@ -666,12 +851,12 @@
   display: block;
   background: none;
   box-shadow: none;
-  /* A chosen code size wins over the chat-derived one; inline code stays with the chat. */
-  font-size: var(--agent-fs-code-chosen, var(--agent-fs-small, var(--fs-small)));
+  /* A chosen code size wins; inline code stays with the chat. */
+  font-size: var(--agent-fs-code-chosen, var(--agent-fs-code, var(--fs-code)));
 }
 .codeBlock {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .codeBlock > :global(pre) {
   margin: 0;
@@ -729,7 +914,7 @@
 /* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global([data-mermaid] > pre) {
   margin: 0;
@@ -761,11 +946,10 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :global(.mermaid-output svg[data-natural-width]) {
-  display: block;
-  margin: 0 var(--mermaid-margin-right, auto) 0 var(--mermaid-margin-left, auto);
-  width: calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
+/* Mermaid sizes label boxes before the host inherits the chat's wrapping; wrapping a
+   name onto a second line then clips it outside the foreignObject. */
+.markdown :global(.mermaid-drawing) {
+  overflow-wrap: normal;
 }
 .markdown :global([data-mermaid-state="error"] > .mermaid-output) {
   margin-top: 6px;
@@ -782,8 +966,8 @@
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
-  margin: 0 0 8px;
-  padding-left: var(--md-list-indent);
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding-inline-start: var(--md-list-indent);
   list-style: none;
 }
 .markdown :global(ol) {
@@ -797,9 +981,12 @@
 .markdown :global(li) {
   position: relative;
 }
+.markdown :global(li + li) {
+  margin-top: var(--agent-chat-list-gap);
+}
 .markdown :global(li)::before {
   position: absolute;
-  right: calc(100% + 0.45em);
+  inset-inline-end: calc(100% + 0.45em);
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
@@ -822,7 +1009,7 @@
 }
 .markdown :global(table) {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   overflow: auto;
   border-collapse: collapse;
 }
@@ -839,7 +1026,7 @@
 .markdown :global(h4),
 .markdown :global(h5),
 .markdown :global(h6) {
-  margin: 12px 0 6px;
+  margin: calc(var(--agent-chat-block-gap) * 1.5) 0 calc(var(--agent-chat-block-gap) * 0.75);
   color: var(--fg-strong);
   font-size: 1em;
   font-weight: 600;
@@ -850,13 +1037,13 @@
   font-size: calc(var(--fs-input-large) + var(--agent-font-zoom, 0px));
 }
 .markdown :global(blockquote) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
-  margin: 8px 0;
+  margin: var(--agent-chat-block-gap) 0;
   border: 0;
   border-top: 1px solid var(--border);
 }
@@ -975,6 +1162,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Gives way before the title it follows. */
+.compactionTokens {
+  composes: toolTitle;
+  flex-shrink: 1000;
+  color: var(--fg-subtle);
+}
 .toolChevron {
   flex: none;
 }
@@ -1044,6 +1237,60 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.processTime {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.processSummary:hover > .processTime,
+.processSummary:focus-visible > .processTime {
+  opacity: 1;
+}
+.session[data-narrow-420] .processTime {
+  display: none;
+}
+.processStat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 26%;
+  white-space: nowrap;
+}
+
+.processStat > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+  font: inherit;
+}
+
+.processStat button:is(:hover, :focus-visible) {
+  border-radius: var(--radius-row);
+  background: var(--bg-toolbar-hover);
+  box-shadow: 0 0 0 var(--space-0-5) var(--bg-toolbar-hover);
+}
+
+.processFailed {
+  flex: none;
+}
+
+.processFailed > :last-child {
+  color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
+}
+
+.session[data-narrow-580] .processStat:not(.processFailed) {
+  display: none;
+}
+
 /* What the run is doing now, after its counts. */
 .processCurrent {
   flex: 1 1 0;
@@ -1087,18 +1334,71 @@
   color: var(--fg-secondary);
 }
 
-.plan {
-  display: grid;
-  gap: var(--space-0-5);
+.planSummaryLabel {
+  flex: none;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.planTitle {
+.planSummarySep {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.planSummaryCurrent {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planBody {
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+}
+.planList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
   font-weight: 600;
-  color: var(--fg-strong);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .planItem {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.planStepIcon {
+  flex: none;
+  /* Align the 12px icon with the first line of the plan item. */
+  margin-top: calc((1.45em - 12px) / 2);
+  color: var(--fg-muted);
+  --icon-color: currentColor;
+}
+.planStepActive {
+  color: var(--fg-secondary);
+}
+.planStepDone {
+  color: var(--fg-muted);
+}
+.planStepText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planCurrent {
+  color: var(--fg);
 }
 .planDone {
   color: var(--fg-muted);
@@ -1117,7 +1417,35 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
-.permissionLine > svg {
+/* An agent's notice: the permission row's shape with a severity's feedback colors. */
+.noticeInfo {
+  border-color: var(--border-feedback-info);
+  background: var(--bg-feedback-info);
+}
+.noticeInfo > svg {
+  color: var(--info);
+}
+.noticeWarning {
+  border-color: var(--border-feedback-warning);
+  background: var(--bg-feedback-warning);
+}
+.noticeWarning > svg {
+  color: var(--warning);
+}
+.noticeError {
+  border-color: var(--border-feedback-error);
+  background: var(--bg-feedback-error);
+}
+.noticeError > svg {
+  color: var(--danger);
+}
+.noticeDescription {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.permissionLine > svg,
+.error > svg,
+.notice > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1167,7 +1495,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.permissionAnswers {
+.permissionAnswers,
+.errorActions {
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -1216,10 +1545,10 @@
   gap: var(--space-0-5);
 }
 .questionRecordInlinePrompt {
+  min-width: 0;
   padding-block: var(--space-0-5);
   color: var(--fg-muted);
   line-height: 1.4;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .questionRecordFold {
@@ -1301,7 +1630,7 @@
   overflow-wrap: anywhere;
 }
 .questionRecordPrompt {
-  white-space: pre-wrap;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .questionRecordAnswer {
@@ -1322,6 +1651,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
+}
 .errorContent {
   display: flex;
   flex-direction: column;
@@ -1331,9 +1673,17 @@
 
 .working {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
+  /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
+  font-variant-numeric: tabular-nums;
+}
+.workingTiming {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
 }
 
 .retrying {
@@ -1355,19 +1705,26 @@
 .background {
   display: flex;
   flex-direction: column;
+}
+.backgroundList {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 .backgroundTask {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-row);
-  padding: 0 4px 0 8px;
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+}
+.backgroundTask:hover {
+  background: var(--bg-tree-hover);
 }
 .backgroundText {
   flex: 1;
@@ -1383,28 +1740,28 @@
   gap: var(--space-0-5);
   max-height: 180px;
   overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
 }
 .queued {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-height: var(--h-field);
-  padding: 4px 4px 4px 8px;
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  font-size: var(--agent-fs-ui, var(--fs-ui));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+.queued:hover {
+  background: var(--bg-tree-hover);
 }
 .queuedIcon {
   flex: none;
-}
-.queuedBody {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
+  display: inline-flex;
 }
 .queuedText {
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1413,13 +1770,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.queuedAttachments {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny, 11px);
-  font-variant-numeric: tabular-nums;
+.queuedPrefix {
+  color: var(--fg-secondary);
+  font-weight: 500;
 }
 .queuedActions {
   flex: none;
@@ -1480,29 +1833,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -1544,6 +1878,9 @@
   background: none;
   cursor: zoom-in;
 }
+.imageButtonRetry {
+  cursor: default;
+}
 .image {
   display: block;
   max-width: 240px;
@@ -1551,6 +1888,51 @@
   object-fit: contain;
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
+}
+.mobileThumbnail {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.mobileThumbnailError {
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+}
+.imageButtonRetry:hover .mobileThumbnailError,
+.imageButtonRetry:focus-visible .mobileThumbnailError {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.mobileThumbnailRetry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  max-width: 100%;
+  font-size: var(--fs-small);
+  line-height: 1.2;
+}
+.mobileThumbnailRetryLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.mobileThumbnail img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.toolImages .mobileThumbnail {
+  max-width: 200px;
+  max-height: 96px;
 }
 /* Images a tool read (screenshots, crops): one row height whatever their size; a click shows the whole image. */
 .toolImages .image {
@@ -1595,18 +1977,39 @@
 }
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
+.changesTreeWrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .changes {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   flex: 1;
   height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
+.changes .phoneScope {
+  height: var(--h-field);
+  max-width: 36%;
+}
+.changesBase {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .changesSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1644,6 +2047,23 @@
   font-size: var(--fs-small);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.changeComments {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.agentCommentFooter {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1-5);
 }
 
 /* Group and commit rows of the grouped Changes pane. */
@@ -1692,6 +2112,37 @@
 }
 .removed {
   color: var(--danger);
+}
+
+/* The turn's diff counts under a user message: a quiet link-shaped button. */
+.turnDiff {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.85em;
+  color: var(--fg-muted);
+}
+.turnDiff:hover {
+  color: var(--fg-secondary);
+  text-decoration: underline;
+}
+.turnDiff:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+.turnDiff:disabled {
+  cursor: default;
+}
+.turnDiff:disabled:hover {
+  color: var(--fg-muted);
+  text-decoration: none;
 }
 
 /* Subagents: a card per subagent in its parent's conversation, and the way into its own. */
@@ -1848,18 +2299,15 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 /* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
 .subagentChip {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1-5);
-  max-width: 240px;
+  max-width: 340px;
   height: 22px;
-  padding: 0 6px;
-  border: 0;
   border-radius: var(--radius-toolbar-button);
-  background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   font-size: var(--fs-small);
@@ -1868,11 +2316,54 @@
   background: var(--bg-toolbar-hover);
   color: var(--fg);
 }
-.subagentChipTitle {
+.subagentChipMain,
+.subagentChipDetails {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.subagentChipMain {
+  min-width: 0;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button) 0 0 var(--radius-toolbar-button);
+}
+.subagentChipDetails {
+  flex-shrink: 0;
+  gap: var(--space-1);
+  max-width: 168px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
+  border-left: 1px solid var(--border);
+  border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.subagentChipMain:hover,
+.subagentChipDetails:hover {
+  color: var(--fg);
+}
+.subagentChipDetailsText {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.subagentChipTitle,
+.subagentChipType {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.subagentChipType {
+  flex-shrink: 0;
+  max-width: 96px;
+  color: var(--fg-muted);
 }
 
 /* Questions and forms use the same inset selection rows as the workbench lists. */
@@ -1933,6 +2424,7 @@
   flex-direction: column;
   gap: var(--space-0-5);
   min-width: 0;
+  min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1944,6 +2436,46 @@
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.questionPrompt {
+  margin-bottom: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--fg);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.questionPrompt > .questionTag {
+  display: inline-block;
+  margin-bottom: var(--space-1-5);
+}
+.questionPrompt > .markdown {
+  min-width: 0;
+}
+.questionPrompt > .markdown :global(:is(th, td)) {
+  border-color: var(--border-strong);
+}
+.questionPrompt > .markdown :global(th) {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+/* Short single-paragraph prompts keep the compact inline badge + bold lead style. */
+.questionPrompt:has(> .markdown > :global(p:only-child)) {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .questionTag {
+  display: inline;
+  margin-bottom: 0;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown,
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown > :global(p:only-child) {
+  display: inline;
+  transform: none;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown :global(code) {
+  font-weight: 400;
 }
 .questionTag {
   margin: 0 var(--space-2) 0 0;
@@ -2012,6 +2544,46 @@
 }
 .questionOption:has(input:checked) :is(.questionDescription, .questionKey) {
   color: var(--fg);
+}
+/* The text area and a hidden copy of its text share a grid cell; the copy sets the height. */
+.questionAnswer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.questionAnswer::after,
+.questionAnswer textarea {
+  grid-area: 1 / 1;
+  min-height: var(--h-field, 28px);
+  max-height: 100px;
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionAnswer::after {
+  content: attr(data-value) " ";
+  overflow: hidden;
+  visibility: hidden;
+}
+.questionAnswer textarea {
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: var(--radius-control);
+  background: var(--bg-field, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-button);
+  color: var(--fg-strong);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.questionAnswer textarea::placeholder {
+  color: var(--fg-faint);
+}
+.questionAnswer textarea:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
 }
 .questionOther {
   margin: var(--space-0-5) 0 0 calc(16px + var(--space-2) * 2);
@@ -2109,6 +2681,37 @@
   padding: 0;
   border: 0;
 }
+.urlElicitation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+}
+.urlElicitationHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.urlElicitationHost {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.urlElicitationHref {
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 
 /* Reasoning while it streams (auto): bounded, its tail in view. */
 .thoughtLive .thoughtBody {
@@ -2122,32 +2725,38 @@
 .trayAsk {
   min-width: 0;
 }
-.planCurrent {
-  color: var(--fg);
+.trayAsk .permissionAsking {
+  border: 0;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
-/* Work in progress: a light sweeps across its label. The conversation's one spinner is the
-   working row at its end. */
+/* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
+   `background-position` forces WebKit's main thread to run full style, compositing and
+   IntersectionObserver updates every frame). The conversation's one spinner is the working
+   row at its end. */
 .shimmer {
-  background: linear-gradient(90deg, var(--fg-muted) 40%, var(--fg) 50%, var(--fg-muted) 60%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2s linear infinite;
+  color: var(--fg);
+  animation: shimmer 1.8s ease-in-out infinite;
+}
+:global([data-kept-hidden]) .shimmer {
+  /* As the spinner in a pane that is not shown (Spinner.module.css). */
+  animation-play-state: paused;
 }
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: 0 0;
+  50% {
+    opacity: 0.92;
   }
 }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .shimmer {
     animation: none;
-    background: none;
     color: var(--fg-muted);
+    opacity: 1;
   }
 }
 
@@ -2308,10 +2917,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2347,6 +2959,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2372,6 +2985,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2407,6 +3021,12 @@
   color: var(--fg);
   font-size: var(--fs-small);
 }
+.subagentInfoActivity {
+  min-width: 0;
+  max-width: 200px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
 .sessionInfoPercent {
   color: var(--fg);
   font-weight: 500;
@@ -2425,7 +3045,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);
@@ -2532,7 +3165,6 @@
   min-height: 30px;
   padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
@@ -2555,19 +3187,21 @@
 .activityBar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius-tab);
+  border-radius: var(--island-radius);
   background: var(--bg-elev);
   overflow: hidden;
+}
+.activityBar > :not(:first-child) {
+  border-top: 1px solid var(--border);
 }
 .activityStrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: var(--h-row);
-  padding: 2px var(--space-2);
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
   font-size: var(--fs-small);
 }
 .activityStripMain {
@@ -2591,7 +3225,7 @@
   height: 22px;
   max-width: 100%;
   min-width: 0;
-  padding: 0 var(--space-1-5);
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2629,7 +3263,7 @@
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1-5);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2654,12 +3288,16 @@
   background: var(--bg-app);
   font-size: var(--fs-small);
 }
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
+  font-size: inherit;
+}
 .activityFileRow {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-1) 0 var(--space-1-5);
+  min-height: var(--h-row);
+  padding: 0 0 0 var(--space-1);
   border-radius: var(--radius-row);
 }
 .activityFileRow:hover {
@@ -2677,7 +3315,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .activityFileActions {
   flex: none;
@@ -2721,7 +3358,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.srOnly {
+.srOnly,
+:global(:root[data-form-factor="phone"]) .userMessage > .messageHead > .role {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2748,6 +3386,9 @@
   border-radius: var(--radius-tab);
   background: var(--bg-app);
   overflow: hidden;
+}
+.conversationRow > .process + .toolCard {
+  margin-top: var(--agent-chat-process-gap);
 }
 .toolCardFailed {
   border-style: dashed;
@@ -2820,7 +3461,11 @@
   background: var(--bg-tree-hover);
 }
 .toolCardFile {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2840,10 +3485,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-subtle);
-}
-.toolCardMultiName {
-  color: var(--fg-secondary);
-  font-family: var(--agent-font-code, var(--font-mono));
 }
 .toolCardCommand {
   flex: 1 1 auto;
@@ -2874,17 +3515,82 @@
   font-size: var(--agent-fs-small, var(--fs-small));
   line-height: 1.45;
 }
+.previewLines {
+  width: max-content;
+  min-width: 100%;
+}
+.previewLine {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  min-height: 1.45em;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+.previewLine:hover {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.previewLine:focus-visible {
+  outline-offset: -2px;
+}
+.previewGap {
+  border-top: 1px dashed var(--border-strong);
+  margin-top: var(--space-1);
+}
+.previewNumber,
+.previewSign {
+  user-select: none;
+  color: var(--fg-muted);
+  text-align: right;
+  min-width: 2.5ch;
+}
+.previewSign {
+  min-width: 1ch;
+  margin: 0 var(--space-1-5);
+}
+.inlineDiffAdd .previewSign {
+  color: var(--success);
+}
+.inlineDiffDel .previewSign {
+  color: var(--danger);
+}
+.previewFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.previewFooter button {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  color: var(--link);
+}
+.previewFooter button:hover {
+  text-decoration: underline;
+}
 .inlineDiffLine {
   padding: 0 var(--space-3);
   white-space: pre;
   color: var(--fg-secondary);
 }
 .inlineDiffAdd {
-  background: color-mix(in srgb, var(--diff-inserted) 45%, transparent);
+  background: color-mix(in srgb, var(--diff-inserted) 55%, transparent);
   color: var(--fg);
 }
 .inlineDiffDel {
-  background: color-mix(in srgb, var(--diff-deleted) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--fg);
 }
 .inlineDiffHunk {
@@ -2897,7 +3603,6 @@
   border: 0;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .inlineDiffHunkBtn:hover,
 .inlineDiffHunkBtn:focus-visible {
@@ -2930,7 +3635,6 @@
   font-family: var(--agent-font-code, var(--font-mono));
   font-size: var(--agent-fs-small, var(--fs-small));
   text-align: left;
-  cursor: pointer;
 }
 .searchMatchRow:hover {
   background: var(--bg-tree-hover);
@@ -2976,7 +3680,7 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :is(.fileLink, .entityLink, .commitChip) {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink) {
   border-radius: var(--radius-small);
   background: transparent;
   box-shadow: none;
@@ -2985,9 +3689,13 @@
   text-decoration: none;
   transition: background var(--dur-fast) var(--ease);
 }
-.markdown :is(.fileLink, .entityLink, .commitChip):hover {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink):hover {
   background: var(--bg-toolbar-hover);
   text-decoration: underline;
+}
+.markdown .urlLink > :global(code) {
+  background: transparent;
+  box-shadow: none;
 }
 .entityLink {
   padding-inline-end: var(--space-0-5);
@@ -3020,4 +3728,86 @@
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+:global(:root[data-form-factor="phone"]) {
+  .session {
+    --agent-fs-ui: calc(max(var(--fs-ui), var(--fs-input-large)) + var(--agent-font-zoom, 0px));
+  }
+  .markdown,
+  .user {
+    line-height: var(--agent-chat-line-height-phone);
+  }
+  .markdown :global(li + li) {
+    /* Phone lists already had a gap at the default; larger message spacing adds to it. */
+    margin-top: calc(var(--space-1) + var(--agent-chat-list-gap));
+  }
+  .markdown :global(:not(pre) > code) {
+    font-size: var(--agent-fs-code, var(--fs-code));
+  }
+  /* Keep the first column compact. Wider data scrolls inside the table. */
+  .markdown :global(:is(th, td)) {
+    min-width: 8.5em;
+    padding: var(--space-1-5);
+  }
+  .markdown :global(:is(th, td):first-child) {
+    min-width: 4.5em;
+  }
+  .userMessage > .messageHead {
+    order: 1;
+    margin-bottom: 0;
+    margin-inline-end: calc(-1 * var(--space-2));
+    gap: 0;
+  }
+  .messageHead > .messageActions {
+    order: 1;
+  }
+  .messageFooter {
+    gap: 0;
+  }
+  .messageActions {
+    --size-icon-button-small: 28px;
+    align-items: center;
+    /* Room for each button's 44px target (28px plus 8px on each side) without overlap. */
+    gap: var(--space-4);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .messageActions button {
+    position: relative;
+  }
+  .messageActions button::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+  .activityBar button,
+  .question .questionOption,
+  .questionCard button,
+  .permissionAnswers button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .question .questionOption {
+    align-items: center;
+  }
+  .questionKey {
+    display: none;
+  }
+  .permissionAnswers .permissionOption {
+    flex: 1 1 auto;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .queued {
+    padding-block: 0;
+  }
+  .composerArea {
+    max-height: 54%;
+    overflow-y: auto;
+  }
+  .composerArea > * {
+    flex-shrink: 0;
+  }
 }

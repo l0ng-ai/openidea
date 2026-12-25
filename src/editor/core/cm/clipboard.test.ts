@@ -272,6 +272,48 @@ describe("macOS menu paste into Markdown reads the clipboard natively", () => {
     expect(document.execCommand).not.toHaveBeenCalled();
   });
 
+  // Finder and the project view's Copy put the files' names in the clipboard text beside the list.
+  it.each([
+    { name: "one file", paths: ["/p/one.txt"], text: "one.txt", expected: "[](one.txt)" },
+    {
+      name: "several files",
+      paths: ["/p/one.txt", "/q/two.md"],
+      text: "one.txt\rtwo.md",
+      expected: "[](one.txt)\n[](../q/two.md)",
+    },
+  ])("links copied files like the paste event: $name", async ({ paths, text, expected }) => {
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: paths });
+    const image = vi.spyOn(commands, "clipboardImage");
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: text });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(image).not.toHaveBeenCalled();
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("keeps the clipboard text in a remote window, for images among other files, or when the list is unreadable", async () => {
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "one.txt" });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
+    const list = vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/p/one.txt"] });
+    vi.mocked(isRemoteWindow).mockReturnValue(true);
+    try {
+      const view = markdownView();
+      await pasteEditorClipboard(view);
+      expect(view.state.doc.toString()).toBe("one.txt");
+    } finally {
+      vi.mocked(isRemoteWindow).mockReturnValue(false);
+    }
+    list.mockResolvedValue({ status: "ok", data: ["/p/pic.png", "/p/one.txt"] });
+    const mixed = markdownView();
+    await pasteEditorClipboard(mixed);
+    expect(mixed.state.doc.toString()).toBe("one.txt");
+    list.mockRejectedValue(new Error("busy"));
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    expect(view.state.doc.toString()).toBe("one.txt");
+  });
+
   it("embeds a copied image file like the paste event, not as a path", async () => {
     vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/src/pic.png"] });
     const image = vi.spyOn(commands, "clipboardImage");
@@ -433,6 +475,31 @@ describe("line-wise paste", () => {
     expect(copy(view, "cut")).toBe("one");
     expect(view.state.doc.toString()).toBe("one\ntwo");
     expect(view.state.selection.main.head).toBe(1);
+  });
+
+  it.each([
+    { name: "one line", doc: "one\ntwo\nthree", carets: [1], heads: [4], twice: "one\none\ntwo\nthree" },
+    { name: "two lines", doc: "one\ntwo\nthree", carets: [1, 5], heads: [4, 8], twice: null },
+  ])("keeps the line breaks when $name is pasted over the lines Copy selected", ({ doc, carets, heads, twice }) => {
+    for (const run of [paste, (view: EditorView, text: string) => dispatchPaste(view, text)]) {
+      const view = make(doc, carets, [EditorState.allowMultipleSelections.of(true)]);
+      const text = copy(view);
+      expect(view.state.selection.main.empty).toBe(false);
+      run(view, text);
+      expect(view.state.doc.toString()).toBe(doc);
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual(heads);
+      if (twice === null) continue;
+      run(view, text);
+      expect(view.state.doc.toString()).toBe(twice);
+    }
+  });
+
+  it("adds no line break when a copied line replaces part of a line", () => {
+    const view = make("one\ntwo", [1]);
+    const text = copy(view);
+    view.dispatch({ selection: { anchor: 5, head: 7 } });
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe("one\ntone");
   });
 
   it("pastes a linewise copy at the caret with its line break", () => {

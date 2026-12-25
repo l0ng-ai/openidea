@@ -3,8 +3,8 @@
 //! Registry, see `registry`).
 
 use crate::{
-    AcpImportOutcome, AgentCommandReadOnlyReason, AgentProvider, AgentSource, CustomAgentInput, EnvSecrets,
-    GhAuthAccount,
+    AcpImportOutcome, AgentCommandReadOnlyReason, AgentExecutable, AgentExecutables, AgentIcon, AgentProvider,
+    AgentSource, ClaudeAuthStatus, CustomAgentInput, EnvSecrets, GhAuthAccount,
 };
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,14 @@ pub(crate) enum Driver {
     Copilot,
 }
 
+impl Driver {
+    /// Whether a model the agent doesn't list can be sent to it, as relay services need. The
+    /// others only take a value from the list they report.
+    pub(crate) fn accepts_any_model(self) -> bool {
+        matches!(self, Driver::Codex | Driver::Claude)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProviderSpec {
     pub id: String,
@@ -39,25 +47,68 @@ pub(crate) struct ProviderSpec {
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
+    pub service: Option<ide_ai::ResolvedModel>,
     pub env: Vec<(String, String)>,
     /// How to sign in when the agent reports it needs authentication.
     pub login_hint: String,
     pub source: AgentSource,
     /// The built-in agent an instance copies (its identity); `None` for every other agent.
     pub base: Option<String>,
+    pub icon: IconFiles,
+}
+
+/// The image files an agent file names for its logo, as written there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct IconFiles {
+    pub light: Option<String>,
+    pub dark: Option<String>,
+    /// They come from the file of the built-in agent this one copies.
+    pub inherited: bool,
+}
+
+impl IconFiles {
+    fn is_empty(&self) -> bool {
+        self.light.is_none() && self.dark.is_none()
+    }
+
+    /// The images for the UI. A file that cannot be used leaves the agent with its default logo.
+    fn describe(&self, id: &str) -> Option<AgentIcon> {
+        let image = |file: &Option<String>| {
+            let file = file.as_deref()?;
+            read_icon(file).map_err(|e| tracing::warn!("agent {id}: {}", e.message)).ok()
+        };
+        (!self.is_empty()).then(|| AgentIcon {
+            file: self.light.clone().filter(|_| !self.inherited),
+            file_dark: self.dark.clone().filter(|_| !self.inherited),
+            url: image(&self.light),
+            url_dark: image(&self.dark),
+            registry_url: None,
+        })
+    }
+}
+
+/// An agent file's icon (an absolute path, or one under `~`) as a `data:` URI.
+fn read_icon(file: &str) -> IdeResult<String> {
+    let path = PathBuf::from(expand_home(file));
+    let image = if path.is_absolute() {
+        crate::plugins::icons::read_image_file(&path)
+    } else {
+        Err("its path is not absolute".into())
+    };
+    image.map_err(|e| IdeError::invalid(format!("cannot use the icon {file}: {e}")))
 }
 
 /// `(id, name, driver, command line, sign-in hint)`. npm adapters are pinned so a
 /// session's protocol does not change under the user.
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
-    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
+    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude auth login` in a terminal."),
     ("codex", "Codex", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
     (
         "claude-acp",
         "Claude Code (ACP)",
         Driver::Acp,
         &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.97.0"],
-        "Run `claude` in a terminal and sign in.",
+        "Run `claude auth login` in a terminal.",
     ),
     (
         "codex-acp",
@@ -88,6 +139,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("qodercn", "Qoder CN", Driver::Acp, &["qoderclicn", "--acp"], "Run `qoderclicn login` in a terminal."),
     ("codebuddy", "CodeBuddy Code", Driver::Acp, &["codebuddy", "--acp"], "Run `codebuddy` in a terminal and sign in."),
     ("kimi", "Kimi CLI", Driver::Acp, &["kimi", "acp"], "Run `kimi` in a terminal and sign in."),
+    ("trae", "TRAE CLI", Driver::Acp, &["traecli", "acp", "serve"], "Run `traecli` in a terminal and sign in."),
     ("goose", "Goose", Driver::Acp, &["goose", "acp"], "Run `goose configure` in a terminal."),
     ("auggie", "Auggie", Driver::Acp, &["auggie", "--acp"], "Run `auggie login` in a terminal."),
     ("kiro", "Kiro", Driver::Acp, &["kiro-cli", "acp"], "Run `kiro-cli login` in a terminal."),
@@ -109,10 +161,12 @@ fn builtins() -> Vec<ProviderSpec> {
             managed_cli: None,
             args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
             additional_args_len: 0,
+            service: None,
             env: Vec::new(),
             login_hint: (*hint).into(),
             source: AgentSource::Builtin,
             base: None,
+            icon: IconFiles::default(),
         })
         .collect()
 }
@@ -195,13 +249,26 @@ impl ProviderSpec {
         Ok(resolved)
     }
 
-    fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
+    fn resolve_for_launch_base(self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
+        self.resolve_launch(cwd, strip_ambient_tokens, true)
+    }
+
+    /// Without `pick_newest`, a bare command is looked up on `PATH` without comparing the
+    /// installs' versions: enough to know whether it starts, and spawns nothing.
+    fn resolve_launch(mut self, cwd: &Path, strip_ambient_tokens: bool, pick_newest: bool) -> Self {
         for (_, value) in &mut self.env {
             *value = expand_home(value);
         }
         if let Some(program) = self.managed_cli.take() {
             self.command = program;
-        } else if self.driver != Driver::Acp {
+        } else if self.driver == Driver::Codex && self.command == "codex" {
+            let dirs = codex_install_dirs(&self.env, cwd);
+            if pick_newest {
+                self.command = crate::native::newest_install_in(&self.command, dirs);
+            } else if let Some(program) = crate::native::first_install_in(&self.command, dirs) {
+                self.command = program.to_string_lossy().into_owned();
+            }
+        } else if pick_newest && self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
         if is_copilot_provider(self.base_id()) {
@@ -216,19 +283,27 @@ impl ProviderSpec {
         self
     }
 
-    pub(crate) fn prepare_node(mut self, cwd: &Path) -> IdeResult<Self> {
-        let mut program = PathBuf::from(&self.command);
-        crate::node_runtime::prepare(&self.name, &mut program, &mut self.args, &mut self.env, cwd)?;
-        if program != Path::new(&self.command) {
-            self.command = program.to_string_lossy().into_owned();
+    pub(crate) fn with_model_service(mut self) -> IdeResult<Self> {
+        if let Some(service) = self.service.take() {
+            crate::model_services::configure(&service, &mut self)?;
         }
         Ok(self)
+    }
+
+    pub(crate) fn prepare_node(self, cwd: &Path) -> IdeResult<Self> {
+        let mut this = self.with_model_service()?;
+        let mut program = PathBuf::from(&this.command);
+        crate::node_runtime::prepare(&this.name, &mut program, &mut this.args, &mut this.env, cwd)?;
+        if program != Path::new(&this.command) {
+            this.command = program.to_string_lossy().into_owned();
+        }
+        Ok(this)
     }
 
     /// Resolves the executable, arguments, and environment to run this agent's interactive
     /// sign-in flow directly in an IDE PTY without shell quoting.
     pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> IdeResult<LoginLaunch> {
-        let mut launch = self.resolve_login(cwd, terminal_auth_args).ok_or_else(|| {
+        let mut launch = self.resolve_login(cwd, terminal_auth_args, true).ok_or_else(|| {
             IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
         })?;
         let mut env = launch.env.into_iter().collect();
@@ -237,7 +312,12 @@ impl ProviderSpec {
         Ok(launch)
     }
 
-    fn resolve_login(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<LoginLaunch> {
+    fn resolve_login(
+        &self,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+        pick_newest: bool,
+    ) -> Option<LoginLaunch> {
         let search = ide_core::tool_path::search_path();
         let resolve_exe = |cmd: &str, env: &[(String, String)]| -> Option<PathBuf> {
             let spawned = ide_jsonrpc::resolve_spawn_program(cmd, env);
@@ -250,7 +330,7 @@ impl ProviderSpec {
         };
 
         if let Some((separate_cmd, separate_args)) = match self.base_id() {
-            "claude-acp" => Some(("claude", &[][..])),
+            "claude-acp" => Some(("claude", &["auth", "login"][..])),
             "codex-acp" => Some(("codex", &["login"][..])),
             "vibe" => Some(("vibe", &[][..])),
             _ => None,
@@ -264,13 +344,13 @@ impl ProviderSpec {
         }
 
         if let Some(builtin) = builtin_spec(self.base_id())
-            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&self.id))
+            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(self))
         {
             let args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
                 .or_else(|| builtin_login_args(&builtin))?;
-            let resolved = self.clone().resolve_for_launch_base(cwd, true);
+            let resolved = self.clone().resolve_launch(cwd, true, pick_newest);
             let program = resolve_exe(&resolved.command, &resolved.env)?;
             let mut env: BTreeMap<String, String> = resolved.env.into_iter().collect();
             if is_copilot_provider(self.base_id()) {
@@ -282,13 +362,87 @@ impl ProviderSpec {
         }
 
         let args = terminal_auth_args?.to_vec();
-        let resolved = self.clone().resolve_for_launch_base(cwd, true);
+        let resolved = self.clone().resolve_launch(cwd, true, pick_newest);
         let program = resolve_exe(&resolved.command, &resolved.env)?;
         Some(LoginLaunch { program, args, env: resolved.env.into_iter().collect() })
     }
 
+    /// Asks Claude Code which account its sessions use, with the executable and environment
+    /// Sign In runs. `None` when that is unknown, and with a model service, whose key sessions
+    /// use instead of the account.
+    pub(crate) fn claude_auth_status(&self, cwd: &Path) -> Option<ClaudeAuthStatus> {
+        if self.base_id() != "claude" || self.service.is_some() {
+            return None;
+        }
+        let mut launch = self.resolve_login(cwd, None, true)?;
+        launch.args = vec!["auth".into(), "status".into()];
+        let mut env = launch.env.into_iter().collect();
+        crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd).ok()?;
+        let mut cmd = std::process::Command::new(&launch.program);
+        cmd.args(&launch.args).current_dir(cwd).envs(ide_core::process::shell_env_in(cwd)).envs(env);
+        ide_core::process::prepare_tool(&mut cmd, None);
+        let out = crate::native::bounded_command_output(
+            ide_core::process::own_group(&mut cmd)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )?;
+        out.status.success().then(|| parse_claude_auth_status(&out.stdout)).flatten()
+    }
+
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
-        self.resolve_login(cwd, terminal_auth_args).is_some()
+        self.resolve_login(cwd, terminal_auth_args, false).is_some()
+    }
+
+    /// The installs Executable offers (`managed`: the copy OpenIDEA installed, whether or not
+    /// it is in use) and the executable used for sign-in.
+    pub(crate) fn executables(
+        &self,
+        managed: Option<PathBuf>,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+    ) -> AgentExecutables {
+        let login_program = self
+            .resolve_login(cwd, terminal_auth_args, true)
+            .map(|launch| launch.program.to_string_lossy().into_owned());
+        let Some(builtin) = builtin_spec(self.base_id()) else {
+            return AgentExecutables { installs: vec![], login_program };
+        };
+        // What an empty setting launches: the built-in command, through the managed install when there is one.
+        let mut auto = self.clone();
+        auto.command = builtin.command.clone();
+        auto.managed_cli = managed.as_deref().and_then(Path::to_str).map(str::to_owned);
+        let auto = auto.resolve_launch(cwd, false, true).command;
+        let real = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let auto = real(Path::new(&auto));
+        let dirs = if builtin.driver == Driver::Codex {
+            codex_install_dirs(&self.env, cwd)
+        } else {
+            provider_search_dirs(&self.env)
+        };
+        let found = managed
+            .into_iter()
+            .map(|p| {
+                let version = crate::native::install_version(&p);
+                (p, version, true)
+            })
+            .chain(crate::native::installs_in(&builtin.command, dirs).into_iter().map(|(p, v)| (p, v, false)));
+        let mut seen = Vec::new();
+        let installs = found
+            .filter(|(p, ..)| {
+                let r = real(p);
+                let new = !seen.contains(&r);
+                seen.push(r);
+                new
+            })
+            .map(|(p, version, managed)| AgentExecutable {
+                auto: real(&p) == auto,
+                path: p.to_string_lossy().into_owned(),
+                version: version.map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")),
+                managed,
+            })
+            .collect();
+        AgentExecutables { installs, login_program }
     }
 }
 
@@ -297,6 +451,17 @@ pub struct LoginLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+}
+
+fn parse_claude_auth_status(stdout: &[u8]) -> Option<ClaudeAuthStatus> {
+    let status: Value = serde_json::from_slice(stdout).ok()?;
+    let text =
+        |key: &str| status.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(ClaudeAuthStatus {
+        signed_in: status.get("loggedIn")?.as_bool()?,
+        email: text("email"),
+        organization: text("orgName"),
+    })
 }
 
 fn builtin_login_args(builtin: &ProviderSpec) -> Option<Vec<String>> {
@@ -570,7 +735,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     };
     let same_path = |a: &Path, b: &Path| {
-        a == b || dunce::canonicalize(a).ok().zip(dunce::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+        a == b || ide_core::canonicalize(a).ok().zip(ide_core::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
     };
     if on_path.is_some_and(|path| same_path(path, program)) {
         return spec.login_hint.clone();
@@ -582,6 +747,39 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
         _ => spec.login_hint.clone(),
     }
+}
+
+/// The directories a bare agent command is looked up in: the agent's own `PATH` (from its
+/// environment), then the IDE's search path.
+fn provider_search_dirs(env: &[(String, String)]) -> Vec<PathBuf> {
+    let own =
+        env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| std::ffi::OsString::from(expand_home(v)));
+    let search = ide_core::tool_path::search_path();
+    own.iter().chain(std::iter::once(&search)).flat_map(std::env::split_paths).collect()
+}
+
+fn codex_install_dirs(env: &[(String, String)], cwd: &Path) -> Vec<PathBuf> {
+    let home = env
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("CODEX_HOME"))
+        .map(|(_, value)| expand_home(value).into())
+        .or_else(|| ide_core::process::host_var_os_in(cwd, "CODEX_HOME"))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::home_dir().map(|home| home.join(".codex")));
+    let mut dirs: Vec<_> = provider_search_dirs(env)
+        .into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| cwd.join(dir))
+        .collect();
+    // Codex updates this selection independently of the CLI on PATH.
+    let executable = if cfg!(windows) { "codex.exe" } else { "codex" };
+    if let Some(bin) = home.map(|home| cwd.join(home).join("packages/app-server-daemon/current/bin"))
+        && is_executable(&bin.join(executable))
+    {
+        dirs.push(bin);
+    }
+    dirs
 }
 
 pub(crate) fn render_shell_command<'a>(
@@ -634,12 +832,13 @@ pub(crate) fn is_unlisted(spec: &ProviderSpec) -> bool {
 
 /// Built-in CLI agents whose ACP Registry archive ships a separate ACP server binary
 /// rather than the CLI itself, so the built-in CLI's login subcommand does not apply
-/// to a registry install.
-fn registry_uses_separate_binary(id: &str) -> bool {
-    id == "antigravity-acp"
+/// to a registry install. Newer `antigravity-acp` builds (1.5.32+) ship the CLI itself
+/// with `args = ["acp", …]`, unlike legacy `agy_acp_server.par` installs.
+fn registry_uses_separate_binary(spec: &ProviderSpec) -> bool {
+    spec.id == "antigravity-acp" && !spec.args.iter().any(|a| a == "acp")
 }
 
-fn uses_package_runner(command: &str) -> bool {
+pub(crate) fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
 
@@ -647,8 +846,19 @@ fn allows_additional_args(builtin: &ProviderSpec, driver: Driver) -> bool {
     builtin.driver == Driver::Acp && driver == Driver::Acp && !uses_package_runner(&builtin.command)
 }
 
-/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides.
+/// [`describe_with_login`] without a project or terminal sign-in arguments.
+#[cfg(test)]
 pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
+    describe_with_login(spec, Path::new("."), None)
+}
+
+/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides;
+/// whether it can sign in is resolved for `cwd` and the terminal sign-in arguments.
+pub(crate) fn describe_with_login(
+    spec: &ProviderSpec,
+    cwd: &Path,
+    terminal_auth_args: Option<&[String]>,
+) -> AgentProvider {
     let builtin = builtin_spec(&spec.id);
     let reason = if matches!(spec.source, AgentSource::Registry { .. }) {
         Some(AgentCommandReadOnlyReason::Registry)
@@ -679,12 +889,18 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         command_overridden: builtin.as_ref().is_some_and(|b| b.command != spec.command),
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
-        installed: installed_with_env(spec.executable(), &spec.env),
+        installed: if spec.driver == Driver::Codex && spec.executable() == "codex" {
+            crate::native::first_install_in("codex", codex_install_dirs(&spec.env, cwd)).is_some()
+        } else {
+            installed_with_env(spec.executable(), &spec.env)
+        },
         cli_install_command: None,
-        can_sign_in: spec.can_sign_in(Path::new("."), None),
+        can_sign_in: spec.can_sign_in(cwd, terminal_auth_args),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         base: spec.base.clone(),
+        icon: spec.icon.describe(&spec.id),
         can_duplicate: builtin.is_some(),
+        accepts_any_model: spec.driver.accepts_any_model(),
         env: spec.env.iter().cloned().collect(),
         config: vec![],
         thought_levels: BTreeMap::new(),
@@ -806,6 +1022,8 @@ fn update_builtin(
             command: builtin.command.clone(),
             args: builtin.args.clone(),
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: None,
         }
@@ -819,6 +1037,8 @@ fn update_builtin(
         && agent.driver == builtin.driver
         && agent.args == builtin.args
         && agent.additional_args.is_empty()
+        && agent.icon.is_none()
+        && agent.icon_dark.is_none()
         && agent.env.is_empty()
     {
         match std::fs::remove_file(&file) {
@@ -871,6 +1091,8 @@ pub(crate) fn save_custom(
     if inherits && !input.args.is_empty() {
         return Err(IdeError::invalid("an agent without its own command takes no arguments"));
     }
+    let icon = checked_icon(input.icon.as_deref())?;
+    let icon_dark = checked_icon(input.icon_dark.as_deref())?;
     let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     if file.try_exists()? {
@@ -888,10 +1110,33 @@ pub(crate) fn save_custom(
         base: base.map(|b| b.id),
         args: input.args.clone(),
         additional_args: Vec::new(),
+        icon,
+        icon_dark,
         env: input.env.clone(),
         registry: None,
     }
     .write_with(&file, &id, secrets)
+}
+
+/// The icon to save: `None` when empty, an error when the file cannot be used.
+fn checked_icon(file: Option<&str>) -> IdeResult<Option<String>> {
+    let Some(file) = file.map(str::trim).filter(|file| !file.is_empty()) else { return Ok(None) };
+    read_icon(file)?;
+    Ok(Some(file.to_owned()))
+}
+
+/// Sets or clears the icon file of custom agent `id` (`dark`: the one for dark themes); the rest of
+/// its agent file stays.
+pub(crate) fn set_custom_icon(custom_dir: &Path, id: &str, dark: bool, icon: Option<&str>) -> IdeResult<()> {
+    let id = validated_custom_id(id)?;
+    let _lock = lock_custom_agents(custom_dir)?;
+    let file = custom_dir.join(format!("{id}.toml"));
+    let mut agent = match CustomAgent::read(&file) {
+        Ok(agent) if agent.registry.is_none() && builtin_spec(&id).is_none() => agent,
+        _ => return Err(IdeError::invalid(format!("{id} is not a custom agent"))),
+    };
+    *if dark { &mut agent.icon_dark } else { &mut agent.icon } = checked_icon(icon)?;
+    Ok(agent.write(&file)?)
 }
 
 /// Removes a custom agent's file; refuses built-in, ACP Registry and missing ids.
@@ -907,6 +1152,11 @@ pub(crate) fn remove_custom(custom_dir: &Path, secrets: Option<&dyn EnvSecrets>,
         CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("there is no custom agent '{id}'")))?;
     if agent.registry.is_some() {
         return Err(IdeError::invalid(format!("{id} is installed from the ACP Registry; uninstall it there")));
+    }
+    if agent.base.is_some()
+        && let Some(store) = secrets
+    {
+        crate::model_services::detach(store, id)?;
     }
     match std::fs::remove_file(&file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -962,6 +1212,8 @@ pub(crate) fn import_acp(
                 command: server.command,
                 args: server.args,
                 additional_args: Vec::new(),
+                icon: None,
+                icon_dark: None,
                 env: server.env,
                 registry: None,
             }
@@ -1012,6 +1264,12 @@ pub(crate) struct CustomAgent {
     /// Kept separate from `args` so Settings reset does not erase a hand-written launch line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_args: Vec<String>,
+    /// SVG or PNG file shown as the agent's logo; it does not change how the agent starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The logo in dark themes.
+    #[serde(default, rename = "iconDark", alias = "icon_dark", skip_serializing_if = "Option::is_none")]
+    pub icon_dark: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Set when the agent was installed from the ACP Registry.
@@ -1033,6 +1291,10 @@ impl Driver {
 }
 
 impl CustomAgent {
+    fn icon_files(&self) -> IconFiles {
+        IconFiles { light: self.icon.clone(), dark: self.icon_dark.clone(), inherited: false }
+    }
+
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let agent = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
@@ -1151,6 +1413,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             }
             continue;
         }
+        let icon = agent.icon_files();
         let env: Vec<(String, String)> = agent.env.into_iter().collect();
         let source = match agent.registry {
             Some(r) => AgentSource::Registry { version: r.version, update: None },
@@ -1163,15 +1426,17 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             managed_cli: None,
             args: agent.args,
             additional_args_len: 0,
+            service: None,
             env,
             login_hint: "Sign in with the agent's own command line first.".into(),
             source,
             base: None,
+            icon,
             id,
         };
         match specs.iter_mut().find(|s| s.id == spec.id) {
             Some(existing) => {
-                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec.id)) {
+                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec)) {
                     spec.login_hint = existing.login_hint.clone();
                 }
                 if !explicit_driver && existing.driver == Driver::Copilot && spec.driver == Driver::Acp {
@@ -1195,6 +1460,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
         }
     }
     for (id, agent) in instances {
+        let own_icon = agent.icon_files();
         let base = agent.base.expect("instances have a base");
         let Some(base_spec) = specs.iter().find(|s| s.id == base && s.base.is_none()) else { continue };
         let (driver, command, args) = if agent.command.is_empty() {
@@ -1203,6 +1469,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             (agent.driver, agent.command, agent.args)
         };
         let login_hint = base_spec.login_hint.clone();
+        let icon = if own_icon.is_empty() { IconFiles { inherited: true, ..base_spec.icon.clone() } } else { own_icon };
         // Copies of one agent follow it, in the order of their file names.
         let at = specs.iter().rposition(|s| s.base_id() == base).map_or(specs.len(), |i| i + 1);
         specs.insert(
@@ -1214,10 +1481,12 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
                 managed_cli: None,
                 args,
                 additional_args_len: 0,
+                service: None,
                 env: agent.env.into_iter().collect(),
                 login_hint,
                 source: AgentSource::Custom,
                 base: Some(base),
+                icon,
                 id,
             },
         );
@@ -1347,6 +1616,8 @@ mod tests {
             command: bin.to_string_lossy().into_owned(),
             args: Vec::new(),
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: "antigravity-acp".into(), version: "1.5.2".into() }),
         }
@@ -1361,6 +1632,34 @@ mod tests {
         let terminal_launch = reg.login_launch(dir.path(), Some(&["--login".into()])).unwrap();
         assert_eq!(terminal_launch.program, bin);
         assert_eq!(terminal_launch.args, ["--login"]);
+
+        let cli_bin = dir.path().join(if cfg!(windows) { "cli_windows_x64.exe" } else { "antigravity" });
+        std::fs::write(&cli_bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        CustomAgent {
+            name: Some("Google Antigravity".into()),
+            base: None,
+            driver: Driver::Acp,
+            command: cli_bin.to_string_lossy().into_owned(),
+            args: vec!["acp".into(), "--process-per-session".into()],
+            additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
+            env: BTreeMap::new(),
+            registry: Some(RegistryRef { id: "antigravity-acp".into(), version: "1.5.32".into() }),
+        }
+        .write(&dir.path().join("antigravity-acp.toml"))
+        .unwrap();
+        let cli_reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(cli_reg.source, AgentSource::Registry { version: "1.5.32".into(), update: None });
+        assert_eq!(cli_reg.login_hint, "Run `agy acp --login` in a terminal.");
+        let cli_login = cli_reg.login_launch(dir.path(), None).unwrap();
+        assert_eq!(cli_login.program, cli_bin);
+        assert_eq!(cli_login.args, ["acp", "--login"]);
 
         std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
         let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
@@ -1417,6 +1716,8 @@ mod tests {
             assert!(builtin_login_args(&spec).is_some(), "{}: {}", spec.id, spec.login_hint);
         }
         let args = |id: &str| builtin_login_args(&builtin_spec(id).unwrap()).unwrap();
+        // Bare `claude` opens a session that never exits when an account is already signed in.
+        assert_eq!(args("claude"), ["auth", "login"]);
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
@@ -1451,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn login_commands_quote_shell_metacharacters_and_keep_arguments() {
+    fn login_programs_quote_shell_metacharacters_and_keep_arguments() {
         let cursor = builtin_spec("cursor").unwrap();
         assert_eq!(
             render_login_hint(&cursor, Path::new("/agent's tools/$cli"), None, false),
@@ -1489,7 +1790,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_login_commands_quote_the_binary_and_each_argument() {
+    fn terminal_login_programs_quote_the_binary_and_each_argument() {
         for (windows, expected) in [
             (false, "'/agent'\\''s tools/$cli' auth login --account 'user name' 'a'\\''b' '$token' ''"),
             (true, "& '/agent''s tools/$cli' auth login --account 'user name' 'a''b' '$token' ''"),
@@ -1528,6 +1829,40 @@ mod tests {
             describe(&spec).login_hint.as_deref(),
             Some("Run `'/registry path/dist-package/cursor-agent' login` in a terminal.")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_auto_launch_compares_daemon_and_path_installations() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli/codex");
+        let home = "codex:home";
+        let daemon = dir.path().join(home).join("packages/app-server-daemon/current/bin/codex");
+        for (program, version) in [(&cli, "1000.0.0"), (&daemon, "1000.1.0")] {
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, format!("#!/bin/sh\necho codex-cli {version}\n")).unwrap();
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut spec = builtin_spec("codex").unwrap();
+        spec.env = vec![("CODEX_HOME".into(), home.into()), ("PATH".into(), "cli".into())];
+        let launch = spec.clone().resolve_for_launch(dir.path());
+        assert_eq!(Path::new(&launch.command), daemon);
+        assert_eq!(launch.args, ["app-server"]);
+        assert!(
+            spec.executables(None, dir.path(), None)
+                .installs
+                .iter()
+                .any(|install| install.auto && Path::new(&install.path) == daemon)
+        );
+
+        let mut pinned = spec.clone();
+        pinned.command = cli.to_string_lossy().into_owned();
+        assert_eq!(Path::new(&pinned.resolve_for_launch(dir.path()).command), cli);
+
+        std::fs::remove_file(daemon).unwrap();
+        assert_eq!(Path::new(&spec.resolve_for_launch(dir.path()).command), cli);
     }
 
     #[test]
@@ -1688,6 +2023,8 @@ mod tests {
             command: "/tools/copilot".into(),
             args: vec!["--acp".into()],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::from([("REGISTRY_SETTING".into(), "kept".into())]),
             registry: Some(RegistryRef { id: "copilot".into(), version: "1.0.0".into() }),
         }
@@ -1760,6 +2097,8 @@ mod tests {
             command: "amp".into(),
             args: vec![],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: "amp-acp".into(), version: "1.0.0".into() }),
         }
@@ -1787,6 +2126,8 @@ mod tests {
                 command: "/old/claude".into(),
                 args: vec![],
                 additional_args: Vec::new(),
+                icon: None,
+                icon_dark: None,
                 env: BTreeMap::new(),
                 registry: None,
             };
@@ -1842,6 +2183,8 @@ mod tests {
             command: "/data/agents/tools/amp-acp/0.10.0/amp-acp".into(),
             args: vec!["acp".into()],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::from([("K".to_owned(), "v".to_owned())]),
             registry: Some(RegistryRef { id: "amp-acp".into(), version: "0.10.0".into() }),
         };
@@ -1862,7 +2205,142 @@ mod tests {
             command: "/opt/mine".into(),
             args: vec!["acp".into()],
             env: BTreeMap::from([("K".to_owned(), "v".to_owned())]),
+            icon: None,
+            icon_dark: None,
         }
+    }
+
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M2 2h12v12z"/></svg>"#;
+
+    fn described(dir: &Path, id: &str) -> AgentProvider {
+        describe(&load(Some(dir), None).into_iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is listed")))
+    }
+
+    #[test]
+    fn an_agent_file_names_its_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let (light, dark) = (dir.path().join("logo.svg"), dir.path().join("logo-dark.PNG"));
+        std::fs::write(&light, SVG).unwrap();
+        std::fs::write(&dark, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(
+            dir.path().join("mine.toml"),
+            format!("command = '/opt/mine'\nicon = '{}'\niconDark = '{}'\n", light.display(), dark.display()),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("plain.toml"), "command = '/opt/mine'\n").unwrap();
+
+        let mine = described(dir.path(), "mine");
+        let icon = mine.icon.clone().unwrap();
+        assert_eq!(icon.file.as_deref(), light.to_str());
+        assert_eq!(icon.file_dark.as_deref(), dark.to_str());
+        assert!(icon.url.unwrap().starts_with("data:image/svg+xml;base64,"));
+        assert!(icon.url_dark.unwrap().starts_with("data:image/png;base64,"));
+        // The icon is no part of the launch.
+        let plain = described(dir.path(), "plain");
+        assert_eq!(plain.icon, None);
+        assert_eq!((mine.program, mine.args, mine.env), (plain.program, plain.args, plain.env));
+    }
+
+    #[test]
+    fn an_icon_that_cannot_be_used_leaves_the_agent_listed_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let mut large = SVG.as_bytes().to_vec();
+        large.resize(64 * 1024 + 1, b' ');
+        std::fs::create_dir(dir.path().join("folder.svg")).unwrap();
+        let cases = [
+            ("missing", dir.path().join("gone.svg").to_string_lossy().into_owned()),
+            ("folder", dir.path().join("folder.svg").to_string_lossy().into_owned()),
+            ("oversized", write("large.svg", &large)),
+            ("empty", write("empty.svg", b"")),
+            ("not an svg", write("text.svg", b"plain text")),
+            ("not a png", write("fake.png", SVG.as_bytes())),
+            ("another type", write("logo.gif", b"GIF89a")),
+            ("relative", "logo.svg".to_owned()),
+            ("a web address", "https://example.com/logo.svg".to_owned()),
+        ];
+        for (case, icon) in cases {
+            std::fs::write(dir.path().join("mine.toml"), format!("command = '/opt/mine'\nicon = '{icon}'\n")).unwrap();
+            let mine = described(dir.path(), "mine");
+            assert_eq!(mine.program, "/opt/mine", "{case}");
+            let described = mine.icon.unwrap();
+            assert_eq!((described.file, described.url), (Some(icon), None), "{case}");
+        }
+    }
+
+    #[test]
+    fn custom_agent_icons_are_set_and_cleared_without_touching_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemorySecrets::default();
+        let s = Some(&store as &dyn EnvSecrets);
+        let logo = dir.path().join("logo.svg");
+        std::fs::write(&logo, SVG).unwrap();
+        let logo = logo.to_str().unwrap();
+        save_custom(dir.path(), s, &custom_input("mine")).unwrap();
+        let file = dir.path().join("mine.toml");
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!before.contains("icon"), "{before}");
+
+        let set = |id: &str, dark: bool, icon: Option<&str>| set_custom_icon(dir.path(), id, dark, icon);
+        set("mine", false, Some(logo)).unwrap();
+        set("mine", true, Some(logo)).unwrap();
+        let saved = CustomAgent::read_with(&file, "mine", s).unwrap();
+        assert_eq!((saved.icon.as_deref(), saved.icon_dark.as_deref()), (Some(logo), Some(logo)));
+        assert_eq!((saved.command.as_str(), &saved.env["K"]), ("/opt/mine", &"v".to_owned()));
+
+        // A file that cannot be used is refused, and the saved one stays.
+        assert!(set("mine", false, Some("/gone.svg")).is_err());
+        assert_eq!(CustomAgent::read(&file).unwrap().icon.as_deref(), Some(logo));
+        // One that has gone since does not block clearing the other.
+        std::fs::remove_file(logo).unwrap();
+        set("mine", true, Some(" ")).unwrap();
+        let saved = CustomAgent::read(&file).unwrap();
+        assert_eq!((saved.icon.as_deref(), saved.icon_dark), (Some(logo), None));
+
+        set("mine", false, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        for id in ["claude", "nobody", "../mine"] {
+            assert!(set(id, false, None).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_copy_shows_the_icon_of_its_built_in_agent_until_it_has_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["base", "own"] {
+            std::fs::write(dir.path().join(format!("{name}.svg")), SVG.replace("M2", &format!("M{}", name.len())))
+                .unwrap();
+        }
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::write(
+            dir.path().join("claude.toml"),
+            format!("driver = 'claude'\ncommand = 'claude'\nicon = '{}'\n", path("base.svg")),
+        )
+        .unwrap();
+        // Saving another setting of the built-in agent keeps the icon.
+        set_builtin_env(dir.path(), None, "claude", BTreeMap::from([("A".into(), "b".into())])).unwrap();
+        set_builtin_env(dir.path(), None, "claude", BTreeMap::new()).unwrap();
+        let copy = |id: &str, icon: Option<String>| CustomAgentInput {
+            base: Some("claude".into()),
+            command: String::new(),
+            args: vec![],
+            icon,
+            ..custom_input(id)
+        };
+        save_custom(dir.path(), None, &copy("inherits", None)).unwrap();
+        save_custom(dir.path(), None, &copy("own", Some(path("own.svg")))).unwrap();
+        assert!(save_custom(dir.path(), None, &copy("broken", Some(path("gone.svg")))).is_err());
+        let base = described(dir.path(), "claude").icon.unwrap();
+        let inherits = described(dir.path(), "inherits").icon.unwrap();
+        assert!(base.url.is_some());
+        assert_eq!((inherits.file, &inherits.url), (None, &base.url));
+        let own = described(dir.path(), "own").icon.unwrap();
+        assert_eq!(own.file, Some(path("own.svg")));
+        assert_ne!(own.url, base.url);
     }
 
     #[test]
@@ -1923,6 +2401,42 @@ mod tests {
         fn keys(&self, prefix: &str) -> Vec<String> {
             self.0.lock().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
         }
+    }
+
+    #[test]
+    fn model_services_survive_reload_without_changing_legacy_launch_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        let s = Some(&secrets as &dyn EnvSecrets);
+        set_builtin_env(dir.path(), s, "claude", BTreeMap::from([("ANTHROPIC_MODEL".into(), "old".into())])).unwrap();
+        let copy = CustomAgentInput {
+            base: Some("claude".into()),
+            command: String::new(),
+            args: Vec::new(),
+            ..custom_input("work")
+        };
+        save_custom(dir.path(), s, &copy).unwrap();
+        let load_specs = || {
+            let mut specs = load(Some(dir.path()), s);
+            crate::model_services::attach(&secrets, &mut specs);
+            specs
+        };
+        let original = load_specs();
+        assert!(original.iter().all(|spec| spec.service.is_none()));
+        secrets.set("model-services/v1", &serde_json::json!({
+            "revision":"old","services":[{"id":"service","name":"My service","protocol":"anthropic",
+            "baseUrl":"https://example.org","model":"new","agents":["claude","work"],"apiKey":"test-only","hasKey":true}]
+        }).to_string()).unwrap();
+        let specs = load_specs();
+        for spec in specs.iter().filter(|spec| spec.base_id() == "claude") {
+            assert_eq!(spec.env, original.iter().find(|other| other.id == spec.id).unwrap().env);
+            let launch = spec.clone().with_model_service().unwrap();
+            assert!(launch.env.contains(&("ANTHROPIC_MODEL".into(), "new".into())));
+            assert!(launch.env.contains(&("ANTHROPIC_API_KEY".into(), "test-only".into())));
+        }
+        remove_custom(dir.path(), s, "work").unwrap();
+        save_custom(dir.path(), s, &copy).unwrap();
+        assert!(load_specs().iter().find(|spec| spec.id == "work").unwrap().service.is_none());
     }
 
     #[test]
@@ -2081,6 +2595,52 @@ github.com
         assert_eq!(launch.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str), Some(""));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn executables_offer_the_managed_install_and_each_one_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &Path, version: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let managed = dir.path().join("managed/bin/claude");
+        let (old, new) = (dir.path().join("old/claude"), dir.path().join("new/claude"));
+        write(&managed, "3.0.1");
+        write(&old, "1.0.0");
+        write(&new, "2.0.0");
+        let path = std::env::join_paths([old.parent().unwrap(), new.parent().unwrap()]).unwrap();
+        let mut spec = builtin_spec("claude").unwrap();
+        spec.managed_cli = Some(managed.to_string_lossy().into_owned());
+        spec.env = vec![
+            ("PATH".into(), path.to_string_lossy().into_owned()),
+            ("CLAUDE_CONFIG_DIR".into(), "/home/me/.claude 4".into()),
+        ];
+        let found = spec.executables(Some(managed.clone()), dir.path(), None);
+        let ours: Vec<_> = found
+            .installs
+            .iter()
+            .filter(|i| i.path.starts_with(&*dir.path().to_string_lossy()))
+            .map(|i| (i.path.as_str(), i.version.as_deref(), i.managed, i.auto))
+            .collect();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let (managed_s, old_s, new_s) = (s(&managed), s(&old), s(&new));
+        assert_eq!(
+            ours,
+            [
+                (managed_s.as_str(), Some("3.0.1"), true, true),
+                (old_s.as_str(), Some("1.0.0"), false, false),
+                (new_s.as_str(), Some("2.0.0"), false, false),
+            ]
+        );
+        assert_eq!(found.login_program.as_deref(), Some(managed_s.as_str()));
+        let serialized = serde_json::to_string(&found).unwrap();
+        assert!(!serialized.contains("CLAUDE_CONFIG_DIR"));
+        assert!(!serialized.contains("/home/me/.claude 4"));
+    }
+
     fn write_agent(dir: &Path, id: &str, text: &str) {
         std::fs::write(dir.join(format!("{id}.toml")), text).unwrap();
     }
@@ -2205,7 +2765,7 @@ github.com
         assert_eq!(work.base.as_deref(), Some("claude"));
         assert!(!work.can_duplicate && !work.can_check_cli_update && !work.command_editable);
         assert_eq!(work.command_read_only_reason, Some(AgentCommandReadOnlyReason::CustomAgent));
-        assert_eq!(work.login_hint.as_deref(), Some("Run `claude` in a terminal and sign in."));
+        assert_eq!(work.login_hint.as_deref(), Some("Run `claude auth login` in a terminal."));
         let claude = info("claude");
         assert!(claude.can_duplicate && claude.base.is_none());
         let mine = info("mine");
@@ -2226,8 +2786,83 @@ github.com
         assert!(spec.can_sign_in(dir.path(), None));
         let launch = spec.login_launch(dir.path(), None).unwrap();
         assert_eq!(launch.program, bin);
-        assert!(launch.args.is_empty());
+        assert_eq!(launch.args, ["auth", "login"]);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[test]
+    fn claude_auth_status_needs_only_the_signed_in_flag() {
+        let parse =
+            |text: &str| parse_claude_auth_status(text.as_bytes()).map(|s| (s.signed_in, s.email, s.organization));
+        assert_eq!(
+            parse(r#"{"loggedIn": true, "email": "alice@example.com", "orgName": "Example"}"#),
+            Some((true, Some("alice@example.com".into()), Some("Example".into())))
+        );
+        assert_eq!(parse(r#"{"loggedIn": true, "authMethod": "api_key", "email": null}"#), Some((true, None, None)));
+        assert_eq!(parse(r#"{"loggedIn": true, "email": " ", "orgName": 1}"#), Some((true, None, None)));
+        assert_eq!(parse(r#"{"loggedIn": false}"#), Some((false, None, None)));
+        for unknown in ["", "Not logged in", "[]", r#"{"email": "alice@example.com"}"#, r#"{"loggedIn": "yes"}"#] {
+            assert!(parse(unknown).is_none(), "{unknown}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_auth_status_asks_the_agents_own_executable_and_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$*\" = \"auth status\" ] || exit 2\n\
+             printf '{\"loggedIn\": true, \"email\": \"%s\"}' \"$CLAUDE_CONFIG_DIR\"\nexit \"${STATUS_EXIT:-0}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!("command = {:?}\n", bin.to_string_lossy());
+        write_agent(dir.path(), "claude", &format!("driver = \"claude\"\n{command}"));
+        write_agent(dir.path(), "work", "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"/work\"\n");
+        write_agent(
+            dir.path(),
+            "failing",
+            "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"/work\"\nSTATUS_EXIT = \"1\"\n",
+        );
+        write_agent(dir.path(), "qwen", &format!("driver = \"acp\"\n{command}"));
+        let status = |id: &str| spec_of(dir.path(), id).unwrap().claude_auth_status(dir.path());
+        let work = status("work").expect("status");
+        assert!(work.signed_in);
+        assert_eq!(work.email.as_deref(), Some("/work"));
+        assert!(status("failing").is_none(), "a non-zero exit is unknown");
+        assert!(status("qwen").is_none(), "only Claude Code is asked");
+
+        let mut with_service = spec_of(dir.path(), "work").unwrap();
+        with_service.service = Some(ide_ai::ResolvedModel {
+            protocol: ide_ai::AiProtocol::Anthropic,
+            base_url: "https://example.org".into(),
+            api_key: Some("test-key".into()),
+            model: "custom/model".into(),
+            overrides: Default::default(),
+            siblings: Vec::new(),
+        });
+        assert!(with_service.claude_auth_status(dir.path()).is_none(), "sessions use the service's key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn describe_with_login_uses_terminal_auth_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("mine");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut input = custom_input("mine");
+        input.command = bin.to_string_lossy().into_owned();
+        input.args = Vec::new();
+        save_custom(dir.path(), None, &input).unwrap();
+        let spec = spec_of(dir.path(), "mine").unwrap();
+        assert!(!describe(&spec).can_sign_in);
+        assert!(describe_with_login(&spec, dir.path(), Some(&["login".to_owned()])).can_sign_in);
     }
 
     #[test]

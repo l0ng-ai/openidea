@@ -1,101 +1,366 @@
-//! Python requirements in `requirements*.txt` and `pyproject.toml`. Whether one is
-//! satisfied is up to the interpreter (`ide-sdk`): markers and PEP 440 depend on it.
+//! Python requirements in requirements files and `pyproject.toml`. Whether one is
+//! satisfied is up to the interpreter (`ide-sdk`): markers depend on it.
 use super::ManifestDependency;
-use toml_edit::{Document, Item};
+use std::path::Path;
+use toml_edit::{Document, Item, TableLike};
 
-/// `requirements.txt`, `requirements-dev.txt`, `requirements/base.txt`'s siblings named alike.
-pub fn is_requirements_file(name: &str) -> bool {
-    name.starts_with("requirements") && name.ends_with(".txt")
+/// `requirements.txt`, `requirements-dev.txt`, `dev-requirements.txt`.
+fn is_requirements_name(name: &str) -> bool {
+    name.strip_suffix(".txt").is_some_and(|stem| {
+        stem.match_indices("requirements").any(|(at, _)| at == 0 || stem[..at].ends_with(['-', '_', '.']))
+    })
 }
 
-/// The requirements of a manifest, by file name; `requirement` is the PEP 508 string
-/// and `from..to` its UTF-16 span.
-pub fn requirements(file_name: &str, text: &str) -> Vec<ManifestDependency> {
-    if file_name == "pyproject.toml" {
+/// A `.txt` in a `requirements` folder (`requirements/base.txt`) that isn't a constraints file.
+fn in_requirements_folder(path: &Path, name: &str) -> bool {
+    path.parent().and_then(Path::file_name).is_some_and(|dir| dir == "requirements")
+        && name.strip_suffix(".txt").is_some_and(|stem| !stem.is_empty() && !stem.contains("constraints"))
+}
+
+/// Whether every line can be pip's: a `requirements` folder may hold specifications in prose instead.
+fn reads_as_requirements(text: &str) -> bool {
+    logical_lines(text).iter().all(|(line, _)| {
+        let line = strip_comment(line).trim_start();
+        if let Some(option) = line.strip_prefix('-') {
+            return option.strip_prefix('-').unwrap_or(option).starts_with(|c: char| c.is_ascii_alphabetic());
+        }
+        // `--hash` and other options of the requirement, not a dash in a sentence.
+        let options = line.match_indices(" --").find(|(at, _)| line[at + 3..].starts_with(|c: char| c.is_alphabetic()));
+        let requirement = options.map_or(line, |(at, _)| &line[..at]);
+        if named(requirement).is_none() {
+            // Nothing, or an environment variable, an archive, a path or a URL.
+            return line.is_empty()
+                || requirement.starts_with("${")
+                || requirement.contains(['/', '\\'])
+                || ARCHIVES.iter().any(|ext| requirement.to_ascii_lowercase().ends_with(ext));
+        }
+        let rest = requirement.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        let rest = rest.trim_start();
+        rest.is_empty() || rest.starts_with(['[', '(', '@', ';', '<', '>', '=', '!', '~'])
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct PythonRequirement {
+    /// `requirement` is the PEP 508 string and `from..to` its UTF-16 span.
+    pub dependency: ManifestDependency,
+    /// The requirements-file line that installs it (with its `--hash`es); `None` when pip
+    /// alone wouldn't install it from where the project means (uv sources, own indexes).
+    pub install: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct PythonManifest {
+    pub requirements: Vec<PythonRequirement>,
+    /// Options every install from this file needs (`--index-url`, `-c <absolute path>`,
+    /// `--require-hashes`), including those of files it includes with `-r`.
+    pub options: Vec<String>,
+}
+
+/// The requirements of the manifest `path`, whose text is `text`; `read` loads files it includes.
+pub fn manifest(path: &Path, text: &str, read: &dyn Fn(&Path) -> Option<String>) -> PythonManifest {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let dir = path.parent().unwrap_or(Path::new(""));
+    if name == "pyproject.toml" {
         pyproject(text)
-    } else if is_requirements_file(file_name) {
-        requirements_txt(text)
+    } else if is_requirements_name(name) || in_requirements_folder(path, name) && reads_as_requirements(text) {
+        let mut manifest = PythonManifest::default();
+        requirements_txt(text, dir, read, 0, &mut manifest);
+        manifest
     } else {
-        Vec::new()
+        PythonManifest::default()
     }
 }
 
+/// PEP 503: `Typing_Extensions` and `typing.extensions` are `typing-extensions`.
+fn normalize(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') {
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+        } else {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+const ARCHIVES: [&str; 11] =
+    [".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tar.lz", ".tlz"];
+
 /// The distribution name a requirement starts with, if it names one (not a URL, path or archive).
-fn named(requirement: &str) -> Option<ManifestDependency> {
+fn named(requirement: &str) -> Option<String> {
     let end = requirement
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .unwrap_or(requirement.len());
     let name = requirement[..end].trim_end_matches(['.', '-', '_']);
     let rest = requirement[end..].trim_start();
+    let direct = rest.starts_with('@');
     if name.is_empty()
         || !name.as_bytes()[0].is_ascii_alphanumeric()
         || rest.starts_with([':', '/', '\\'])
-        || !rest.starts_with('@') && [".whl", ".zip", ".tar.gz", ".tgz"].iter().any(|ext| requirement.ends_with(ext))
-        || requirement.contains("://") && !rest.starts_with(['@', '['])
+        || !direct && ARCHIVES.iter().any(|ext| requirement.to_ascii_lowercase().ends_with(ext))
+        || requirement.contains("://") && !direct && !rest.starts_with('[')
     {
         return None;
     }
-    Some(ManifestDependency { package: name.to_owned(), requirement: requirement.to_owned(), from: 0, to: 0 })
+    Some(name.to_owned())
 }
 
 fn utf16(text: &str, byte: usize) -> u32 {
     text[..byte].encode_utf16().count() as u32
 }
 
-fn requirements_txt(text: &str) -> Vec<ManifestDependency> {
+/// pip's logical lines: a line ending in `\` continues on the next, except a comment line.
+/// Each comes with the byte offset in `text` of every byte it keeps.
+fn logical_lines(text: &str) -> Vec<(String, Vec<usize>)> {
     let mut out = Vec::new();
+    let mut joined = String::new();
+    let mut origin = Vec::new();
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let line_start = start;
-        start += line.len();
         let body = line.trim_end_matches(['\n', '\r']);
-        // A comment starts the line or follows whitespace; per-requirement options (`--hash`) follow ` -`.
-        let cut = [" #", "\t#", " --", "\t--", " \\"].iter().filter_map(|m| body.find(m)).min().unwrap_or(body.len());
-        let content = body[..cut].trim_end();
-        let lead = content.len() - content.trim_start().len();
-        let requirement = content.trim_start();
-        if requirement.is_empty() || requirement.starts_with(['#', '-']) || is_continuation(text, line_start) {
-            continue;
+        let comment = body.trim_start().starts_with('#');
+        let continued = body.ends_with('\\') && !comment;
+        let kept = if continued { &body[..body.len() - 1] } else { body };
+        joined.push_str(kept);
+        origin.extend(start..start + kept.len());
+        start += line.len();
+        if !continued {
+            out.push((std::mem::take(&mut joined), std::mem::take(&mut origin)));
         }
-        if let Some(mut dep) = named(requirement) {
-            dep.from = utf16(text, line_start + lead);
-            dep.to = utf16(text, line_start + lead + requirement.len());
-            out.push(dep);
-        }
+    }
+    if !joined.is_empty() {
+        out.push((joined, origin));
     }
     out
 }
 
-/// The previous physical line ends with `\`: this one continues it (its options).
-fn is_continuation(text: &str, line_start: usize) -> bool {
-    text[..line_start].trim_end_matches(['\n', '\r']).ends_with('\\')
+/// The line without its comment: `#` at the start or after whitespace.
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let cut = (0..bytes.len())
+        .find(|&i| bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
+        .unwrap_or(line.len());
+    line[..cut].trim_end()
 }
 
-fn pyproject(text: &str) -> Vec<ManifestDependency> {
-    let Ok(doc) = text.parse::<Document<String>>() else { return Vec::new() };
-    let mut arrays = Vec::new();
-    if let Some(project) = doc.get("project").and_then(Item::as_table_like) {
-        arrays.extend(project.get("dependencies"));
-        if let Some(extras) = project.get("optional-dependencies").and_then(Item::as_table_like) {
-            arrays.extend(extras.iter().map(|(_, item)| item));
+/// A line split the way pip splits option lines (POSIX `shlex.split`); `None` on an unclosed quote.
+fn shlex_split(line: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut token = String::new();
+    let mut open = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                open = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => token.push(c),
+                    }
+                }
+            }
+            '"' => {
+                open = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => {
+                            let next = chars.next()?;
+                            if !matches!(next, '\\' | '"' | '$' | '`') {
+                                token.push('\\');
+                            }
+                            token.push(next);
+                        }
+                        c => token.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                open = true;
+                token.extend(chars.next());
+            }
+            c if c.is_whitespace() => {
+                if open {
+                    out.push(std::mem::take(&mut token));
+                    open = false;
+                }
+            }
+            c => {
+                open = true;
+                token.push(c);
+            }
         }
     }
-    // PEP 735 groups; `{ include-group = "…" }` entries aren't strings and are skipped.
-    if let Some(groups) = doc.get("dependency-groups").and_then(Item::as_table_like) {
-        arrays.extend(groups.iter().map(|(_, item)| item));
+    if open {
+        out.push(token);
     }
-    let mut out = Vec::new();
-    for value in arrays.into_iter().filter_map(Item::as_array).flat_map(|a| a.iter()) {
+    Some(out)
+}
+
+/// `shlex.quote`: `value` as one token of an option line.
+fn shlex_quote(value: &str) -> String {
+    if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c)) {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// The value of option `short`/`long`: `-c x`, `-cx`, `--constraint x`, `--constraint=x`, quotes removed.
+fn option_value(line: &str, short: &str, long: &str) -> Option<String> {
+    let mut tokens = shlex_split(line)?.into_iter();
+    let first = tokens.next()?;
+    if first == short || first == long {
+        return tokens.next();
+    }
+    first
+        .strip_prefix(&format!("{long}="))
+        .or_else(|| first.strip_prefix(short).filter(|v| !v.is_empty()))
+        .map(str::to_owned)
+}
+
+fn is_local(value: &str) -> bool {
+    !value.contains("://")
+}
+
+/// An option line made independent of the folder pip runs in: local paths of `-c`, `-f` and
+/// the index options absolute against the file's folder,
+/// quoted for pip and with forward slashes (pip's splitting eats Windows backslashes).
+fn absolute_option(line: &str, dir: &Path) -> String {
+    const PATHS: [(&str, &str); 4] = [
+        ("-c", "--constraint"),
+        ("-f", "--find-links"),
+        ("-i", "--index-url"),
+        // No short form.
+        ("--extra-index-url", "--extra-index-url"),
+    ];
+    for (short, long) in PATHS {
+        if let Some(value) = option_value(line, short, long).filter(|v| is_local(v) && Path::new(v).is_relative()) {
+            let path = dir.join(value).to_string_lossy().into_owned();
+            let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
+            return format!("{long} {}", shlex_quote(&path));
+        }
+    }
+    line.to_owned()
+}
+
+/// A direct reference to a relative `file:` URL resolves against pip's working folder, which
+/// isn't the project's when the IDE installs.
+fn relative_file_url(requirement: &str) -> bool {
+    requirement.split_once('@').is_some_and(|(_, url)| {
+        let url = url.trim_start();
+        url.starts_with("file:") && !url.starts_with("file:/")
+    })
+}
+
+fn requirements_txt(
+    text: &str,
+    dir: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+    depth: usize,
+    out: &mut PythonManifest,
+) {
+    for (line, origin) in logical_lines(text) {
+        let content = strip_comment(&line);
+        let lead = content.len() - content.trim_start().len();
+        let content = content.trim_start();
+        if content.is_empty() {
+            continue;
+        }
+        if content.starts_with('-') {
+            if let Some(value) = option_value(content, "-r", "--requirement") {
+                // An included file's options apply to the whole install; its requirements belong to it.
+                let file = dir.join(&value);
+                if depth < 8
+                    && is_local(&value)
+                    && let Some(included) = read(&file)
+                {
+                    let mut nested = PythonManifest::default();
+                    requirements_txt(&included, file.parent().unwrap_or(dir), read, depth + 1, &mut nested);
+                    out.options.extend(nested.options);
+                }
+            } else if option_value(content, "-e", "--editable").is_none() {
+                out.options.push(absolute_option(content, dir));
+            }
+            continue;
+        }
+        if depth > 0 {
+            continue;
+        }
+        // Per-requirement options (`--hash`) start at the first whitespace-separated `-` token.
+        let requirement_len = content
+            .char_indices()
+            .find(|&(i, c)| c == '-' && i > 0 && content.as_bytes()[i - 1].is_ascii_whitespace())
+            .map_or(content.len(), |(i, _)| i);
+        let requirement = content[..requirement_len].trim_end();
+        let Some(package) = named(requirement) else { continue };
+        let end = lead + requirement.len();
+        out.requirements.push(PythonRequirement {
+            dependency: ManifestDependency {
+                package,
+                requirement: requirement.to_owned(),
+                from: utf16(text, origin[lead]),
+                to: utf16(text, origin[end - 1] + 1),
+            },
+            install: (!relative_file_url(requirement)).then(|| content.to_owned()),
+        });
+    }
+}
+
+/// Only `[project].dependencies`: extras and dependency groups are optional by design.
+fn pyproject(text: &str) -> PythonManifest {
+    let Ok(doc) = text.parse::<Document<String>>() else { return PythonManifest::default() };
+    let Some(project) = doc.get("project").and_then(Item::as_table_like) else { return PythonManifest::default() };
+    let own = project.get("name").and_then(Item::as_str).map(normalize);
+    let tool = |path: &[&str]| -> Option<&Item> {
+        path.iter().try_fold(doc.get("tool")?, |item, key| item.as_table_like()?.get(key))
+    };
+    // Packages the project gets from its own indexes, which a plain pip install wouldn't use.
+    let own_index = [
+        &["uv", "index"][..],
+        &["uv", "index-url"],
+        &["uv", "extra-index-url"],
+        &["uv", "find-links"],
+        &["uv", "no-index"],
+        &["poetry", "source"],
+        &["pdm", "source"],
+    ]
+    .iter()
+    .any(|path| tool(path).is_some());
+    let sources = tool(&["uv", "sources"]).and_then(Item::as_table_like);
+    let source = |name: &str| -> Option<&Item> {
+        let sources: &dyn TableLike = sources?;
+        sources.iter().find(|(key, _)| normalize(key) == name).map(|(_, item)| item)
+    };
+    let mut out = PythonManifest::default();
+    let Some(array) = project.get("dependencies").and_then(Item::as_array) else { return out };
+    for value in array.iter() {
         let (Some(requirement), Some(span)) = (value.as_str(), value.span()) else { continue };
         let Some(raw) = text.get(span.clone()) else { continue };
-        let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
-        if let Some(mut dep) = named(requirement.trim()) {
-            dep.from = utf16(text, span.start + delimiter);
-            dep.to = utf16(text, span.end - delimiter);
-            out.push(dep);
+        let requirement = requirement.trim();
+        let Some(package) = named(requirement) else { continue };
+        let name = normalize(&package);
+        let source = source(&name);
+        let member = source.and_then(|s| s.get("workspace")).and_then(Item::as_bool) == Some(true);
+        if own.as_deref() == Some(name.as_str()) || member {
+            continue;
         }
+        let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
+        out.requirements.push(PythonRequirement {
+            dependency: ManifestDependency {
+                package,
+                requirement: requirement.to_owned(),
+                from: utf16(text, span.start + delimiter),
+                to: utf16(text, span.end - delimiter),
+            },
+            install: (!own_index && source.is_none() && !relative_file_url(requirement))
+                .then(|| requirement.to_owned()),
+        });
     }
-    out.sort_unstable_by_key(|d| d.from);
     out
 }
 
@@ -103,15 +368,27 @@ fn pyproject(text: &str) -> Vec<ManifestDependency> {
 mod tests {
     use super::*;
 
-    fn names(deps: &[ManifestDependency], text: &str) -> Vec<(String, String)> {
+    fn no_files(_: &Path) -> Option<String> {
+        None
+    }
+
+    type Row = (String, String, String, Option<String>);
+
+    /// (package, requirement, span text, install line).
+    fn rows(m: &PythonManifest, text: &str) -> Vec<Row> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        deps.iter()
-            .map(|d| {
+        m.requirements
+            .iter()
+            .map(|r| {
+                let d = &r.dependency;
                 let span = String::from_utf16(&units[d.from as usize..d.to as usize]).unwrap();
-                assert_eq!(span, d.requirement, "span matches the requirement");
-                (d.package.clone(), d.requirement.clone())
+                (d.package.clone(), d.requirement.clone(), span, r.install.clone())
             })
             .collect()
+    }
+
+    fn row(p: &str, r: &str, span: &str, install: Option<&str>) -> Row {
+        (p.into(), r.into(), span.into(), install.map(Into::into))
     }
 
     #[test]
@@ -120,74 +397,223 @@ mod tests {
             Django>=4.2,<5 # web\n\
             typing_extensions\n\
             requests[socks]==2.31.0 ; python_version >= \"3.8\"\n\
-            -r base.txt\n\
-            --index-url https://pypi.org/simple\n\
             -e ./local\n\
             ./pkg\n\
             /abs/path\n\
             https://example.com/x.tar.gz\n\
             foo-1.0-py3-none-any.whl\n\
+            bar-2.0.tar.bz2\n\
+            baz-1.0.TAR.XZ\n\
             pkg @ https://example.com/pkg.zip\n\
-            numpy==1.26.4 \\\n    --hash=sha256:abc \\\n    --hash=sha256:def\n\
-            \n   \n\
             black --config-settings=x=y\n";
-        let deps = requirements("requirements.txt", text);
+        let m = manifest(Path::new("/p/requirements.txt"), text, &no_files);
+        let marker = "requests[socks]==2.31.0 ; python_version >= \"3.8\"";
+        let url = "pkg @ https://example.com/pkg.zip";
         assert_eq!(
-            names(&deps, text),
+            rows(&m, text),
             [
-                ("Django", "Django>=4.2,<5"),
-                ("typing_extensions", "typing_extensions"),
-                ("requests", "requests[socks]==2.31.0 ; python_version >= \"3.8\""),
-                ("pkg", "pkg @ https://example.com/pkg.zip"),
-                ("numpy", "numpy==1.26.4"),
-                ("black", "black"),
+                row("Django", "Django>=4.2,<5", "Django>=4.2,<5", Some("Django>=4.2,<5")),
+                row("typing_extensions", "typing_extensions", "typing_extensions", Some("typing_extensions")),
+                row("requests", marker, marker, Some(marker)),
+                row("pkg", url, url, Some(url)),
+                row("black", "black", "black", Some("black --config-settings=x=y")),
             ]
-            .map(|(a, b)| (a.to_owned(), b.to_owned()))
         );
+    }
+
+    #[test]
+    fn continuation_lines_join_like_pip_but_comments_do_not() {
+        let text = "numpy==1.26.4 \\\n    --hash=sha256:abc \\\n    --hash=sha256:def\n\
+            foo==1.0 \\\n    ; python_version < '3.8'\n\
+            # note \\\n\
+            django\n";
+        let m = manifest(Path::new("/p/requirements.txt"), text, &no_files);
+        assert_eq!(
+            rows(&m, text),
+            [
+                row(
+                    "numpy",
+                    "numpy==1.26.4",
+                    "numpy==1.26.4",
+                    Some("numpy==1.26.4     --hash=sha256:abc     --hash=sha256:def")
+                ),
+                row(
+                    "foo",
+                    "foo==1.0     ; python_version < '3.8'",
+                    "foo==1.0 \\\n    ; python_version < '3.8'",
+                    Some("foo==1.0     ; python_version < '3.8'")
+                ),
+                row("django", "django", "django", Some("django")),
+            ]
+        );
+    }
+
+    #[test]
+    fn install_options_include_indexes_constraints_and_included_files() {
+        let text = "--index-url https://private.example/simple\n\
+            --extra-index-url=https://mirror.example/simple # second\n\
+            -c constraints.txt\n\
+            --find-links=wheels\n\
+            -f https://example.com/links\n\
+            -i ./simple\n\
+            --extra-index-url=mirror/simple\n\
+            --require-hashes\n\
+            -r base/common.txt\n\
+            -e .\n\
+            internal-pkg==1.0\n";
+        let read = |path: &Path| {
+            (path == Path::new("/p/base/common.txt"))
+                .then(|| "--trusted-host private.example\n-c pins.txt\ncommon-only==1\n".to_owned())
+        };
+        let m = manifest(Path::new("/p/requirements.txt"), text, &read);
+        assert_eq!(
+            m.options,
+            [
+                "--index-url https://private.example/simple",
+                "--extra-index-url=https://mirror.example/simple",
+                "--constraint /p/constraints.txt",
+                "--find-links /p/wheels",
+                "-f https://example.com/links",
+                "--index-url /p/./simple",
+                "--extra-index-url /p/mirror/simple",
+                "--require-hashes",
+                "--trusted-host private.example",
+                "--constraint /p/base/pins.txt",
+            ]
+        );
+        assert_eq!(rows(&m, text).len(), 1, "requirements of an included file stay its own");
+    }
+
+    #[test]
+    fn rewritten_paths_are_quoted_the_way_pip_splits_option_lines() {
+        let text = "-c \"my pins.txt\"\n--find-links='wheels dir'\n-r 'base reqs.txt'\n";
+        let read =
+            |path: &Path| (path == Path::new("/My Project/base reqs.txt")).then(|| "-c \"it's.txt\"\n".to_owned());
+        let m = manifest(Path::new("/My Project/requirements.txt"), text, &read);
+        assert_eq!(
+            m.options,
+            [
+                "--constraint '/My Project/my pins.txt'",
+                "--find-links '/My Project/wheels dir'",
+                "--constraint '/My Project/it'\"'\"'s.txt'",
+            ]
+        );
+        for option in &m.options {
+            let path = shlex_split(option).unwrap().pop().unwrap();
+            assert!(path.starts_with("/My Project/"), "{option} splits back into one path: {path}");
+        }
+        assert_eq!(shlex_split("-c 'unclosed"), None);
+        assert_eq!(shlex_split(r#"a\ b "c\"d" 'e\f'"#).unwrap(), ["a b", "c\"d", "e\\f"]);
+    }
+
+    #[test]
+    fn relative_file_urls_are_marked_but_not_installed() {
+        let text = "pkg @ file:./vendor/pkg.whl\nabs @ file:///opt/abs.whl\n";
+        let m = manifest(Path::new("/p/requirements.txt"), text, &no_files);
+        let installs: Vec<_> = m.requirements.iter().map(|r| r.install.as_deref()).collect();
+        assert_eq!(installs, [None, Some("abs @ file:///opt/abs.whl")]);
     }
 
     #[test]
     fn requirements_files_by_name() {
-        assert!(is_requirements_file("requirements.txt"));
-        assert!(is_requirements_file("requirements-dev.txt"));
-        assert!(!is_requirements_file("constraints.txt"));
-        assert!(requirements("notes.txt", "django\n").is_empty());
+        for path in [
+            "/p/requirements.txt",
+            "/p/requirements-dev.txt",
+            "/p/dev-requirements.txt",
+            "/p/test_requirements.txt",
+            "/p/requirements/base.txt",
+            "/p/requirements/dev-requirements.txt",
+        ] {
+            assert_eq!(manifest(Path::new(path), "django\n", &no_files).requirements.len(), 1, "{path}");
+        }
+        for path in [
+            "/p/constraints.txt",
+            "/p/myrequirements.txt",
+            "/p/dev-requirements.in",
+            "/p/requirements/constraints.txt",
+            "/p/requirements/base.in",
+            "/p/requirements/old/base.txt",
+            "/p/dev-requirements/base.txt",
+        ] {
+            assert!(manifest(Path::new(path), "django\n", &no_files).requirements.is_empty(), "{path}");
+        }
+        assert!(manifest(Path::new("/p/notes.txt"), "django\n", &no_files).requirements.is_empty());
     }
 
     #[test]
-    fn pyproject_project_extras_and_groups() {
+    fn prose_in_a_requirements_folder_is_no_manifest() {
+        let count = |text: &str| manifest(Path::new("/p/requirements/login.txt"), text, &no_files).requirements.len();
+        for prose in [
+            "Overview\n\nThe user signs in with an email.\n",
+            "Security\n--------\n",
+            "Overview\n- sign in\n",
+            "Overview:\nSecurity\n",
+            "Overview\n* sign in\n",
+            "Login - user signs in\nLogout -- user signs out\n",
+            "Overview\n\u{6982}\u{8ff0}\n",
+        ] {
+            assert_eq!(count(prose), 0, "{prose}");
+        }
+        let text = "# Base\n-r common.txt\n--no-binary :all:\n-e .\n./libs/own\nown-1.0.tar.gz\n${OWN_PACKAGE}\n\
+            git+https://example.com/a.git#egg=a\n\
+            django >= 5 ; python_version > '3.9'  # web\nuvicorn[standard]\nflask (>=3)\n\
+            pip @ https://example.com/pip.whl\nattrs==25.1.0 \\\n    --hash=sha256:0\n";
+        assert_eq!(count(text), 5);
+        // A file called requirements needs no such proof.
+        let named = manifest(Path::new("/p/requirements.txt"), "django\nnot a requirement\n", &no_files);
+        assert_eq!(named.requirements.len(), 2);
+    }
+
+    #[test]
+    fn pyproject_checks_project_dependencies_without_self_or_workspace_members() {
         let text = r#"[build-system]
 requires = ["setuptools"]
 
 [project]
-name = "demo"
+name = "Demo_App"
 dependencies = [
   "flask>=3",   # 注释
   'PyYAML',
-  "local @ file:///tmp/x",
+  "demo-app[docs]",
+  "member-lib",
+  "local-lib",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8; python_version>='3.9'"]
+test = ["pytest>=8"]
 
 [dependency-groups]
-dev = ["ruff", { include-group = "test" }]
+dev = ["ruff"]
 
-[tool.poetry.dependencies]
-ignored = "^1"
+[tool.uv.sources]
+Member_Lib = { workspace = true }
+local-lib = { path = "../local" }
 "#;
-        let deps = requirements("pyproject.toml", text);
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
         assert_eq!(
-            names(&deps, text),
+            rows(&m, text),
             [
-                ("flask", "flask>=3"),
-                ("PyYAML", "PyYAML"),
-                ("local", "local @ file:///tmp/x"),
-                ("pytest", "pytest>=8; python_version>='3.9'"),
-                ("ruff", "ruff"),
+                row("flask", "flask>=3", "flask>=3", Some("flask>=3")),
+                row("PyYAML", "PyYAML", "PyYAML", Some("PyYAML")),
+                row("local-lib", "local-lib", "local-lib", None),
             ]
-            .map(|(a, b)| (a.to_owned(), b.to_owned()))
         );
-        assert!(requirements("pyproject.toml", "[project\n").is_empty());
+        assert!(m.options.is_empty());
+        assert!(manifest(Path::new("/p/pyproject.toml"), "[project\n", &no_files).requirements.is_empty());
+    }
+
+    #[test]
+    fn pyproject_with_its_own_index_is_not_installed_by_pip() {
+        let text = "[project]\nname = \"x\"\ndependencies = [\"internal-pkg==1.0\"]\n\n\
+            [[tool.uv.index]]\nname = \"private\"\nurl = \"https://private.example/simple\"\n";
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
+        assert_eq!(m.requirements.len(), 1);
+        assert_eq!(m.requirements[0].install, None);
+    }
+
+    #[test]
+    fn names_normalize_per_pep_503() {
+        assert_eq!(normalize("Typing__Extensions"), "typing-extensions");
+        assert_eq!(normalize("zope.interface"), "zope-interface");
     }
 }

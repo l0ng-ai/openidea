@@ -1,20 +1,29 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { conversationOf } from "@/test/conversation";
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
+import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
+  loadEarlierEntries,
+  readEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -31,6 +40,7 @@ import {
   useAgents,
 } from "./store";
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
+import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
 import { taskActions } from "./taskActions";
 import { replyActions } from "./replyActions";
@@ -59,6 +69,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    createdMs?: number | null;
     inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
@@ -71,6 +82,7 @@ const backend = vi.hoisted(() => ({
   errors: [] as Array<[string, string]>,
   errorWait: null as Promise<void> | null,
   externalCalls: 0,
+  externalScopes: [] as string[],
   externalWait: null as Promise<void> | null,
   externalError: null as string | null,
   accepted: [] as Array<[string, string[] | null]>,
@@ -84,12 +96,15 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentEntriesMobile: vi.fn(),
+    agentEntryImage: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
       status: "ok",
       data: { size: 1, binary: false, tooLarge: false },
     }),
+    agentRefreshUsageLimits: vi.fn(async () => ({ status: "ok", data: null })),
     agentContextUsage: vi.fn(async () => ({
       status: "ok",
       data: {
@@ -104,6 +119,9 @@ vi.mock("@/platform/ipc", async (original) => ({
         ],
       },
     })),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async (id: string, sub: string | null) => {
       const key = sub ? `${id}/${sub}` : id;
       backend.fetched.push(key);
@@ -144,8 +162,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       if (backend.questionError) throw new Error(backend.questionError);
       return { status: "ok", data: null };
     },
-    agentExternalSessions: async () => {
+    agentExternalSessions: async (scope: string) => {
       backend.externalCalls += 1;
+      backend.externalScopes.push(scope);
       await backend.externalWait;
       if (backend.externalError !== null) throw new Error(backend.externalError);
       return { status: "ok", data: backend.external };
@@ -324,6 +343,7 @@ beforeEach(() => {
   backend.errors = [];
   backend.errorWait = null;
   backend.externalCalls = 0;
+  backend.externalScopes = [];
   backend.externalWait = null;
   backend.externalError = null;
   backend.accepted = [];
@@ -345,8 +365,59 @@ beforeEach(() => {
     tasks: new Map([task("A"), task("B")].map((t) => [t.id, t])),
     entries: new Map(backend.entries),
     external: [],
+    externalScope: "project",
     externalError: null,
   });
+  useSessionListOptions.setState({ scope: "project", sort: "newest" });
+});
+
+it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
+  const approved = "Automatic approval review approved (risk: low, authorization: high): Local tests only.";
+  const warnings = [
+    "Automatic approval review is unavailable",
+    "Automatic approval review denied (risk: high, authorization: low): Outside the project.",
+    "Automatic approval review approved by mistake",
+    `Command failed: ${approved}`,
+  ];
+  backend.entries.set(
+    "A",
+    [approved, ...warnings].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({ entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(approved)).closest('[role="status"]')).toHaveClass(styles.permissionDone!);
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(warnings);
+});
+
+it("uses the original agent for auto approvals after a handoff", async () => {
+  const previous = "Automatic approval review approved (risk: medium, authorization: high): Run the build.";
+  const current = "Automatic approval review approved (risk: low, authorization: high): Read the output.";
+  const switched = { ...task("A"), provider: "other", previousAgents: [{ provider: "local", endEntry: 1 }] };
+  backend.entries.set(
+    "A",
+    [previous, current].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({
+    providers: [{ id: "local", base: "codex", name: "Local" } as AgentProvider],
+    tasks: new Map([["A", switched]]),
+    entries: new Map(backend.entries),
+  });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
+it("shows an agent's warning as a notice, not an error", async () => {
+  const warning = "clamping SessionEnd hook timeout to 3s in hooks.json";
+  backend.entries.set("A", [
+    { type: "user", text: "hello", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message: warning, warning: true },
+    { type: "agent", text: "Hi" },
+  ]);
+  useAgents.setState({ tasks: new Map([["A", task("A")]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(warning)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
@@ -546,6 +617,23 @@ describe("conversation rows", () => {
     expect(
       stream().querySelector(`.${styles.userMessage} > .${styles.messageHead} .${styles.messageActions}`),
     ).not.toBeNull();
+  });
+
+  it("ends a multi-click selection in the reply text before its footer", async () => {
+    backend.entries.set("A", [
+      { type: "user", text: "Question", attachments: [], steered: false, sentMs: 1, doneMs: 2 },
+      { type: "agent", text: "Final reply" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    const reply = await screen.findByText("Final reply");
+    const text = reply.firstChild!;
+    const footer = stream().querySelector(`.${styles.messageFooter}`)!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 0, footer, 0);
+    fireEvent.mouseUp(reply, { detail: 3 });
+    expect(selection.focusNode).toBe(text);
+    expect(selection.toString()).toBe("Final reply");
   });
 
   it("builds only the requested tail, with absolute indexes", () => {
@@ -1381,29 +1469,51 @@ describe("scrolling", () => {
     expect(await screen.findByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
   });
 
-  it("offers one click back to the latest message after scrolling up", async () => {
+  async function scrollAway(top: number) {
     render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    await screen.findByText("Answer A");
     const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
+    Object.defineProperties(el, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTo: { configurable: true, value: vi.fn() },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
     });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    fireEvent.wheel(el);
-    el.scrollTop = 100;
+    fireEvent.wheel(el, { deltaY: -1 });
     fireEvent.scroll(el);
-    const jump = await screen.findByRole("button", { name: "Jump to Latest" });
-    Object.defineProperty(el, "scrollTo", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    return { el, jump: await screen.findByRole("button", { name: "Jump to Latest" }) };
+  }
+
+  it("scrolls smoothly back to the latest message within one viewport", async () => {
+    const { el, jump } = await scrollAway(300);
     fireEvent.click(jump);
     expect(el.scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+  });
+
+  it.each([false, true])("refreshes a far jump only while still following (wheel up: %s)", async (wheelUp) => {
+    const { el, jump } = await scrollAway(100);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.click(jump);
+      expect(el.scrollTo).not.toHaveBeenCalled();
+      expect(el.scrollTop).toBe(600);
+      expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+      if (wheelUp) fireEvent.wheel(el, { deltaY: -1 });
+      const writes = vi.spyOn(el, "scrollTop", "set");
+      act(() => vi.advanceTimersToNextFrame());
+      if (wheelUp) expect(writes).not.toHaveBeenCalled();
+      else expect(writes).toHaveBeenCalledWith(599);
+      expect(el.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1539,6 +1649,24 @@ describe("an asynchronous Codex question", () => {
     fireEvent.click(submit);
     await waitFor(() =>
       expect(backend.questionAnswers).toEqual([["A", "free", JSON.stringify({ [answerKey]: ["Tomorrow"] })]]),
+    );
+  });
+
+  it("keeps line breaks and Markdown in a typed answer", async () => {
+    const answerKey = freeQuestion();
+    const card = await screen.findByRole("form", { name: "What deadline?" });
+    const field = within(card).getByPlaceholderText("Type your answer");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "**Friday**\n- after review" } });
+    // Shift+Enter and an input method's Enter are left to the field: nothing is sent.
+    expect(fireEvent.keyDown(field, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(true);
+    expect(backend.questionAnswers).toEqual([]);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    await waitFor(() =>
+      expect(backend.questionAnswers).toEqual([
+        ["A", "free", JSON.stringify({ [answerKey]: ["**Friday**\n- after review"] })],
+      ]),
     );
   });
 
@@ -1738,7 +1866,9 @@ describe("a settled question or form record", () => {
     // Short single question: question sits inline above choice without a fold.
     const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
     expect(shortRegion.querySelector("details")).toBeNull();
-    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(shortRegion).getByText(shortQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Multi-question record: folds all questions under a count + headers summary.
@@ -1753,16 +1883,109 @@ describe("a settled question or form record", () => {
 
     // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
     const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
-    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(asyncRegion).getByText(asyncQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Skipped async question: marked dismissed.
     const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
     expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
+
+  it("renders Markdown tables and inline code in settled question records", async () => {
+    const tableQuestion = ["Re-scanned `acme-api`.", "", "| # | Branch |", "|---:|---|", "| 1 | `fix/scroll` |"].join(
+      "\n",
+    );
+    const inlineCodeQuestion = "Update `tsconfig.json`?";
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 26,
+        title: tableQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "Question", question: tableQuestion, multiSelect: false, options: [] }],
+        chosen: "Cancel (delete nothing)",
+      },
+      {
+        type: "permission",
+        id: 27,
+        title: inlineCodeQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: inlineCodeQuestion, multiSelect: false, options: [] }],
+        chosen: "Yes",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const tableRegion = await screen.findByRole("region", { name: /Re-scanned `acme-api`\./ });
+    fireEvent.click(tableRegion.querySelector("summary")!);
+    const context = tableRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!;
+    expect(context.querySelector("table")).not.toBeNull();
+    expect([...context.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch"]);
+    expect([...context.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll"]);
+    expect(context.querySelector("td code")?.textContent).toBe("fix/scroll");
+
+    const inlineRegion = within(stream()).getByRole("region", { name: inlineCodeQuestion });
+    expect(inlineRegion.querySelector(`.${styles.questionRecordInlinePrompt} code`)?.textContent).toBe("tsconfig.json");
+  });
 });
 
 describe("a pending AskUserQuestion", () => {
+  it("renders Markdown tables, inline code, and emphasis in pending question prompts", async () => {
+    const prompt = [
+      "Re-scanned `acme-api` for merged branches.",
+      "",
+      "| # | Branch | PR |",
+      "|---:|---|---:|",
+      "| 1 | `fix/scroll` | #412 |",
+      "",
+      "**#1** is dirty. What would you like to do?",
+    ].join("\n");
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 12,
+        title: prompt,
+        chosen: null,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [
+          {
+            header: "Question",
+            question: prompt,
+            multiSelect: false,
+            options: [
+              { label: "Cancel (delete nothing) (Recommended)", description: "", preview: null },
+              { label: "Delete anyway", description: "", preview: null },
+            ],
+          },
+        ],
+      },
+    ]);
+    backend.answers = [];
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const card = await screen.findByRole("form", { name: /Re-scanned `acme-api` for merged branches\./ });
+    const table = card.querySelector("table")!;
+    expect(table).not.toBeNull();
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch", "PR"]);
+    expect([...table.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll", "#412"]);
+    expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["acme-api", "fix/scroll"]);
+    expect(card.querySelector("strong")?.textContent).toBe("#1");
+
+    fireEvent.click(within(card).getByRole("radio", { name: /^Cancel \(delete nothing\)/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    await waitFor(() =>
+      expect(backend.answers).toEqual([
+        ["A", 12, JSON.stringify({ [prompt]: ["Cancel (delete nothing) (Recommended)"] })],
+      ]),
+    );
+  });
   it("keeps separate answers for Codex question ids with identical wording", async () => {
     backend.entries.set("A", [
       {
@@ -2059,41 +2282,48 @@ describe("a pending permission request above the composer", () => {
     expect(buttons[1]?.title).toBe(options[1]?.name);
   });
 
-  it.each(options)("sends the original $kind option id, then records it in the conversation", async (option) => {
-    const pending: AgentEntry = {
-      type: "permission",
-      id: 12,
-      title: `Run ${command}`,
-      command,
-      options,
-      chosen: null,
-    };
-    backend.answers = [];
-    backend.entries.set("A", [pending]);
-    useAgents.setState({ entries: new Map(backend.entries) });
-    render(<SessionEditor input={input("A")} />);
-    const card = await screen.findByRole("region", {
-      name: "codex wants to run a command",
-    });
-    const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
-    button.focus();
-    fireEvent.click(button);
-    await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
-    act(() =>
-      useAgents.setState({
-        entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
-      }),
-    );
-    expect(card).not.toBeInTheDocument();
-    const record = within(stream()).getByRole("region", {
-      name: "codex wants to run a command",
-    });
-    expect(record.querySelector("pre")).toBeNull();
-    expect(within(record).queryByRole("button")).toBeNull();
-    expect(record.textContent).toContain("python3 …");
-    expect(record.textContent).not.toContain("write_text");
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
-  });
+  it.each(options)(
+    "sends the original $kind option id and records only denials in the conversation",
+    async (option) => {
+      const pending: AgentEntry = {
+        type: "permission",
+        id: 12,
+        title: `Run ${command}`,
+        command,
+        options,
+        chosen: null,
+      };
+      backend.answers = [];
+      backend.entries.set("A", [pending]);
+      useAgents.setState({ entries: new Map(backend.entries) });
+      render(<SessionEditor input={input("A")} />);
+      const card = await screen.findByRole("region", {
+        name: "codex wants to run a command",
+      });
+      const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
+      act(() =>
+        useAgents.setState({
+          entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
+        }),
+      );
+      expect(card).not.toBeInTheDocument();
+      if (option.kind.startsWith("allow")) {
+        expect(within(stream()).queryByRole("region", { name: "codex wants to run a command" })).toBeNull();
+      } else {
+        const record = within(stream()).getByRole("region", {
+          name: "codex wants to run a command",
+        });
+        expect(record.querySelector("pre")).toBeNull();
+        expect(within(record).queryByRole("button")).toBeNull();
+        expect(record.textContent).toContain("python3 …");
+        expect(record.textContent).not.toContain("write_text");
+      }
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
+    },
+  );
 
   it("is answered with a number key when the focus isn't in a text field", async () => {
     const pending: AgentEntry = {
@@ -2173,6 +2403,84 @@ describe("a pending permission request above the composer", () => {
 
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
+
+  it("opens just the latest phone page and prepends an earlier page once", async () => {
+    vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
+    const history = backend.entries.get("A")!;
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const request = vi
+      .mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce(page(1, history))
+      .mockResolvedValueOnce(page(0, older));
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith("A", null, null, null);
+    const answer = screen.getByText("Answer A");
+    await act(async () => {
+      await Promise.all([loadEarlierEntries("A", null), loadEarlierEntries("A", null)]);
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith("A", null, 1, null);
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
+
+  it("opens a remote conversation at its latest page, then reads the rest once", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const history = backend.entries.get("A")!;
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    let finish!: () => void;
+    const rest = new Promise<void>((resolve) => (finish = resolve));
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request.mockResolvedValueOnce(page(1, history)).mockImplementationOnce(async () => {
+      await rest;
+      return page(0, older);
+    });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    const answer = await screen.findByText("Answer A");
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    await act(async () => finish());
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1, 0],
+    ]);
+    expect(backend.fetched).toEqual([]);
+  });
+
+  it("reads the images a long conversation leaves out when they are needed", async () => {
+    const image = { data: "", mimeType: "image/png", name: "shot.png" };
+    const entries: AgentEntry[] = [
+      { type: "agent", text: "Earlier answer" },
+      { type: "user", text: "Look", attachments: [], images: [image] },
+    ];
+    const ref = { entry: 1, index: 0, hash: "h1", width: 960, height: 480 };
+    const conversation: typeof commands.agentConversation = async () => ({
+      status: "ok",
+      data: { entries, images: [ref] },
+    });
+    vi.spyOn(commands as { agentConversation: unknown }, "agentConversation", "get").mockReturnValue(conversation);
+    const read = vi.mocked(commands.agentEntryImage).mockResolvedValue({ status: "ok", data: "cG5n" });
+    const loaded = await readEntries("A", null);
+    expect(read).not.toHaveBeenCalled();
+    const [, prompt] = loaded;
+    expect(prompt?.type === "user" && (await originalImages(prompt.images!))).toEqual([{ ...image, data: "cG5n" }]);
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", null, ref, false);
+  });
 
   it.each(["Remote host disconnected", ""])(
     "shows load errors (%s) in the conversation and retries the same task",
@@ -2384,6 +2692,43 @@ describe("session state across tasks and hosts", () => {
     expect(textOf(message)).toBe("Draft to keep");
   });
 
+  it("rolls back or accepts all of a task's changed files from the activity strip (#11595)", async () => {
+    const change = (name: string) => ({
+      path: `/project/${name}`,
+      relPath: name,
+      kind: "modified" as const,
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+    });
+    backend.changes = [change("a.ts"), change("b.ts")];
+    const rollback = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
+    const accept = vi.spyOn(ChangesTabMod, "acceptTaskFile").mockResolvedValue(true);
+    try {
+      useAgents.setState({ docked: "A", sessionLocation: "toolWindow" });
+      render(<AgentsView />);
+      await screen.findByText("Answer A");
+      fireEvent.click(await screen.findByRole("button", { name: "Rollback All Changes…" }));
+      expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+      // Accepting copies a worktree's changes into the checkout: a local task has nothing to accept.
+      expect(screen.queryByRole("button", { name: "Accept All Changes…" })).toBeNull();
+      act(() =>
+        useAgents.setState({
+          tasks: new Map(useAgents.getState().tasks).set("A", {
+            ...useAgents.getState().tasks.get("A")!,
+            isolation: "worktree",
+          }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Accept All Changes…" }));
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+    } finally {
+      rollback.mockRestore();
+      accept.mockRestore();
+    }
+  });
+
   it.each([false, true])("retains scrolling and follow-output (%s) when moving in both directions", async (stick) => {
     // Give jsdom measurable scroll geometry; each host has a different viewport.
     let viewport = 400;
@@ -2530,7 +2875,81 @@ describe("session state across tasks and hosts", () => {
 describe("meters in the task header", () => {
   afterEach(() => {
     useProject.setState({ settings: null });
-    useAgents.setState({ limits: new Map() });
+    useAgents.setState({ limits: new Map(), limitInfo: new Map(), composers: new Map() });
+  });
+
+  it("refreshes only the current provider's stale report when Session Info opens", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const expired = [{ window: "five_hour", usedPercent: 100, resetsMs: Date.now() - 5000 }];
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), usage: { used: 24000, size: 200000, cost: null } }]]),
+      limits: new Map([
+        ["codex", expired],
+        ["claude", expired],
+      ]),
+      limitInfo: new Map([
+        ["codex", { plan: "pro", updated: Date.now() }],
+        ["claude", { plan: "max", updated: 1 }],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const trigger = screen.getByRole("button", { name: /^Context window/ });
+    expect(trigger).not.toHaveAccessibleName(/100%/);
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("pro")).toBeVisible();
+    expect(dialog.queryByText("max")).toBeNull();
+    expect(dialog.getByText("Refresh required")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+  });
+
+  it("reads a new model on demand without displaying the previous model's limits", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const { limitKey } = await import("./storeState");
+    vi.mocked(commands.agentRefreshUsageLimits).mockClear();
+    const t = task("A");
+    const active: AgentTask = { ...t, model: "current", capabilities: { ...t.capabilities!, usageLimits: true } };
+    const value = [{ window: "Gemini · five_hour", usedPercent: 89, resetsMs: null }];
+    useAgents.setState({
+      tasks: new Map([["A", active]]),
+      limits: new Map([[limitKey(t.provider, t.id, "old"), value]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Session Info" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.queryByText("89%")).toBeNull();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+    act(() => useAgents.setState({ limits: new Map([[limitKey(t.provider, t.id, active.model), value]]) }));
+    expect(dialog.getByText("Gemini · 5-hour limit")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers an agent switch while limited and follows the next recipient's quota", async () => {
+    const resetsMs = Date.now() + 3_600_000;
+    const limited: AgentTask = { ...task("A"), status: "limited", resetsMs };
+    useAgents.setState({
+      providers: [claudeProvider, { ...claudeProvider, id: "codex", name: "Codex" }],
+      tasks: new Map([["A", limited]]),
+      limits: new Map([
+        ["codex", [{ window: "five_hour", usedPercent: 100, resetsMs }]],
+        ["claude", [{ window: "seven_day", usedPercent: 85, resetsMs: null }]],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(screen.getByText(/Codex usage limit reached/)).toHaveTextContent("Resets in 1h 00m");
+    expect(screen.getByRole("button", { name: "Switch agent" })).toBeVisible();
+    act(() => updateComposer("A", { targetProvider: "claude" }));
+    expect(screen.queryByText(/Codex usage limit reached/)).toBeNull();
+    const trigger = screen.getByRole("button", {
+      name: /Weekly limit: 85% used/,
+    });
+    expect(trigger).not.toHaveTextContent("85%");
+    expect(trigger).not.toHaveAccessibleName(/5-hour limit/);
   });
 
   it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
@@ -2671,7 +3090,7 @@ describe("meters in the task header", () => {
     expect(within(costOnly).queryByText("Context Window")).toBeNull();
   });
 
-  it("keeps warning/danger usage limits visible inline next to a neutral context meter while hiding safe limits in Session Info", async () => {
+  it("keeps a single neutral context meter and puts quota warnings in the tooltip and Session Info", async () => {
     const reported: AgentTask = {
       ...task("A"),
       usage: { used: 84_000, size: 200_000, cost: null },
@@ -2689,11 +3108,9 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).not.toHaveAttribute("data-tone");
-    expect(trigger).toHaveTextContent("42%");
-    const fiveHourInline = within(trigger).getByLabelText(/^5-hour limit: 92% used/);
-    expect(fiveHourInline).toHaveTextContent("5h 92%");
-    expect(fiveHourInline).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).queryByText(/7d/)).toBeNull();
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 92% used/);
+    expect(trigger).not.toHaveAccessibleName(/Weekly limit/);
+    expect(trigger).toHaveTextContent(/^42%$/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });
@@ -2722,8 +3139,8 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText(/^5-hour limit: 82% used/)).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText("Weekly limit: 95% used")).toHaveAttribute("data-tone", "danger");
+    expect(trigger).toHaveTextContent(/^82%$/);
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 82% used.*Weekly limit: 95% used/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });
@@ -2785,6 +3202,154 @@ describe("meters in the task header", () => {
       expect(row).toHaveAttribute("data-measured");
     } finally {
       raf.mockRestore();
+    }
+  });
+
+  it("toggles discrete narrow-width attributes on the session root when resized across breakpoints", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+      const observer = observers.find((o) => o.targets.has(root))!;
+      expect(observer).toBeDefined();
+      const resizeTo = (width: number) =>
+        act(() =>
+          observer.callback(
+            [
+              {
+                target: root,
+                contentBoxSize: [{ inlineSize: width, blockSize: 600 }],
+              } as unknown as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          ),
+        );
+
+      resizeTo(900);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+      expect(root).not.toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(600);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+
+      resizeTo(500);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).toHaveAttribute("data-narrow-580");
+      expect(root).toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(400);
+      expect(root).toHaveAttribute("data-narrow-420");
+
+      resizeTo(700);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps off-screen rows measured when the stream resizes without changing row width", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const stream = container.querySelector<HTMLElement>(`.${styles.stream}`)!;
+      const row = container.querySelector<HTMLElement>(`.${styles.conversationRow}`)!;
+      let streamWidth = 1100;
+      let rowWidth = 900;
+      Object.defineProperty(stream, "clientWidth", { configurable: true, get: () => streamWidth });
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => ({
+        width: rowWidth,
+        height: 80,
+        top: 0,
+        bottom: 80,
+        left: 0,
+        right: rowWidth,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }));
+
+      // Re-run ResizeObserver so `measured` records the capped 900px row width.
+      const streamObservers = observers.filter((o) => o.targets.has(stream));
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        act(flushFrames);
+        expect(row).toHaveAttribute("data-measured");
+
+        // Resizing the outer stream while rows remain capped at 900px must not unmark them.
+        streamWidth = 1020;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).toHaveAttribute("data-measured");
+
+        // Once the row itself narrows, off-screen rows are unmarked to re-measure their wrapped heights.
+        streamWidth = 760;
+        rowWidth = 700;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).not.toHaveAttribute("data-measured");
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      raf.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -2889,6 +3454,55 @@ describe("sessions from other apps", () => {
     expect(state.external.map((e) => e.sessionId)).toEqual(["thread-1"]);
   });
 
+  it("windows the history popup's sessions behind a Show more button", async () => {
+    backend.external = Array.from({ length: 120 }, (_, i) => ({
+      provider: "claude",
+      sessionId: `s${i}`,
+      title: `Session ${i}`,
+      cwd: "/work/app",
+      updatedMs: 0,
+    }));
+    await openHistory();
+    expect(screen.getByText("Session 49")).toBeInTheDocument();
+    expect(screen.queryByText("Session 50")).toBeNull();
+    const more = screen.getByRole("button", { name: "Show more" });
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 50")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 50"));
+    expect(screen.getByText("Session 99")).toBeInTheDocument();
+    expect(screen.queryByText("Session 100")).toBeNull();
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 100")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 100"));
+    expect(screen.getByText("Session 119")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("lists where and when a session ran in its row tooltip", async () => {
+    const created = Date.parse("2026-01-02T03:04:05Z");
+    const updated = Date.parse("2026-02-03T06:07:08Z");
+    backend.external = [
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
+    ];
+    await openHistory();
+    const row = screen.getByText("Login fix").closest("[data-tooltip]")!;
+    expect(row.getAttribute("data-tooltip")).toContain("Login fix");
+    expect(row.getAttribute("data-tooltip")).toContain("/work/app");
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(created).toLocaleString());
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(updated).toLocaleString());
+  });
+
   it("shows listing errors instead of the section", async () => {
     backend.externalError = "no home";
     await openHistory();
@@ -2985,7 +3599,10 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
+    forkable: true,
+    worktree: null,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -3102,9 +3719,16 @@ describe("fork external session", () => {
 
 describe("import sessions dialog", () => {
   const sessions = [
-    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
-    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
-    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
+    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0, forkable: true },
+    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0, forkable: true },
+    {
+      provider: "jcode",
+      sessionId: "session_one",
+      title: "Parser fix",
+      cwd: "/work/app",
+      updatedMs: 0,
+      forkable: true,
+    },
   ];
   const third = {
     provider: "claude",
@@ -3112,7 +3736,10 @@ describe("import sessions dialog", () => {
     title: "Fix flaky test",
     cwd: "/work/api",
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
+    forkable: true,
+    worktree: null,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
@@ -3398,8 +4025,8 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     expect(
       row(/Login fix/)
-        .querySelector("[title]")
-        ?.getAttribute("title"),
+        .querySelector("[data-tooltip]")
+        ?.getAttribute("data-tooltip"),
     ).toBe("Login fix\n/work/app");
   });
 
@@ -3449,7 +4076,128 @@ describe("import sessions dialog", () => {
     open();
     expect(screen.queryByText("No sessions from other apps")).toBeNull();
     await act(async () => release());
-    await waitFor(() => expect(screen.getByText("No sessions from other apps")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No sessions in this project")).toBeInTheDocument());
+  });
+
+  it("lists every project when All projects is chosen, and names the folder of each", async () => {
+    useProject.setState({ project: { root: "/work/app" } as never });
+    backend.external = [...sessions, third];
+    open();
+    await listed("Login fix");
+    expect(backend.externalScopes).toEqual(["project"]);
+    expect(screen.queryByText("api")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "All projects" }));
+    await waitFor(() => expect(backend.externalScopes).toEqual(["project", "all"]));
+    await listed("Fix flaky test");
+    // Another project's session names its own folder, not the whole path.
+    expect(within(row(/Fix flaky test/)).getByText("api")).toBeInTheDocument();
+    // A session of the open project keeps the folder it always had.
+    expect(within(row(/Login fix/)).queryByText("app")).toBeNull();
+    expect(useAgents.getState().externalScope).toBe("all");
+  });
+
+  describe("in a Git repository", () => {
+    const inWorktree = (id: string, title: string, path: string, branch: string | null, missing = false) => ({
+      ...third,
+      sessionId: id,
+      title,
+      cwd: path,
+      worktree: { path, branch, missing },
+    });
+    const openRepository = async () => {
+      useProject.setState({ project: { root: "/work/app", isGit: true } as never });
+      open();
+      fireEvent.click(await screen.findByRole("radio", { name: "This repository" }));
+      await waitFor(() => expect(backend.externalScopes.at(-1)).toBe("repository"));
+    };
+
+    it("lists the sessions of every worktree with its folder and branch", async () => {
+      backend.external = [
+        inWorktree("w1", "Main work", "/work/app", "main"),
+        { ...inWorktree("w2", "Login form", "/work/app-login", "feature/login"), cwd: "/work/app-login/web" },
+        inWorktree("w3", "Bisect", "/work/app-bisect", null),
+        { ...inWorktree("w4", "Windows", "C:/work/app-win", "win"), cwd: "C:\\work\\app-win\\web" },
+      ];
+      await openRepository();
+      await listed("Login form");
+      expect(within(row(/Main work/)).getByText("main")).toBeInTheDocument();
+      expect(within(row(/Main work/)).queryByText("app")).toBeNull();
+      expect(within(row(/Login form/)).getByText("feature/login")).toBeInTheDocument();
+      expect(within(row(/Login form/)).getByText("app-login/web")).toBeInTheDocument();
+      expect(within(row(/Bisect/)).getByText("app-bisect")).toBeInTheDocument();
+      expect(within(row(/Windows/)).getByText("app-win/web")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "FEATURE/" } });
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Import" }));
+      });
+      expect(backend.imported).toEqual([["claude", "w2"]]);
+    });
+
+    it("neither imports nor forks a session whose worktree folder is missing", async () => {
+      backend.external = [
+        inWorktree("w1", "Deleted tree", "/work/app-old", "old", true),
+        inWorktree("w2", "Login form", "/work/app-login", "feature/login"),
+        inWorktree("w3", "Signup form", "/work/app-login", "feature/login"),
+      ];
+      await openRepository();
+      await listed("Deleted tree");
+      fireEvent.click(row(/Deleted tree/));
+      expect(within(row(/Deleted tree/)).getByText("Missing")).toBeInTheDocument();
+      expect(screen.getByText(/folder this session ran in is missing/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Fork" })).toBeDisabled();
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+      });
+      expect(backend.imported).toEqual([]);
+
+      // Select All takes the ones that can continue.
+      fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+      expect(screen.queryByText(/folder this session ran in is missing/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    });
+
+    it("falls back to the project where there is no repository, and keeps the choice", async () => {
+      act(() => useSessionListOptions.setState({ scope: "repository" }));
+      useProject.setState({ project: { root: "/work/notes", isGit: false } as never });
+      backend.external = sessions;
+      open();
+      await listed("Login fix");
+      expect(backend.externalScopes).toEqual(["project"]);
+      expect(screen.queryByRole("radio", { name: "This repository" })).toBeNull();
+      expect(screen.getByRole("radio", { name: "This project" })).toBeChecked();
+      expect(useSessionListOptions.getState().scope).toBe("repository");
+    });
+  });
+
+  it("orders the sessions by the chosen sort", async () => {
+    const rows = [
+      { ...sessions[0]!, sessionId: "old", title: "Older", updatedMs: 100 },
+      { ...sessions[0]!, sessionId: "new", title: "Newer", updatedMs: 300 },
+      { ...sessions[0]!, sessionId: "live", title: "Live now", updatedMs: 200, inUse: true },
+    ];
+    backend.external = rows;
+    open();
+    await listed("Newer");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toMatchObject([
+      expect.stringContaining("Newer"),
+      expect.stringContaining("Live now"),
+      expect.stringContaining("Older"),
+    ]);
+
+    const sortTrigger = () => screen.getByRole("button", { name: "Sort sessions" });
+    fireEvent.click(sortTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /Oldest first/ }));
+    await waitFor(() => expect(sortTrigger()).toHaveTextContent("Oldest first"));
+    await waitFor(() => expect(screen.getAllByRole("option")[0]?.textContent).toContain("Older"));
+
+    fireEvent.click(sortTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /In use first/ }));
+    await waitFor(() => expect(sortTrigger()).toHaveTextContent("In use first"));
+    await waitFor(() => expect(screen.getAllByRole("option")[0]?.textContent).toContain("Live now"));
   });
 
   it("shows listing errors instead of rows", async () => {
@@ -3631,6 +4379,28 @@ describe("accept changes", () => {
     });
   };
 
+  it("keeps phone review actions behind More and confirms before rollback", async () => {
+    worktreeChanges();
+    backend.confirmAnswer = false;
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      renderChanges("A");
+      await changedFiles();
+      const toolbar = within(screen.getByRole("toolbar", { name: "Combined Changes Diff" }));
+      expect(toolbar.getByText("+8")).toBeInTheDocument();
+      expect(toolbar.queryByRole("button", { name: "Rollback All Changes…" })).toBeNull();
+      expect(toolbar.queryByRole("button", { name: "Next File" })).toBeNull();
+      fireEvent.click(toolbar.getByRole("button", { name: "More Actions" }));
+      expect(screen.getByRole("menuitem", { name: "Accept All Changes…" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rollback All Changes…" }));
+      await waitFor(() => expect(backend.confirmed).toEqual(["Rollback Changes"]));
+      expect(backend.rolledBack).toEqual([]);
+    } finally {
+      act(() => useFormFactor.setState(initial));
+    }
+  });
+
   it("copies a worktree task's changes into the checkout after confirming", async () => {
     worktreeChanges();
     renderChanges("A");
@@ -3699,7 +4469,9 @@ describe("last turn changes", () => {
     expect(useChangesOptions.getState().scope).toBe("turn");
     expect(screen.getByRole("button", { name: /2 changed files/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Rollback All Changes…" }));
+    // The Changes tab's own action; the session's strip rolls back the whole task's files.
+    const changesTab = screen.getByRole("region", { name: "Changes" });
+    fireEvent.click(within(changesTab).getByRole("button", { name: "Rollback All Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", null, "lastTurn"]]));
 
     backend.turnChanges = [];

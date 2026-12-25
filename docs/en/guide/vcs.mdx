@@ -3,7 +3,7 @@ title: "Version control"
 description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration, and work in Subversion working copies."
 ---
 
-OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
+OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies and [Perforce](/en/guide/perforce) client workspaces with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
 
 It reads repository state (status, diffs, blame, log) in-process, and runs the `git` executable for everything that changes the repository, so hooks, credentials, signing and your Git config behave as on the command line. You need Git installed. OpenIDEA finds it through `OPENIDEA_GIT`, then `PATH`, then the usual install locations; set an explicit path in **Settings › Version Control › Git › Path to Git executable** and click **Test** to check it.
 
@@ -61,6 +61,11 @@ Turn off **View Options › Show Unversioned Files Separately** to list untracke
   <Step title="Write the message">
     Type in the message box. The **Commit Message History** button (or `⌃M` / `Ctrl+M`) offers your last 20 messages.
     During a merge, cherry-pick or revert the message is pre-filled from Git; otherwise from `commit.template`.
+
+    **Generate Commit Message with Agent** writes the message from the included changes. By default it runs the agent of
+    your latest task. In **Settings › Version Control › Commit**, choose another agent, or a model provider from
+    **Settings › Agents › Providers**: the changes are then sent straight to the model you pick, without starting an agent.
+
   </Step>
   <Step title="Commit">
     Click **Commit**, or press `⌘Enter` / `Ctrl+Enter` in the message box. **Commit and Push…** (`⌥⌘Enter` /
@@ -91,7 +96,7 @@ Changelists group local changes without touching Git. The default list is called
 The gear button (**Commit Options**) next to **Commit** has:
 
 - **Author:** to commit as someone else (`Name <email>`), and **Sign-off commit**.
-- **Commit Checks**: **Reformat code**, **Optimize imports**, **Cleanup** (applies fix-all code actions), **Fix Ruff safe lint issues** (`ruff check --fix-only` on Python files before composing the commit, separate from formatting) and **Run Git hooks** (off adds `--no-verify`).
+- **Commit Checks**: **Reformat code**, **Optimize imports**, **Cleanup** (applies fix-all code actions), **Fix Ruff safe lint issues** (`ruff check --fix-only` on Python files before composing the commit, separate from formatting), **Run go fix** (applies the fixes `go fix` suggests to the Go files of the commit, before reformatting; see [Go](/en/languages/go#go-fix-before-a-commit)) and **Run Git hooks** (off adds `--no-verify`).
 - **Advanced Commit Checks**: **Analyze code** (errors and warnings from the language servers) and **Check TODO** (matches from **Settings › Editor › TODO** in changed lines).
 
 Create named TODO filters in **Settings › Editor › TODO**. Choose one from **Configure** beside **Check TODO** to check only its patterns. The Commit tool window and TODO tool window save their selections separately for each project. **Review TODOs** opens a tab in the TODO tool window with every finding and a preview of the checked content. Open a finding to jump to its source or diff. If a selected file cannot be checked, the result lists the file and the reason so you can address it before retrying.
@@ -116,6 +121,8 @@ With **Use non-modal commit interface** turned off (**Settings › Version Contr
 
 The editor gutter marks added, modified and deleted lines compared with HEAD. Click a marker to open a popup with **Previous Change**, **Next Change**, **Rollback**, **Show Diff** and **Copy Original Text**. **Rollback…** with the caret on changed lines rolls back just those lines.
 
+For modified lines, the popup highlights the old words and the editor highlights their replacements. The highlights follow **Previous Change** and **Next Change** and disappear when you close the popup or edit the file.
+
 ## Roll back, add and ignore
 
 - **Rollback…** opens **Rollback Changes**: pick the files, optionally **Delete local copies of added files**.
@@ -135,12 +142,23 @@ Diffs open in an editor tab.
 | Jump to source             | `F4` or `⌘↓`  | `F4`                       |
 | Diff settings              | `⇧⌘D`         | `Ctrl+Shift+D`             |
 
-The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and sets whitespace handling (**Do not ignore**, **Trim whitespaces**, **Ignore whitespaces**, **Ignore whitespaces and empty lines**), highlighting (words, lines or none), **Collapse Unchanged Fragments**, **Synchronize Scrolling** and **Align Changes**. When the right side is your working file you can edit it, use **Revert Change**, or **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other.
+The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and has **Collapse Unchanged Fragments**. Its **Diff Options** menu sets **Synchronize Scrolling**, **Align Changes In Side-by-Side Diff**, which differences to ignore (trailing and leading, all whitespace, or empty lines too) and what to highlight (lines, words, split changes, characters or nothing). **Appearance** in that menu shows whitespaces, line numbers, indent guides and breadcrumbs, and turns on **Soft-Wrap**, which is off by default and independent of the editor. When the right side is your working file you can edit it; right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it.
 
 Other ways to compare:
 
 - **Compare with Branch or Revision…** and **Compare with Revision…** for the current file, or for folders (a list of changed files).
 - **Compare With…** (`⌘D` / `Ctrl+D` in the Project view), **Compare Files**, **Compare File with Editor** (the selected file against the active editor's, at its caret), **Compare Directories** (with copy left/right) and **View › Compare with Clipboard**.
+
+### Compare Directories
+
+Select two folders (or two archives such as `.jar` / `.zip`, or a folder and an archive) and run **Compare Directories**, or run `openidea diff <folder1> <folder2>` from a terminal. The tab lists both sides with their size and date; the file selected in the table is compared below it.
+
+- **Compare by** binary content, text (charset and line separators ignored), size, or size and timestamp. The toolbar buttons show or hide files only on the left, different files, identical files and files only on the right; the line under the table counts each kind.
+- **Filter by name** takes text or patterns: `*.java`, `!build/*` to exclude, `&` and `|` to combine terms.
+- The `*` column holds each row's operation. Click it or press `Space` to cycle it. Select several rows (`Shift`/`⌘`/`Ctrl`-click) and right-click for **Set Copy to Right / Left**, **Set Delete**, **Set Do Nothing**, **Set Mirror to Right / Left** (make the other side identical) and **Set Default**; on a folder row they apply to the differences below it. `⌘Z` / `Ctrl+Z` in the table undoes the last change of the operations.
+- **Synchronize Selected** and **Synchronize All** (`⌘Enter` / `Ctrl+Enter`) run the operations; the table updates in place. **Synchronize All** covers the rows the filters show, and says how many hidden rows it leaves alone. **Warn When Delete** in the context menu decides whether deletions and overwrites are confirmed first.
+- `Enter` or `⌘D` / `Ctrl+D` opens the selected file's diff in a tab, `F4` jumps to its source, and **Swap Sides** exchanges the folders and keeps the planned operations. **Compare New Files with Each Other** diffs a file only on the left against one only on the right.
+- Archives are compared read-only, without extracting them.
 
 ## Branches
 
@@ -164,7 +182,7 @@ With several repositories, the popup shows branches common to all of them, plus 
 
 ## Sync with remotes
 
-- **Fetch** fetches all repositories. OpenIDEA also checks for incoming commits in the background, fetching every repository whose branch has an upstream one after another (after 20 seconds, then every 15 minutes by default); see **Explicitly check for incoming commits on remotes** and **Check for incoming commits every** in the Git settings.
+- **Fetch** fetches all repositories. OpenIDEA checks for incoming commits 20 seconds after opening a project, then every 15 minutes. By default it only looks up the remote branches and downloads nothing; the new commits appear in the log after you fetch. Set to **Auto** or **Always**, the check fetches in the background: once per repository, even when the project includes several linked worktrees, and without starting automatic Git maintenance. See **Explicitly check for incoming commits on remotes** and **Check for incoming commits every** in the Git settings.
 - **Update Project…** (`⌘T` / `Ctrl+T`) pulls all repositories, by merge or by rebase. Uncommitted changes are stashed and restored. The **Update Project** dialog only shows when **Show options before Update** is on.
 - **Pull…** pulls a chosen remote branch into the current branch, with `--rebase`, `--ff-only`, `--no-ff`, `--squash` and other options.
 - **Push…** (`⇧⌘K` / `Ctrl+Shift+K`) lists outgoing commits and their files. Edit the target branch, pick a remote, and choose **Force (with lease)**, **Set upstream** or push tags. Force push is not allowed to protected branches (`master; main` by default). If the push is rejected, OpenIDEA offers to merge or rebase and push again.
@@ -238,7 +256,7 @@ From the log you can **Edit Commit Message…**, **Fixup…**, **Squash Into…*
 **Shelf** is managed by the IDE and stored as patches in `.openidea/shelf`:
 
 - **Shelve Changes…** lets you pick files and a name; the changes are then reverted.
-- **Unshelve…** applies a shelf (or one file of it) with a three-way merge, into a changelist you choose.
+- **Unshelve…** applies a shelf (or one file of it) with a three-way merge, into a changelist you choose or a new one you name. It starts on the changelist with the shelf's name, else the active one.
 - **Shelve Silently** (`⇧⌘H` / `Ctrl+Shift+H`, also on the Changes toolbar) shelves the selected changes, or the active changelist, without the dialog: one shelf per changelist, named after it. **Unshelve Silently** (`⌥⌘U` / `Ctrl+Alt+U` in the Shelf) applies the selected shelf or file into the changelist with the shelf's name, else the active one.
 - The **Shelf** tab shows shelves with diff, compare with local, patch export, rename and delete.
 
@@ -265,6 +283,7 @@ Annotate skips the commits listed in the file `blame.ignoreRevsFile` names — g
 Local history keeps snapshots of your files independent of Git, including deleted files and labelled states such as the one taken before a refactoring.
 
 - **Git › Current File › Local History** (or **Local History › Show History** in the Project view) opens the history of a file or folder. Select a revision and click **Revert** (or **Restore** for a deleted file).
+- **Local History › Show History for Selection** in the editor context menu lists the revisions in which the selected lines (the caret line without a selection) were different, following them as lines are added or removed above, and diffs the lines then with the lines now.
 - **Put Label…** marks the current state.
 - **Recent Changes** (`⌥⇧C` / `Alt+Shift+C`) lists recent edits across the project.
 
@@ -291,6 +310,8 @@ Retention is set in the **Local History** section of **Settings › Appearance &
 A project inside a Subversion working copy uses the same Commit tool window, log, annotate, diff viewer, branch widget and shortcuts as a Git project. What only Git has (push, pull, fetch, stash, rebase, cherry-pick, tags, worktrees, remotes, submodules, amend) is hidden for it.
 
 OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
+
+A new folder is listed under **Unversioned Files** with every file in it, as IntelliJ lists it, leaving out what `global-ignores` and `svn:global-ignores` cover and other checkouts inside it. Ticking some of those files and committing adds their folders with them. A new folder holding more than 20,000 files stays one row.
 
 | Git                         | In a Subversion working copy                                                                                                           |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -323,5 +344,5 @@ Not available for Subversion yet: History for Selection, committing only part of
 
 ## Not supported
 
-- Mercurial, Perforce and other systems.
+- Mercurial and other systems.
 - Git LFS beyond the large-file warning.

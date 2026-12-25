@@ -9,6 +9,7 @@ const PORT = Number(process.env.OPENIDEA_E2E_PORT ?? 1450);
 
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/warmUp.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -27,7 +28,26 @@ export default defineConfig({
   projects: [
     {
       name: "webkit",
-      testMatch: ["paneHighlightDrag.spec.ts", "customEditorTabSplit.spec.ts", "selectionDomDuringDrag.spec.ts"],
+      testMatch: [
+        "backgroundImage.spec.ts",
+        "commitMessageGuide.spec.ts",
+        "commitTreeScrollbar.spec.ts",
+        "paneHighlightDrag.spec.ts",
+        "softWrapLongLine.spec.ts",
+        "customEditorTabSplit.spec.ts",
+        "markdownLazyImages.spec.ts",
+        "markdownPreviewSelection.spec.ts",
+        "selectionDomDuringDrag.spec.ts",
+        "agentChipAlignment.spec.ts",
+        "agentSelectionDrag.spec.ts",
+        "debugValueLayout.spec.ts",
+        "findInFilesArrows.spec.ts",
+        "gitInlineBlameLayout.spec.ts",
+        "keptTabSpinner.spec.ts",
+        "mobileAgentTasks.spec.ts",
+        "mobileWorkspaces.spec.ts",
+        "runConfigScrollbarGutter.spec.ts",
+      ],
       use: { ...devices["Desktop Safari"], viewport: { width: 1400, height: 900 } },
     },
     {

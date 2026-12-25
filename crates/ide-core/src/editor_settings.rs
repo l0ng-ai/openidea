@@ -20,6 +20,11 @@ pub struct EditorGeneralSettings {
     pub drag_and_drop: bool,
     /// When the caret moves out of view: `minimize` scrolling | `center` the caret line.
     pub caret_scroll: String,
+    /// Lines kept visible above and below the caret when it is scrolled into view.
+    pub vertical_scroll_offset: u32,
+    /// Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+    /// `start` | `end` | `both`.
+    pub word_move_stops: String,
     /// Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on.
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
@@ -48,6 +53,8 @@ impl Default for EditorGeneralSettings {
             markdown_image_name_pattern: "image-{timestamp}".into(),
             drag_and_drop: true,
             caret_scroll: "minimize".into(),
+            vertical_scroll_offset: 0,
+            word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
             scroll_past_end: false,
@@ -79,6 +86,8 @@ pub struct EditorAppearanceSettings {
     /// Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere).
     pub line_number_mode: String,
     pub method_separators: bool,
+    /// Paint color values in style sheets with their own color behind the text.
+    pub color_preview_background: bool,
     /// Sub-options of `editor.showWhitespace`.
     pub whitespace_leading: bool,
     pub whitespace_inner: bool,
@@ -91,6 +100,8 @@ pub struct EditorAppearanceSettings {
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
+    /// The Send to Agent button at the end of a selection.
+    pub agent_selection_button: bool,
     /// Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
     /// instead of their source, as IDEA's option of the same name. View › Active
     /// Editor › Render Documentation Comments overrides this for one editor.
@@ -111,6 +122,7 @@ impl Default for EditorAppearanceSettings {
             line_numbers: true,
             line_number_mode: "absolute".into(),
             method_separators: false,
+            color_preview_background: false,
             whitespace_leading: true,
             whitespace_inner: true,
             whitespace_trailing: true,
@@ -119,6 +131,7 @@ impl Default for EditorAppearanceSettings {
             rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
+            agent_selection_button: true,
             render_doc_comments: false,
             distraction_free_width: 80,
         }
@@ -190,6 +203,10 @@ pub struct AutoImportSettings {
     pub add_unambiguous: bool,
     pub optimize_on_the_fly: bool,
     pub imports_on_paste: ImportsOnPaste,
+    /// Python: show the import popup while the caret is on an unresolved name.
+    pub show_import_popup: bool,
+    /// Python: rank the preferred import statement first when a server offers both styles.
+    pub preferred_import_style: PreferredImportStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -199,6 +216,15 @@ pub enum ImportsOnPaste {
     Ask,
     Always,
     Never,
+}
+
+/// PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PreferredImportStyle {
+    #[default]
+    From,
+    Import,
 }
 
 /// Editor › General › Code Folding.
@@ -246,6 +272,8 @@ pub struct EditorTabsSettings {
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
     pub pinned_separate_row: bool,
+    /// Tab titles in the small UI font.
+    pub small_labels: bool,
     pub show_file_icon: bool,
     pub show_extension: bool,
     pub show_directory_for_non_unique: bool,
@@ -272,6 +300,7 @@ impl Default for EditorTabsSettings {
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
+            small_labels: false,
             show_file_icon: true,
             show_extension: true,
             show_directory_for_non_unique: true,
@@ -280,7 +309,7 @@ impl Default for EditorTabsSettings {
             show_close_button: true,
             close_button_position: "right".into(),
             sort_alphabetically: false,
-            preview_tab: true,
+            preview_tab: false,
             open_at_end: false,
             tab_limit: 30,
             closing_policy: "lru".into(),
@@ -295,6 +324,8 @@ impl Default for EditorTabsSettings {
 pub struct SmartKeysSettings {
     /// Home moves caret to first non-whitespace character.
     pub smart_home: bool,
+    /// End on blank line moves caret to indent position.
+    pub end_on_blank_line: bool,
     /// Use "CamelHumps" words.
     pub camel_humps: bool,
     pub pair_brackets: bool,
@@ -305,6 +336,8 @@ pub struct SmartKeysSettings {
     pub semicolon_at_statement_end: bool,
     /// Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag.
     pub simultaneous_tag_editing: bool,
+    /// Reformat a multi-line block when typing its closing `}`.
+    pub reformat_block_on_typing_brace: bool,
     /// Reformat on paste: `none` | `indentBlock` | `indentEachLine`.
     pub reformat_on_paste: String,
     /// Advanced Settings: Copy/Cut without a selection copies the whole caret lines.
@@ -314,9 +347,27 @@ pub struct SmartKeysSettings {
     /// Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line.
     pub line_paste_mode: String,
     pub escape_on_paste: bool,
+    /// JavaScript: typing `${` in a quoted string turns it into a template string.
+    pub template_string_on_brace: bool,
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
+    /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
+    pub close_javadoc_tags: bool,
+    /// Ruby: `#` typed in a string that interpolates starts `#{}`.
+    pub ruby_interpolation_on_hash: bool,
+    /// JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks.
+    pub json_comma_on_enter: bool,
+    /// JSON › Automatically add quotes to property names when typing ':'.
+    pub json_quote_names: bool,
+    /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
+    pub insert_python_self: bool,
+    /// Markdown › Use Tab/Shift+Tab to navigate table cells.
+    pub markdown_table_navigation: bool,
+    /// YAML › Auto expand key sequences upon paste: `a.b.c` becomes nested keys.
+    pub yaml_expand_keys_on_paste: bool,
+    /// Python › Use parentheses instead of backslashes for breaking lines: Enter inside an expression parenthesizes it.
+    pub parenthesize_python_on_enter: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -349,6 +400,7 @@ impl Default for SmartKeysSettings {
     fn default() -> Self {
         Self {
             smart_home: true,
+            end_on_blank_line: false,
             camel_humps: false,
             pair_brackets: true,
             pair_quotes: true,
@@ -356,13 +408,23 @@ impl Default for SmartKeysSettings {
             tab_out_of_pair: true,
             semicolon_at_statement_end: true,
             simultaneous_tag_editing: true,
+            reformat_block_on_typing_brace: true,
             reformat_on_paste: "indentEachLine".into(),
             copy_line_when_no_selection: true,
             select_copied_line: true,
             line_paste_mode: "above".into(),
             escape_on_paste: true,
+            template_string_on_brace: true,
             smart_indent: true,
             insert_doc_stub: true,
+            close_javadoc_tags: true,
+            ruby_interpolation_on_hash: false,
+            json_comma_on_enter: true,
+            json_quote_names: true,
+            insert_python_self: true,
+            markdown_table_navigation: true,
+            yaml_expand_keys_on_paste: true,
+            parenthesize_python_on_enter: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }
@@ -421,6 +483,8 @@ pub struct InlayHintsSettings {
     pub code_vision: bool,
     /// Code vision: usages above declarations.
     pub code_vision_usages: bool,
+    /// Code vision: counts of inheritors, implementations and overrides above declarations.
+    pub code_vision_inheritors: bool,
     /// Code vision: last author of a declaration (VCS blame) beside its usages.
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
@@ -453,6 +517,7 @@ impl Default for InlayHintsSettings {
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
+            code_vision_inheritors: true,
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
@@ -491,7 +556,7 @@ pub struct TextAttributesOverride {
     pub bold: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
-    /// `underline` | `wave` | `strikeout` | `none`.
+    /// `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -537,6 +602,15 @@ pub struct LanguageCodeStyle {
     /// SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identifier_case: Option<String>,
+    /// SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_existing_line_breaks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_columns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_values: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align_columns: Option<bool>,
     /// Java: organize imports switches to a wildcard import once this many
     /// classes of one package are used (jdtls `starThreshold`; IDEA's default
     /// 5; unset keeps the language server's default).
@@ -661,6 +735,21 @@ impl Default for EncodingSettings {
 }
 
 #[cfg(test)]
+mod smart_keys_tests {
+    use super::SmartKeysSettings;
+
+    #[test]
+    fn reformat_block_on_typing_brace_defaults_to_true_for_existing_settings() {
+        let settings: SmartKeysSettings = serde_json::from_str(r#"{"pairBrackets":false}"#).unwrap();
+        assert!(!settings.pair_brackets);
+        assert!(settings.reformat_block_on_typing_brace);
+
+        let disabled: SmartKeysSettings = serde_json::from_str(r#"{"reformatBlockOnTypingBrace":false}"#).unwrap();
+        assert!(!disabled.reformat_block_on_typing_brace);
+    }
+}
+
+#[cfg(test)]
 mod encoding_mappings_tests {
     use super::EncodingSettings;
 
@@ -681,13 +770,15 @@ mod encoding_mappings_tests {
 
 #[cfg(test)]
 mod auto_import_tests {
-    use super::{AutoImportSettings, ImportsOnPaste};
+    use super::{AutoImportSettings, ImportsOnPaste, PreferredImportStyle};
 
     #[test]
     fn imports_on_paste_defaults_to_ask_for_existing_settings() {
         let settings: AutoImportSettings = serde_json::from_str(r#"{"addUnambiguous":true}"#).unwrap();
         assert!(settings.add_unambiguous);
         assert_eq!(settings.imports_on_paste, ImportsOnPaste::Ask);
+        assert!(!settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::From);
     }
 
     #[test]
@@ -697,6 +788,20 @@ mod auto_import_tests {
             let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["importsOnPaste"], mode);
         }
+    }
+
+    #[test]
+    fn python_import_popup_options_round_trip() {
+        let json = serde_json::json!({ "showImportPopup": true, "preferredImportStyle": "import" });
+        let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
+        assert!(settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::Import);
+        let out = serde_json::to_value(settings).unwrap();
+        assert_eq!(out["showImportPopup"], true);
+        assert_eq!(out["preferredImportStyle"], "import");
+        let default_style: AutoImportSettings =
+            serde_json::from_value(serde_json::json!({ "preferredImportStyle": "from" })).unwrap();
+        assert_eq!(default_style.preferred_import_style, PreferredImportStyle::From);
     }
 }
 
@@ -760,5 +865,23 @@ mod sticky_lines_tests {
         assert!(!hidden.show_diagnostic_source_on_hover);
         let serialized = serde_json::to_value(&hidden).unwrap();
         assert_eq!(serialized["showDiagnosticSourceOnHover"], false);
+    }
+}
+
+#[cfg(test)]
+mod sql_wrapping_tests {
+    use super::LanguageCodeStyle;
+    use serde_json::json;
+
+    #[test]
+    fn sql_wrapping_round_trips_without_rewriting_old_styles() {
+        for style in [
+            json!({"keywordCase": "lower", "hardWrapAt": 90}),
+            json!({"keepExistingLineBreaks": true, "wrapColumns": true, "wrapValues": false,
+                   "alignColumns": false, "hardWrapAt": 80}),
+        ] {
+            let decoded: LanguageCodeStyle = serde_json::from_value(style.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), style);
+        }
     }
 }

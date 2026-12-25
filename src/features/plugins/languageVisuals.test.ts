@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, defaultHighlightStyle, highlightingFor } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { invalidateNavigationProviders, viewShown } from "@/editor/api";
 const ipc = vi.hoisted(() => ({
@@ -40,6 +42,45 @@ it("highlights only the embedded slice with its own parser and the editor theme"
     expect(cursor.value.spec.class).toMatch(/\S/);
     cursor.next();
   }
+});
+it("shows the embedded language in place of the host's string colour", async () => {
+  vi.useFakeTimers();
+  const doc = 'q = "SELECT a FROM t";';
+  ipc.pluginLanguageVisuals.mockResolvedValue({
+    status: "ok",
+    data: {
+      version: 2,
+      injections: [{ range: { start: { line: 0, col: 5 }, end: { line: 0, col: 20 } }, language: "sql" }],
+      colors: [],
+      gutterActions: [],
+    },
+  });
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: [
+        iconAreaExtension,
+        syntaxHighlighting(defaultHighlightStyle),
+        syntaxHighlightField,
+        pluginLanguageVisuals(ctx),
+      ],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  view.dispatch({ effects: setSyntaxHighlights.of({ kinds: ["string"], data: [4, 21, 0] }) });
+  await vi.advanceTimersByTimeAsync(300);
+  await vi.waitFor(() => expect(view.dom.querySelector(".cm-injected-text")).not.toBeNull());
+  /** The class of the innermost element around `text`, which decides its colour. */
+  const inner = (text: string) => {
+    const walker = document.createTreeWalker(view.contentDOM, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) if (walker.currentNode.textContent!.includes(text)) break;
+    return walker.currentNode.parentElement!.className;
+  };
+  const string = inner('"');
+  expect(string).toBe(highlightingFor(view.state, [tags.string]));
+  expect(inner("SELECT")).toBe(highlightingFor(view.state, [tags.keyword]));
+  expect(inner(" a ")).toBe("cm-injected-text");
 });
 it("renders owned gutter commands and drops answers to superseded buffers", async () => {
   vi.useFakeTimers();
@@ -379,6 +420,75 @@ it("keeps what an ask again added when a later full refresh still finds the plug
   // Already answered for this text: not asked again.
   await vi.advanceTimersByTimeAsync(5000);
   expect(ipc.pluginGutterActions).toHaveBeenCalledTimes(1);
+});
+
+it("refreshes gutter actions after a button's command runs", async () => {
+  vi.useFakeTimers();
+  let reviewed = false;
+  const action = (icon: string, tooltip: string) => ({
+    line: 0,
+    icon,
+    tooltip,
+    command: "toggle",
+    argument: null,
+  });
+  ipc.pluginLanguageVisuals.mockImplementation(async () => ({
+    status: "ok",
+    data: {
+      version: 1,
+      injections: [],
+      colors: [],
+      gutterActions: [["review", reviewed ? action("implemented", "Reviewed") : action("run", "Mark reviewed")]],
+    },
+  }));
+  const view = editor("fn review() {}");
+  await vi.advanceTimersByTimeAsync(300);
+  const button = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  const before = button.innerHTML;
+  expect(button.getAttribute("aria-label")).toBe("Mark reviewed");
+  ipc.lspExecuteCommand.mockImplementationOnce(async () => {
+    reviewed = true;
+    return { status: "ok", data: null };
+  });
+  button.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ipc.pluginLanguageVisuals).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(300);
+  const updated = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  expect(updated.getAttribute("aria-label")).toBe("Reviewed");
+  expect(updated.innerHTML).not.toBe(before);
+});
+
+it("drops stale late-answer cache when refreshing after a button action", async () => {
+  vi.useFakeTimers();
+  let reviewed = false;
+  const action = (icon: string, tooltip: string) => ({
+    line: 0,
+    icon,
+    tooltip,
+    command: "toggle",
+    argument: null,
+  });
+  ipc.pluginLanguageVisuals.mockResolvedValue(late([], ["review"]));
+  ipc.pluginGutterActions.mockImplementation(async () => ({
+    status: "ok",
+    data: {
+      actions: [["review", reviewed ? action("implemented", "Reviewed") : action("run", "Mark reviewed")]],
+      late: [],
+    },
+  }));
+  const view = editor("fn review() {}");
+  await vi.advanceTimersByTimeAsync(1300);
+  const button = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  expect(button.getAttribute("aria-label")).toBe("Mark reviewed");
+  ipc.lspExecuteCommand.mockImplementationOnce(async () => {
+    reviewed = true;
+    return { status: "ok", data: null };
+  });
+  button.click();
+  await vi.advanceTimersByTimeAsync(1300);
+  const updated = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  expect(updated.getAttribute("aria-label")).toBe("Reviewed");
 });
 
 it("asks again once a tab hidden before the ask again is shown", async () => {

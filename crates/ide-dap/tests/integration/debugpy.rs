@@ -46,7 +46,14 @@ async fn debugpy_end_to_end() {
     let sink_events = events.clone();
     let sink: SharedSink = Arc::new(move |e: IdeEvent| sink_events.lock().push(e));
     let manager = DebugManager::new(Arc::new(LanguageRegistry::from_configs(Vec::new())));
-    let bp = Breakpoint { line: 3, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let bp = Breakpoint {
+        line: 3,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     manager.set_breakpoints("main", script.clone(), vec![bp]).await.unwrap();
     let id = manager
         .start(

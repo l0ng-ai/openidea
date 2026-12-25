@@ -12,8 +12,11 @@ fn terminal_activation_uses_the_resolved_default_shell() {
     // SAFETY: no runtime or worker threads have been started.
     unsafe { std::env::set_var("SHELL", "/not-the-terminal/docker") };
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     let bin = root.join(".venv/bin");
+    // The IDE itself runs in the environment, as when started from a shell that activated it.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("VIRTUAL_ENV", root.join(".venv")) };
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     std::fs::write(bin.join("python"), "").unwrap();
@@ -37,6 +40,7 @@ fn terminal_activation_uses_the_resolved_default_shell() {
                     cols: 80,
                     rows: 24,
                     shell_integration: false,
+                    use_project_sdks: false,
                 },
                 ops::Channel::new(|_| {}),
             )

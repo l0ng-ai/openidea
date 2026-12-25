@@ -37,7 +37,7 @@ export type TaskWindowMessage =
   /** Window `label` closed its tab of `task`. */
   | { type: "closed"; task: string; label: string }
   /** A lightweight window asks the project window to show `task`, or New Task. */
-  | { type: "open"; task: string | null; prompt?: string }
+  | { type: "open"; task: string | null; prompt?: string; group?: string }
   /** A project window that lost track of its windows (it reloaded) asks them to report again. */
   | { type: "sync" };
 
@@ -230,7 +230,7 @@ function activateProjectWindow(): () => void {
       if (entry?.label === message.label) restore(message.task, entry);
     } else if (message.type === "open") {
       if (message.task) openTask(message.task);
-      else openHome(message.prompt);
+      else openHome(message.prompt, message.group);
       void focusWindow(self.label);
     } else if (message.type === "openFile" || message.type === "openInput") {
       const editors = editorService();
@@ -333,9 +333,9 @@ function activateLightweightWindow(parent: string): () => void {
         run: ({ arg }) => send({ type: "action", action: id, arg }),
       })),
     ),
-    installTaskWindowRouting((task, prompt) => {
+    installTaskWindowRouting((task, prompt, group) => {
       if (task && shown.has(task)) void editorService().openInput(taskInput({ task }), { focus: true });
-      else send({ type: "open", task, prompt });
+      else send({ type: "open", task, prompt, group });
       return true;
     }),
     editorService().onActiveInputChange?.(show),

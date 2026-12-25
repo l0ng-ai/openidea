@@ -1,7 +1,15 @@
-import { executeAction } from "@/platform/actions";
+import type { DiffReview, FileDiff, PluginEvent } from "@/bindings";
+import {
+  DIFF_REVIEW_KIND,
+  closeDiffReview,
+  diffReviewSession,
+  registerDiffReview,
+} from "@/workbench/review/diffSession";
+import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
 import { pluginsBackend } from "../backend";
+import { itemsOf } from "../projection";
 import { usePlugins } from "../store";
 import { onViewMessage } from "./viewStore";
 
@@ -19,7 +27,14 @@ export interface PluginContentActionSpec {
   save?: boolean;
 }
 
+export interface DocumentSessionDecl {
+  loadAction: string;
+  closeAction: string;
+  label?: { editor: string; setting: string; suffix: string };
+}
+
 export interface PluginContentEditorData {
+  session?: DocumentSessionDecl;
   pluginId: string;
   view: string;
   key: string;
@@ -109,7 +124,16 @@ export function contentTabData(pluginId: string, view: string, value: object, le
   if (!plugin?.enabled) {
     throw new Error(tx("Invalid content editor configuration"));
   }
+  // Capture the contract at open time. Other commands of the same plugin
+  // may open ordinary tabs, even with similarly named toolbar actions.
+  const session =
+    readOnly && content === "" && saveCount === 1
+      ? itemsOf<DocumentSessionDecl>(usePlugins.getState().ui, "documentSessions", pluginId).find(({ decl }) =>
+          [decl.loadAction, decl.closeAction].every((id) => parsedActions.some((a) => a.id === id && !a.save)),
+        )?.decl
+      : undefined;
   return {
+    ...(session ? { session } : {}),
     pluginId,
     view,
     key,
@@ -191,25 +215,105 @@ function validDiff(v: unknown): ContentTabDiff | undefined {
  * A plugin diff's path: the file name only picks the syntax highlighting. It is virtual, so the
  * diff viewer never probes or opens a file of that name (a plugin may lack file system access).
  */
-export function pluginDiffPath(name: string): string {
+export function pluginDiffPath(name: string, session?: string): string {
   const base =
     name
       .split(/[\\/]/)
       .pop()
       ?.replace(/[\u0000-\u001f:]/g, "") || "diff";
-  return `plugin-diff:/${base}`;
+  return session ? `plugin-diff:/discussion/${session}/${base}` : `plugin-diff:/${base}`;
 }
 
-export function openPluginDiff(diff: ContentTabDiff, name: string, title: string) {
+export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, title: string, session?: string) {
   // A missing side is the IDE's own added / deleted file side: the diff viewer shows the other one alone.
   const side = (text: string | null, label: string) =>
     text === null ? { type: "text", text: "", label, absent: true } : { type: "text", text, label };
-  void executeAction("vcs.openDiff", {
-    path: pluginDiffPath(name),
+  return {
+    path: pluginDiffPath(name, session),
     title: diff.title ?? title,
     left: side(diff.left, diff.leftLabel ?? tx("Before")),
     right: side(diff.right, diff.rightLabel ?? tx("After")),
+  };
+}
+
+export function reviewDiffPrefix(mount: string, comparison: string) {
+  return "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/";
+}
+
+export function reviewDiffPath(path: string, mount: string, comparison: string) {
+  return path.replace("plugin-diff:/", () => reviewDiffPrefix(mount, comparison));
+}
+
+/** Line count matching CodeMirror's CR / CRLF / LF splitting (at least 1). */
+function diffSideLines(text: string | null): number {
+  return (text ?? "").split(/\r\n|\r|\n/).length;
+}
+
+/** Maps a plugin diff position (`open-file-diff-at` / `open-review-diff-at`) into `vcs.openDiff` fields. */
+function pluginDiffReveal(
+  diff: Pick<ContentTabDiff | FileDiff, "left" | "right">,
+  at: PluginDiffPosition | null | undefined,
+): { line: number; lineSide: "left" | "right" } | undefined {
+  if (!at) return undefined;
+  const text = diff[at.side];
+  // A line past the end of that side shows its last line (0 when that side is absent).
+  const line = text === null ? 0 : Math.min(Math.max(0, at.line), diffSideLines(text) - 1);
+  // DiffEditor shows any one-sided diff (deleted or added) in its only (`right`) pane.
+  const lineSide = diff.left === null || diff.right === null ? "right" : at.side;
+  return { line, lineSide };
+}
+
+export function openPluginReviewDiff(
+  {
+    session,
+    review,
+    diff,
+    path,
+    at,
+  }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path" | "at">,
+  origin?: { mount: string; comparison: string; preview: boolean },
+) {
+  const backend = pluginsBackend();
+  // DiffEditor shows a deleted file's original text in its only (right) pane.
+  // The plugin and the host always use the original, left-side coordinates.
+  const deleted = diff.right === null;
+  const forViewer = (snapshot: DiffReview): DiffReview =>
+    deleted ? { ...snapshot, threads: snapshot.threads.map((thread) => ({ ...thread, side: "right" })) } : snapshot;
+  // The host reuses the session of the same review diff open in this window, so the
+  // path below matches its tab, which is focused and shows the new threads.
+  const reopened = !!diffReviewSession({ kind: DIFF_REVIEW_KIND, session });
+  const context = registerDiffReview(
+    session,
+    forViewer(review),
+    async (action) => {
+      const original = deleted && action.kind === "comment" ? { ...action, side: "left" as const } : action;
+      return forViewer(await backend.diffReviewAction(session, original));
+    },
+    () => backend.closeDiffReview(session),
+  );
+  const data = pluginDiffData(diff, path, path, session);
+  if (origin) data.path = reviewDiffPath(data.path, origin.mount, origin.comparison);
+  const reveal = pluginDiffReveal(diff, at);
+  const input = { ...data, ...(reveal ?? {}), context };
+  return executeActionOrThrow(
+    "vcs.openDiff",
+    origin?.preview ? { ...input, preview: true, focus: false } : input,
+  ).catch((error: unknown) => {
+    if (!reopened) closeDiffReview(context);
+    console.warn("Could not open review diff", error);
   });
+}
+
+/** Where a plugin's diff opens scrolled to (`open-file-diff-at` / `open-review-diff-at`): a zero-based line of one side. */
+export interface PluginDiffPosition {
+  line: number;
+  side: "left" | "right";
+}
+
+export function openPluginDiff(diff: ContentTabDiff, name: string, title: string, at?: PluginDiffPosition) {
+  const data = pluginDiffData(diff, name, title);
+  const reveal = pluginDiffReveal(diff, at);
+  void executeAction("vcs.openDiff", reveal ? { ...data, ...reveal } : data);
 }
 
 /** `open-diff` from a plugin web view, or the `views.open-diff` host call. */
@@ -228,7 +332,12 @@ export function openPluginDiffRequest(value: object, length: number) {
     title: m.title,
   });
   if (!diff) throw new Error(tx("Invalid content editor configuration"));
-  openPluginDiff(diff, fileName ?? diff.title ?? "", fileName ?? tx("Diff"));
+  const at = m.at as Partial<PluginDiffPosition> | undefined;
+  const position =
+    at && Number.isInteger(at.line) && at.line! >= 0 && (at.side === "left" || at.side === "right")
+      ? { line: at.line!, side: at.side }
+      : undefined;
+  openPluginDiff(diff, fileName ?? diff.title ?? "", fileName ?? tx("Diff"), position);
 }
 
 export function handleContentTabReplyText(pluginId: string, rawText: string): boolean {

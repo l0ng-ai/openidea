@@ -37,8 +37,11 @@ export type TerminalKeyResult =
 
 type KeyLike = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
-/** Maps a key event in a terminal to what the terminal should do with it. */
-export function terminalKeyAction(e: KeyLike, hasSelection: boolean): TerminalKeyResult {
+/**
+ * Maps a key event in a terminal to what the terminal should do with it. `mouseTracking`: the
+ * program running reports mouse events (Claude Code, vim, htop), so a selection may be its own.
+ */
+export function terminalKeyAction(e: KeyLike, hasSelection: boolean, mouseTracking = false): TerminalKeyResult {
   const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = e;
   if (meta && !ctrl && !alt) {
     const k = e.key.toLowerCase();
@@ -65,7 +68,12 @@ export function terminalKeyAction(e: KeyLike, hasSelection: boolean): TerminalKe
     return { kind: "paste" };
   }
   if (ctrl && shift && !meta && !alt) {
-    if (letter === "C") return hasSelection ? { kind: "copy" } : { kind: "pass" };
+    if (letter === "C") {
+      if (hasSelection) return { kind: "copy" };
+      // A program tracking the mouse keeps its own selection and copies it on ^C (Claude Code's
+      // "ctrl+c to copy"); Konsole likewise hands Ctrl+Shift+C over as ^C when it has none.
+      return mouseTracking ? { kind: "send", data: "\x03" } : { kind: "pass" };
+    }
     if (letter === "V") return { kind: "paste" };
     // New Tab on Windows / Linux (IDEA keymap); plain Ctrl+T still reaches the shell.
     if (letter === "T") return { kind: "pass" };
@@ -126,6 +134,7 @@ const ALLOWED_ACTION_IDS = new Set([
   "terminal.new",
   "terminal.newInEditor",
   "terminal.find",
+  "tool.pasteFromHistory",
   "terminal.clear",
   "terminal.closeSession",
   "terminal.splitRight",
@@ -173,7 +182,8 @@ export function installTerminalKeys(target: Window = window): () => void {
     if ((e.target as Element | null)?.closest?.("[data-terminal-find]")) {
       const plain = !e.ctrlKey && !e.altKey && !e.shiftKey;
       if (plain && !e.metaKey && e.key === "Escape") rt.closeTerminalFind();
-      else if (plain && e.metaKey && e.key.toLowerCase() === "f") rt.openTerminalFind();
+      else if (plain && e.metaKey && e.key.toLowerCase() === "f")
+        rt.openTerminalFind(rt.useTerminalFind.getState().target);
       else return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -189,7 +199,7 @@ export function installTerminalKeys(target: Window = window): () => void {
     const stroke = strokeOf(e);
     if (stroke && effectiveBindings().some(([b, id]) => id === RUN_COMMAND && b === stroke))
       setContext("terminalCommandRecognised", session.hasRecognisedCommand);
-    const action = terminalKeyAction(e, session.hasSelection);
+    const action = terminalKeyAction(e, session.hasSelection, session.tracksMouse);
     // "Override IDE shortcuts" off: Ctrl+key and Escape reach the IDE keymap first;
     // keys it doesn't bind still get to xterm through its own key handling.
     const t = workflowSettings().terminal;
@@ -234,8 +244,9 @@ export function installTerminalKeys(target: Window = window): () => void {
         void executeAction("terminal.closeSession");
         break;
       case "find":
-        if (inEditorTab) return;
-        void executeAction("terminal.find");
+        // A terminal editor tab searches its own session, without the tool window.
+        if (inEditorTab) rt.openTerminalFind(session);
+        else void executeAction("terminal.find");
         break;
     }
     e.preventDefault();

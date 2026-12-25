@@ -17,12 +17,15 @@ import {
   invalidateNavigationProviders,
   isLibraryPath,
   registerEditorContribution,
+  setJavaRuntimeMajor,
   setLibraryRoots,
   useEditorRegistry,
 } from "@/editor/api";
+import { javaMajorFromVersion } from "@/platform/javaModuleInfo";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
+import { listingLibraries, useProjectRoots } from "@/platform/projectRoots";
 import {
   isMaterializedJavaCandidate,
   requestLibrarySourceOrigin,
@@ -32,6 +35,7 @@ import {
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
+import { installJavaRuntimeProvider } from "./javaRuntime";
 
 export const EXTERNAL_LIBRARIES_LABEL = "External Libraries";
 
@@ -50,10 +54,23 @@ function archiveGroupName(uri: string, fallback: string): string {
   return `Maven: ${group}:${artifact}:${version}${classifier ? `:${classifier}` : ""}`;
 }
 
+/**
+ * A listed root covers its archive: JDK roots are per-module (`src.zip!/java.base`),
+ * so compare by archive prefix instead of exact equality with `src.zip!`.
+ */
+function coversArchive(groups: readonly LibraryGroup[], archive: string): boolean {
+  return groups.some((group) =>
+    group.roots.some((root) => {
+      const path = root.path;
+      return path === archive || path.startsWith(`${archive}/`);
+    }),
+  );
+}
+
 /** A class opened from a jar the build model has not listed yet; show its exact archive. */
 export function openedLibraryGroup(uri: string, groups: readonly LibraryGroup[]): LibraryGroup | null {
   const archive = libraryArchiveRoot(uri);
-  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  if (!archive || coversArchive(groups, archive)) return null;
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const name = archive.slice(separator + 1, -1) || archive;
   return { name: archiveGroupName(uri, name), kind: "classpath", roots: [{ name, path: archive }] };
@@ -65,7 +82,7 @@ export function openedOriginLibraryGroup(
   groups: readonly LibraryGroup[],
 ): LibraryGroup | null {
   const archive = sourceOriginArchiveRoot(origin);
-  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  if (!archive || coversArchive(groups, archive)) return null;
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const rootName = archive.slice(separator + 1, -1) || archive;
   return { name: sourceOriginArchiveName(origin), kind: "classpath", roots: [{ name: rootName, path: archive }] };
@@ -80,7 +97,7 @@ const GROUP_ICONS: Record<string, string> = {
   cargo: "file-cargo",
   go: "file-go",
   goModules: "file-gomod",
-  maven: "maven-project",
+  maven: "folder-library",
   gradle: "file-gradle",
   classpath: "file-java",
   ruby: "file-ruby",
@@ -197,6 +214,9 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
     readOnly: true,
     children: sortedGroups(groups).map((g) => ({
       label: SDK_KINDS.has(g.kind) ? `< ${g.name} >` : g.name,
+      // A JDK's full version and home, as `17.0.9+9 · C:\…\jdk-17.0.9+9` (the whole text on hover).
+      ...(g.detail ? { detail: g.detail } : {}),
+      ...(g.detail && g.note ? { note: g.note } : {}),
       icon: GROUP_ICONS[g.kind] ?? "library",
       children: g.roots.map((r) => ({
         label: r.name,
@@ -224,9 +244,21 @@ export function goModuleRoot(groups: readonly LibraryGroup[], path: string, vers
   return null;
 }
 
+const JVM_LIBRARY_KINDS = new Set(["maven", "gradle", "classpath", "library"]);
+
+/** The roots of `groups` that hold Java packages: the JDK's sources (not its home folder), then the dependencies. */
+export function packageRoots(groups: readonly LibraryGroup[]): string[] {
+  const paths = (g: LibraryGroup) => g.roots.map((r) => r.path);
+  const isJdkArchive = (p: string) => isArchiveRoot(p) || p.includes("!/") || p.includes("!\\");
+  return [
+    ...groups.filter((g) => g.kind === "jdk").flatMap((g) => paths(g).filter(isJdkArchive)),
+    ...groups.filter((g) => JVM_LIBRARY_KINDS.has(g.kind)).flatMap(paths),
+  ];
+}
+
 const goModules = (groups: readonly LibraryGroup[]) => JSON.stringify(groups.filter((g) => g.kind === "goModules"));
 
-/** Settings that change which SDKs the project uses. */
+/** Settings that change which SDKs the project uses, or (`files`) which folders are searched for libraries. */
 const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
   const l = s.settings?.languages;
   return JSON.stringify([
@@ -245,12 +277,15 @@ const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
     l?.zig?.zig,
     s.settings?.projectStructure?.libraries,
     s.settings?.projectStructure?.sourceRoots,
+    s.settings?.files?.exclude,
+    s.settings?.files?.ignoredNames,
   ]);
 };
 
 const MANIFEST_REFRESH_DELAY = 500;
 
 export function activate(): () => void {
+  const disposeRuntime = installJavaRuntimeProvider();
   let disposeRoot = () => {};
   let disposeReadOnly = () => {};
   let seq = 0;
@@ -267,9 +302,11 @@ export function activate(): () => void {
   /** The project whose libraries are shown (and `settled`). */
   let shownFor: string | null = null;
   const clear = () => {
+    useProjectRoots.setState({ librariesListed: false });
     disposeRoot();
     disposeReadOnly();
     disposeRoot = disposeReadOnly = () => {};
+    setJavaRuntimeMajor(null);
     shown = "";
     shownGroups = [];
     settled = [];
@@ -289,19 +326,25 @@ export function activate(): () => void {
     const [oldRoot, oldReadOnly] = [disposeRoot, disposeReadOnly];
     disposeRoot = disposeReadOnly = () => {};
     shown = key;
-    // ⌘-hover may have probed a go.mod entry before its module was listed.
-    if (goModules(all) !== goModules(shownGroups)) invalidateNavigationProviders();
+    // ⌘-hover may have probed a go.mod entry or a Java package before its library was listed.
+    const packages = packageRoots(all);
+    const stale =
+      goModules(all) !== goModules(shownGroups) || packages.join("\n") !== packageRoots(shownGroups).join("\n");
     shownGroups = all;
+    const jdk = all.find((g) => g.kind === "jdk");
+    setJavaRuntimeMajor(jdk ? javaMajorFromVersion(jdk.detail ?? jdk.name) : null);
     const root = librariesRoot(all);
     if (root) {
       disposeReadOnly = setLibraryRoots(
         "externalLibraries",
         all.flatMap((g) => g.roots.map((r) => r.path)),
+        packages,
       );
       disposeRoot = registerProjectViewRoot(root);
     }
     oldRoot();
     oldReadOnly();
+    if (stale) invalidateNavigationProviders();
   };
   const refresh = () => {
     const id = ++seq;
@@ -327,12 +370,14 @@ export function activate(): () => void {
       const reported = new Set(collected.map((g) => g.kind));
       show(mergeLibraryGroups([...collected, ...settled.filter((g) => !reported.has(g.kind))]));
     };
+    const listed = listingLibraries();
     const current = (request = nextRequestId());
     call(commands.sdkProjectLibraries(current, channel))
       .then((groups) => {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        listed();
         showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {
@@ -389,6 +434,11 @@ export function activate(): () => void {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
+  const unsubClasspath = onIdeEvent("lspRefresh", (e) => {
+    if (e.kind !== "javaClasspath") return;
+    clearTimeout(timer);
+    timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
+  });
   // A restored materialized library tab may open before java-analyzer becomes ready.
   const unsubLsp = onIdeEvent("languageServer", (e) => {
     if (e.status !== "ready") return;
@@ -403,9 +453,11 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubClasspath();
     unsubLsp();
     disposeActions();
     disposeGoMod();
+    disposeRuntime();
     clear();
   };
 }

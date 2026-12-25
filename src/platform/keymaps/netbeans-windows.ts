@@ -12,7 +12,14 @@
 import { intellijWindows } from "./intellij-windows";
 
 export const netbeansWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
+  // Their keys are Find Action, Save and Comment with Line Comment here.
+  "markdown.toggleItalic": [],
+  "markdown.toggleStrikethrough": [],
+  "markdown.toggleCodeSpan": [],
   "code.commentLine": ["Ctrl+/", "Ctrl+Shift+C"],
   "code.completion": ["Ctrl+Space", "Ctrl+\\"],
   "code.deleteLine": ["Ctrl+E"],
@@ -68,6 +75,7 @@ export const netbeansWindows: Record<string, string[]> = {
   // Clear IntelliJ defaults that conflict with NetBeans bindings above.
   "code.overrideMethods": [],
   "code.implementMethods": [],
+  "debug.jumpToTypeSource": [],
   "toolwindow.hideAll": [],
   "code.foldSelection": [],
   "editor.matchBrace": [],
@@ -80,12 +88,14 @@ export const netbeansWindows: Record<string, string[]> = {
   "navigate.gotoBookmark3": [],
   "code.expressionTypeInfo": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "code.quickDefinition": [],
   "editor.increaseFontSizeAll": [],
   "editor.decreaseFontSizeAll": [],
   "code.unwrap": [],
   "vcs.changelist.move": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "python.console.executeSelection": [],
   "toolwindow.closeContent": [],
 };

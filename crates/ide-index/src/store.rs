@@ -1,18 +1,18 @@
 //! Persistence of file records in redb, so a restart only re-parses changed files.
 
-use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
+use crate::data::{Containers, FileRecord, IndexData, NewFile, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
-use ide_core::{Range, SymbolKind};
+use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// Bump when [`FileRecord`] or its encoding changes. 5: a symbol's definition flag.
-const SCHEMA: &str = "openidea-index-5";
+const SCHEMA: &str = "openidea-index-6";
 /// redb's page cache, which otherwise grows to 1 GiB. Queries run on the in-memory snapshot;
 /// the database is read once at startup and written incrementally.
 const DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -41,6 +41,12 @@ fn insert_git_inputs(out: &mut std::collections::BTreeSet<std::path::PathBuf>, g
         out.insert(common.join("config"));
         out.insert(common.join("info/exclude"));
     }
+}
+
+/// A path as text that no other path has, for comparing only, never to be read back as a path:
+/// `Debug` escapes what is not UTF-8.
+pub(crate) fn exact_text(path: &Path) -> String {
+    format!("{path:?}")
 }
 
 /// External ignore/config inputs, including candidates that do not exist yet.
@@ -79,23 +85,77 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
                 .join("git/config"),
         );
     }
+    #[cfg(test)]
+    out.extend(EXTRA_IGNORE.with(|extra| extra.borrow().clone()));
     out.into_iter().collect()
 }
 
 /// Existing per-directory ignore files. Adding/removing one changes the
 /// directory mtime, which the manifest already validates before this list is used.
 fn per_dir_ignore_candidates(root: &Path, dirs: &[String]) -> Vec<std::path::PathBuf> {
+    const NAMES: [&str; 2] = [".gitignore", ".ignore"];
+    let dir = |rel: &String| if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+    // One bit per name found: almost every folder holds neither.
+    let found = par_map(dirs, |rel| {
+        let dir = dir(rel);
+        NAMES.iter().enumerate().filter(|(_, name)| dir.join(name).is_file()).fold(0u8, |bits, (i, _)| bits | 1 << i)
+    });
     let mut out = std::collections::BTreeSet::new();
-    for rel in dirs {
-        let dir = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-        for name in [".gitignore", ".ignore"] {
-            let path = dir.join(name);
-            if path.is_file() {
-                out.insert(path);
+    for (rel, bits) in dirs.iter().zip(found) {
+        for (i, name) in NAMES.iter().enumerate() {
+            if bits & 1 << i != 0 {
+                out.insert(dir(rel).join(name));
             }
         }
     }
     out.into_iter().collect()
+}
+
+/// Folders above which their stats run on several threads: each is an independent round trip,
+/// and a large tree has hundreds of thousands.
+const PARALLEL_STAT_DIRS: usize = 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// One more outside ignore input for this thread, so a test need not set environment variables.
+    pub(crate) static EXTRA_IGNORE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Stat threads `par_map` started on this thread; `None` makes every start fail.
+    pub(crate) static STAT_THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
+}
+
+/// `f` over `items`, in order, split across the cores once there are enough of them. Scoped
+/// threads rather than a shared pool: the caller holds the index read lock. A chunk whose thread
+/// cannot be started (a thread or memory limit) runs on the calling thread afterwards.
+fn par_map<T: Sync, R: Send + Clone + Default>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // Asked once: on Linux it reads the cgroup CPU quota, a cost every small write would pay.
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    if items.len() < PARALLEL_STAT_DIRS || threads == 1 {
+        return items.iter().map(f).collect();
+    }
+    let mut out = vec![R::default(); items.len()];
+    let size = items.len().div_ceil(threads);
+    let f = &f;
+    let failed: Vec<usize> = std::thread::scope(|s| {
+        let chunks = items.chunks(size).zip(out.chunks_mut(size)).enumerate();
+        chunks
+            .filter_map(|(i, (items, out))| {
+                #[cfg(test)]
+                if STAT_THREADS.with(|n| n.replace(n.get().map(|started| started + 1))).is_none() {
+                    return Some(i);
+                }
+                let thread = std::thread::Builder::new().name("index-snapshot-stat".into());
+                let fill = move || out.iter_mut().zip(items).for_each(|(r, item)| *r = f(item));
+                thread.spawn_scoped(s, fill).err().map(|_| i)
+            })
+            .collect()
+    });
+    for i in failed {
+        for k in i * size..((i + 1) * size).min(items.len()) {
+            out[k] = f(&items[k]);
+        }
+    }
+    out
 }
 
 /// One file's fixed-size columns in the start-up snapshot.
@@ -120,8 +180,33 @@ struct FlatSymbol {
     bases_start: u32,
     bases_len: u32,
     kind: SymbolKind,
+    flavor: Option<TypeFlavor>,
     range: Range,
     definition: bool,
+}
+
+impl FlatSymbol {
+    /// The symbol as spans of the snapshot's `text`, which [`Snapshot::valid`] checked.
+    fn spans(&self, text: &str) -> SpanSymbol {
+        let start = self.bases_start as usize;
+        let bases = &text[start..start + self.bases_len as usize];
+        SpanSymbol {
+            name: Span { start: self.name_start, len: self.name_len },
+            container: match self.container_start {
+                u32::MAX => Span::NONE,
+                start => Span { start, len: self.container_len },
+            },
+            bases: if bases.bytes().all(|b| b == 0) {
+                Span::NONE
+            } else {
+                Span { start: self.bases_start, len: self.bases_len }
+            },
+            kind: self.kind,
+            range: self.range,
+            definition: self.definition,
+            flavor: self.flavor,
+        }
+    }
 }
 
 /// A columnar copy of the index for fast start-up: a handful of contiguous
@@ -145,6 +230,9 @@ pub(crate) struct Snapshot {
     ignore_sizes: Vec<u64>,
     ignore_present: Vec<bool>,
     ignore_external: Vec<bool>,
+    /// A file or a folder below the root was left out, which a warm start would not see.
+    files_left_out: bool,
+    folders_left_out: bool,
 }
 
 impl Snapshot {
@@ -154,6 +242,14 @@ impl Snapshot {
 
     pub(crate) fn filter(&self) -> &str {
         &self.filter
+    }
+
+    pub(crate) fn files_left_out(&self) -> bool {
+        self.files_left_out
+    }
+
+    pub(crate) fn folders_left_out(&self) -> bool {
+        self.folders_left_out
     }
 
     pub(crate) fn dirs_len(&self) -> usize {
@@ -259,6 +355,9 @@ impl Snapshot {
                         && container_end <= self.text.len()
                         && self.text.is_char_boundary(s.container_start as usize)
                         && self.text.is_char_boundary(container_end)))
+                && (s.bases_start as usize)
+                    .checked_add(s.bases_len as usize)
+                    .is_some_and(|end| self.text.get(s.bases_start as usize..end).is_some())
         }) {
             return false;
         }
@@ -318,10 +417,47 @@ impl Snapshot {
         &self.rels[start..self.rel_ends[file] as usize]
     }
 
-    pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
+    /// The numbers of a file's symbols in [`Self::symbols`].
+    fn symbol_range(&self, file: usize) -> std::ops::Range<usize> {
+        let start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
+        start..self.meta[file].sym_end as usize
+    }
+
+    /// One file without its symbols.
+    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> NewFile {
         let meta = self.meta[file];
-        let sym_start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
-        let symbols = (sym_start..meta.sym_end as usize)
+        let rel = self.rel(file);
+        let record = FileRecord {
+            mtime: meta.mtime,
+            size: meta.size,
+            hash: meta.hash,
+            symbols: Vec::new(),
+            ignored: meta.ignored,
+        };
+        NewFile::new(root.join(rel), rel.to_owned(), record).0
+    }
+
+    /// Fills an empty index with the snapshot's folders and `files`, each with the number it
+    /// has here. The snapshot's text moves into the index; the rest of it is freed.
+    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(NewFile, usize)>, root: &Path) {
+        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..self.dirs_len())
+            .filter_map(|i| {
+                let rel = self.dir(i);
+                (!rel.is_empty() && self.dir_count(i) > 0).then(|| {
+                    let key = format!("{rel}/");
+                    (key.into_boxed_str(), root.join(rel), self.dir_count(i))
+                })
+            })
+            .collect();
+        let files = files.into_iter().map(|(entry, file)| (entry, self.symbol_range(file))).collect();
+        let Self { text, symbols, .. } = self;
+        data.load_bulk(files, text, move |i, text| symbols[i].spans(text), dirs);
+    }
+
+    pub(crate) fn entry(&self, file: usize, root: &Path) -> (NewFile, Vec<StoredSymbol>) {
+        let meta = self.meta[file];
+        let symbols = self
+            .symbol_range(file)
             .map(|i| {
                 let s = self.symbols[i];
                 let name_start = s.name_start as usize;
@@ -340,11 +476,12 @@ impl Snapshot {
                     range: s.range,
                     definition: s.definition,
                     bases: bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 }
             })
             .collect();
         let rel = self.rel(file);
-        FileEntry::new(
+        NewFile::new(
             root.join(rel),
             rel.to_owned(),
             FileRecord { mtime: meta.mtime, size: meta.size, hash: meta.hash, symbols, ignored: meta.ignored },
@@ -356,6 +493,62 @@ type Result<T> = std::result::Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// Writes postcard output to a file a chunk at a time. `postcard::to_io` calls `write_all` for
+/// every varint and every `u8`/`bool`, which made small snapshots slower to write than encoding
+/// into one buffer, and turns an I/O error into `SerializeBufferFull`; the error is kept here.
+struct ChunkedFile<'a> {
+    file: std::fs::File,
+    buf: Vec<u8>,
+    error: &'a mut Option<std::io::Error>,
+}
+
+impl ChunkedFile<'_> {
+    const CHUNK: usize = 1 << 20;
+
+    fn write(&mut self, data: &[u8]) -> postcard::Result<()> {
+        std::io::Write::write_all(&mut self.file, data).map_err(|e| {
+            *self.error = Some(e);
+            postcard::Error::SerializeBufferFull
+        })
+    }
+
+    fn drain(&mut self) -> postcard::Result<()> {
+        let buf = std::mem::take(&mut self.buf);
+        self.write(&buf)?;
+        self.buf = buf;
+        self.buf.clear();
+        Ok(())
+    }
+}
+
+impl postcard::ser_flavors::Flavor for ChunkedFile<'_> {
+    type Output = ();
+
+    #[inline]
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        if self.buf.len() == self.buf.capacity() {
+            self.drain()?;
+        }
+        self.buf.push(byte);
+        Ok(())
+    }
+
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        if self.buf.len() + data.len() > self.buf.capacity() {
+            self.drain()?;
+        }
+        if data.len() > self.buf.capacity() {
+            return self.write(data);
+        }
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn finalize(mut self) -> postcard::Result<()> {
+        self.drain()
+    }
 }
 
 fn fit(n: usize) -> Result<u32> {
@@ -383,7 +576,8 @@ impl Store {
             tracing::warn!("index cache {}: {e}", cache_dir.display());
             return None;
         }
-        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), root.display());
+        // Roots whose names read alike get different stamps.
+        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), exact_text(root));
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
@@ -394,6 +588,10 @@ impl Store {
 
     pub(crate) fn snapshot_exists(&self) -> bool {
         self.snapshot.is_file()
+    }
+
+    pub(crate) fn remove_snapshot(&self) {
+        let _ = std::fs::remove_file(&self.snapshot);
     }
 
     fn open_db(&self) -> Result<Database> {
@@ -435,6 +633,11 @@ impl Store {
             *slot = Some(self.open_db()?);
         }
         Ok(())
+    }
+
+    /// Drops the lazily opened redb handle and its page cache; future persistence reopens it.
+    pub(crate) fn release_db(&self) -> bool {
+        self.db.write().take().is_some()
     }
 
     fn reset_db(db: &Database, stamp: &str) -> Result<()> {
@@ -487,33 +690,62 @@ impl Store {
     /// Writes the current index as one columnar snapshot for fast next start-up.
     /// Only records persisted below `root` are included; content roots outside it
     /// are rescanned, as they are for the per-file records.
-    pub(crate) fn save_snapshot(&self, data: &IndexData, filter: &PathFilter, not_after: SystemTime) -> Result<()> {
+    ///
+    /// Returns the folder or ignore file (relative to the root, `""` for the root) whose change
+    /// after `not_after` would make the snapshot stale; nothing is written then, and the caller
+    /// decides whether a snapshot already on disk stays.
+    pub(crate) fn save_snapshot(
+        &self,
+        data: &IndexData,
+        filter: &PathFilter,
+        not_after: SystemTime,
+    ) -> Result<Option<String>> {
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        for dir in filter.dirs(root) {
-            if let Ok(rel) = dir.strip_prefix(root) {
-                dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
+        for dir in filter.dirs(root).iter().filter(|dir| *dir != root) {
+            match filter.saved_name(dir) {
+                Some(name) => {
+                    dirs.insert(name.into_owned());
+                }
+                None => snap.folders_left_out = true,
             }
         }
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        snap.rel_ends.reserve_exact(data.file_count as usize);
+        snap.meta.reserve_exact(data.file_count as usize);
+        snap.symbols.reserve_exact(data.symbol_count as usize);
+        // Where each container of the file being written is in `snap.text`.
+        let mut containers = Containers::new();
+        for (slot, e) in data.files.iter().enumerate() {
+            let Some(e) = e else { continue };
+            let rel = data.rel_of(slot as u32);
+            // Loading joins the saved name to the root, which has to give this file back.
+            if !filter.is_saved_as(&e.path, rel) {
+                // A file of an outside content root is never saved, so it is not one left out.
+                snap.files_left_out |= e.path.starts_with(root);
+                continue;
+            }
+            containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
-            let dir = e.dir().trim_end_matches('/');
+            let dir = data.dir_of(slot as u32).trim_end_matches('/');
             if !dirs.contains(dir) {
                 dirs.insert(dir.to_owned());
             }
-            snap.rels.push_str(&e.rel);
+            snap.rels.push_str(rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
-            for s in data.symbols_of(e) {
+            for s in data.symbols_of(slot as u32) {
                 let name_start = fit(snap.text.len())?;
                 snap.text.push_str(s.name);
                 let (container_start, container_len) = match s.container {
                     Some(c) => {
-                        let start = fit(snap.text.len())?;
-                        snap.text.push_str(c);
-                        (start, fit(c.len())?)
+                        let (start, len) = (fit(snap.text.len())?, fit(c.len())?);
+                        let span = containers.span(c, || {
+                            snap.text.push_str(c);
+                            Span { start, len }
+                        });
+                        (span.start, span.len)
                     }
                     None => (u32::MAX, 0),
                 };
@@ -527,6 +759,7 @@ impl Store {
                     bases_start,
                     bases_len: fit(s.bases.len())?,
                     kind: s.kind,
+                    flavor: s.flavor,
                     range: s.range,
                     definition: s.definition,
                 });
@@ -535,18 +768,38 @@ impl Store {
                 mtime: e.mtime,
                 size: e.size,
                 hash: e.hash,
-                ignored: e.ignored,
+                ignored: data.ignored_of(slot as u32),
                 sym_end: fit(snap.symbols.len())?,
             });
         }
         let dir_list: Vec<String> = dirs.into_iter().collect();
-        for rel in &dir_list {
-            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-            let mtime = std::fs::symlink_metadata(&path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
-            if mtime > guard {
-                let _ = std::fs::remove_file(&self.snapshot);
-                return Ok(());
+        let stat = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
+        // The root changes most often (a file added at the top): checked before any thread starts.
+        let root_mtime = stat(root);
+        if root_mtime > guard {
+            return Ok(Some(String::new()));
+        }
+        // Once one folder changed after the scan the snapshot is dropped: stat no further.
+        let stale = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        let mtimes = par_map(&dir_list, |rel| {
+            if rel.is_empty() {
+                return root_mtime;
             }
+            if stale.load(std::sync::atomic::Ordering::Relaxed) != usize::MAX {
+                return 0;
+            }
+            let mtime = stat(&root.join(rel));
+            if mtime > guard {
+                let at = dir_list.binary_search(rel).unwrap_or(0);
+                stale.fetch_min(at, std::sync::atomic::Ordering::Relaxed);
+            }
+            mtime
+        });
+        let stale = stale.into_inner();
+        if stale != usize::MAX {
+            return Ok(Some(dir_list[stale].clone()));
+        }
+        for rel in &dir_list {
             let count = if rel.is_empty() {
                 0
             } else {
@@ -555,9 +808,9 @@ impl Store {
             };
             snap.dirs.push_str(rel);
             snap.dir_ends.push(fit(snap.dirs.len())?);
-            snap.dir_mtimes.push(mtime);
             snap.dir_counts.push(count);
         }
+        snap.dir_mtimes = mtimes;
         let external: std::collections::BTreeSet<std::path::PathBuf> =
             external_ignore_candidates(root).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
@@ -568,25 +821,43 @@ impl Store {
             let present = meta.is_some();
             let mtime = meta.as_ref().map_or(0, mtime_of);
             if mtime > guard {
-                let _ = std::fs::remove_file(&self.snapshot);
-                return Ok(());
+                let changed = path.strip_prefix(root).unwrap_or(&path);
+                return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
-            snap.ignore_paths.push_str(&path.to_string_lossy());
+            // One below the root is in a listed folder, so it has a saved name; an external one is
+            // only compared, since the next start lists the same paths.
+            let is_external = external.contains(&path);
+            let saved = filter.saved_name(&path).filter(|_| !is_external);
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| exact_text(&path).into()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
             snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
             snap.ignore_present.push(present);
-            snap.ignore_external.push(external.contains(&path));
+            snap.ignore_external.push(is_external);
         }
         fit(snap.rels.len())?;
         fit(snap.text.len())?;
         fit(snap.dirs.len())?;
         fit(snap.ignore_paths.len())?;
-        let bytes = postcard::to_allocvec(&snap).map_err(err)?;
         let tmp = self.snapshot.with_extension("snapshot.tmp");
-        std::fs::write(&tmp, &bytes).map_err(err)?;
+        // Streamed to the file, and the columns sized up front: on macOS every large buffer freed
+        // here (the encoded copy, the columns' doubling steps) stayed dirty and the footprint grew
+        // with each rebuild.
+        // About the encoded size, so a small index does not allocate a whole chunk.
+        let size = snap.rels.len() + snap.text.len() + snap.dirs.len() + 24 * snap.symbols.len() + 16 * snap.meta.len();
+        let written = std::fs::File::create(&tmp).map_err(err).and_then(|file| {
+            let mut error = None;
+            let buf = Vec::with_capacity(size.clamp(1 << 12, ChunkedFile::CHUNK));
+            let out = ChunkedFile { file, buf, error: &mut error };
+            postcard::serialize_with_flavor(&snap, out).map_err(|e| error.take().map_or_else(|| err(e), err))
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         let _ = std::fs::remove_file(&self.snapshot);
-        std::fs::rename(&tmp, &self.snapshot).map_err(err)
+        std::fs::rename(&tmp, &self.snapshot).map_err(err)?;
+        Ok(None)
     }
 
     /// The columnar start-up snapshot, if it was written and still decodes.
@@ -690,6 +961,26 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::unix::ffi::OsStrExt;
+        let names: [&[u8]; 4] = [b"a\xfe", b"a\xff", "a\u{fffd}".as_bytes(), br"a\xFF"];
+        let texts: std::collections::BTreeSet<String> =
+            names.iter().map(|name| exact_text(Path::new(std::ffi::OsStr::from_bytes(name)))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::windows::ffi::OsStringExt;
+        let wide = |unit: u16| std::ffi::OsString::from_wide(&[u16::from(b'a'), unit]);
+        let names = [wide(0xD800), wide(0xD801), wide(0xFFFD), r"a\u{d800}".into()];
+        let texts: std::collections::BTreeSet<String> = names.iter().map(|name| exact_text(Path::new(name))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
+
     #[test]
     fn roundtrip_and_reset_on_new_fingerprint() {
         let dir = tempfile::tempdir().unwrap();
@@ -727,8 +1018,47 @@ mod tests {
     }
 
     #[test]
+    fn chunked_file_writes_what_postcard_encodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        // Single bytes, varints and strings longer than the buffer: it drains on push and on extend,
+        // and is bypassed.
+        let value = (vec![7u8; 20], vec![300u64; 40], "x".repeat(50), vec!["ab".to_owned(); 10], [true; 12]);
+        let mut error = None;
+        let file = std::fs::File::create(&path).unwrap();
+        postcard::serialize_with_flavor(&value, ChunkedFile { file, buf: Vec::with_capacity(8), error: &mut error })
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), postcard::to_allocvec(&value).unwrap());
+    }
+
+    #[test]
+    fn a_chunk_write_error_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        std::fs::write(&path, "").unwrap();
+        let mut error = None;
+        // Opened read-only: the first drain fails.
+        let out =
+            ChunkedFile { file: std::fs::File::open(&path).unwrap(), buf: Vec::with_capacity(8), error: &mut error };
+        assert!(postcard::serialize_with_flavor(&vec![7u8; 20], out).is_err());
+        assert!(error.is_some(), "the I/O error is kept");
+    }
+
+    #[test]
+    fn a_failed_snapshot_write_keeps_the_existing_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        let filter = PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]);
+        store.save_snapshot(&crate::data::IndexData::default(), &filter, SystemTime::now()).unwrap();
+        let before = std::fs::read(&store.snapshot).unwrap();
+        std::fs::create_dir(store.snapshot.with_extension("snapshot.tmp")).unwrap();
+        assert!(store.save_snapshot(&crate::data::IndexData::default(), &filter, SystemTime::now()).is_err());
+        assert_eq!(std::fs::read(&store.snapshot).unwrap(), before);
+    }
+
+    #[test]
     fn snapshot_roundtrips_and_is_invalidated_by_changes() {
-        use crate::data::{FileEntry, IndexData, StoredSymbol};
+        use crate::data::{IndexData, NewFile, StoredSymbol};
         use ide_core::{Range, SymbolKind};
 
         let dir = tempfile::tempdir().unwrap();
@@ -743,22 +1073,25 @@ mod tests {
                 range: Range::default(),
                 definition: true,
                 bases: vec!["Base".into()],
+                flavor: Some(TypeFlavor::Object),
             }],
             ..Default::default()
         };
         let mut data = IndexData::default();
-        let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
+        let (entry, symbols) = NewFile::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
         data.insert(entry, symbols);
         // Content roots outside the project root are rescanned, not snapshotted.
         let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
+            NewFile::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
         data.insert(entry, symbols);
         store
             .save_snapshot(&data, &PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]), SystemTime::now())
             .unwrap();
 
         let snapshot = store.load_snapshot().expect("snapshot");
+        let streamed = std::fs::read(&store.snapshot).unwrap();
+        assert_eq!(streamed, postcard::to_allocvec(&snapshot).unwrap(), "streaming writes the same bytes");
+        assert!(!store.snapshot.with_extension("snapshot.tmp").exists());
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot.rel(0), "src/Order.rs");
         let (entry, symbols) = snapshot.entry(0, Path::new("/p"));
@@ -768,9 +1101,31 @@ mod tests {
         assert_eq!(symbols[0].container.as_deref(), Some("Order"));
         assert!(symbols[0].definition, "the definition flag survives the snapshot");
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
+        assert_eq!(symbols[0].flavor, Some(TypeFlavor::Object), "the flavor survives the snapshot");
+
+        let other = Store::open(dir.path(), Path::new("/p"), "fp2").unwrap();
+        assert!(other.load_snapshot().is_none(), "another fingerprint invalidates the snapshot");
 
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");
+    }
+
+    #[test]
+    fn release_db_drops_handle_and_reopens_on_next_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        assert!(!store.release_db(), "db starts lazily unopened");
+
+        let rec = FileRecord { mtime: 42, size: 7, ..Default::default() };
+        store.apply(&[("src/a.rs".to_string(), rec)], &[], true).unwrap();
+        assert!(store.release_db(), "db was opened by apply and is now dropped");
+        assert!(!store.release_db(), "releasing an already dropped db is a no-op");
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, "src/a.rs");
+        assert_eq!(loaded[0].1.mtime, 42);
+        assert!(store.release_db(), "load lazily reopened the db");
     }
 
     #[test]
@@ -782,5 +1137,46 @@ mod tests {
         let split =
             Snapshot { rels: "é".into(), rel_ends: vec![1], meta: vec![FileMeta::default()], ..Default::default() };
         assert!(!split.valid());
+    }
+
+    #[test]
+    fn load_snapshot_rejects_corrupt_symbol_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        // "é" is two bytes: a span may start or end at 0 or 2 only.
+        let load = |name: (u32, u32), container: (u32, u32), bases: (u32, u32)| {
+            let snapshot = Snapshot {
+                rels: "a.rs".into(),
+                rel_ends: vec![4],
+                meta: vec![FileMeta { sym_end: 1, ..Default::default() }],
+                symbols: vec![FlatSymbol {
+                    name_start: name.0,
+                    name_len: name.1,
+                    container_start: container.0,
+                    container_len: container.1,
+                    bases_start: bases.0,
+                    bases_len: bases.1,
+                    kind: ide_core::SymbolKind::Class,
+                    flavor: None,
+                    range: Range::default(),
+                    definition: true,
+                }],
+                text: "é".into(),
+                dir_ends: vec![0],
+                dir_mtimes: vec![0],
+                dir_counts: vec![0],
+                stamp: store.stamp.clone(),
+                ..Default::default()
+            };
+            std::fs::write(&store.snapshot, postcard::to_allocvec(&snapshot).unwrap()).unwrap();
+            store.load_snapshot()
+        };
+        let good = (0, 2);
+        assert!(load(good, good, good).is_some(), "the intact snapshot loads");
+        for (what, bad) in [("past the text", (0, 3)), ("starts inside", (1, 1)), ("ends inside", (0, 1))] {
+            assert!(load(bad, good, good).is_none(), "name {what}");
+            assert!(load(good, bad, good).is_none(), "container {what}");
+            assert!(load(good, good, bad).is_none(), "bases {what}");
+        }
     }
 }

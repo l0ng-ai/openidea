@@ -125,13 +125,17 @@ const WITH_VALUE: &[&str] = &[
     "--enable-native-access",
 ];
 
+fn ends_vm_options(arg: &str) -> bool {
+    matches!(arg, "-jar" | "-m" | "--module") || arg.starts_with("--module=") || !arg.starts_with(['-', '@'])
+}
+
 /// Indices of the `-cp` and `--module-path` values among the VM options (before the main class).
 fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     let (mut cp, mut mp) = (None, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             break;
         }
         if WITH_VALUE.contains(&a) {
@@ -150,13 +154,19 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     (cp, mp)
 }
 
+/// The classpath and module path entries of `java` arguments, as [`classpath_entries`].
+pub fn launch_paths(args: &[String], cwd: &Path, windows: bool) -> Vec<PathBuf> {
+    let (cp, mp) = path_options(args);
+    [cp, mp].into_iter().flatten().flat_map(|at| classpath_entries(&args[at], cwd, windows)).collect()
+}
+
 /// Where the VM options of `java` arguments end: the index of the main class, `-jar` or
 /// `-m` / `--module` (the arguments' length when there is none).
 pub fn vm_options_end(args: &[String]) -> usize {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || a.starts_with("--module=") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             return i;
         }
         i += if WITH_VALUE.contains(&a) { 2 } else { 1 };
@@ -202,7 +212,14 @@ pub fn shorten_as(
     }
     let (cp, mp) = path_options(args);
     let Some(cp) = cp else { return Ok(None) };
-    let how = requested.unwrap_or_else(|| choose(true, java_feature_version(program), &args[cp]));
+    let how = requested.unwrap_or_else(|| {
+        // Both paths go into the same argfile, decoded with the platform charset.
+        if mp.is_some_and(|i| !args[i].is_ascii()) {
+            Shortening::JarManifest
+        } else {
+            choose(true, java_feature_version(program), &args[cp])
+        }
+    });
     std::fs::create_dir_all(temp_dir)?;
     let mut out = args.to_vec();
     let file = match how {
@@ -245,18 +262,41 @@ pub fn shorten_classpath_to_jar(
     windows: bool,
     temp_dir: &Path,
 ) -> std::io::Result<Option<PathBuf>> {
-    if class_paths.is_empty() {
-        return Ok(None);
-    }
-    let sep = if windows { ";" } else { ":" };
-    let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
-    let reserve = extra_args_len.max(OTHER_ARGS_RESERVE);
-    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + reserve;
-    let limit = command_line_limit(windows);
-    if !(len > limit || cp.len() > limit || mp.len() > limit) {
+    if !classpath_too_long(java, class_paths, module_paths, extra_args_len, windows) {
         return Ok(None);
     }
     pathing_jar(class_paths, cwd, windows, temp_dir).map(Some)
+}
+
+/// Whether `java -cp <class_paths> [--module-path …]` plus `extra_args_len` characters of other
+/// arguments (at least [`OTHER_ARGS_RESERVE`]) exceeds the platform's command line limit.
+pub fn classpath_too_long(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    extra_args_len: usize,
+    windows: bool,
+) -> bool {
+    paths_too_long(java, class_paths, module_paths, extra_args_len.max(OTHER_ARGS_RESERVE), windows)
+}
+
+/// [`classpath_too_long`] for a launcher whose other arguments are known: `other_args_len`
+/// characters exactly, as [`command_line_length`] counts them, with no reserve on top.
+pub fn paths_too_long(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    other_args_len: usize,
+    windows: bool,
+) -> bool {
+    if class_paths.is_empty() {
+        return false;
+    }
+    let sep = if windows { ";" } else { ":" };
+    let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
+    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + other_args_len;
+    let limit = command_line_limit(windows);
+    len > limit || cp.len() > limit || mp.len() > limit
 }
 
 /// A temporary manifest-only jar whose `Class-Path` lists `class_paths`.
@@ -265,6 +305,14 @@ pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: 
     let file = temp_file(temp_dir, "jar");
     let entries = classpath_entries(&class_paths.join(if windows { ";" } else { ":" }), cwd, windows);
     write_pathing_jar(&entries, &file)?;
+    Ok(file)
+}
+
+/// A temporary `@argfile` holding `text` (see [`argfile_text`]).
+pub fn write_argfile(text: &str, temp_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "argfile");
+    std::fs::write(&file, text)?;
     Ok(file)
 }
 
@@ -296,11 +344,15 @@ pub fn argfile_text(args: &[String]) -> String {
     out
 }
 
-/// Classpath entries as absolute paths: relative ones against `cwd`, `dir/*` expanded to its jars.
+/// Classpath entries as absolute paths: relative ones against `cwd`, `*` and `dir/*` expanded to jars.
 pub fn classpath_entries(classpath: &str, cwd: &Path, windows: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for e in classpath.split(if windows { ';' } else { ':' }).filter(|e| !e.is_empty()) {
-        let wildcard = e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*"));
+    // Java treats an empty classpath entry as the working directory, including at either end.
+    for e in classpath.split(if windows { ';' } else { ':' }) {
+        let wildcard = match e {
+            "*" => Some(""),
+            _ => e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*")),
+        };
         let path = cwd.join(wildcard.unwrap_or(e));
         if wildcard.is_some() {
             let mut jars: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -346,26 +398,8 @@ pub fn file_url(path: &str, dir: bool) -> String {
 pub fn manifest(entries: &[PathBuf]) -> String {
     let urls: Vec<String> = entries.iter().map(|e| file_url(&e.to_string_lossy(), e.is_dir())).collect();
     let mut out = String::from("Manifest-Version: 1.0\r\nCreated-By: OpenIDEA\r\n");
-    out.push_str(&wrap_header(&format!("Class-Path: {}", urls.join(" "))));
+    ide_core::jar_manifest::push_header(&mut out, &format!("Class-Path: {}", urls.join(" ")));
     out.push_str("\r\n");
-    out
-}
-
-/// One manifest header in lines of at most 72 bytes; `line` is ASCII (URLs are percent-encoded).
-fn wrap_header(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    let mut width = 72;
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_at(width.min(rest.len()));
-        if width == 71 {
-            out.push(' ');
-        }
-        out.push_str(head);
-        out.push_str("\r\n");
-        rest = tail;
-        width = 71;
-    }
     out
 }
 
@@ -455,6 +489,20 @@ mod tests {
         // An argument file is one of the VM options (#8815).
         let a = strings(&[r"@C:\opts.vmoptions", "-cp", "x.jar", "Main"]);
         assert_eq!(path_options(&a), (Some(2), None));
+    }
+
+    #[test]
+    fn shortening_preserves_program_arguments_after_inline_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = strings(&["-cp", "extras", "--module-path", "mods"]);
+        let main = strings(&["--module=demo/hello.Main", "-cp", "user.txt", "--module-path", "user-libs"]);
+        args.extend_from_slice(&main);
+        for method in [Shortening::JarManifest, Shortening::ArgFile] {
+            let launch =
+                shorten_as(Path::new("java"), &args, dir.path(), false, dir.path(), Some(method)).unwrap().unwrap();
+            assert!(launch.args.ends_with(&main), "{:?}", launch.args);
+        }
+        assert_eq!(path_options(&main), (None, None));
     }
 
     #[test]
@@ -560,6 +608,12 @@ mod tests {
         assert_eq!(s.args, ["-Xmx1g".to_owned(), format!("@{}", s.file.display()), "a.Main".into(), "x".into()]);
         let text = std::fs::read_to_string(&s.file).unwrap();
         assert_eq!(text, format!("\"--module-path\"\n\"/r/mods\"\n\"-cp\"\n\"{cp}\"\n"));
+
+        let mut unicode = args;
+        unicode[2] = r"C:\用户\mods".into();
+        let s = shorten(&jdk.join("bin/java"), &unicode, dir.path(), true, dir.path()).unwrap().unwrap();
+        assert_eq!(s.how, Shortening::JarManifest);
+        assert_eq!(s.args[2], unicode[2]);
     }
 
     #[test]
@@ -582,12 +636,28 @@ mod tests {
     }
 
     #[test]
+    fn empty_classpath_entries_keep_the_working_directory_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        for (cp, windows) in [(":lib::out:", false), (";lib;;out;", true)] {
+            assert_eq!(
+                classpath_entries(cp, cwd, windows),
+                [cwd.to_owned(), cwd.join("lib"), cwd.to_owned(), cwd.join("out"), cwd.to_owned()]
+            );
+        }
+        assert_eq!(classpath_entries("", cwd, false), [cwd]);
+    }
+
+    #[test]
     fn wildcards_and_relative_entries() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("lib")).unwrap();
         for f in ["b.jar", "a.JAR", "notes.txt"] {
             std::fs::write(dir.path().join("lib").join(f), "").unwrap();
         }
+        let root_jar = dir.path().join("main app.jar");
+        std::fs::write(&root_jar, "").unwrap();
+        assert_eq!(classpath_entries("*", dir.path(), cfg!(windows)), [root_jar]);
         // An absolute entry stays as is; built from the temp dir so it is absolute on every platform.
         let abs = dir.path().join("abs").join("x.jar");
         let sep = if cfg!(windows) { ";" } else { ":" };
@@ -601,7 +671,7 @@ mod tests {
     fn pathing_jar_runs_with_a_local_jdk() {
         let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from).or_else(|| {
             let java = ide_core::process::find_executable("java", &std::env::var_os("PATH").unwrap_or_default())?;
-            dunce::canonicalize(java).ok()?.parent()?.parent().map(Path::to_path_buf)
+            ide_core::canonicalize(java).ok()?.parent()?.parent().map(Path::to_path_buf)
         }) else {
             return;
         };

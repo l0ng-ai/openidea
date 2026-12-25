@@ -16,18 +16,24 @@
  * - uses the clipboard, when the plugin was granted `clipboard`;
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
+import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { EmptyState, Spinner } from "@/ui";
-import { editorService, registerFontZoomSurface } from "@/workbench/contributions";
+import {
+  editorService,
+  registerFontZoomSurface,
+  setEditorOutline,
+  type EditorOutlineNode,
+  usePaneShown,
+} from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
 import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
-import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage } from "./frame";
+import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
 import { syncContentTabSession } from "./contentEditor";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
@@ -42,6 +48,7 @@ import { logTabData } from "./logTab";
 import { webPtyBackend } from "./ptyBackend";
 import { onViewMessage } from "./viewStore";
 import { ptyBridge } from "./ptyBridge";
+import { installWebViewFileDrop } from "./webviewFileDrop";
 import styles from "./PluginView.module.css";
 
 /** One change of a document, in UTF-16 offsets of the text it applies to. */
@@ -64,6 +71,8 @@ export interface FrameDocument {
   bytes(): Promise<Uint8Array>;
   size?(): Promise<number>;
   readRange?(offset: number, length: number): Promise<Uint8Array>;
+  /** The language id the text editor would use for a binary document's file. */
+  resolveLanguage?(): Promise<string>;
   /** Applies the frame's edits as one change; throws `stale` when not at `version`. Returns the new version. */
   edit(version: number, changes: readonly TextChange[]): number;
   /** Changes made other than through `edit` (the text editor, Undo, other windows). */
@@ -175,10 +184,42 @@ export const OVERLAY_QUERY = "openidea=overlay";
 export const DIALOG_QUERY = "openidea=dialog";
 /** The query that gives a custom run-config form's page `openidea.runConfig` (frame-bridge.js). */
 export const RUN_CONFIG_QUERY = "openidea=run-config";
+/** The query that gives a keyed web tab's page `openidea.tab` (frame-bridge.js). */
+export const WEB_TAB_QUERY = "openidea=web-tab";
 
 /** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
 export interface FrameDialog {
   close(): void;
+  takesFocus?: boolean;
+}
+
+/** Snapshot exposed via `openidea.tab.get()` and `openidea.tab.onChange(fn)` (API 1.23). */
+export interface WebTabSnapshot {
+  tabId: string;
+  key: string;
+  title: string;
+  params: string | null;
+  visible: boolean;
+}
+
+/** A keyed plugin web editor tab's frame (`[[contributes.webTabs]]`, API 1.23). */
+export interface FrameWebTab {
+  key: string;
+  review?: (slot: ReviewSlot | null) => void;
+  get(): WebTabSnapshot;
+  close(): void;
+  subscribe(listener: (state: WebTabSnapshot) => void): () => void;
+  onMessage(listener: (text: string) => void): () => void;
+  sendMessage(text: string): void;
+}
+
+export interface ReviewSlot {
+  revealFile?: { comparisonKey: string };
+  revision: number;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
 }
 
 /** A custom run configuration form's frame (`openidea.runConfig`). */
@@ -240,6 +281,31 @@ export function validChanges(value: unknown, length: number): TextChange[] {
   });
 }
 
+function validOutline(value: unknown): EditorOutlineNode[] {
+  const ids = new Set<string>();
+  const read = (nodes: unknown, depth: number): EditorOutlineNode[] => {
+    if (!Array.isArray(nodes) || depth > 32 || nodes.length > 10_000) throw new Error("invalid document outline");
+    return Array.from(nodes, (value: unknown) => {
+      const { id, label, detail, children } = (value ?? {}) as Partial<EditorOutlineNode>;
+      if (
+        typeof id !== "string" ||
+        !id ||
+        id.length > 128 ||
+        ids.has(id) ||
+        ids.size >= 10_000 ||
+        typeof label !== "string" ||
+        !label ||
+        label.length > 4096 ||
+        (detail !== undefined && (typeof detail !== "string" || detail.length > 256))
+      )
+        throw new Error("invalid document outline node");
+      ids.add(id);
+      return { id, label, ...(detail === undefined ? {} : { detail }), children: read(children, depth + 1) };
+    });
+  };
+  return read(value, 0);
+}
+
 function validFilters(value: unknown): FileFilter[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value
@@ -296,6 +362,7 @@ export interface WebViewProps {
   /** The backend document, for messages to the plugin's code. */
   doc?: number | null;
   binaryPath?: string;
+  outlineTabId?: string | null;
   /** The text editor an editor panel follows; none elsewhere. */
   editor?: FrameEditor | null;
   /** An overlay's placement: the frame shows nothing until its page loads and never takes the focus. */
@@ -304,6 +371,8 @@ export interface WebViewProps {
   pluginDialog?: FrameDialog | null;
   /** A custom run-configuration form (`[[contributes.runConfigTypes]]`). */
   runConfig?: FrameRunConfig | null;
+  /** A keyed plugin web editor tab (`[[contributes.webTabs]]`, API 1.23). */
+  webTab?: FrameWebTab | null;
   /**
    * Text the page posted. Returning true means it was handled here and does not
    * reach the plugin's code (the Clone dialog's sources use it for `clone-url`).
@@ -319,18 +388,27 @@ export function WebView({
   document = null,
   doc = null,
   binaryPath,
+  outlineTabId,
   editor = null,
   overlay = null,
   pluginDialog = null,
   runConfig = null,
+  webTab = null,
   onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const page = usePageUrl(pluginId, view, plugin);
+  const shown = usePaneShown();
   const [loadedPage, setLoadedPage] = useState<PageState | null>(null);
+  const [fileDropPage, setFileDropPage] = useState<PageState | null>(null);
+  const pageRef = useRef<PageState | null>(page);
+  useLayoutEffect(() => {
+    pageRef.current = page;
+  }, [page]);
   const loadedPageRef = useRef<PageState | null>(null);
   const ownHeader = !document && header === "none";
   const headless = ownHeader && page !== null && "url" in page && loadedPage === page;
+  const fileDropEnabled = !overlay && page !== null && "url" in page && fileDropPage === page;
   useOwnToolWindowHeader(headless);
   const hasCode = plugin?.hasCode ?? false;
   const eventEditor = useMemo(
@@ -343,6 +421,7 @@ export function WebView({
   useEffect(() => {
     anyActionRef.current = anyAction;
   }, [anyAction]);
+  const wrap = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const onTextRef = useRef(onText);
   useEffect(() => {
@@ -350,7 +429,7 @@ export function WebView({
   }, [onText]);
 
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
-    frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", transfer);
+    postToFrame(frame.current, { tag: FRAME_TAG, ...message }, transfer);
   }, []);
   useEffect(() => {
     const host = frame.current;
@@ -364,13 +443,13 @@ export function WebView({
     }
     post(frameThemeMessage(t));
   }, [ownHeader, post]);
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  useEffect(postTheme, [theme, postTheme]);
+  useFrameThemeUpdates(postTheme);
 
   // The document's changes made elsewhere.
   useEffect(() => document?.subscribe((state) => post({ document: state })), [document, post]);
   useEffect(() => editor?.subscribe((event) => post(event)), [editor, post]);
   useEffect(() => runConfig?.subscribe((state) => post({ runConfig: state })), [runConfig, post]);
+  useEffect(() => webTab?.subscribe((state) => post({ webTab: state })), [webTab, post]);
 
   useEffect(() => {
     let dialog = false;
@@ -425,6 +504,7 @@ export function WebView({
         syncContentTabSession(key, data);
         void editorService().openInput({
           kind: PLUGIN_CONTENT_EDITOR_KIND,
+          ...(data.session ? { skipReopen: true } : {}),
           key,
           data,
         });
@@ -466,7 +546,11 @@ export function WebView({
       }
     };
     const onLoad = () => {
-      if (loaded) resetPtys();
+      if (loaded) {
+        resetPtys();
+        webTab?.review?.(null);
+        if (outlineTabId) setEditorOutline(outlineTabId, null);
+      }
       loaded = true;
       loadedPageRef.current = page;
       for (const text of pendingTexts.splice(0)) post({ text });
@@ -475,6 +559,45 @@ export function WebView({
 
     const run = async (op: string, args: Record<string, unknown>): Promise<[unknown, Transferable[]?]> => {
       switch (op) {
+        case "tab.review": {
+          if (!webTab?.review) throw new Error("this tab does not declare a review");
+          const { revision, initialComparisonKey, left, top, width, height } = args;
+          if (revision === null) webTab.review(null);
+          else {
+            if (
+              typeof revision !== "number" ||
+              !Number.isInteger(revision) ||
+              revision < 0 ||
+              revision > 0xffffffff ||
+              (initialComparisonKey !== undefined &&
+                (typeof initialComparisonKey !== "string" ||
+                  !initialComparisonKey ||
+                  new TextEncoder().encode(initialComparisonKey).length > 1024 ||
+                  /[\0\r\n]/.test(initialComparisonKey))) ||
+              typeof left !== "number" ||
+              typeof top !== "number" ||
+              typeof width !== "number" ||
+              typeof height !== "number" ||
+              ![left, top, width, height].every((n) => Number.isFinite(n) && n >= 0 && n <= 65536)
+            )
+              throw new Error("invalid review slot");
+            webTab.review({
+              revision,
+              revealFile: initialComparisonKey ? { comparisonKey: initialComparisonKey } : undefined,
+              left,
+              top,
+              width,
+              height,
+            });
+          }
+          return [null];
+        }
+        case "document.setOutline": {
+          if (!document || !outlineTabId) throw new Error("this view is not a custom editor tab");
+          const nodes = validOutline(args.nodes);
+          setEditorOutline(outlineTabId, { nodes, navigate: (id) => post({ outlineNavigate: id }) });
+          return [null];
+        }
         case "document.get": {
           if (!document) throw new Error("this view shows no document");
           return [document.read()];
@@ -504,6 +627,10 @@ export function WebView({
             throw new Error("invalid byte range (at most 1 MiB per read)");
           const bytes = await document.readRange(offset, length);
           return [bytes, [bytes.buffer]];
+        }
+        case "document.resolveLanguage": {
+          if (!document?.resolveLanguage) throw new Error("this view shows no binary document");
+          return [await document.resolveLanguage()];
         }
         case "document.edit":
         case "document.replace": {
@@ -573,6 +700,15 @@ export function WebView({
           runConfig.setHeight(finite(args.height, "height"));
           return [null];
         }
+        case "tab.get": {
+          if (!webTab) throw new Error("this view is not a web tab");
+          return [webTab.get()];
+        }
+        case "tab.close": {
+          if (!webTab) throw new Error("this view is not a web tab");
+          webTab.close();
+          return [null];
+        }
         case "saveFile":
         case "openFile": {
           // One dialog at a time per frame.
@@ -605,11 +741,29 @@ export function WebView({
         args?: unknown;
         key?: unknown;
         focus?: unknown;
+        fileDrop?: unknown;
       } | null;
       if (m?.tag !== FRAME_TAG) return;
-      if (m.focus === true) {
-        const host = frame.current.ownerDocument;
-        if (host.activeElement === frame.current && host.hasFocus()) notifyFocusElement(frame.current);
+      if (typeof m.fileDrop === "boolean") {
+        if (!overlay) setFileDropPage(m.fileDrop ? pageRef.current : null);
+      } else if (m.focus === true) {
+        const tryNotify = (): boolean => {
+          const f = frame.current;
+          if (!f) return true;
+          const host = f.ownerDocument;
+          if (host.activeElement === f && host.hasFocus()) {
+            notifyFocusElement(f);
+            return true;
+          }
+          return false;
+        };
+        // WebKit can fire iframe `pointerdown` slightly before updating `host.activeElement`;
+        // retry on the microtask and next frame while keeping the `activeElement` guard intact.
+        if (!tryNotify()) {
+          queueMicrotask(() => {
+            if (!tryNotify()) requestAnimationFrame(() => void tryNotify());
+          });
+        }
       } else if (m.key && typeof m.key === "object") {
         // A shortcut the page didn't handle: as if pressed on the frame, for the IDE's keymap. The
         // page can post one at any time and can take the focus, but it cannot fake the user's own
@@ -617,6 +771,7 @@ export function WebView({
         const host = frame.current.ownerDocument;
         const activation = host.defaultView?.navigator.userActivation;
         if (host.activeElement !== frame.current || !host.hasFocus() || (activation && !activation.isActive)) return;
+        notifyFocusElement(frame.current);
         const k = m.key as KeyboardEventInit;
         const init: KeyboardEventInit = {};
         for (const f of ["key", "code"] as const) if (typeof k[f] === "string") init[f] = k[f];
@@ -634,17 +789,23 @@ export function WebView({
         if (handleContentTabMessage(m.text)) return;
         if (handleDiffMessage(m.text)) return;
         if (ptys.handle(m.text)) return;
-        if (hasCode) {
+        if (webTab) {
+          webTab.sendMessage(m.text);
+        } else if (hasCode) {
           pluginsBackend()
             .viewEvent(pluginId, view, { kind: "message", text: m.text }, doc, eventEditor)
             .catch((err: unknown) => console.warn(`plugin ${pluginId}: ${errorText(err)}`));
         }
       }
     };
-    window.addEventListener("message", onMessage);
-    const off = currentFrame ? onViewMessage(pluginId, view, deliverText, { frame: true }) : () => {};
+    const stopMessages = bindFrameMessages(() => frame.current, onMessage);
+    const off = currentFrame
+      ? webTab
+        ? webTab.onMessage(deliverText)
+        : onViewMessage(pluginId, view, deliverText, { frame: true })
+      : () => {};
     return () => {
-      window.removeEventListener("message", onMessage);
+      stopMessages();
       off();
       offContentSender();
       ptys.close();
@@ -652,15 +813,40 @@ export function WebView({
       offProject();
       window.removeEventListener("pagehide", onUnload);
       currentFrame?.removeEventListener("load", onLoad);
+      webTab?.review?.(null);
+      if (outlineTabId) setEditorOutline(outlineTabId, null);
     };
-  }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, runConfig, hasCode, post, page]);
+  }, [
+    pluginId,
+    view,
+    document,
+    outlineTabId,
+    doc,
+    eventEditor,
+    editor,
+    overlay,
+    pluginDialog,
+    runConfig,
+    webTab,
+    hasCode,
+    post,
+    page,
+  ]);
+
+  useEffect(() => {
+    if (!fileDropEnabled || !shown || overlay) return;
+    const wrapEl = wrap.current;
+    const frameEl = frame.current;
+    if (!wrapEl || !frameEl) return;
+    return installWebViewFileDrop(wrapEl, frameEl, post);
+  }, [fileDropEnabled, shown, overlay, page, post]);
 
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
   // the page loaded, so typing reaches the page (and the field it focuses) without a click.
   const framed = page !== null && "url" in page;
   useEffect(() => {
     const f = frame.current;
-    if (!pluginDialog || !framed || !f) return;
+    if (!pluginDialog || pluginDialog.takesFocus === false || !framed || !f) return;
     const body = f.closest<HTMLElement>("[data-dialog-body]");
     if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
   }, [pluginDialog, framed]);
@@ -687,7 +873,11 @@ export function WebView({
         ? DIALOG_QUERY
         : runConfig
           ? RUN_CONFIG_QUERY
-          : null;
+          : webTab
+            ? webTab.review
+              ? `${WEB_TAB_QUERY}&review=1`
+              : WEB_TAB_QUERY
+            : null;
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (
     <iframe
@@ -708,9 +898,8 @@ export function WebView({
       }}
     />
   );
-  if (!ownHeader) return iframe;
   return (
-    <div className={styles.webWrap}>
+    <div ref={wrap} className={styles.webWrap}>
       {headless && <ToolWindowCornerActions className={styles.cornerActions} />}
       {iframe}
     </div>

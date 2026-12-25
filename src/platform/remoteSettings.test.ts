@@ -9,6 +9,7 @@ import {
   enableRemote,
   isRemoteWindow,
   localGlobalSettings,
+  provideRemoteRetryPrompt,
   remoteLocation,
   remoteRouting,
   useRemote,
@@ -32,6 +33,7 @@ const local = {
   customKeymaps: {
     "my-map": { name: "Mine", parent: "vscode-macos", overrides: { "editor.paste": ["Meta+K"] } },
   },
+  quickLists: [{ id: "local-ql", name: "Local Tools", description: "", actions: ["file.save"] }],
   appearance: { theme: "dark" },
   editor: { fontSize: 19, tabSize: 8 },
   terminal: { fontSize: 18, shellPath: "/local" },
@@ -41,12 +43,13 @@ const remote = {
   keymap: "intellij-linux",
   keymapOverrides: {},
   customKeymaps: {},
+  quickLists: [{ id: "remote-ql", name: "Remote Tools", description: "", actions: [] }],
   appearance: { theme: "light" },
   editor: { fontSize: 13, tabSize: 2 },
   terminal: { fontSize: 13, shellPath: "/remote" },
   agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
-const served = new Set(["settings_get", "settings_set", "project_current"]);
+const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -160,6 +163,8 @@ describe("remote client settings", () => {
     "agents.newTaskApprovals",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
+    "agents.showClaudeStatusLine",
+    "agents.idleReleaseMinutes",
     "agents.defaults",
     "agents.mcpServers",
     "keymapExtra",
@@ -222,7 +227,11 @@ describe("remote client settings", () => {
           : local,
     );
     await connectRemote({ kind: "ssh", config: "test" }, "/remote");
-    expect(useProject.getState().settings).toMatchObject({ keymap: "my-map", editor: { tabSize: 2, fontSize: 19 } });
+    expect(useProject.getState().settings).toMatchObject({
+      keymap: "my-map",
+      quickLists: local.quickLists,
+      editor: { tabSize: 2, fontSize: 19 },
+    });
   });
   it("does not disconnect a newer connect when an older one finishes", async () => {
     disableRemote();
@@ -375,6 +384,34 @@ describe("remote client settings", () => {
     expect(useRemote.getState()).toMatchObject({ session: { root: "/remote", host: "test" }, lost: "test" });
     expect(useProject.getState().project?.root).toBe("/remote");
   });
+  it.each(["remote_connect", "project_current"])("retries the same project after %s times out", async (stage) => {
+    disableRemote();
+    const target = { kind: "ssh" as const, config: "box" };
+    const root = "/srv/demo";
+    const project = { root, name: "demo", settings: remote };
+    let timeout = true;
+    invoke.mockImplementation(async (cmd: string, args?: { cmd?: string }) => {
+      if (timeout && (cmd === stage || (cmd === "remote_invoke" && args?.cmd === stage))) {
+        timeout = false;
+        throw { kind: "timedOut", message: "The host did not respond" };
+      }
+      if (cmd === "remote_connect") return { target, root, host: "box", os: "linux", commands: [...served], project };
+      return cmd === "remote_invoke" ? "null" : local;
+    });
+    const prompt = vi.fn(async () => {
+      expect(useRemote.getState().session).toBeNull();
+      return true;
+    });
+    const dispose = provideRemoteRetryPrompt(prompt);
+    try {
+      await expect(connectRemote(target, root)).resolves.toMatchObject({ root });
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_connect")).toHaveLength(2);
+      expect(useProject.getState()).toMatchObject({ project: { root }, opening: false });
+    } finally {
+      dispose();
+    }
+  });
   it("does not attach a remote project if cancelled while attachRemote is awaiting", async () => {
     disableRemote();
     useRemoteProgress.setState({ progress: null, location: null });
@@ -414,6 +451,15 @@ describe("remote client settings", () => {
       keymap: "my-map",
       editor: { tabSize: 2, fontSize: 19 },
     });
+  });
+  it("keeps client preferences when a workspace or project is changed on the host (#10809)", async () => {
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify({ root: "/remote", settings: remote }) : local,
+    );
+    const updated = await call(commands.workspaceUpdate("ws", ["/remote/a", "/remote/b"]));
+    expect(updated.settings).toMatchObject({ appearance: { theme: "dark" }, keymap: "my-map" });
+    const renamed = await call(commands.projectRename("renamed"));
+    expect(renamed.settings).toMatchObject({ appearance: { theme: "dark" }, editor: { tabSize: 2, fontSize: 19 } });
   });
   it("keeps client preferences after a remote tooling write", async () => {
     expect(await call(commands.settingsSet("project", "editor.tabSize", "2"))).toMatchObject({
@@ -473,6 +519,24 @@ describe("remote client settings", () => {
       editor: { fontSize: 19, tabSize: 8 },
     });
   });
+  it("keeps Inheritors off for SSH projects without overwriting the host's editor preferences", async () => {
+    const key = "editor.inlay.codeVisionInheritors";
+    const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify(remote) : { ...local, editor: { ...local.editor, inlay } },
+    );
+    const settings = await call(commands.settingsSet("global", key, "false"));
+    expect(invoke).toHaveBeenCalledWith("settings_set", { scope: "global", key, value: "false" }, undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set" }),
+      undefined,
+    );
+    expect(settings).toMatchObject({ editor: { inlay, tabSize: 2 } });
+    await loadSettings();
+    expect(useProject.getState().settings?.editor?.inlay).toMatchObject(inlay);
+  });
+
   it("writes a client preference only to local global settings and returns merged settings", async () => {
     const settings = await call(commands.settingsSet("project", "editor.fontSize", "19"));
     expect(invoke).toHaveBeenCalledWith(

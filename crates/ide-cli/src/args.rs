@@ -1,17 +1,21 @@
 //! Command-line arguments of `openidea`.
 
-use crate::Target;
+use crate::{Target, link};
 use std::path::Path;
 
 pub const USAGE: &str = "\
 Usage: openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
-       openidea diff <left> <right>
+       openidea diff <left> <right> [<base>]
+       openidea ssh://<host>/<folder>
 
 Opens folders as projects and files in the editor of the running OpenIDEA,
 starting it if needed. Without paths, brings OpenIDEA to the front.
 Lines and columns start at 1; --line and --column apply to the next path.
+With a third file, diff compares left and right against it as their common base.
+With ssh://, opens a folder on a host of Settings > Tools > SSH Configurations.
 
 Options:
+  --new-window   Open the files in a window of their own, not in an open project's
   --line <n>     Put the caret on line <n> of the next file
   --column <n>   Put the caret in column <n> of that line
   -h, --help     Show this help
@@ -23,7 +27,10 @@ pub enum Command {
     Help,
     Version,
     Open(Vec<Target>),
+    OpenInNewWindow(Vec<Target>),
     Diff(Vec<Target>),
+    /// A link to a remote project or a local file, as given ([`link::parse`]).
+    Link(String),
 }
 
 /// Parses `args` (without the program name); relative paths resolve against `cwd`.
@@ -32,11 +39,14 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Command, String> {
 }
 
 fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Command, String> {
+    if link::in_args(args)?.is_some() {
+        return Ok(Command::Link(args[0].clone()));
+    }
     if args.first().is_some_and(|arg| arg == "diff") {
         return match parse_paths(&args[1..], cwd, exists)? {
-            Command::Open(targets) if targets.len() == 2 => Ok(Command::Diff(targets)),
+            Command::Open(targets) if matches!(targets.len(), 2 | 3) => Ok(Command::Diff(targets)),
             Command::Help => Ok(Command::Help),
-            _ => Err("diff needs two files".into()),
+            _ => Err("diff needs two or three files".into()),
         };
     }
     parse_paths(args, cwd, exists)
@@ -45,6 +55,7 @@ fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Re
 fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Command, String> {
     let mut targets = Vec::new();
     let mut options = true;
+    let mut new_window = false;
     let (mut line, mut column) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -56,6 +67,7 @@ fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> R
             "--" if options => options = false,
             "-h" | "--help" if options => return Ok(Command::Help),
             "-v" | "--version" if options => return Ok(Command::Version),
+            "--new-window" if options => new_window = true,
             "--line" | "--column" if options => {
                 let value = inline.or_else(|| args.next().cloned()).ok_or(format!("{flag} needs a number"))?;
                 let n = position(&value).ok_or(format!("{flag}: not a number from 1: {value}"))?;
@@ -75,7 +87,7 @@ fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> R
     if line.is_some() || column.is_some() {
         return Err("--line and --column need a file after them".into());
     }
-    Ok(Command::Open(targets))
+    Ok(if new_window { Command::OpenInNewWindow(targets) } else { Command::Open(targets) })
 }
 
 /// `arg` as a path, else as `path:line[:column]` when `path` exists.
@@ -190,6 +202,21 @@ mod tests {
     }
 
     #[test]
+    fn new_window_applies_to_every_path() {
+        let files = ["/work/a.md", "/work/--new-window"];
+        assert_eq!(
+            parse_in(&["--new-window", "a.md:3"], &files),
+            Ok(Command::OpenInNewWindow(vec![at("/work/a.md", Some(3), None)]))
+        );
+        assert_eq!(parse_in(&["--new-window"], &files), Ok(Command::OpenInNewWindow(vec![])));
+        assert_eq!(
+            parse_in(&["--", "--new-window"], &files),
+            Ok(Command::Open(vec![at("/work/--new-window", None, None)]))
+        );
+        assert!(parse_in(&["diff", "--new-window", "a.md", "a.md"], &files).is_err());
+    }
+
+    #[test]
     fn line_and_column_flags_apply_to_the_next_path() {
         let files = ["/work/a.rs", "/work/b.rs"];
         assert_eq!(
@@ -214,6 +241,20 @@ mod tests {
     }
 
     #[test]
+    fn a_link_opens_a_remote_folder() {
+        for link in ["ssh://devbox/srv/app", "openidea://open?ssh=devbox&project=/srv/app"] {
+            assert_eq!(parse_in(&[link], &[]), Ok(Command::Link(link.into())));
+            assert!(parse_in(&["diff", link, "a.rs"], &["/work/a.rs"]).is_err());
+        }
+        assert!(parse_in(&["ssh://devbox"], &[]).is_err());
+        assert!(parse_in(&["openidea://open?file=hosts"], &[]).is_err());
+        assert_eq!(
+            parse_in(&["--", "ssh:notes"], &["/work/ssh:notes"]),
+            Ok(Command::Open(vec![at("/work/ssh:notes", None, None)]))
+        );
+    }
+
+    #[test]
     fn existing_diff_command_is_supported() {
         let files = ["/work/a.rs", "/work/b.rs"];
         assert_eq!(
@@ -221,6 +262,16 @@ mod tests {
             Ok(Command::Diff(vec![at("/work/a.rs", None, None), at("/work/b.rs", None, None),]))
         );
         assert!(parse_in(&["diff", "a.rs"], &files).is_err());
+        let three = ["/work/a.rs", "/work/b.rs", "/work/base.rs"];
+        assert_eq!(
+            parse_in(&["diff", "a.rs", "b.rs", "base.rs"], &three),
+            Ok(Command::Diff(vec![
+                at("/work/a.rs", None, None),
+                at("/work/b.rs", None, None),
+                at("/work/base.rs", None, None)
+            ]))
+        );
+        assert!(parse_in(&["diff", "a.rs", "b.rs", "base.rs", "a.rs"], &three).is_err());
         assert_eq!(
             parse_in(&["diff", "diff", "b.rs"], &["/work/diff", "/work/b.rs"]),
             Ok(Command::Diff(vec![at("/work/diff", None, None), at("/work/b.rs", None, None),]))

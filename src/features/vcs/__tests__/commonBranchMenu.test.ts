@@ -84,13 +84,16 @@ describe("mergedBranchMenu", () => {
     expect(items.filter((l) => l === "Delete")).toHaveLength(1);
   });
 
-  it("updates and deletes the whole selection when several branches are selected", () => {
+  it("offers only selection-wide actions when several branches are selected", () => {
     const selected = [...own, { repo: "/a", branch: branch("solo") }];
     const items = labels(mergedBranchMenu(dev, common("dev"), roots, "main", selected));
-    expect(items).toContain("Update Selected");
+    expect(items).toEqual(
+      expect.arrayContaining(["Compare Branches", "Show File Differences", "Update Selected", "Delete"]),
+    );
     expect(items).not.toContain("Update");
+    expect(items).not.toContain("Checkout");
+    expect(items).not.toContain("Merge 'dev' into Current");
     expect(items.filter((l) => l === "Delete")).toHaveLength(1);
-    expect(items).toContain("Merge 'dev' into Current");
   });
 
   it("deletes a remote branch in each repository", () => {
@@ -105,5 +108,15 @@ describe("mergedBranchMenu", () => {
       ),
     );
     expect(items.filter((label) => label === "Delete")).toHaveLength(1);
+    expect(items).toContain("Copy Branch Name");
+  });
+
+  it("offers Copy Branch Name for local, current, and remote branches (#9903)", () => {
+    const localItems = labels(commonBranchMenu(common("feature/a"), roots, "main"));
+    expect(localItems).toContain("Copy Branch Name");
+    const currentItems = labels(commonBranchMenu(common("main", { current: true }), roots, "main"));
+    expect(currentItems).toContain("Copy Branch Name");
+    const remoteItems = labels(commonBranchMenu(common("origin/feature/a", { remote: true }), roots, "main"));
+    expect(remoteItems).toContain("Copy Branch Name");
   });
 });

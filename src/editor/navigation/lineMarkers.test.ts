@@ -1,7 +1,9 @@
+import { inheritanceIndex } from "./inheritanceGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
+import { inheritorCandidates } from "@/editor/lsp/implementationLens";
 import { lspDoc } from "@/editor/lsp/lsp";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
@@ -55,17 +57,22 @@ import {
   emptyCache,
   enabledGroups,
   fillMarkers,
+  hasInheritableDeclaration,
   implementationGutter,
+  jdtLibraryCandidates,
   libraryCandidates,
   markerBatches,
   markerDeps,
   markersOf,
   noteOtherChanges,
   openMarkerTargets,
+  watchChanges,
   type MarkerDeps,
 } from "./implementationGutter";
 import { importBindings } from "./inheritanceGraph";
-import { registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { markLibraryFile, registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 
 const ALL = enabledGroups({ showGutterIcons: true, gutterIconsDisabled: [] });
 
@@ -263,6 +270,8 @@ function server(
     "/p/Circle.java": CIRCLE_OUTLINE,
     "/p/Base.java": BASE_OUTLINE,
   };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null]));
+  const index = inheritance && inheritanceIndex(inheritance, { readFiles });
   const deps = (path: string): MarkerDeps => ({
     implementations: async (positions) => {
       calls.implementations.push(positions);
@@ -281,11 +290,11 @@ function server(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null])),
-    inheritance: inheritance
+    readFiles,
+    inheritance: index
       ? async () => {
           calls.inheritance++;
-          return inheritance;
+          return index;
         }
       : undefined,
   });
@@ -300,6 +309,14 @@ function pythonServer(
   modules: Record<string, string> = {},
 ) {
   const calls = { implementations: 0, inheritance: 0, modules: [] as string[] };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, files[p] ?? null]));
+  const index = inheritanceIndex(inheritance, {
+    readFiles,
+    moduleFile: async (module, from) => {
+      calls.modules.push(`${module}@${from}`);
+      return modules[`${module}@${from}`] ?? null;
+    },
+  });
   const deps = (): MarkerDeps => ({
     implementations: async () => {
       calls.implementations++;
@@ -311,14 +328,10 @@ function pythonServer(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, files[p] ?? null])),
-    moduleFile: async (module, from) => {
-      calls.modules.push(`${module}@${from}`);
-      return modules[`${module}@${from}`] ?? null;
-    },
+    readFiles,
     inheritance: async () => {
       calls.inheritance++;
-      return inheritance;
+      return index;
     },
   });
   return { calls, deps };
@@ -603,15 +616,40 @@ describe("library sources", () => {
     expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
-  it("asks an indexing server for the inheritors of types only", async () => {
+  it("asks an indexing server for types and visible methods, without adding a method lens", async () => {
     const { deps, calls } = server(shapeImpls, {});
     const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true);
     const cache = emptyCache();
-    await fillMarkers(SHAPE_PATH, candidates, ALL, deps(SHAPE_PATH), cache);
-    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: (c) => c.line === 1 }, cache);
+    expect(calls.implementations).toEqual([
+      [
+        { line: 0, col: 17 },
+        { line: 1, col: 11 },
+      ],
+    ]);
+    expect(inheritorCandidates(candidates).map((c) => c.name)).toEqual(["Shape"]);
     expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.kind, m.line, m.targets.length])).toEqual([
       ["implemented", 0, 2],
+      ["implemented", 1, 2],
     ]);
+  });
+
+  it("asks jdtls for the visible declarations of a library class alone, and never for its type hierarchy", async () => {
+    const { deps, calls } = server({}, {});
+    const candidates = jdtLibraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)));
+    const cache = emptyCache();
+    const visible = (line: number) => ({ ...deps(SHAPE_PATH), visible: (c: { line: number }) => c.line === line });
+    await fillMarkers(SHAPE_PATH, candidates, ALL, visible(0), cache);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, visible(1), cache);
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }], [{ line: 1, col: 11 }]]);
+    expect(calls.subtypes).toBe(0);
+  });
+
+  it("keeps cached library methods suppressed when the indexed provider does not serve this document", async () => {
+    const { deps, calls } = server(shapeImpls, {});
+    const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true, false);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: () => true }, emptyCache());
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
   });
 
   it("also drops Go's implicit interface queries", () => {
@@ -719,13 +757,110 @@ describe("clicking a marker", () => {
         kind: "list",
         anchor: { x: 1, y: 2 },
         title: "Choose Implementation of Shape (2 found)",
+        targetKind: "implementation",
       }),
     );
     expect(nav.openPopup.mock.calls[0]![0].items).toHaveLength(2);
   });
+
+  it("does nothing once a later gesture outdated the click", async () => {
+    const marker: LineMarker = {
+      kind: "implemented",
+      line: 0,
+      col: 17,
+      method: false,
+      name: "Shape",
+      targets: [loc("/p/Circle.java", 0, 13)],
+      tooltip: "",
+      chooserTitle: "",
+    };
+    await openMarkerTargets([marker], { x: 1, y: 2 }, null, () => false);
+    await openMarkerTargets([marker, { ...marker, name: "Other" }], { x: 1, y: 2 }, null, () => false);
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
+  });
 });
 
 describe("inheritance gutter", () => {
+  it("debounces visible library methods and cancels pending requests on scroll and close", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    type Request = { request: number; positions: Pos[] };
+    const requests: (Request & { resolve: (locations: Location[][]) => void })[] = [];
+    const cancel = vi.fn();
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      if (command === "lsp_library_source_origin") {
+        return { archive: "/cache/library-sources.jar", entry: "Shape.java", decompiled: false };
+      }
+      if (command === "lsp_document_servers") return [1];
+      if (command === "lsp_servers") return [{ id: 1, name: "java-analyzer" }];
+      if (command === "lsp_type_hierarchy") return [];
+      if (command === "lsp_implementations") {
+        return new Promise<Location[][]>((resolve) => requests.push({ ...(args as Request), resolve }));
+      }
+      if (command === "cancel_request") cancel((args as { id: number }).id);
+      return null;
+    });
+    const ctx = {
+      doc: 32,
+      path: "/cache/java-analyzer/sources/src/1234567890abcdef/Shape.java",
+      language: "java",
+      uiMode: null,
+      readOnly: true,
+    };
+    const off = setLibraryRoots("indexed-java-library", ["/cache/java-analyzer/sources"]);
+    const view = new EditorView({
+      doc: Text.of(SHAPE),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    let top = 20;
+    Object.defineProperty(view.scrollDOM, "clientHeight", { value: 20 });
+    vi.spyOn(view, "documentTop", "get").mockImplementation(() => -top);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation((height) =>
+      view.lineBlockAt(view.state.doc.line(Math.floor(height / 20) + 1).from),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+      ]);
+
+      top = 40;
+      fireEvent.scroll(view.scrollDOM);
+      expect(cancel).toHaveBeenCalledWith(requests[0]!.request);
+      requests[0]!.resolve([[loc("/p/Circle.java", 0)], [loc("/p/Circle.java", 2)]]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(1);
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-implemented")).toBeNull();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+        [
+          { line: 0, col: 17 },
+          { line: 2, col: 19 },
+        ],
+      ]);
+    } finally {
+      view.destroy();
+      off();
+      setInvokeRoute(null);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+    expect(cancel).toHaveBeenCalledWith(requests[1]!.request);
+    requests[1]!.resolve([[], []]);
+  });
+
   it.each([
     { type: "interface", source: SHAPE, outline: SHAPE_OUTLINE },
     { type: "abstract class", source: BASE, outline: BASE_OUTLINE },
@@ -1146,7 +1281,7 @@ describe("python inheritance fallback", () => {
       [1, "overridden", ["/p/a.py"]],
       [4, "overriding", ["/p/a.py"]],
     ]);
-    // The graph is asked once per cache, not once per candidate.
+    // The pass gets the shared index once for all candidates.
     expect(calls.inheritance).toBe(1);
   });
 
@@ -1301,6 +1436,36 @@ describe("python inheritance fallback", () => {
     expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind, m.targets.map((t) => t.path)])).toEqual([
       [4, "overriding", ["/p/b.py"]],
     ]);
+  });
+
+  it("keeps unrelated inheritance out of repeated marker passes for an edited Python file", async () => {
+    const path = "/p/focus.py";
+    const outline = [item("Focus", "class", 0, 1, [], 6)];
+    const unrelatedBases = vi.fn(() => ["Shared"]);
+    const graph: ClassInheritance[] = [
+      { path, line: 0, col: 6, name: "Focus", bases: [] },
+      { path: "/attached/child.py", line: 0, col: 6, name: "Child", bases: ["Focus"] },
+      ...Array.from({ length: 512 }, (_, i) => ({
+        path: `/p/packages/package_${i}/model.py`,
+        line: 0,
+        col: 6,
+        name: "Model",
+        get bases() {
+          return unrelatedBases();
+        },
+      })),
+    ];
+    const { deps } = pythonServer(graph, { [path]: outline });
+    const candidates = markerCandidates(outline, () => "");
+    const edit = async () => {
+      const cache = emptyCache();
+      await fillMarkers(path, candidates, ALL, deps(), cache);
+      return cachedMarkers(candidates, ALL, cache).flatMap((m) => m.targets.map((t) => t.path));
+    };
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    unrelatedBases.mockClear();
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    expect(unrelatedBases).not.toHaveBeenCalled();
   });
 
   it("reads no other file's imports for a shared base this file does not declare", async () => {
@@ -1672,6 +1837,59 @@ describe("Rust: trait and impl markers", () => {
     }
   });
 
+  it("asks about a file no editor has open once across passes, again after a change on disk", async () => {
+    // Typing in a PHP model runs a pass per pause; each opened its supertypes' files on the server.
+    watchChanges();
+    const calls: string[] = [];
+    setInvokeRoute(async (command) => {
+      calls.push(command);
+      if (command === "doc_open") return { id: 40 };
+      if (command === "doc_outline" || command === "lsp_type_hierarchy") return [];
+      return null;
+    });
+    const emit = (event: IdeEvent) => {
+      for (const listener of ideListeners.get(event.type) ?? []) listener(event);
+    };
+    const pass = async () => {
+      const ctx = { doc: 1, path: "/p/app/Models/Contact.php", language: "php", uiMode: null, readOnly: false };
+      const deps = markerDeps(ctx, [], 1, emptyCache());
+      await deps.supers.supertypes("/p/app/Dav/VCardResource.php", { line: 4, col: 6 });
+      await deps.supers.outline("/p/app/Dav/VCardResource.php");
+    };
+    try {
+      await pass();
+      await pass();
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(2);
+      expect(calls.filter((c) => c === "lsp_type_hierarchy")).toHaveLength(1);
+
+      emit({ type: "fsChanged", created: [], modified: ["/p/app/Dav/VCardResource.php"], removed: [] });
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(4);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it("forgets the markers of a library source once its module is linked to the project", () => {
+    watchChanges();
+    const path = "/linked/src/Service.java";
+    const doc = Text.of(["interface Service {}"]);
+    useProject.setState({ project: { root: "/p" } as never });
+    markLibraryFile(path);
+    const before = markersOf(path, doc);
+    expect(markersOf(path, doc)).toBe(before);
+    useProjectRoots.setState({
+      root: "/p",
+      librariesListed: true,
+      linkedModules: ["/linked"],
+      detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+    });
+    expect(markersOf(path, doc)).not.toBe(before);
+    useProjectRoots.setState({ root: null, librariesListed: false, linkedModules: [], detected: [] });
+    useProject.setState({ project: null });
+  });
+
   it("asks the ↑ lookups of candidates near the viewport only", () => {
     const c = candidates();
     const kept = (first: number, last: number) => eagerCandidates(c, first, last).map((x) => x.line);
@@ -1843,5 +2061,116 @@ describe("Rust: trait and impl markers", () => {
 
   it("drops the lookups in library sources", () => {
     expect(libraryCandidates(candidates()).some((c) => c.inheritable || c.superGoto)).toBe(false);
+  });
+});
+
+describe("iconArea width reservation (#10012)", () => {
+  it("detects inheritable declarations in Vue <script> blocks without false-matching template attributes", () => {
+    const plainVue = Text.of([
+      "<template>",
+      '  <div class="demo-container">',
+      "    <p>class NotADeclaration</p>",
+      "  </div>",
+      "</template>",
+      '<script setup lang="ts">',
+      "const msg = 'hello'",
+      "</script>",
+      "<style scoped>",
+      ".demo-container { color: #409eff; }",
+      "</style>",
+    ]);
+    expect(hasInheritableDeclaration(plainVue, "vue")).toBe(false);
+
+    const vueWithInterface = Text.of([
+      "<template><div class='box'>{{ msg }}</div></template>",
+      '<script setup lang="ts">',
+      "interface Props {",
+      "  msg: string",
+      "}",
+      "</script>",
+    ]);
+    expect(hasInheritableDeclaration(vueWithInterface, "vue")).toBe(true);
+
+    const vueWithSecondScriptClass = Text.of([
+      "<script setup>",
+      "const a = 1",
+      "</script>",
+      '<script lang="ts">',
+      "export default class Widget {}",
+      "</script>",
+    ]);
+    expect(hasInheritableDeclaration(vueWithSecondScriptClass, "vue")).toBe(true);
+
+    expect(hasInheritableDeclaration(Text.of(["export abstract class Base {}"]), "typescript")).toBe(true);
+    expect(hasInheritableDeclaration(Text.of(["export const x = 1;"]), "typescript")).toBe(false);
+    expect(hasInheritableDeclaration(Text.of(["public interface Service {}"]), "java")).toBe(true);
+    expect(hasInheritableDeclaration(Text.of(["class Animal:", "    pass"]), "python")).toBe(true);
+    expect(hasInheritableDeclaration(Text.of(["impl Display for Point {}"]), "rust")).toBe(true);
+    expect(hasInheritableDeclaration(Text.of(["type Reader interface {}"]), "go")).toBe(true);
+    expect(hasInheritableDeclaration(Text.of(['{"class": "foo"}']), "json")).toBe(false);
+  });
+
+  it("reserves one icon slot on open for a Vue file with a TypeScript interface so vtsls init does not widen the gutter", async () => {
+    vi.useFakeTimers();
+    const vueLines = [
+      "<template>",
+      '  <div class="demo-container">',
+      "    <p>{{ msg }}</p>",
+      "  </div>",
+      "</template>",
+      '<script setup lang="ts">',
+      "interface Props {",
+      "  msg: string",
+      "}",
+      "</script>",
+    ];
+    const outline: OutlineItem[] = [item("Props", "interface", 6, 8, [], 10)];
+    setInvokeRoute(async (command) => {
+      if (command === "doc_outline") return outline;
+      if (command === "lsp_type_hierarchy") throw { kind: "unavailable", message: "no type hierarchy", data: null };
+      if (command === "lsp_implementations") return [[loc("/p/Child.vue", 6, 10)]];
+      return null;
+    });
+    const ctx = { doc: 88, path: "/p/Demo.vue", language: "vue", uiMode: null, readOnly: false };
+    const view = new EditorView({
+      doc: Text.of(vueLines),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    try {
+      // Before vtsls responds, one icon slot is already reserved so the gutter starts at its final width.
+      expect(view.dom.querySelectorAll(".cm-openidea-iconArea .cm-openidea-iconSpacer")).toHaveLength(1);
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-implemented")).toBeNull();
+
+      // Once vtsls finishes initializing and supplies the implementation marker, the spacer width does not change.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-implemented")).not.toBeNull();
+      expect(view.dom.querySelectorAll(".cm-openidea-iconArea .cm-openidea-iconSpacer")).toHaveLength(1);
+    } finally {
+      view.destroy();
+      setInvokeRoute(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reserve an icon slot for a Vue file without inheritable declarations", () => {
+    const ctx = { doc: 89, path: "/p/Plain.vue", language: "vue", uiMode: null, readOnly: false };
+    const view = new EditorView({
+      doc: Text.of([
+        "<template>",
+        '  <div class="demo-container">hello</div>',
+        "</template>",
+        '<script setup lang="ts">',
+        "const msg = 'hello'",
+        "</script>",
+      ]),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    try {
+      expect(view.dom.querySelectorAll(".cm-openidea-iconArea .cm-openidea-iconSpacer")).toHaveLength(0);
+    } finally {
+      view.destroy();
+    }
   });
 });

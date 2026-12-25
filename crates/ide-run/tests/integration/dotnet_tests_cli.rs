@@ -50,7 +50,7 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap().join("sp ace");
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("sp ace");
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dotnet-tests"), &root);
     let solution = std::fs::read_to_string(root.join("Tests.slnx")).unwrap();
     let projects: Vec<_> = solution_projects(&solution, true).into_iter().map(|p| root.join(p)).collect();
@@ -104,8 +104,13 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
     // rebuilt one is listed again without building.
     let again = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
     assert_eq!((names(&again.tests), &again.target_path), (names(&mtp.tests), &mtp.target_path));
-    let assembly = std::fs::File::options().write(true).open(&mtp.target_path).unwrap();
-    assembly.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    // Closed before listing: Windows refuses to load an assembly another handle has open for writing.
+    std::fs::File::options()
+        .write(true)
+        .open(&mtp.target_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     let relisted = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
     assert_eq!(names(&relisted.tests), names(&mtp.tests));
 

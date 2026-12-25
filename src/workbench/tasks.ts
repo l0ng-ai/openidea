@@ -1,8 +1,11 @@
 /** Background task progress (from `task` / `indexState` backend events). */
+import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
+import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
 
 export interface BackgroundTask {
   id: number | string;
@@ -12,6 +15,7 @@ export interface BackgroundTask {
   fraction: number | null;
   done: boolean;
   startedAt: number;
+  scan?: IndexScan;
   /** Stops the task (shown as a cancel button in the Background Tasks popup). Call it through `cancelTask`. */
   cancel?: () => void;
   /** Why the task can't be stopped (a disabled cancel button with this tooltip), when it has no `cancel`. */
@@ -91,6 +95,17 @@ export function canCancel(t: BackgroundTask): boolean {
   return !!t.cancel && !t.done && !t.cancelling;
 }
 
+/** The task the status bar shows: a working one wins over the queued ones waiting behind it. */
+export function currentTask(tasks: readonly BackgroundTask[]): BackgroundTask | undefined {
+  const running = tasks.filter((t) => !t.done);
+  return running.findLast((t) => !t.queued) ?? running[running.length - 1] ?? tasks[tasks.length - 1];
+}
+
+export function taskProgressSnapshot(task: BackgroundTask): ProgressSnapshot {
+  const { title, message, fraction, done, scan } = task;
+  return { title, message, fraction: progressFraction(fraction ?? (scan?.paused ? 0 : null), done), done };
+}
+
 /** Cancels task `id`: it shows "Cancelling…" until its producer ends it. */
 export function cancelTask(id: BackgroundTask["id"]) {
   const t = useTasks.getState().tasks.find((x) => x.id === id);
@@ -101,8 +116,69 @@ export function cancelTask(id: BackgroundTask["id"]) {
   t.cancel!();
 }
 
-export function setIndexing(indexing: boolean, files: number, symbols: number) {
+/** A task of another window (the standalone Settings window), as it crosses the window boundary. */
+export interface MirroredTask {
+  id: string;
+  title: string;
+  message: string | null;
+  fraction: number | null;
+  done: boolean;
+  /** Whether the other window offers Cancel; Cancel here asks it to cancel. */
+  cancellable: boolean;
+  uncancellable?: string;
+  cancelling?: boolean;
+  queued?: boolean;
+}
+
+/** What {@link mirrorTasks} needs of `t`, to show it in another window. */
+export function describeMirroredTask(t: BackgroundTask): MirroredTask {
+  return {
+    id: String(t.id),
+    title: t.title,
+    message: t.message,
+    fraction: t.fraction,
+    done: t.done,
+    cancellable: canCancel(t),
+    uncancellable: t.uncancellable,
+    cancelling: t.cancelling,
+    queued: t.queued,
+  };
+}
+
+/**
+ * Shows another window's tasks here (ids `prefix` + its id), replacing what it showed before:
+ * the list is that window's whole list, so a task missing from it has ended. Cancel calls `cancel`
+ * with the other window's id.
+ */
+export function mirrorTasks(prefix: string, mirrored: readonly MirroredTask[], cancel: (id: string) => void) {
+  useTasks.setState((s) => {
+    const mine = (t: BackgroundTask) => typeof t.id === "string" && t.id.startsWith(prefix);
+    if (!mirrored.length && !s.tasks.some(mine)) return s;
+    const before = new Map(s.tasks.filter(mine).map((t) => [t.id, t]));
+    const shown = mirrored.map((m): BackgroundTask => {
+      const id = prefix + m.id;
+      return {
+        id,
+        title: m.title,
+        message: m.message,
+        fraction: m.fraction,
+        done: m.done,
+        startedAt: before.get(id)?.startedAt ?? Date.now(),
+        cancel: m.cancellable ? () => cancel(m.id) : undefined,
+        uncancellable: m.uncancellable,
+        cancelling: m.cancelling,
+        queued: m.queued,
+      };
+    });
+    return { tasks: [...s.tasks.filter((t) => !mine(t)), ...shown] };
+  });
+}
+
+export function setIndexing(indexing: boolean, files: number, symbols: number, scan?: IndexScan) {
   if (!indexing) indexBackendTask = null;
+  else if (scan && scan.id !== indexBackendTask?.id) {
+    indexBackendTask = { id: scan.id, message: null, fraction: null };
+  }
   useTasks.setState({ indexing: indexing ? { files, symbols } : null });
   if (!indexing && useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && t.done)) return;
   upsertTask({
@@ -111,6 +187,7 @@ export function setIndexing(indexing: boolean, files: number, symbols: number) {
     message: indexing ? (indexBackendTask?.message ?? indexCountsMessage(files, symbols)) : null,
     fraction: indexing ? (indexBackendTask?.fraction ?? null) : null,
     done: !indexing,
+    scan,
     uncancellable: indexUncancellable(),
   });
 }
@@ -125,6 +202,7 @@ function applyBackendIndexTask(e: { id: number; message: string | null; fraction
       message: null,
       fraction: e.fraction,
       done: true,
+      scan: undefined,
       uncancellable: indexUncancellable(),
     });
     return;
@@ -268,7 +346,7 @@ export function installTaskEvents(): () => void {
       uncancellable: e.cancellable ? undefined : notCancellable,
     });
   });
-  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
+  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols, e.scan ?? undefined));
   if (isTauri()) {
     void commands
       .activeTasks()
@@ -292,12 +370,22 @@ export function installTaskEvents(): () => void {
       })
       .catch(() => {});
   }
+  const offProject = useProject.subscribe((state, previous) => {
+    // Closing a project (Welcome / LightEdit) leaves no project index behind, even if the
+    // backend did not emit a trailing `indexState: false` event.
+    if (!previous.project || state.project) return;
+    indexBackendTask = null;
+    useTasks.setState((s) => ({
+      tasks: s.tasks.filter((t) => t.id !== INDEX_TASK_ID),
+      indexing: null,
+    }));
+  });
   const offRemote = useRemote.subscribe((state, previous) => {
     const changedSession = state.session !== previous.session;
     const lostConnection = state.lost !== null && previous.lost === null;
     if (!previous.session || (!changedSession && !lostConnection)) return;
 
-    // The previous backend can no longer send completion events for its numeric task IDs.
+    // The previous backend can no longer send completion events for its numeric or plugin task IDs.
     indexBackendTask = null;
     for (const [id, timer] of pending) {
       if (typeof id !== "number") continue;
@@ -306,7 +394,12 @@ export function installTaskEvents(): () => void {
       latest.delete(id);
     }
     useTasks.setState((s) => ({
-      tasks: s.tasks.filter((t) => typeof t.id !== "number" && t.id !== INDEX_TASK_ID),
+      tasks: s.tasks.filter(
+        (t) =>
+          typeof t.id !== "number" &&
+          t.id !== INDEX_TASK_ID &&
+          !(typeof t.id === "string" && t.id.startsWith("plugin:")),
+      ),
       indexing: null,
     }));
   });
@@ -318,6 +411,7 @@ export function installTaskEvents(): () => void {
     latest.clear();
     a();
     b();
+    offProject();
     offRemote();
   };
 }

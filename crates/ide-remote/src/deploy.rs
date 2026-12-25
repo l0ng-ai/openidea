@@ -1,6 +1,7 @@
 //! Upload, download, delete and synchronise project files with a deployment
 //! server through a shared filesystem interface.
 
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, posix};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::RemoteFs;
@@ -144,6 +145,8 @@ pub struct Deployment<'a> {
     pub map: &'a Mappings,
     pub exclude: &'a Excludes,
     pub preserve_time: bool,
+    /// Told of the local files a download writes.
+    pub writes: Option<&'a LocalWrites>,
     pub cancel: CancellationToken,
 }
 
@@ -266,8 +269,9 @@ impl Deployment<'_> {
                 continue;
             };
             progress(&rel, i, files.len());
-            match self.fs.upload(local, &remote, self.preserve_time).await {
+            match self.upload_one(local, &remote).await {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
             }
         }
@@ -320,8 +324,9 @@ impl Deployment<'_> {
                 report.fail(rel, e);
                 continue;
             }
-            match self.fs.download(remote, local).await {
+            match self.download_one(remote, local).await {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
             }
         }
@@ -419,9 +424,9 @@ impl Deployment<'_> {
             };
             progress(&step.path, i, steps.len());
             let r = match step.action {
-                SyncAction::Upload => self.fs.upload(&local, &remote, self.preserve_time).await,
+                SyncAction::Upload => self.upload_one(&local, &remote).await,
                 SyncAction::Download => match self.confined(&local).await {
-                    Ok(()) => self.fs.download(&remote, &local).await,
+                    Ok(()) => self.download_one(&remote, &local).await,
                     Err(e) => Err(e),
                 },
                 SyncAction::DeleteRemote => self.fs.remove(&remote).await,
@@ -432,10 +437,33 @@ impl Deployment<'_> {
             };
             match r {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(step.path.clone(), e),
             }
         }
         report
+    }
+
+    fn cancelled(e: &IdeError) -> bool {
+        e.kind == ide_core::error::ErrorKind::Cancelled
+    }
+
+    async fn upload_one(&self, local: &Path, remote: &str) -> IdeResult<()> {
+        self.fs.upload_cancellable(local, remote, self.preserve_time, &self.cancel).await
+    }
+
+    async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
+        if let Some(writes) = self.writes {
+            writes.begin(local);
+        }
+        let result = match self.fs {
+            RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
+            _ => self.fs.download(remote, local).await,
+        };
+        if let Some(writes) = self.writes {
+            writes.finish(local);
+        }
+        result
     }
 
     /// Uploads what changed locally under `local` (new, newer or resized files): sync before a run.

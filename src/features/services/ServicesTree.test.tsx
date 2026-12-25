@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
   ToolWindowShownProvider,
@@ -235,6 +236,73 @@ it("disables dialog entries for a multi-selection", () => {
   )[0] as { disabled?: boolean };
   expect(one.disabled).toBeFalsy();
   expect(many.disabled).toBe(true);
+});
+
+it("lets a provider replace merged entries for a multi-selection of its own nodes", () => {
+  const removeAll = vi.fn();
+  const providers = [
+    {
+      id: "a",
+      useRoots: () => [],
+      actions: (item: ServiceTreeItem) => [
+        { id: "delete", title: "Delete", icon: "trash" as const, run: () => remove(item.key) },
+      ],
+      menu: (item: ServiceTreeItem) => [{ id: "delete", label: "Delete…", run: () => remove(item.key) }],
+      batchActions: (items: ServiceTreeItem[]) => [
+        { id: "delete", title: "Delete", icon: "trash" as const, run: () => removeAll(items.map((i) => i.key)) },
+      ],
+      batchMenu: (items: ServiceTreeItem[]) => [
+        { id: "delete", label: "Delete…", run: () => removeAll(items.map((i) => i.key)) },
+      ],
+    },
+    { id: "b", useRoots: () => [], menu: () => [{ id: "delete", label: "Delete…", run }] },
+  ];
+  const at = (provider: string, item: ServiceTreeItem) => ({ provider, item, parent: null });
+  const many = roots.slice(0, 2).map((item) => at("a", item));
+
+  const entry = selectionMenu(many, providers)[0] as { disabled?: boolean; run: () => void };
+  expect(entry.disabled).toBeFalsy();
+  entry.run();
+  selectionActions(many, providers)[0]!.run();
+  expect(removeAll.mock.calls).toEqual([[["one", "two"]], [["one", "two"]]]);
+  expect(remove).not.toHaveBeenCalled();
+
+  // One node keeps its own entry; another provider's node in the selection keeps the merged one.
+  selectionActions([at("a", roots[0]!)], providers)[0]!.run();
+  expect(remove).toHaveBeenCalledWith("one");
+  expect(
+    (selectionMenu([at("a", roots[0]!), at("b", roots[1]!)], providers)[0] as { disabled?: boolean }).disabled,
+  ).toBe(true);
+});
+
+it("keeps F4 and ⌘↓ local to Docker until a parent or child override replaces them", () => {
+  const initial = useKeymap.getState();
+  const jump = vi.fn();
+  const provider = useServiceProviders.getState().providers.get("test")!;
+  useServiceProviders.setState({ providers: new Map([["docker", { ...provider, id: "docker", jumpToSource: jump }]]) });
+  try {
+    useKeymap.setState({ preset: "eclipse-macos", overrides: {} });
+    const { tree, row } = setup();
+    fireEvent.mouseDown(row("two"));
+    const pressBoth = () => {
+      fireEvent.keyDown(tree, { key: "F4" });
+      fireEvent.keyDown(tree, { key: "ArrowDown", metaKey: true });
+    };
+    pressBoth();
+    expect(jump).toHaveBeenCalledTimes(2);
+    for (const id of ["view.jumpToSource", "docker.jumpToSource"]) {
+      for (const keys of [[], ["F9"]]) {
+        useKeymap.setState({ overrides: { [id]: keys } });
+        pressBoth();
+        expect(jump).toHaveBeenCalledTimes(2);
+      }
+    }
+    useKeymap.setState({ overrides: {} });
+    pressBoth();
+    expect(jump).toHaveBeenCalledTimes(4);
+  } finally {
+    useKeymap.setState(initial);
+  }
 });
 
 it("F4 jumps to the source of a provider's node instead of activating it", () => {

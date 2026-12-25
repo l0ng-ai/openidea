@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileWebUrl, remoteHosting } from "../model";
+import { commitWebUrl, fileWebUrl, remoteHosting } from "../model";
 
 describe("remoteHosting", () => {
   it.each([
@@ -12,12 +12,24 @@ describe("remoteHosting", () => {
     ["git@ssh.github.com:o/r.git", "GitHub", "github"],
     ["ssh://git@gitlab.example.com:2222/group/sub/r.git", "GitLab", "gitlab"],
     ["git@git.example.com:group/r.git", "git.example.com", "gitlab"],
+    ["https://git.example.com:8443/group/r.git", "git.example.com", "gitlab"],
+    ["git@github.com:/o/r.git", "GitHub", "github"],
+    ["git@gitlab.example.com:/group/sub/r.git", "GitLab", "gitlab"],
+    ["git@ssh.bitbucket.org:/team/repo.git", "Bitbucket", "bitbucket"],
   ])("%s → %s", (url, name, kind) => {
     expect(remoteHosting(url)).toEqual({ name, kind });
   });
 
-  it("has none for a local remote", () => {
-    expect(remoteHosting("/srv/git/r.git")).toBeNull();
+  it.each([
+    "/srv/git/r.git",
+    "file:///srv/git/r.git",
+    "C:\\git\\r.git",
+    "C:/git/r.git",
+    "\\\\server\\share\\r.git",
+    "git@server:/srv/git/r.git",
+    "git@github-backup.example.com:/srv/git/r.git",
+  ])("has none for a folder on this machine or a server: %s", (url) => {
+    expect(remoteHosting(url)).toBeNull();
   });
 });
 
@@ -26,6 +38,13 @@ describe("fileWebUrl", () => {
     expect(fileWebUrl("git@github.com:o/r.git", "main", "src/a b.ts", { line: 9 })).toBe(
       "https://github.com/o/r/blob/main/src/a%20b.ts#L10",
     );
+  });
+
+  it("opens a repository whose SSH path starts at the root", () => {
+    expect(fileWebUrl("git@github.com:/o/r.git", "main", "a.ts", { line: 9 })).toBe(
+      "https://github.com/o/r/blob/main/a.ts#L10",
+    );
+    expect(commitWebUrl("git@gitlab.com:/g/r.git", "abc")).toBe("https://gitlab.com/g/r/commit/abc");
   });
 
   it("keeps a branch's slashes and opens directories as trees", () => {
@@ -39,6 +58,12 @@ describe("fileWebUrl", () => {
       "https://gitlab.example.com/group/sub/r/-/blob/abc123/docs/%E4%B8%AD%E6%96%87.md#L1",
     );
     expect(fileWebUrl("git@gitlab.com:g/r.git", "main", "", { dir: true })).toBe("https://gitlab.com/g/r/-/tree/main");
+  });
+
+  it("opens a self-hosted server on the port of its https remote", () => {
+    expect(fileWebUrl("https://gitlab.example.com:8443/group/r.git", "main", "a.ts", { line: 2 })).toBe(
+      "https://gitlab.example.com:8443/group/r/-/blob/main/a.ts#L3",
+    );
   });
 
   it("uses GitCode's GitHub-style routes, without GitLab's /-/", () => {

@@ -34,7 +34,7 @@ impl Harness {
     fn with_timeout(timeout: Duration) -> Self {
         ide_ssh::secrets::testing::use_memory_store();
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
         let events = Arc::new(Mutex::new(vec![]));
         let out = events.clone();
@@ -321,7 +321,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
     ] {
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
-    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    // Another window on the folder is a view of the same project, with its connections.
+    assert!(f.host.project("second").unwrap().db.is_connected("user-source"));
     assert!(
         f.plugins
             .run_command(
@@ -330,8 +331,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
                 Some(&table),
                 Invocation { client: Some("second".into()), ..f.invocation() }
             )
-            .is_err(),
-        "a disconnected window cannot borrow another window's connection"
+            .is_ok(),
+        "a window of the project uses the project's connection"
     );
     let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
     let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -399,20 +400,20 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
 
-    // Window isolation: second window has no connection of its own for discovery or queries.
+    // Another window on the folder is a view of the same project: its connections are that window's too.
     let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
     let second_sources: Vec<serde_json::Value> = serde_json::from_str(
         &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
     )
     .unwrap();
-    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
-    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
+    assert_eq!(second_sources.len(), 1, "a window of the project sees the project's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_ok());
     assert!(
         f.plugins
             .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
-            .is_err()
+            .is_ok()
     );
-    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_ok());
 
     // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
     let sources_json = f.run("connected-sources", None).unwrap().unwrap();
@@ -637,4 +638,111 @@ async fn core_plugin_view_mcp_tools_list_and_reveal_tool_windows_only() {
         call(&inventory, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.is_err()
     );
     f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+}
+
+/// Calls `tool` and answers the confirmation (when `confirm` is set) and the first command it runs.
+/// Returns the call's result and the commands the plugin ran, with their window and argument.
+async fn launch(
+    f: &Harness,
+    root: &Path,
+    tool: &str,
+    action: &str,
+    confirm: bool,
+) -> (Result<String, ToolCallError>, Vec<(String, String, Option<String>)>) {
+    f.requests.lock().unwrap().clear();
+    f.events.lock().unwrap().clear();
+    let (registry, root) = (Registry::new(f.host.clone()), root.to_path_buf());
+    let (name, args) = (format!("test_data_tools__{tool}"), serde_json::json!({ "text": action }).to_string());
+    let call = tokio::task::spawn_blocking(move || registry.call(&root, &name, &args, CancellationToken::new()));
+    let commands = || {
+        let requests = f.requests.lock().unwrap();
+        let found = requests.iter().filter_map(|(w, e)| match e {
+            PluginEvent::ExecuteCommand { request_id, id, arg, .. } => {
+                Some((request_id.clone(), (w.clone(), id.clone(), arg.clone())))
+            }
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let mut confirmed = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !call.is_finished() {
+            let asked = f.events.lock().unwrap().iter().find_map(|(_, e)| match e {
+                IdeEvent::McpRequest { id, request: McpUiRequest::Confirm { .. } } => Some(*id),
+                _ => None,
+            });
+            if let Some(id) = asked.filter(|_| confirm && !confirmed) {
+                assert!(commands().is_empty(), "nothing runs before the confirmation");
+                f.host.mcp_requests.answer("main", id, true, None).unwrap();
+                confirmed = true;
+            }
+            if let Some((request, _)) = commands().first() {
+                f.plugins.answer_command("main", request, ide_host::plugins::CommandAnswer::Value(None));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(confirmed, confirm);
+    (call.await.unwrap(), commands().into_iter().map(|(_, command)| command).collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_destructive_tool_starts_runs_only_through_the_plugins_own_executor() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    f.host.mcp_requests.set_ready("main", true);
+    let own = "exec:pluginExecutor.test.data-tools.run";
+    let ran = |id: &str| vec![("main".to_owned(), id.to_owned(), Some("configuration".to_owned()))];
+
+    let (result, commands) = launch(&f, &f.root, "launch", own, true).await;
+    assert_eq!(result.unwrap(), format!("ok:{own}"));
+    assert_eq!(commands, ran("pluginExecutor.test.data-tools.run"));
+
+    f.host
+        .global_settings
+        .set(ide_workspace::SettingsScope::Global, "mcpServer.runWithoutConfirmation", serde_json::json!(true))
+        .unwrap();
+    let (result, commands) = launch(&f, &f.root, "launch", "exec:pluginExecutor.test.data-tools.debug", false).await;
+    result.unwrap();
+    assert_eq!(commands, ran("pluginExecutor.test.data-tools.debug"));
+
+    let refused = |(result, commands): (Result<String, ToolCallError>, Vec<_>), what: &str| {
+        let error = format!("{:?}", result.expect_err(what));
+        assert!(error.contains("can only ask the user from a command or event"), "{what}: {error}");
+        assert!(commands.is_empty(), "{what}: {commands:?}");
+    };
+    // The confirmed call reaches nothing else a command may do.
+    for action in [
+        "exec:pluginExecutor.test.other.run",
+        "exec:pluginExecutor.test.data-tools.run.more",
+        "exec:pluginExecutor.test.data-tools.stop",
+        "exec:pluginExecutor.test.data-tools",
+        "exec:run.withExecutor",
+        "exec:file.save",
+        "exec:plugin.test.data-tools.sources",
+        "confirm",
+    ] {
+        refused(launch(&f, &f.root, "launch", action, false).await, action);
+    }
+    assert!(launch(&f, &f.root, "launch", "reveal-dialog", false).await.0.is_err());
+    // Only a destructive tool that is not read-only gets the exception, brave mode or not.
+    for tool in ["launch_unconfirmed", "launch_read_only", "present"] {
+        refused(launch(&f, &f.root, tool, own, false).await, tool);
+    }
+
+    // A background project has no window to run in.
+    let inventory = f.serve_inventory();
+    f.host.trust.decide(&inventory, true, false).unwrap();
+    let (result, commands) = launch(&f, &inventory, "launch", own, false).await;
+    assert!(format!("{:?}", result.unwrap_err()).contains("requires an invoking window"));
+    assert!(commands.is_empty());
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+
+    // The exception replaces no grant.
+    f.plugins.set_capability(ID, "ide.commands", false).unwrap();
+    let (result, commands) = launch(&f, &f.root, "launch", own, false).await;
+    assert!(format!("{:?}", result.unwrap_err()).contains("ide.commands"));
+    assert!(commands.is_empty());
 }

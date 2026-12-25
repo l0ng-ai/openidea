@@ -45,6 +45,32 @@ fn build_and_deploy(root: &Path, id: &str, expected: &Path) {
 
 #[test]
 #[ignore = "requires Maven and downloads Maven plugins"]
+fn maven_jar_goal_after_war_does_not_change_the_tomcat_deployment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "pom.xml",
+        r#"<project>
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>test</groupId><artifactId>web</artifactId><version>1</version><packaging>war</packaging>
+          <build><plugins>
+            <plugin><artifactId>maven-war-plugin</artifactId><version>3.4.0</version>
+              <configuration><failOnMissingWebXml>false</failOnMissingWebXml></configuration>
+            </plugin>
+            <plugin><artifactId>maven-jar-plugin</artifactId><version>2.6</version>
+              <executions><execution><phase>package</phase><goals><goal>jar</goal></goals></execution></executions>
+            </plugin>
+          </plugins></build>
+        </project>"#,
+    );
+    write(root, "src/main/webapp/index.html", "issue 515 timesheet");
+    // The last goal replaces project.artifact.file with the JAR, which has no index.html.
+    build_and_deploy(root, "maven:pom.xml", &root.join("target/web-1.jar"));
+}
+
+#[test]
+#[ignore = "requires Maven and downloads Maven plugins"]
 fn maven_packaged_artifacts_deploy_from_root_and_nested_reactors() {
     for (reactor, module, custom) in
         [("", "", false), ("", "timesheet", false), ("parent", "apps/timesheet", true), ("timesheet", "", true)]
@@ -244,4 +270,56 @@ fn maven_sibling_reactor_rebuilds_dependency_into_war() {
 
     let deployed = run_build();
     assert_eq!(read_jar_entry_in_dir(&deployed, "common-1.0.jar", "greeting.txt"), "v2");
+}
+
+#[test]
+fn tomcat_sync_uses_the_war_modules_cached_output_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let module = root.join("web");
+    let cache = root.join("cache");
+    let base = root.join("tomcat");
+    let deployment = base.join("deployment");
+    let classes = deployment.join("WEB-INF/classes");
+    let out = cache.join("java-build/web/out/demo.web/classes");
+    let dependency = cache.join("java-build/web/out/demo.core/classes");
+    write(
+        &module,
+        "pom.xml",
+        "<project><groupId>demo</groupId><artifactId>web</artifactId><version>1</version><packaging>war</packaging></project>",
+    );
+    let project = |dir, output| ide_build::jbuild::ProjectModel {
+        dir,
+        main: ide_build::jbuild::SourceSet { output, ..Default::default() },
+        ..Default::default()
+    };
+    let reactor = ide_build::jbuild::ReactorModel {
+        version: 1,
+        projects: vec![project(root.join("core"), dependency.clone()), project(module.clone(), out.clone())],
+    };
+    write(&cache, "java-build/web/model.json", &serde_json::to_string(&reactor).unwrap());
+    let model = ide_build::load(root, &cache, None);
+    let cached = ide_build::jbuild::recorded_main_output(root, &cache, &model, &module);
+    assert_eq!(cached.as_ref(), Some(&out));
+    write(&module, "src/main/webapp/index.jsp", "updated");
+    write(&out, "App.class", "compiled");
+    write(&out, "app.properties", "updated");
+    write(&dependency, "Core.class", "dependency");
+    write(&classes, "App.class", "deployed");
+    write(&base, "artifact-path.txt", "web.war");
+    let paths = [dependency.clone(), out.clone()];
+    assert!(!ide_run::tomcat::sync_outputs(&base, &module, &paths[..1], cached.as_deref(), false).unwrap());
+    let sync =
+        |resources_only| ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), resources_only);
+    assert!(sync(true).unwrap());
+    assert_eq!(fs::read_to_string(deployment.join("index.jsp")).unwrap(), "updated");
+    assert_eq!(fs::read_to_string(classes.join("app.properties")).unwrap(), "updated");
+    assert_eq!(fs::read_to_string(classes.join("App.class")).unwrap(), "deployed");
+    assert!(sync(false).unwrap());
+    assert_eq!(fs::read_to_string(classes.join("App.class")).unwrap(), "compiled");
+    assert!(!classes.join("Core.class").exists());
+
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::create(dependency.join("Core.class")).unwrap().set_modified(later).unwrap();
+    assert!(!sync(false).unwrap());
 }

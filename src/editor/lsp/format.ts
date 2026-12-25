@@ -7,9 +7,10 @@
  */
 import { createElement } from "react";
 import styles from "./format.module.css";
-import { indentUnit } from "@codemirror/language";
+import { getIndentation, indentUnit } from "@codemirror/language";
+import { diff } from "@codemirror/merge";
 import { isolateHistory } from "@codemirror/commands";
-import { Facet, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
+import { Facet, Transaction, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
 import { call, commands, IpcError } from "@/platform/ipc";
@@ -26,7 +27,9 @@ import { useProject } from "@/platform/project";
 import {
   CONTRIBUTED_FORMAT,
   contributedAt,
+  reformatOnBraceAnnotation,
   whenSynced,
+  type BlockFormatContext,
   type ContributedFormatter,
   type DocumentAttachment,
 } from "@/editor/api";
@@ -36,6 +39,7 @@ import { offsetToPos, textEditsToChanges } from "./positions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { showHint } from "./hint";
 import { openPopup, type ReformatOptions } from "./popupStore";
+import { reformatChangedTextOnly, setReformatChangedTextOnly } from "./reformatScope";
 
 export interface FormatResult {
   applied: boolean;
@@ -54,6 +58,12 @@ const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
  * Code formats the view's text as that file's, with its language, settings and formatter.
  */
 export const formatAsFile = Facet.define<string, string | null>({ combine: (paths) => paths[0] ?? null });
+
+/**
+ * Local clean-ups Optimize Imports runs on a `formatAsFile` text after the server's edits, or in
+ * their place when the server cannot organize it.
+ */
+export const snapshotImportsCleanup = Facet.define<(state: EditorState) => TransactionSpec | null>();
 
 /** Lines of the new document touched by `changes` (given against `doc`), as IDEA counts "Formatted N lines". */
 export function formattedLines(doc: Text, changes: readonly { from: number; to: number; insert: string }[]): number {
@@ -353,6 +363,122 @@ export async function formatLines(view: EditorView, from: number, to: number): P
   return true;
 }
 
+function nthBraceIndex(text: string, n: number): number {
+  let seen = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 125 /* } */) {
+      if (seen === n) return i;
+      seen++;
+    }
+  }
+  return -1;
+}
+
+/** Breaks coarse replacements into minimal hunks, keeping the typed `}` anchored at `caret`. */
+function minimalChanges(doc: Text, changes: readonly Change[], caret: number): Change[] {
+  const pushDiff = (out: Change[], from: number, before: string, after: string) => {
+    if (before === after) return;
+    for (const d of diff(before, after)) {
+      out.push({ from: from + d.fromA, to: from + d.toA, insert: after.slice(d.fromB, d.toB) });
+    }
+  };
+  const out: Change[] = [];
+  for (const c of changes) {
+    const before = doc.sliceString(c.from, c.to);
+    if (before === c.insert) continue;
+    if (c.from < caret && caret <= c.to && doc.sliceString(caret - 1, caret) === "}") {
+      const leftBefore = before.slice(0, caret - c.from);
+      const nth = (leftBefore.match(/\}/g)?.length ?? 0) - 1;
+      const braceIdx = nth >= 0 ? nthBraceIndex(c.insert, nth) : -1;
+      if (braceIdx >= 0) {
+        pushDiff(out, c.from, leftBefore, c.insert.slice(0, braceIdx + 1));
+        pushDiff(out, caret, before.slice(caret - c.from), c.insert.slice(braceIdx + 1));
+        continue;
+      }
+    }
+    pushDiff(out, c.from, before, c.insert);
+  }
+  return out;
+}
+
+/**
+ * Rejects out-of-context range formatting replies (such as `kotlin-language-server`)
+ * that dedent an indented block's opening `{` line back to column 0 even though the
+ * syntax tree places it inside an outer block. Allows legitimate column-0 directives
+ * inside an indented block (e.g. C/C++ `#ifdef`) and top-level block dedents.
+ */
+function dedentsBlockToColumnZero(state: EditorState, from: number, after: string): boolean {
+  const beforeFirst = state.doc.lineAt(from).text;
+  const beforeIndent = beforeFirst.length - beforeFirst.trimStart().length;
+  if (beforeIndent === 0) return false;
+  const afterFirst = after.split("\n").find((l) => l.trim()) ?? "";
+  const afterIndent = afterFirst.length - afterFirst.trimStart().length;
+  return afterIndent === 0 && (getIndentation(state, from) ?? 0) > 0;
+}
+
+/**
+ * Smart Keys › Reformat block on typing '}': asks the language server's range
+ * formatter (`lspOnly: true`, skipping external/plugin formatters and startup
+ * waits) to reformat `ctx.from..ctx.to`, merging the edit into the typing undo
+ * step. Returns `true` when handled (including zero edits or stale view/state),
+ * and `false` to fall back to syntax-tree re-indentation.
+ */
+export async function formatBlockRange(view: EditorView, ctx: BlockFormatContext): Promise<boolean> {
+  if (!ctx.isCurrent()) return true;
+  const doc = docOf(view);
+  if (!doc || doc.readOnly || view.state.readOnly) return false;
+  const { project, settings } = useProject.getState();
+  const guard = formatGuardOptions(settings);
+  if (formatExcluded(doc.path, project?.root ?? null, guard.doNotFormat)) return true;
+  await whenSynced(view);
+  if (!ctx.isCurrent()) return true;
+  const currentDoc = docOf(view);
+  if (!currentDoc || currentDoc.readOnly || view.state.readOnly) return true;
+  const state = view.state;
+  const range = { start: offsetToPos(state.doc, ctx.from), end: offsetToPos(state.doc, ctx.to) };
+  const options = { ...formatOptionsOf(state), lspOnly: true };
+  let edits;
+  try {
+    edits = await lspRequest(() => commands.lspFormat(currentDoc.doc, range, options));
+  } catch {
+    return false;
+  }
+  if (!ctx.isCurrent()) return true;
+  const finalDoc = docOf(view);
+  if (!finalDoc || finalDoc.readOnly || view.state.readOnly) return true;
+  const closeLineEnd = state.doc.lineAt(ctx.to).to;
+  // Rust's `within_lines` allows edits ending at `(closeLine + 1, 0)` (the line break right after
+  // `closeLine`). Split coarse edits into minimal hunks first so block-indentation hunks survive
+  // clipping to `closeLineEnd` while any edit past `closeLineEnd` is dropped.
+  const withLineBreak = Math.min(state.doc.length, closeLineEnd + 1);
+  const trimmed = disjoint(
+    within(
+      minimalChanges(
+        state.doc,
+        within(textEditsToChanges(state.doc, edits), { from: ctx.from, to: withLineBreak }),
+        ctx.to,
+      ),
+      { from: ctx.from, to: closeLineEnd },
+    ),
+  );
+  const changes = guardFormatChanges(state.doc.toString(), trimmed, guard);
+  if (!changes.length) return true;
+  const changeSet = state.changes(changes);
+  const delta = changes.reduce((d, c) => d + c.insert.length - (c.to - c.from), 0);
+  const next = changeSet.apply(state.doc);
+  if (dedentsBlockToColumnZero(state, ctx.from, next.sliceString(ctx.from, closeLineEnd + delta))) return false;
+  dispatchKeepingCaretRow(view, {
+    changes: changeSet,
+    selection: state.selection.map(changeSet, -1),
+    annotations: [
+      reformatOnBraceAnnotation.of(true),
+      ...(ctx.typedTime !== undefined ? [Transaction.time.of(ctx.typedTime)] : []),
+    ],
+    scrollIntoView: false,
+  });
+  return true;
+}
+
 function contributedFormatChanges(
   state: EditorState,
   format: ContributedFormatter,
@@ -376,8 +502,15 @@ function contributedFormatChanges(
 export async function vcsChangedRanges(
   target: EditorView | DocumentAttachment,
 ): Promise<Array<{ from: number; to: number }>> {
+  return (await trackedChangedRanges(target)) ?? [];
+}
+
+/** {@link vcsChangedRanges}, but null for a file outside version control. */
+async function trackedChangedRanges(
+  target: EditorView | DocumentAttachment,
+): Promise<Array<{ from: number; to: number }> | null> {
   const path = "context" in target ? target.path : docOf(target)?.path;
-  if (!path) return [];
+  if (!path) return null;
   // The hunks are computed against the backend's copy of the text.
   if ("context" in target) await target.synced();
   else await whenSynced(target);
@@ -385,12 +518,24 @@ export async function vcsChangedRanges(
   try {
     hunks = await call(commands.vcsLineHunks(path));
   } catch {
-    return [];
+    return null;
   }
   const doc = "context" in target ? target.contents() : target.state.doc;
   return hunks
     .filter((h) => h.lines > 0 && h.start < doc.lines)
     .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
+}
+
+/**
+ * Reformat Code (⌥⌘L), as IDEA's: the selection, else the lines changed since the last commit when
+ * "Only VCS changed text" was last chosen (a file outside version control in full), else the file.
+ */
+export async function reformatCode(view: EditorView): Promise<FormatResult> {
+  if (view.state.selection.main.empty && reformatChangedTextOnly()) {
+    const ranges = await trackedChangedRanges(view);
+    if (ranges) return formatDocument(view, { explicit: true, selectionOnly: false, ranges });
+  }
+  return formatDocument(view, { explicit: true });
 }
 
 /** The dialog's last choices, as IDEA remembers them. */
@@ -430,7 +575,7 @@ export async function reformatDialog(
     hasVcsChanges: changed.length > 0,
     canOptimizeImports: !contributedAt(view.state, CONTRIBUTED_FORMAT, 0),
     canRearrange: !!steps.rearrange,
-    initial: lastOptions,
+    initial: { ...lastOptions, changedTextOnly: reformatChangedTextOnly() },
     onRun: (options) =>
       void (async () => {
         lastOptions = {
@@ -439,8 +584,9 @@ export async function reformatDialog(
           selectionOnly: sel.empty ? lastOptions.selectionOnly : options.selectionOnly,
           // As IDEA: remembered only when the choice was offered and Selected text wasn't taken.
           changedTextOnly:
-            options.selectionOnly || !changed.length ? lastOptions.changedTextOnly : options.changedTextOnly,
+            options.selectionOnly || !changed.length ? reformatChangedTextOnly() : options.changedTextOnly,
         };
+        setReformatChangedTextOnly(lastOptions.changedTextOnly);
         view.focus();
         if (options.optimizeImports) await steps.optimizeImports(view);
         const wholeFile = !options.selectionOnly && !options.changedTextOnly;

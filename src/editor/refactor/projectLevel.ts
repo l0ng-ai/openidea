@@ -94,10 +94,15 @@ const CACHE_MS = 30_000;
 const cache = new Map<string, { at: number; value: Promise<unknown> }>();
 
 function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
+  const now = Date.now();
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value as Promise<T>;
+  if (hit && now - hit.at < CACHE_MS) return hit.value as Promise<T>;
+  if (hit) cache.delete(key);
+  if (cache.size > 512) {
+    for (const [k, entry] of cache) if (now - entry.at >= CACHE_MS) cache.delete(k);
+  }
   const value = compute();
-  cache.set(key, { at: Date.now(), value });
+  cache.set(key, { at: now, value });
   return value;
 }
 

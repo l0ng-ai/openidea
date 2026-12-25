@@ -3,6 +3,7 @@
 //! a subagent session of the thread that spawned it.
 
 mod commands;
+mod powershell;
 mod translate;
 mod trust;
 
@@ -13,18 +14,20 @@ mod tests;
 
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
+use crate::config::tokens_update;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, SESSION_STATE_UPDATE};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, AgentTokens, SESSION_STATE_UPDATE};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
-use translate::{Choice, Failure, ModelInfo, Settings};
+use translate::{Choice, Failure, ModelInfo, Requirements, Settings};
 
 /// Notifications codex need not send: the client builds diffs from the items.
 const OPT_OUT: [&str; 1] = ["turn/diff/updated"];
@@ -40,6 +43,10 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 const TERMINAL_POLL: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const TERMINAL_POLL: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const ROLLBACK_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ROLLBACK_WAIT: Duration = Duration::from_millis(250);
 /// How long closing the connection waits for codex to stop the background terminals.
 const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
@@ -88,6 +95,7 @@ pub(crate) async fn discover(
     spec: ProviderSpec,
     cwd: std::path::PathBuf,
 ) -> Result<crate::catalogs::Discovered, String> {
+    let service_model = spec.service.as_ref().map(|s| s.model.clone());
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
         move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
@@ -109,16 +117,34 @@ pub(crate) async fn discover(
     tokio::time::timeout(Duration::from_secs(30), async {
         let _: Value = peer.request("initialize", initialize_params(), None).await.map_err(|e| e.to_string())?;
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
+        let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        let mut settings = Settings::of(&json!({}), &models);
+        // What the user configured, as `config/read` reports it, so the options show it
+        // instead of catalog defaults. Old app-servers without the method, or a slow one,
+        // keep the defaults; the IDE's model service overrides the configured model.
+        let configured = tokio::time::timeout(
+            Duration::from_secs(3),
+            peer.request::<Value, Value>("config/read", json!({ "cwd": &cwd }), None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|result| result.get("config").cloned())
+        .unwrap_or(Value::Null);
+        let mut result = translate::config_as_thread_result(&configured);
+        if let Some(model) = &service_model {
+            result["model"] = json!(model);
+        }
+        let mut settings = Settings::of(&result, &models);
+        settings.fit_mode(&requirements);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
             settings.model = model.id.clone();
             settings.fit_effort(&models);
         }
-        let options = translate::config_options(&models, &settings);
+        let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
         let config = crate::config::options_of(&json!({ "configOptions": options }));
         let levels = models
             .iter()
@@ -126,7 +152,7 @@ pub(crate) async fn discover(
                 let mut settings = settings.clone();
                 settings.model = model.id.clone();
                 settings.fit_effort(&models);
-                let options = translate::config_options(&models, &settings);
+                let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
                 let levels = crate::config::options_of(&json!({ "configOptions": options }))
                     .into_iter()
                     .filter(|o| matches!(o.category.as_deref(), Some("thought_level" | "model_config")))
@@ -134,7 +160,7 @@ pub(crate) async fn discover(
                 (model.id.clone(), levels)
             })
             .collect();
-        Ok(crate::catalogs::Discovered { config, commands: None, levels })
+        Ok(crate::catalogs::Discovered { resumed_without_models: false, config, commands: None, levels })
     })
     .await
     .map_err(|_| "Codex model discovery timed out".to_owned())?
@@ -170,6 +196,22 @@ async fn list_models(peer: &Peer) -> Result<Vec<ModelInfo>, ResponseError> {
     }
 }
 
+/// What the codex baseline allows, from `configRequirements/read`. An older app-server
+/// without the method, or a reply without requirements, leaves everything allowed.
+async fn requirements_of(peer: &Peer) -> Requirements {
+    match tokio::time::timeout(Duration::from_secs(5), peer.request("configRequirements/read", json!({}), None)).await {
+        Ok(Ok(result)) => Requirements::of(&result),
+        Ok(Err(e)) => {
+            tracing::info!("codex requirements unreadable: {e}");
+            Requirements::default()
+        }
+        Err(_) => {
+            tracing::info!("codex requirements unreadable: timed out");
+            Requirements::default()
+        }
+    }
+}
+
 /// Connects `client` to a shim driving the codex connection `connect_codex` opens (it
 /// gets the handler for what codex sends). Each side's end closes the other.
 fn attach(
@@ -186,12 +228,14 @@ fn attach(
     });
     let codex = connect_codex(Arc::new(CodexEvents(Arc::downgrade(&shim))))?;
     let _ = shim.codex.set(codex.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(codex.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, codex, to_client) = (shim.clone(), codex.clone(), to_client.clone());
+        let (shim, codex, to_client, pid) = (shim.clone(), codex.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             codex.closed().await;
+            pid.store(0, Ordering::Release);
             shim.codex_gone();
             // Answers already on their way (the turn that just ended) go out first.
             tokio::time::sleep(EXIT_GRACE).await;
@@ -227,10 +271,71 @@ struct State {
     threads: HashMap<String, Thread>,
     /// The last `account/rateLimits/updated` snapshot.
     rate_limits: Option<Value>,
+    /// Account updates can arrive before the thread/start reply has been processed.
+    pending_limits: Option<Value>,
+    /// What the codex baseline allows, read once after `initialize`.
+    requirements: Requirements,
     /// Project trust has been checked (and, when needed, asked about) on this connection.
     trust_checked: HashSet<String>,
     /// Codex exited.
     gone: bool,
+}
+
+impl State {
+    /// A stopping subagent can spawn more workers while its turn winds down.
+    fn subagent_tree(&self, roots: &[&str]) -> Vec<String> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if self.threads.get(id).is_some_and(|t| t.parent.is_some()) && seen.insert(id) {
+                pending.extend(
+                    self.threads
+                        .iter()
+                        .filter(|(_, t)| t.parent.as_deref() == Some(id))
+                        .map(|(child, _)| child.as_str()),
+                );
+            }
+        }
+        seen.into_iter().map(str::to_owned).collect()
+    }
+
+    fn update_limits(&mut self, snapshot: &Value, partial: bool) -> Option<Value> {
+        if !snapshot.is_object() || snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
+            return None;
+        }
+        let mut merged = snapshot.clone();
+        if partial && let Some(previous) = &self.rate_limits {
+            for key in ["primary", "secondary", "planType"] {
+                if merged[key].is_null() && !previous[key].is_null() {
+                    merged[key] = previous[key].clone();
+                }
+            }
+        }
+        let plan = merged["planType"].as_str();
+        let mut windows = Vec::new();
+        for slot in ["primary", "secondary"] {
+            let w = &merged[slot];
+            let Some(used) = w["usedPercent"].as_f64() else { continue };
+            let name = match w["windowDurationMins"].as_u64() {
+                Some(300) => "five_hour".into(),
+                Some(10080) => "seven_day".into(),
+                Some(40320..=44640) => "monthly".into(),
+                Some(n) if n > 0 && n % 60 == 0 => format!("{}h", n / 60),
+                Some(n) if n > 0 => format!("{n}m"),
+                _ if slot == "secondary" => "seven_day".into(),
+                _ if matches!(plan, Some("free" | "go")) => "monthly".into(),
+                _ => "five_hour".into(),
+            };
+            windows.push(json!({"window": name, "usedPercent": used,
+                "resetsMs": w["resetsAt"].as_f64().map(|t| t * 1000.0)}));
+        }
+        if windows.is_empty() {
+            return None;
+        }
+        let update = json!({"sessionUpdate": crate::LIMITS_UPDATE, "limits": windows, "plan": plan});
+        self.rate_limits = Some(merged);
+        Some(update)
+    }
 }
 
 #[derive(Default)]
@@ -240,6 +345,8 @@ struct Thread {
     /// What turns run with (sessions of their own only).
     settings: Option<Settings>,
     cwd: Option<String>,
+    /// Rollback must interrupt any new turn this thread starts.
+    stopping: bool,
     /// The turn running now.
     turn: Option<String>,
     /// The last turn that completed.
@@ -263,6 +370,8 @@ struct Thread {
     answer: String,
     /// The latest `thread/tokenUsage/updated` payload, for the `/status` command.
     token_usage: Option<Value>,
+    /// What the thread has used so far, as codex last reported it.
+    total_tokens: Option<[u64; 3]>,
     /// The thread has a name.
     named: bool,
     /// Running background terminals of this session and its subagents, by task id:
@@ -446,6 +555,19 @@ impl CodexShim {
             "session/fork" => self.fork_session(&params).await,
             "session/set_config_option" => self.set_config(&params).await,
             "session/prompt" => self.prompt(&params).await,
+            "_openidea/usage_limits" => {
+                let before = self.state.lock().rate_limits.clone();
+                let response = self.call("account/rateLimits/read", Value::Null).await?;
+                let snapshot = response
+                    .pointer("/rateLimitsByLimitId/codex")
+                    .filter(|s| s.is_object())
+                    .unwrap_or(&response["rateLimits"]);
+                let mut state = self.state.lock();
+                if state.rate_limits != before {
+                    return Ok(Value::Null);
+                }
+                Ok(state.update_limits(snapshot, false).unwrap_or_default())
+            }
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,
             "_openidea/stop_task" => self.stop_task(&params).await,
@@ -458,6 +580,7 @@ impl CodexShim {
         let info = self.call("initialize", initialize_params()).await?;
         self.codex().notify("initialized", Value::Null).map_err(from_codex)?;
         self.state.lock().initialized = true;
+        self.state.lock().requirements = requirements_of(self.codex()).await;
         // `<client>/<codex version> (<platform>) …`
         let version = info
             .get("userAgent")
@@ -470,7 +593,7 @@ impl CodexShim {
             "agentCapabilities": {
                 "loadSession": true,
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
-                "mcpCapabilities": { "http": false, "sse": false, "stdio": true },
+                "mcpCapabilities": { "http": true, "sse": false, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "additionalDirectories": {} },
                 "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true } },
             },
@@ -533,15 +656,26 @@ impl CodexShim {
     fn open_thread(&self, result: &Value, models: &[ModelInfo], settings: Option<Settings>) -> (String, Value) {
         let thread = result.get("thread").unwrap_or(&Value::Null);
         let id = thread.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let settings = settings.unwrap_or_else(|| Settings::of(result, models));
-        let options = translate::config_options(models, &settings);
         let cwd = result.get("cwd").or(thread.get("cwd")).and_then(Value::as_str).map(str::to_owned);
         let mut state = self.state.lock();
+        let mut settings = settings.unwrap_or_else(|| Settings::of(result, models));
+        let previous = settings.mode;
+        settings.fit_mode(&state.requirements);
+        let fell_back = settings.mode != previous;
+        let fallback = settings.mode.name();
+        let options = translate::config_options_allowed(models, &settings, Some(&state.requirements));
         let t = state.threads.entry(id.clone()).or_default();
         t.parent = None;
         t.settings = Some(settings);
         t.cwd = cwd;
         t.named = thread.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
+        if let Some(update) = state.pending_limits.take() {
+            self.emit(&id, update);
+        }
+        drop(state);
+        if fell_back && !id.is_empty() {
+            self.say(&id, format!("Mode changed to {fallback}: {} is not allowed on this machine", previous.name()));
+        }
         (id, options)
     }
 
@@ -598,6 +732,9 @@ impl CodexShim {
             request["model"] = json!(s.model_slug(&models));
             request["approvalPolicy"] = json!(s.mode.approval_policy());
             request["sandbox"] = json!(s.mode.sandbox_mode());
+            if let Some(reviewer) = s.approvals_reviewer() {
+                request["approvalsReviewer"] = json!(reviewer);
+            }
         }
         let result = self.call("thread/fork", request).await?;
         let (id, options) = self.open_thread(&result, &models, settings);
@@ -629,13 +766,21 @@ impl CodexShim {
         let value = str_param(params, "value")?;
         let models = self.models().await?;
         let mut state = self.state.lock();
+        let requirements = state.requirements.clone();
         let settings = state
             .threads
             .get_mut(session)
             .and_then(|t| t.settings.as_mut())
             .ok_or_else(|| invalid(format!("no session {session}")))?;
-        settings.set(&models, option, value).map_err(invalid)?;
-        Ok(json!({ "configOptions": translate::config_options(&models, settings) }))
+        if option == translate::MODEL
+            && crate::config::asks_for_unlisted_model(params)
+            && !models.iter().any(|m| m.id == value)
+        {
+            settings.set_unlisted_model(value);
+        } else {
+            settings.set_allowed(&models, option, value, Some(&requirements)).map_err(invalid)?;
+        }
+        Ok(json!({ "configOptions": translate::config_options_allowed(&models, settings, Some(&requirements)) }))
     }
 
     async fn prompt(&self, params: &Value) -> Result<Value, ResponseError> {
@@ -645,6 +790,8 @@ impl CodexShim {
         if let Some(command) = command.as_ref()
             && !command.starts_turn()
         {
+            // It asks no model: a known zero, not a turn whose counts are missing.
+            self.emit(&session, tokens_update(&AgentTokens::default()));
             return self.local_command(&session, command).await;
         }
         let input = translate::user_input(prompt);
@@ -686,6 +833,9 @@ impl CodexShim {
                     request["model"] = json!(s.model_slug(&models));
                     request["approvalPolicy"] = json!(s.mode.approval_policy());
                     request["sandboxPolicy"] = s.mode.sandbox_policy();
+                    if let Some(reviewer) = s.approvals_reviewer() {
+                        request["approvalsReviewer"] = json!(reviewer);
+                    }
                     // Omit the default so older app-server versions keep accepting normal
                     // turns; selecting Plan opts into this newer request field.
                     if s.collaboration_mode == translate::PLAN_COLLABORATION_MODE
@@ -752,6 +902,7 @@ impl CodexShim {
                 let models = self.models().await?;
                 let options = {
                     let mut state = self.state.lock();
+                    let requirements = state.requirements.clone();
                     let thread =
                         state.threads.get_mut(session).ok_or_else(|| invalid(format!("no session {session}")))?;
                     let settings = thread.settings.as_mut().ok_or_else(|| invalid(format!("no session {session}")))?;
@@ -761,7 +912,7 @@ impl CodexShim {
                         translate::PLAN_COLLABORATION_MODE.to_owned()
                     };
                     settings.collaboration_mode_override = Some(settings.collaboration_mode.clone());
-                    translate::config_options(&models, settings)
+                    translate::config_options_allowed(&models, settings, Some(&requirements))
                 };
                 self.emit(session, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
             }
@@ -799,6 +950,8 @@ impl CodexShim {
             }
             BuiltinCommand::Logout => {
                 self.call("account/logout", Value::Null).await?;
+                self.state.lock().rate_limits = None;
+                self.emit(session, json!({ "sessionUpdate": crate::LIMITS_UPDATE, "limits": [], "signedOut": true }));
                 self.say(session, "Logged out from Codex account.");
             }
             BuiltinCommand::Goal => self.goal_command(session, &command.rest).await?,
@@ -920,18 +1073,74 @@ impl CodexShim {
     async fn rollback(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
         let turns = params.get("turns").and_then(Value::as_u64).filter(|n| *n > 0).ok_or_else(|| invalid("turns"))?;
-        match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
-            Ok(_) => {}
+        let roots: Vec<&str> = params
+            .pointer("/_meta/openidea/droppedSubagents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !roots.is_empty() {
+            self.stop_rollback_threads(&roots).await?;
+        }
+        let result = match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
+            Ok(_) => Ok(()),
             Err(e)
                 if e.code == codes::METHOD_NOT_FOUND
                     || (e.code == codes::INVALID_REQUEST
                         && e.message.contains("unknown variant `thread/rollback`")) =>
             {
-                self.revert(session, turns).await?;
+                self.revert(session, turns).await
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            self.clear_stopping(&roots);
+            return Err(e);
         }
         Ok(json!({}))
+    }
+
+    /// A failed rollback leaves these subagents in the conversation.
+    fn clear_stopping(&self, roots: &[&str]) {
+        let mut state = self.state.lock();
+        for id in state.subagent_tree(roots) {
+            state.threads.get_mut(&id).unwrap().stopping = false;
+        }
+    }
+
+    /// An interrupted turn can leave a command running in a background terminal.
+    async fn stop_rollback_threads(&self, roots: &[&str]) -> Result<(), ResponseError> {
+        {
+            let mut state = self.state.lock();
+            for id in state.subagent_tree(roots) {
+                let t = state.threads.get_mut(&id).unwrap();
+                t.stopping = true;
+                if let Some(turn) = &t.turn {
+                    self.interrupt(&id, turn);
+                }
+            }
+        }
+        let deadline = Instant::now() + ROLLBACK_WAIT;
+        loop {
+            let stopped = {
+                let state = self.state.lock();
+                let ids = state.subagent_tree(roots);
+                ids.iter().all(|id| state.threads[id].turn.is_none()).then_some(ids)
+            };
+            if let Some(ids) = stopped {
+                self.clean_terminals(&ids).await;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                self.clear_stopping(roots);
+                return Err(error(
+                    codes::INTERNAL_ERROR,
+                    "Couldn't stop a subagent of the turns being undone. Try again.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// New Codex versions replace rollback counts with an exclusive turn id.
@@ -1144,6 +1353,9 @@ impl CodexShim {
             return;
         }
         if started {
+            if t.stopping && t.turn.as_deref() != Some(turn) {
+                self.interrupt(session, turn);
+            }
             t.turn = Some(turn.to_owned());
         }
         let Some(p) = t.prompt.as_mut() else { return };
@@ -1186,7 +1398,7 @@ impl CodexShim {
                 }
                 self.warning(message);
             }
-            "warning" => {
+            "warning" | "guardianWarning" => {
                 if let Some(message) = params.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
                     self.warning(message);
                 }
@@ -1245,12 +1457,15 @@ impl CodexShim {
                 t.last_chunk = None;
                 Some(translate::plan(params))
             }),
-            "thread/tokenUsage/updated" => self.with_thread(thread, |t, _| {
-                if let Some(usage) = params.get("tokenUsage") {
-                    t.token_usage = Some(usage.clone());
-                }
-                translate::usage(params)
-            }),
+            "thread/tokenUsage/updated" => {
+                self.count_tokens(thread, params);
+                self.with_thread(thread, |t, _| {
+                    if let Some(usage) = params.get("tokenUsage") {
+                        t.token_usage = Some(usage.clone());
+                    }
+                    translate::usage(params)
+                });
+            }
             "thread/name/updated" => self.with_thread(thread, |t, _| {
                 let title = params.get("threadName").and_then(Value::as_str)?;
                 t.named = true;
@@ -1264,7 +1479,17 @@ impl CodexShim {
                     t.error = params.get("error").cloned();
                 }
             }
-            "account/rateLimits/updated" => self.state.lock().rate_limits = params.get("rateLimits").cloned(),
+            "account/rateLimits/updated" => {
+                let mut state = self.state.lock();
+                if let Some(update) = state.update_limits(&params["rateLimits"], true) {
+                    let root = state.threads.iter().find(|(_, t)| t.parent.is_none() && t.settings.is_some());
+                    if let Some((session, _)) = root {
+                        self.emit(session, update);
+                    } else {
+                        state.pending_limits = Some(update);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1278,6 +1503,31 @@ impl CodexShim {
         if let Some(update) = f(t, cwd.as_deref()) {
             self.emit(thread, update);
         }
+    }
+
+    /// Reports what `thread` used since its last report on the session it works for.
+    fn count_tokens(&self, thread: &str, params: &Value) {
+        let Some(total) = translate::token_counts(params, "total") else { return };
+        let mut state = self.state.lock();
+        let Some(t) = state.threads.get_mut(thread) else { return };
+        let used = match t.total_tokens.map(|seen| AgentTokens::since(total, seen)) {
+            Some(Some(used)) => Some(used),
+            // The first report, whose total has earlier turns in it when the thread was resumed
+            // or forked, or one that started over: only its last request is sure to be new, and
+            // only in a running turn (codex also repeats the counts of a thread it loads).
+            _ => translate::token_counts(params, "last")
+                .map(AgentTokens::of)
+                .filter(|_| t.turn.is_some() && t.turn.as_deref() == params.get("turnId").and_then(Value::as_str)),
+        };
+        t.total_tokens = Some(total);
+        let Some(used) = used else { return };
+        let (mut root, mut seen) = (thread.to_owned(), HashSet::new());
+        while let Some(parent) = state.threads.get(&root).and_then(|t| t.parent.clone())
+            && seen.insert(root.clone())
+        {
+            root = parent;
+        }
+        self.emit(&root, tokens_update(&used));
     }
 
     /// A streamed piece of a message or reasoning item. `raw` reasoning text is used only
@@ -1387,12 +1637,12 @@ impl CodexShim {
             return;
         }
         let mut state = self.state.lock();
-        if !state.threads.contains_key(parent) {
-            return;
-        }
-        let cwd = state.threads.get(parent).and_then(|t| t.cwd.clone());
+        let Some(p) = state.threads.get(parent) else { return };
+        let cwd = p.cwd.clone();
+        let stopping = p.stopping;
         let known = state.threads.contains_key(child);
         let t = state.threads.entry(child.to_owned()).or_default();
+        t.stopping |= stopping;
         t.parent = Some(parent.to_owned());
         t.cwd = t.cwd.take().or(cwd);
         if !known {
@@ -1468,9 +1718,16 @@ impl CodexShim {
                     );
                 }
             }
+            let error = t.error.take();
+            // A failed compaction's item never completes: the turn says how it ended.
+            let status = turn.get("status").and_then(Value::as_str);
+            let why = turn.get("error").filter(|e| !e.is_null()).or(error.as_ref());
+            let compactions = t.items.values().filter(|i| i["type"] == "contextCompaction");
+            for id in compactions.filter_map(|i| i["id"].as_str()) {
+                self.emit(thread, translate::compaction_end(id, status, why));
+            }
             t.items.clear();
             t.last_chunk = None;
-            let error = t.error.take();
             if t.prompt.as_ref().is_some_and(|p| p.turn.as_deref().is_none_or(|p| p == id))
                 && let Some(p) = t.prompt.take()
             {
@@ -1799,6 +2056,9 @@ fn status_text(
         lines.push(format!("**Collaboration:** {}", settings.collaboration_mode));
         lines.push(format!("**Approval:** {}", settings.mode.approval_policy()));
         lines.push(format!("**Sandbox:** {}", settings.mode.sandbox_mode()));
+        if let Some(reviewer) = settings.approvals_reviewer() {
+            lines.push(format!("**Reviewer:** {reviewer}"));
+        }
     }
     if let Some(cwd) = cwd {
         lines.push(format!("**Directory:** {cwd}"));

@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { contributedIntentions, editorContributions } from "@/editor/api";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { getAction } from "@/platform/actions";
-import { onIdeEvent } from "@/platform/ipc";
+import { IpcError, onIdeEvent } from "@/platform/ipc";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { bindingsFor } from "@/platform/keymap";
 import { setLocale } from "@/platform/i18n";
@@ -144,6 +144,30 @@ describe("scratch language from a selection", () => {
     );
   });
 
+  it("keeps the language of code that looks like another language", () => {
+    const langs = [
+      ...["typescript", "typescriptreact", "vue", "csharp", "kotlin", "swift", "cpp", "python"],
+      ...["javascript", "java", "go", "c", "html", "sql", "markdown"],
+    ].map((id) => ({ id, name: id, ext: id, extensions: [id] }));
+    const infer = (language: string, text: string) =>
+      scratchLanguageForSelection(source(language, "/p/file"), text, langs)?.id;
+
+    expect(infer("typescript", 'import { a } from "./a";\nconst b: number = a;')).toBe("typescript");
+    expect(infer("typescriptreact", '<div className="a">{name}</div>')).toBe("typescriptreact");
+    expect(infer("vue", "<script setup>\nconst a = 1;\n</script>")).toBe("vue");
+    expect(infer("csharp", "public class Foo : Bar { }")).toBe("csharp");
+    expect(infer("kotlin", "private class Foo(val a: Int)")).toBe("kotlin");
+    expect(infer("swift", "func greet(name: String) -> String { name }")).toBe("swift");
+    expect(infer("cpp", '#include "widget.h"')).toBe("cpp");
+    expect(infer("python", "with Session() as session:\n    session.execute(select(User))")).toBe("python");
+
+    // Prose says nothing about the fragment, and a string in code can hold a query or a page.
+    expect(infer("markdown", "func main() {}")).toBe("go");
+    expect(infer("markdown", "with recent (id) as (\n  select id from users\n)\nselect * from recent")).toBe("sql");
+    expect(infer("java", "SELECT id FROM users")).toBe("sql");
+    expect(infer("java", "<div>Hello</div>")).toBe("html");
+  });
+
   it("matches every source extension, including compound and upper-case extensions", () => {
     expect(scratchLanguageForSelection(source("unknown", "/p/types.PYI"), "value = 42", SELECTION_LANGS)?.id).toBe(
       "python",
@@ -223,6 +247,52 @@ describe("creating scratch files", () => {
     expect(files.has("/data/scratches/scratch_1.java")).toBe(true);
     expect(events).toEqual([["/data/scratches/scratch_1.java"]]);
     expect(opened).toEqual(["/data/scratches/scratch_1.java"]);
+  });
+
+  it("takes the next free name when the picked one is created meanwhile, as IDEA does", async () => {
+    const java = LANGS.find((l) => l.id === "java")!;
+    const exists = (p: string) => new IpcError({ kind: "alreadyExists", message: `${p} already exists` });
+    vi.spyOn(backend, "createFile").mockImplementation(async (p, text) => {
+      if (files.has(p)) throw exists(p);
+      files.add(p);
+      contents.set(p, text);
+    });
+    // The shortcut pressed twice in a row: both runs read the folder before either creates its file.
+    expect(await Promise.all([createScratch(java, "a"), createScratch(java, "b")])).toEqual([
+      "/data/scratches/scratch_1.java",
+      "/data/scratches/scratch_2.java",
+    ]);
+    expect(contents.get("/data/scratches/scratch_1.java")).toBe("a");
+    expect(contents.get("/data/scratches/scratch_2.java")).toBe("b");
+    // Another window creates scratch_3 between this run's listing and its create.
+    const listNames = backend.listNames;
+    vi.spyOn(backend, "listNames").mockImplementationOnce(async (dir) => {
+      const names = await listNames(dir);
+      files.add("/data/scratches/scratch_3.java");
+      return names;
+    });
+    expect(await createScratch(java)).toBe("/data/scratches/scratch_4.java");
+    expect(opened).toEqual([
+      "/data/scratches/scratch_1.java",
+      "/data/scratches/scratch_2.java",
+      "/data/scratches/scratch_4.java",
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("reports an existing name it cannot see, and other failures, without retrying", async () => {
+    const create = vi.spyOn(backend, "createFile");
+    create.mockRejectedValueOnce(new IpcError({ kind: "alreadyExists", message: "scratch_1.java already exists" }));
+    create.mockRejectedValueOnce(new IpcError({ kind: "permissionDenied", message: "read-only scratches directory" }));
+    const java = LANGS.find((l) => l.id === "java")!;
+    expect(await createScratch(java)).toBeNull();
+    expect(await createScratch(java)).toBeNull();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual([]);
+    expect(notify.mock.calls.map(([n]) => n.body)).toEqual([
+      "scratch_1.java already exists",
+      "read-only scratches directory",
+    ]);
   });
 
   it("fills a new scratch from its language's template, caret in the body; others start empty", async () => {
@@ -510,6 +580,23 @@ describe("new scratch buffer", () => {
       title: "Cannot create scratch buffer",
       body: "scratch backend unavailable",
     });
+  });
+
+  it("opens a buffer another window created after the folder was read, and shows it in this window", async () => {
+    vi.spyOn(backend, "createFile").mockImplementation(async (p) => {
+      files.add(p);
+      throw new IpcError({ kind: "alreadyExists", message: `${p} already exists` });
+    });
+    const events: string[][] = [];
+    const off = onIdeEvent("fsChanged", (e) => void events.push(e.created));
+    try {
+      expect(await newScratchBuffer()).toBe("/data/scratches/buffer1.txt");
+    } finally {
+      off();
+    }
+    expect(opened).toEqual(["/data/scratches/buffer1.txt"]);
+    expect(events).toEqual([["/data/scratches/buffer1.txt"]]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("reports creation failures without opening the buffer or announcing a file", async () => {

@@ -21,7 +21,7 @@ export interface DiffSource {
    */
   diff?(): DiffData | null | Promise<DiffData | null>;
   /** Show Diff the view's own way (a diff in front of a dialog, its own window); default: {@link diff} in the editor. */
-  show?(): void | Promise<void>;
+  show?(options?: { newWindow: boolean }): void | Promise<void>;
 }
 
 const sources = new Map<Element, DiffSource>();

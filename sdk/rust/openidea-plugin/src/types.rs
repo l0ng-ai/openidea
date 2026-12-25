@@ -58,6 +58,14 @@ pub enum LogLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, from [`crate::host::appearance`] (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// Severity of [`crate::host::notify`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationLevel {
@@ -126,6 +134,17 @@ impl Document {
         let end = crate::text::offset(&self.text, range.end)?;
         self.text.get(start.min(end)..end.max(start))
     }
+}
+
+/// A snapshot of the running call's time limits in whole milliseconds (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallBudget {
+    /// Time left for the answer after queueing. `None` means the caller waits
+    /// for the whole call, while `Some(0)` means less than a millisecond remains.
+    pub answer_ms: Option<u32>,
+    /// Time until interruption, including any task renewals so far and
+    /// limited by the caller's hard deadline, if any.
+    pub interrupt_ms: u32,
 }
 
 /// What `activate` receives.
@@ -223,6 +242,13 @@ pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+/// A page from a [searchable picker](crate::host::pick_search).
+pub struct PickPage {
+    pub items: Vec<PickItem>,
+    /// Opaque continuation for the same query. None ends pagination.
+    pub next: Option<String>,
 }
 
 impl PickItem {
@@ -414,12 +440,17 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    /// The OS keyboard layout or IME open state changed (`Event::Other`
+    /// `"input-method-changed"`, JSON `{language, hkl, imeOpen}`, requires
+    /// `events.input`; API 1.25).
+    InputMethodChanged,
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     /// Contributions to a point this plugin declares changed: JSON array of point ids (`Event::Other`).
     ExtensionsChanged,
     FileOpened,
@@ -435,6 +466,12 @@ pub enum EventKind {
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report): JSON object (`Event::Other`).
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26): JSON `{paths, full}` (`Event::ProblemsChangedPaths`).
+    ProblemsChangedPaths,
+    /// A window took the focus: when the user switches to it, when it opens, and once when the
+    /// plugin subscribes (`Event::Other` `"window-focused"`; API 1.26). The invocation is the
+    /// focused window's.
+    WindowFocused,
     Scheduled,
     /// A project was closed (or its window closed): the project root path (`Event::ProjectClosed`).
     ProjectClosed,
@@ -448,6 +485,12 @@ pub enum EventKind {
     /// A Java debug session redefined classes through HotSwap (`Event::Other`
     /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
     JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
+    /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
+    AgentLimitsChanged,
+    /// The native HTTP Client active environment changed (`Event::Other`
+    /// `"http-environment-changed"`, JSON `{path, environment}`; requires `events`).
+    HttpEnvironmentChanged,
 }
 
 impl EventKind {
@@ -459,11 +502,13 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
@@ -473,11 +518,15 @@ impl EventKind {
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
+            Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
+            Self::HttpEnvironmentChanged => "http-environment-changed",
             Self::Scheduled => "scheduled",
         }
     }
@@ -491,6 +540,18 @@ pub struct RunOutputEvent {
     pub config_id: Option<String>,
     pub stream: String,
     pub text: String,
+}
+
+/// Paths whose problems changed, delivered by `problems-changed-paths` events (API 1.26).
+/// Read `paths` with [`crate::host::problems`]`(Some(path))`, or everything with
+/// `problems(None)` when `full` is true.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemsChangedPaths {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -634,6 +695,9 @@ pub enum Event {
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
     /// paths, and `project` is the project the watch belongs to.
     WatchedFilesChanged(FilesChanged),
+    /// Problems of specific files changed (API 1.26). Re-read `paths` with
+    /// [`crate::host::problems`]`(Some(path))`, or all problems when `full` is true.
+    ProblemsChangedPaths(ProblemsChangedPaths),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {
         kind: String,
@@ -785,6 +849,8 @@ pub struct HttpRequest {
     pub url: String,
     /// `{{secret:<name>}}` in a value is filled in by the IDE.
     pub headers: Vec<(String, String)>,
+    /// API 1.23 fills `{{secret:<name>}}` in UTF-8 bodies before sending.
+    /// For form-urlencoded requests, each substituted value is percent-encoded.
     pub body: Option<Vec<u8>>,
     pub timeout_ms: Option<u32>,
 }
@@ -817,6 +883,17 @@ impl HttpResponse {
     }
 }
 
+/// Approval of a declared executable, without exposing its path (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Ready,
+    NotGranted,
+    /// Permission granted, but the executable was missing at grant time.
+    NotApproved,
+    /// The approved file changed or was removed. Review it in Settings.
+    Changed,
+}
+
 /// What a process printed (see [`crate::host::run_process`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {
@@ -824,49 +901,6 @@ pub struct ProcessOutput {
     pub status: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_the_ide_uses() {
-        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
-        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
-        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
-        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
-        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
-    }
-
-    #[test]
-    fn decodes_document_and_websocket_events() {
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
-        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
-        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
-
-        let document = Document { version: 7, text: "a😀b".into() };
-        let change = DocumentChanged {
-            path: "/p/a.rs".into(),
-            project: None,
-            base_version: 7,
-            version: 8,
-            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
-        };
-        assert_eq!(
-            change.text_edits(&document).unwrap(),
-            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
-        );
-    }
 }
 
 /// A notification button invoking a command declared by this plugin.
@@ -920,6 +954,11 @@ impl Event {
             && let Ok(id) = serde_json::from_str(&data)
         {
             return Self::Timer(id);
+        }
+        if kind == "problems-changed-paths"
+            && let Ok(change) = serde_json::from_str(&data)
+        {
+            return Self::ProblemsChangedPaths(change);
         }
         Self::Other { kind, data }
     }
@@ -996,6 +1035,69 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A short label drawn over the text at `position` (API 1.25), for jump labels such as
+/// EasyMotion's: it covers the characters under it rather than pushing them aside.
+/// `text` is one line of 1-8 characters; absent colors keep the label's accent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+}
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions keep
+/// the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationFont {
+    pub family: Option<DecorationFontFamily>,
+    /// Percentage of the editor font size, 50-200.
+    pub size_percent: Option<u16>,
+    pub weight: Option<DecorationFontWeight>,
+    pub style: Option<DecorationFontStyle>,
+}
+/// An editor annotation with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+    pub font: Option<DecorationFont>,
+}
+/// An inline label with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+    pub font: Option<DecorationFont>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1034,6 +1136,50 @@ pub struct NewTask {
     pub provider: String,
     pub prompt: String,
     pub fork: Option<RecordedSession>,
+}
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+/// Payload delivered by `agent-limits-changed` events (API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
+}
+/// Payload delivered by `http-environment-changed` events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentChangedEvent {
+    pub path: String,
+    pub environment: Option<String>,
+}
+/// A fresh, read-only observation of the invoking window's system input source (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodSnapshot {
+    /// Opaque, platform-specific identifier; never interpret this as a language code.
+    pub source_id: String,
+    /// A language tag, when supplied by the operating system.
+    pub language: Option<String>,
+    /// OS-reported IME open/closed state. Unknown on platforms without a corresponding flag.
+    pub ime_open: Option<bool>,
+}
+
+/// Payload delivered by `input-method-changed` events (API 1.25).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodChangedEvent {
+    /// `CN` while a Chinese layout's IME is open, `EN` otherwise.
+    pub language: String,
+    /// Active keyboard layout, as 8 hex digits of its Win32 HKL value.
+    pub hkl: String,
+    /// Whether the IME is open.
+    pub ime_open: bool,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1107,6 +1253,70 @@ pub struct SdkInfo {
     pub source: String,
     pub home: Option<String>,
     pub active: bool,
+}
+
+/// Project Structure a plugin contributes with [`crate::Project::set_structure`] (API 1.24):
+/// project-relative, `/`-separated folders, libraries and module JDKs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectStructure {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes with [`crate::Project::set_script_libraries`]
+/// (API 1.26): what JavaScript and TypeScript code without a `tsconfig.json` /
+/// `jsconfig.json` knows beyond its own files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute paths of `.d.ts` / `.js` files the plugin may read, at most 1,000.
+    pub files: Vec<String>,
+    /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty keeps
+    /// the default, which includes the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
+}
+
+/// A library of a [`ProjectStructure`]: jars or class folders with their sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    /// Unique within the contribution.
+    pub name: String,
+    /// Absolute or project-relative jars or class folders.
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`ProjectStructure`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    /// The module folder relative to the project root; `.` for the root.
+    pub path: String,
+    /// A JDK path [`crate::Project::sdks`] lists for `jdk`.
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    /// What the module depends on, in classpath order.
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A dependency of a [`StructureModule`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` (`target` is another module's path) or `library` (`target` is a library name).
+    pub kind: String,
+    pub target: String,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+    /// Whether modules depending on this one see it too.
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by [`crate::Project::artifacts`] (API 1.21).
@@ -1267,6 +1477,14 @@ pub struct GitActionContext {
     pub branch: Option<GitActionBranch>,
 }
 
+/// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
+}
+
 /// A native comparison of two full commit object IDs in a Git repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevisionComparison {
@@ -1310,4 +1528,57 @@ pub struct DatabaseQueryResult {
     pub affected: Option<u64>,
     pub has_more: bool,
     pub elapsed_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_ide_uses() {
+        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
+        assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
+        assert_eq!(EventKind::WindowFocused.name(), "window-focused");
+        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
+        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
+        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
+        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
+    }
+
+    #[test]
+    fn decodes_document_and_websocket_events() {
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
+        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
+        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
+        let problems =
+            Event::from_other("problems-changed-paths".into(), r#"{"paths":["/p/a.rs"],"full":false}"#.into());
+        assert_eq!(
+            problems,
+            Event::ProblemsChangedPaths(ProblemsChangedPaths { paths: vec!["/p/a.rs".into()], full: false })
+        );
+        let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
+        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
+
+        let document = Document { version: 7, text: "a😀b".into() };
+        let change = DocumentChanged {
+            path: "/p/a.rs".into(),
+            project: None,
+            base_version: 7,
+            version: 8,
+            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
+        };
+        assert_eq!(
+            change.text_edits(&document).unwrap(),
+            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
+        );
+    }
 }

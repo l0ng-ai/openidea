@@ -2,13 +2,27 @@
  * Spring request-path index: the project's mapping sources scanned and parsed once, then kept up
  * to date file by file as Java / Kotlin files change.
  */
-import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type ProjectInfo, type RouteSource } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
-import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import {
+  endpointsChanged,
+  onBuildSynced,
+  registerEndpointProvider,
+  type EndpointEntry,
+} from "@/workbench/contributions";
 import { constantPool, resetConstantPool } from "./constants";
 import { controllersOf, mappedInterfaces } from "./endpoints";
-import { controllerMethods, feignMethods, type HttpShape } from "./feign";
+import {
+  controllerMethods,
+  feignMethods,
+  inheritedMethods,
+  interfacesIn,
+  MAX_NAVIGATION_SOURCE,
+  type HttpShape,
+  type InterfacesNamed,
+  type MappingInterface,
+} from "./feign";
 import { parseSource, type SourceFile } from "./source";
 
 interface ControllerTarget extends HttpShape {
@@ -17,10 +31,17 @@ interface ControllerTarget extends HttpShape {
 interface ClientSource extends ControllerTarget {
   service: string | null;
 }
+/** Controllers whose mappings are declared on the interfaces they implement. */
+export interface InheritedIndex {
+  controllers: ControllerTarget[];
+  named: InterfacesNamed;
+  sources: ReadonlyMap<string, { text: string; file: SourceFile | null }>;
+}
 interface RouteIndex {
   routes: EndpointEntry[];
   controllers: ControllerTarget[];
   clients: ClientSource[];
+  inherited: InheritedIndex;
 }
 
 /** More changed files than this at once (a branch switch) rescan the project instead. */
@@ -72,7 +93,7 @@ export function registerSpringEndpointProvider(): () => void {
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     // Files may stop or start counting as the project's.
     if (e.ignoreRules?.length) {
-      clearRouteIndex();
+      clearRouteIndex(e);
       endpointsChanged();
       return;
     }
@@ -89,17 +110,47 @@ export function registerSpringEndpointProvider(): () => void {
       } else if (mayBeIndexedFolder(p, kind === "dotted")) dirs.push(normal(p));
     }
     const recreated = dirs.length ? new Set(created.map(normal)) : null;
-    sourcesChanged([
-      ...read.map((p) => [p, "read"] as const),
-      ...gone.map((p) => [p, "gone"] as const),
-      ...dirs.filter((p) => !recreated?.has(p)).map((p) => [p, "gone under"] as const),
-    ]);
+    sourcesChanged(
+      [
+        ...read.map((p) => [p, "read"] as const),
+        ...gone.map((p) => [p, "gone"] as const),
+        ...dirs.filter((p) => !recreated?.has(p)).map((p) => [p, "gone under"] as const),
+      ],
+      e,
+    );
   });
   // Generated sources (an OpenAPI `…Api` under `target/`) are added and deleted outside `fsChanged`.
   const excluded = onIdeEvent("excludedDirsChanged", (e) => {
     if (e.dirs.some((p) => isGenerated(`${ipcPath(p)}/`))) generatedMoved = true;
   });
+  // One import can report roots, sync completion and a classpath change. Invalidate
+  // immediately for direct lookups, but let the window refresh once for a burst.
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  function dependenciesChanged(rootsChanged = false) {
+    if (rootsChanged) clearRouteIndex();
+    else {
+      if (cached) cached.result = null;
+      resetConstantPool();
+      for (const listener of invalidators) listener("dependencies");
+    }
+    clearTimeout(refresh);
+    refresh = setTimeout(endpointsChanged, 100);
+  }
+  const synced = onBuildSynced((_, ok) => {
+    if (ok) dependenciesChanged();
+  });
+  const classpath = onIdeEvent("lspRefresh", (e) => {
+    if (e.kind === "javaClasspath") dependenciesChanged();
+  });
+  const roots = onIdeEvent("projectRootsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (!project || project.root === e.root) dependenciesChanged(true);
+  });
   return () => {
+    clearTimeout(refresh);
+    roots();
+    classpath();
+    synced();
     unsubscribe();
     excluded();
     unregister();
@@ -168,22 +219,35 @@ export function routeSourceTouched(path: string) {
 }
 
 /** Marks changes to be looked at again on the next search, which works every route out again. */
-function sourcesChanged(changes: (readonly [string, Change])[]) {
+function sourcesChanged(changes: (readonly [string, Change])[], event?: object) {
   if (!changes.length) return;
   for (const [path, change] of changes) pending.set(path, change);
-  if (pending.size > MAX_FILE_UPDATES || generatedMoved) clearRouteIndex();
+  if (pending.size > MAX_FILE_UPDATES || generatedMoved) clearRouteIndex(event);
   else if (cached) cached.result = null;
   // Constants may come from any changed class, or from one that was missing.
   resetConstantPool();
   endpointsChanged();
 }
 
+type JavaRouteInvalidator = (change: "sources" | "dependencies", event?: object) => void;
+const invalidators = new Set<JavaRouteInvalidator>();
+
+/** Registers a peer Java route cache (JAX-RS) to clear alongside Spring before `endpointsChanged` fires. */
+export function onJavaRouteInvalidated(listener: JavaRouteInvalidator): () => void {
+  invalidators.add(listener);
+  return () => {
+    invalidators.delete(listener);
+  };
+}
+
 /** Forgets the index, so the next search rescans the project. */
-export function clearRouteIndex() {
+export function clearRouteIndex(event?: object) {
   cached = null;
   pending = new Map();
   generatedMoved = false;
+  invalidateJavaRouteScan();
   resetConstantPool();
+  for (const listener of invalidators) listener("sources", event);
 }
 
 /** The project's routes, scanned once per project and kept in memory. */
@@ -195,18 +259,22 @@ export function controllerIndex(root: string | null): Promise<ControllerTarget[]
   return index(root).then((result) => result.controllers);
 }
 
+export function inheritedIndex(root: string): Promise<InheritedIndex> {
+  return index(root).then((result) => result.inherited);
+}
+
 export function feignClientIndex(root: string): Promise<ClientSource[]> {
   return index(root).then((result) => result.clients);
 }
 
 function index(root: string | null): Promise<RouteIndex> {
-  if (!root) return Promise.resolve({ routes: [], controllers: [], clients: [] });
+  if (!root) return Promise.resolve({ routes: [], controllers: [], clients: [], inherited: inheritedFrom(new Map()) });
   const current = useProject.getState().project;
   const project = current?.root === root ? current : null;
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
   if (cached?.key !== key) {
     pending = new Map();
-    cached = { key, sources: scan(root, project), result: null, folders: null };
+    cached = { key, sources: scan(root, project, key), result: null, folders: null };
   }
   const entry = cached;
   if (entry.result && !pending.size) return entry.result;
@@ -243,10 +311,39 @@ function sourceAt(root: string, project: ProjectInfo | null, path: string, text:
   return { path, base, text, clients, file };
 }
 
-async function scan(root: string, project: ProjectInfo | null): Promise<Map<string, Source>> {
+let scanEpoch = 0;
+let inflightJavaScan: { key: string; epoch: number; promise: Promise<RouteSource[]> } | null = null;
+
+/** Prevents any in-flight Java scan started before an invalidation from being reused. */
+export function invalidateJavaRouteScan(): void {
+  scanEpoch++;
+  inflightJavaScan = null;
+}
+
+/** Coalesces concurrent Spring + JAX-RS project scans for the same project key and epoch into one backend walk. */
+export function scanJavaRouteSources(key: string): Promise<RouteSource[]> {
+  const epoch = scanEpoch;
+  if (inflightJavaScan && inflightJavaScan.key === key && inflightJavaScan.epoch === epoch) {
+    return inflightJavaScan.promise;
+  }
+  const promise = call(commands.springRouteSources()).finally(() => {
+    if (inflightJavaScan?.promise === promise) inflightJavaScan = null;
+  });
+  inflightJavaScan = { key, epoch, promise };
+  return promise;
+}
+
+/** Whether `text` may declare a mapping, or be a controller that takes its mappings from an interface. */
+export function isSpringCandidate(text: string): boolean {
+  if (MAPPINGS.some((w) => text.includes(w)) && OWNERS.some((w) => text.includes(w))) return true;
+  return /@(?:[\w.]+\.)?(?:Rest)?Controller\b/.test(text);
+}
+
+async function scan(root: string, project: ProjectInfo | null, key: string): Promise<Map<string, Source>> {
   const sources = new Map<string, Source>();
-  for (const { path: raw, text } of await call(commands.springRouteSources())) {
+  for (const { path: raw, text } of await scanJavaRouteSources(key)) {
     const path = ipcPath(raw);
+    if (!isSpringCandidate(text)) continue;
     const source = sourceAt(root, project, path, text);
     if (source) sources.set(path, source);
   }
@@ -257,12 +354,7 @@ async function scan(root: string, project: ProjectInfo | null): Promise<Map<stri
 function declaresRoutes(path: string, text: string): boolean {
   const tooLarge =
     text.length > MAX_FILE_BYTES || (text.length * 3 > MAX_FILE_BYTES && utf8.encode(text).length > MAX_FILE_BYTES);
-  return (
-    !tooLarge &&
-    !path.split("/").includes("site-packages") &&
-    MAPPINGS.some((w) => text.includes(w)) &&
-    OWNERS.some((w) => text.includes(w))
-  );
+  return !tooLarge && !path.split("/").includes("site-packages") && isSpringCandidate(text);
 }
 const utf8 = new TextEncoder();
 
@@ -327,6 +419,27 @@ function comparePaths(a: string, b: string): number {
   return x.length - y.length;
 }
 
+/** The controllers of `sources` that implement mapped interfaces, `named` finding those. */
+export function inheritedControllers(sources: InheritedIndex["sources"], named: InterfacesNamed): ControllerTarget[] {
+  return [...sources].flatMap(([path, { text, file }]) =>
+    file ? inheritedMethods(path, text, named, file).map((method) => ({ ...method, path })) : [],
+  );
+}
+
+function inheritedFrom(sources: InheritedIndex["sources"]): InheritedIndex {
+  const interfaces = new Map<string, MappingInterface[]>();
+  for (const [path, { text, file }] of sources) {
+    if (!file || text.length > MAX_NAVIGATION_SOURCE) continue;
+    for (const found of interfacesIn(path, file)) {
+      const same = interfaces.get(found.cls.name);
+      if (same) same.push(found);
+      else interfaces.set(found.cls.name, [found]);
+    }
+  }
+  const named: InterfacesNamed = (name) => interfaces.get(name) ?? [];
+  return { controllers: inheritedControllers(sources, named), named, sources };
+}
+
 /** Every route worked out from the parsed sources, as a full scan does. */
 async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   const files = [...sources.values()].flatMap((s) => (s.file ? [s.file] : []));
@@ -362,7 +475,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
       }
     }
   }
-  return { routes, controllers, clients };
+  return { routes, controllers, clients, inherited: inheritedFrom(sources) };
 }
 
 function lineStarts(text: string): number[] {

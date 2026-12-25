@@ -12,7 +12,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { cmakeConfigName } from "./cmake";
 import { buildRows, ConfigChooserOverlay } from "./ConfigChooser";
-import { loadConfigs, resetRuns, toggleAllConfigurations, togglePinned, useRun } from "./store";
+import { loadConfigs, resetRuns, selectConfig, toggleAllConfigurations, togglePinned, useRun } from "./store";
 
 const config = (id: string, kind = "npm"): RunConfig => ({
   id,
@@ -68,10 +68,38 @@ it("lists pinned configurations first, in pin order, and not again in their grou
   expect(names(buildRows(configs, "s", null, [], ["serve"]))).toEqual(["[Pinned]", "serve", "---", "edit"]);
 });
 
+it("moves a selection the IDE made to an Android app the Gradle sync found, never a chosen one", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  // The Gradle sync found an Android app.
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("app", "android")] }));
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("app");
+  selectConfig("serve");
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+});
+
+it("keeps the selection the IDE made when a better configuration of another kind appears", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("boot", "spring-boot")] }));
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+});
+
 it("adds and selects a Unity attach configuration without hiding other configurations", async () => {
   useProject.setState({ project: { root: "/pinned", unity: {} } as never });
   await loadConfigs();
-  expect(useRun.getState().configs.map((c) => c.id)).toEqual(["build", "serve", "App", "unity-editor"]);
+  expect(useRun.getState().configs.map((c) => c.id)).toEqual([
+    "build",
+    "serve",
+    "App",
+    "unity-editor",
+    "unity-console",
+    "unity-test:editMode",
+    "unity-test:playMode",
+  ]);
   expect(useRun.getState().selectedId).toBe("unity-editor");
   await loadConfigs();
   expect(useRun.getState().configs.filter((c) => c.kind === "unity-editor")).toHaveLength(1);
@@ -81,7 +109,13 @@ it("keeps a configuration whose id collides with the Unity default", async () =>
   useProject.setState({ project: { root: "/pinned", unity: {} } as never });
   ipc.runConfigs.mockResolvedValue({ status: "ok", data: [config("unity-editor")] });
   await loadConfigs();
-  expect(useRun.getState().configs.map((c) => c.id)).toEqual(["unity-editor", "unity-editor-attach"]);
+  expect(useRun.getState().configs.map((c) => c.id)).toEqual([
+    "unity-editor",
+    "unity-editor-attach",
+    "unity-console",
+    "unity-test:editMode",
+    "unity-test:playMode",
+  ]);
   expect(useRun.getState().selectedId).toBe("unity-editor-attach");
 });
 
@@ -359,6 +393,9 @@ it("marks a configuration recent when a run or debug session starts", async () =
   // A rerun reuses the session with a new start time.
   useRun.setState({ sessions: [session("build", 3)] });
   expect(useRun.getState().recent).toEqual(["build", "App"]);
+  // A one-off run without a configuration takes no place in the list.
+  useRun.setState({ sessions: [session("not-listed", 4)] });
+  expect(useRun.getState().recent).toEqual(["build", "App"]);
   off();
   useDebugRunSessions.setState({ sessions: [] });
   for (let i = 0; i < MAX_RECENT + 2; i++) markRecent(`c${i}`);
@@ -366,4 +403,16 @@ it("marks a configuration recent when a run or debug session starts", async () =
   resetRuns();
   await loadConfigs();
   expect(useRun.getState().recent[0]).toBe(`c${MAX_RECENT + 1}`);
+});
+
+it("keeps row keys unique when a configuration's id equals its type", () => {
+  const same = [config("phpunit", "phpunit"), config("other", "phpunit"), config("serve")];
+  for (const rows of [
+    buildRows(same, ""),
+    buildRows(same, "", null, [], ["serve"], [], true),
+    buildRows([...same, config("a"), config("b"), config("c"), config("d")], "", null, [], ["serve"], [], true),
+  ]) {
+    const keys = rows.map((r) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  }
 });

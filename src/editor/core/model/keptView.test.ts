@@ -18,7 +18,7 @@ import { breakpointsOf, loadBreakpoints, toggleBreakpoint } from "@/features/deb
 import { createMemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { DocumentManager, useDocMeta } from "./document";
-import { EditorSlot, type SlotHost } from "./slot";
+import { EditorSlot, releaseKeptViews, type SlotHost } from "./slot";
 
 const host: SlotHost = {
   onFocus: () => {},
@@ -178,5 +178,20 @@ describe("a hidden tab's kept view", () => {
     backend.patch(model.doc, [{ from: 0, to: 0, insert: "x\n" }]);
     expect(slot.mount(document.body)).toBe(view);
     expect(view.scrollDOM.scrollTop).toBe(400);
+  });
+
+  it("releases kept views on cache clear while preserving document state and selection", async () => {
+    const { slot } = await open("/p/a.txt", "alpha\nbeta\ngamma\n");
+    const view = slot.mount(document.body);
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    slot.unmount();
+
+    expect(releaseKeptViews()).toBe(1);
+    expect(releaseKeptViews()).toBe(0);
+
+    const rebuilt = slot.mount(document.body);
+    expect(rebuilt).not.toBe(view);
+    expect(rebuilt.state.doc.toString()).toBe("alpha\nbeta\ngamma\n");
+    expect(rebuilt.state.selection.main).toMatchObject({ anchor: 6, head: 10 });
   });
 });

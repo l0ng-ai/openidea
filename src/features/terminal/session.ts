@@ -5,13 +5,24 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
+import { recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
+import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
-import { call, commands, isTauri, type TerminalId } from "@/platform/ipc";
+import {
+  call,
+  callDesktop,
+  commands,
+  isTauri,
+  type TerminalAttach,
+  type TerminalId,
+  type TerminalSessionInfo,
+} from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
@@ -45,10 +56,12 @@ import { ownTerminalInput } from "./imeInput";
 import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
+import { commandSession } from "@/platform/hostCommands";
 import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
+import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
 import { osc52Text } from "./osc52";
 import {
@@ -91,6 +104,8 @@ export interface SessionSnapshot {
   appTitle: string | null;
   /** A command is running (shell integration's OSC 133 C … D), or the session runs a non-shell program. */
   commandRunning: boolean;
+  /** An SSH connection's shell: its titles come from the remote host. */
+  ssh?: boolean;
   /**
    * The running program's own progress report (OSC 9;4, #3831): "active" while it
    * shows itself as working, "cleared" once it reports being done, null while it
@@ -140,8 +155,15 @@ export interface SessionOptions {
      */
     keepOpen?: boolean;
     env?: Record<string, string>;
+    ssh?: boolean;
     spawn?: (cols: number, rows: number, output: Channel<string>) => Promise<import("@/bindings").TerminalInfo>;
     onExit?: (status: number | null, closed: boolean) => void;
+    /**
+     * The spawn opened the PTY in the desktop process (an SSH session: `ssh_open_terminal` is
+     * a desktop command). Even in a remote window the PTY's input, resize and close then go
+     * to the desktop (#9993), not to the remote server's terminal with the same id.
+     */
+    desktopPty?: boolean;
   };
   /**
    * Restored tabs only: the project root, used when `cwd` no longer exists
@@ -150,6 +172,7 @@ export interface SessionOptions {
   fallbackRoot?: string;
   /** Existing backend PTY id to reattach to before falling back to spawning a fresh shell. */
   attachTerminalId?: TerminalId | null;
+  attachDesktopPty?: boolean;
   /** Do not spawn a fresh shell if `attachTerminalId` is no longer running (CLI editor tabs). */
   onlyAttach?: boolean;
 }
@@ -165,23 +188,9 @@ const CLEAR_LINE_KEY = "\x1b[9999~";
 const ENV_MARK = "OpenIDEA;Env;";
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
-let audio: AudioContext | null = null;
-
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
 function beep() {
-  try {
-    audio ??= new AudioContext();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.08, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.12);
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + 0.13);
-  } catch {
-    /* no audio */
-  }
+  playTone({ fadeSec: 0.12, durationSec: 0.13 });
 }
 
 /** The terminal font for `t`, resolved against the current editor font (also used by embedded terminals). */
@@ -198,30 +207,30 @@ const CURSOR: Record<TerminalSettingsValid["cursorShape"], "block" | "underline"
 
 const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
-export async function openExternal(url: string) {
+export async function openExternal(url: string, allowHandlers = false) {
   try {
-    if (isTauri()) {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
 }
 
 /**
- * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser.
+ * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser by default so
+ * sign-in links never reach plugin URL handlers.
  * xterm's default confirms with `window.confirm` and then calls `window.open`,
  * which does nothing in the app's webview.
  */
-export const LINK_HANDLER: ILinkHandler = {
-  activate: (event, uri) => {
-    event.preventDefault();
-    if (/^https?:\/\//i.test(uri)) void openExternal(uri);
-  },
-};
+export function createLinkHandler(allowHandlers = false): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(uri)) void openExternal(uri, allowHandlers);
+    },
+  };
+}
+
+export const LINK_HANDLER: ILinkHandler = createLinkHandler(false);
 
 export async function openFileLink(link: Extract<TerminalLink, { kind: "file" }>, cwd: string) {
   const selection = link.line ? { line: link.line - 1, col: Math.max(0, (link.col ?? 1) - 1) } : undefined;
@@ -274,10 +283,66 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
-/** The part of xterm's internal decoration list used to flush pending deletions. */
-interface SortedDecorations {
-  _flushCleanupDeleted?(): void;
+/** The parts of xterm's internal decoration service {@link removeDecorationsByReference} relies on. */
+interface DecorationService {
+  _decorations: { _array: IDecoration[]; delete(decoration: IDecoration): boolean; _flushCleanupDeleted(): void };
+  _lineCache: { _decorationsByLine: Map<number, IDecoration[]> };
 }
+
+/**
+ * Makes xterm find a disposed decoration by reference when its lookup by marker line misses. The list is
+ * sorted by that line, but a disposed marker's line turns -1: erasing the screen (`clear`) disposes the
+ * markers first, and the search addon disposes one while its decoration's deletion is still pending
+ * (#8547). The missed decoration kept colouring whatever was printed on its row next (#12283).
+ */
+function removeDecorationsByReference(term: Terminal) {
+  const service = (term as unknown as { _core?: { _decorationService?: Partial<DecorationService> } })._core
+    ?._decorationService;
+  const list = service?._decorations;
+  const byLine = service?._lineCache?._decorationsByLine;
+  if (!list?._flushCleanupDeleted || !list._array || !byLine) return;
+  const remove = list.delete.bind(list);
+  list.delete = (decoration) => {
+    let removed = remove(decoration);
+    // Flush each deletion while its marker still has its line.
+    list._flushCleanupDeleted();
+    const index = removed ? -1 : list._array.indexOf(decoration);
+    if (index >= 0) {
+      list._array.splice(index, 1);
+      removed = true;
+    }
+    // The row xterm filed it under can be out of date too, after lines were inserted or deleted.
+    for (const [line, row] of byLine) {
+      const at = row.indexOf(decoration);
+      if (at >= 0) row.splice(at, 1);
+      if (!row.length) byLine.delete(line);
+    }
+    return removed;
+  };
+}
+
+/**
+ * What disposing a session does to its PTY: `true` ends it, `false` leaves it running (a remote
+ * daemon's, reattached later), `"release"` hands it to the project's other windows when the
+ * project stays open in one (a desktop and a paired phone), else ends it.
+ */
+export type Dispose = boolean | "release";
+
+/** `desktop`: the PTY lives in the desktop process (an SSH session), not the remote server (#9993). */
+function endPty(id: number, how: Dispose, desktop = false) {
+  if (how === "release") {
+    void (desktop ? callDesktop("term_release", { id }).catch(() => {}) : commands.termRelease(id));
+  } else if (how) {
+    void (desktop ? callDesktop("term_kill", { id }).catch(() => {}) : commands.termKill(id));
+  }
+}
+
+export interface TerminalFontZoomState {
+  size: number;
+  offset: number;
+}
+
+let activeTerminalZoomIndicator: { session: TerminalSession; dismiss: () => void } | null = null;
 
 export class TerminalSession {
   readonly key: string;
@@ -287,6 +352,7 @@ export class TerminalSession {
   private readonly searchAddon = new SearchAddon({ highlightLimit: 2000 });
   private searchDecorations: ISearchOptions["decorations"] | null = null;
   private readonly searchListeners = new Set<(r: TerminalSearchResult) => void>();
+  private readonly fontZoomListeners = new Set<(zoom: TerminalFontZoomState | null) => void>();
   private selectingSearchMatch = false;
   private searchSelection = false;
   private readonly linkHighlights: LinkHighlightController;
@@ -297,6 +363,14 @@ export class TerminalSession {
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
   private opts: SessionOptions;
+  /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
+  get desktopPty() {
+    return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
+  }
+  /** The tab stays when the program ends (`command.keepOpen`). */
+  get keepOpen() {
+    return this.opts.command?.keepOpen === true;
+  }
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
   private opened = false;
@@ -307,13 +381,21 @@ export class TerminalSession {
   /** Bounds retries when the pane has no box yet, or xterm cannot measure a cell. */
   private fitAttempts = 0;
   private disposed = false;
-  private killOnDispose = true;
+  /** What disposing does to the PTY: end it, leave it running, or release it ([`Dispose`]). */
+  private onDispose: Dispose = true;
   private disposables: IDisposable[] = [];
   private resizeObserver: ResizeObserver | null = null;
   private readonly fitter = fitScheduler(() => this.doFit());
   private readonly ptyResize = settledResize((cols, rows) => this.resizePty(cols, rows));
   /** Keystrokes typed while the PTY is still starting; sent as soon as it exists. */
   private pendingInput = "";
+  /**
+   * Input typed while a write is in flight, sent as one write when it settles: concurrent
+   * writes have no order (the web server runs each request as its own task), so a fast burst
+   * could reach the shell scrambled and run as another command (#9346).
+   */
+  private queuedWrite: { pty: TerminalId; data: string } | null = null;
+  private writing = false;
   private outputTail = "";
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
@@ -401,19 +483,12 @@ export class TerminalSession {
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
-    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
-    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
-    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
-    // the search is closed (#8547). Flush each deletion while its marker still has its line.
-    const decorations = (
-      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
-    )._core?._decorationService?._decorations;
+    removeDecorationsByReference(this.term);
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
-      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
@@ -550,6 +625,13 @@ export class TerminalSession {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
+      {
+        dispose: registerToolPasteHistory(
+          this.host,
+          () => this.pasteFromHistory(),
+          () => !!this.clipboardTarget() && this.host.isConnected,
+        ),
+      },
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
@@ -574,26 +656,36 @@ export class TerminalSession {
   };
 
   private clipboardTarget = () => {
-    const remote = useRemote.getState().session;
+    const remote = commandSession();
     const id = this.ptyId;
     if (id === null || this.disposed) return null;
     const generation = this.generation;
     return {
       id,
-      supported: !remote || remote.commands.includes("term_store_image"),
+      desktopPty: this.desktopPty,
+      supported: this.desktopPty || !remote || remote.commands.includes("term_store_image"),
       remote: !!remote,
       shell: this.snapshot.title,
       current: () =>
-        !this.disposed &&
-        this.ptyId === id &&
-        this.generation === generation &&
-        useRemote.getState().session === remote,
+        !this.disposed && this.ptyId === id && this.generation === generation && commandSession() === remote,
     };
   };
 
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
     return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+  }
+  pasteFromHistory() {
+    const target = this.clipboardTarget();
+    if (!target) return;
+    openToolPasteHistory(
+      {
+        element: this.host,
+        canPaste: () => this.host.isConnected && target.current(),
+        focus: () => this.focus(),
+      },
+      (text) => this.paste(text),
+    );
   }
   /** Applies Settings › Tools › Terminal changes to a live session. */
   applySettings(t: TerminalSettingsValid) {
@@ -627,6 +719,8 @@ export class TerminalSession {
   /** Steps this terminal tab's font size by `delta` px (or resets to 0 when `delta === 0`). */
   stepFontSize(delta: number) {
     const base = fontFor(workflowSettings().terminal).size;
+    const beforeSize = this.term.options.fontSize;
+    const beforeZoom = this.fontZoom;
     if (delta === 0) {
       this.fontZoom = 0;
     } else {
@@ -638,6 +732,32 @@ export class TerminalSession {
       this.term.options.fontSize = targetSize;
       this.refit();
     }
+    if (delta === 0) {
+      this.emitFontZoom(null);
+    } else if (this.term.options.fontSize !== beforeSize || this.fontZoom !== beforeZoom) {
+      if (activeTerminalZoomIndicator && activeTerminalZoomIndicator.session !== this) {
+        activeTerminalZoomIndicator.dismiss();
+      }
+      activeTerminalZoomIndicator = { session: this, dismiss: () => this.emitFontZoom(null) };
+      this.emitFontZoom({ size: targetSize, offset: this.fontZoom });
+    }
+  }
+
+  onFontZoom(listener: (zoom: TerminalFontZoomState | null) => void): () => void {
+    this.fontZoomListeners.add(listener);
+    return () => {
+      this.fontZoomListeners.delete(listener);
+      if (this.fontZoomListeners.size === 0 && activeTerminalZoomIndicator?.session === this) {
+        activeTerminalZoomIndicator = null;
+      }
+    };
+  }
+
+  private emitFontZoom(state: TerminalFontZoomState | null) {
+    if (state === null && activeTerminalZoomIndicator?.session === this) {
+      activeTerminalZoomIndicator = null;
+    }
+    for (const listener of this.fontZoomListeners) listener(state);
   }
 
   get state(): SessionSnapshot {
@@ -656,6 +776,11 @@ export class TerminalSession {
 
   get hasSelection(): boolean {
     return this.term.hasSelection();
+  }
+
+  /** The program running asked for mouse events. */
+  get tracksMouse(): boolean {
+    return this.term.modes.mouseTrackingMode !== "none";
   }
 
   get isSearchSelection(): boolean {
@@ -801,7 +926,8 @@ export class TerminalSession {
     if (!textarea) return;
     // WKWebView: xterm drops commits IMEs without composition events inject (Doubao) and
     // misses text that lands after its textarea snapshot. Deliver those here.
-    if (usePlatform.getState().os === "macos") {
+    const os = usePlatform.getState().os;
+    if (os === "macos") {
       this.disposables.push({
         dispose: ownTerminalInput({ host: this.host, textarea, send: (data) => this.send(data) }),
       });
@@ -809,16 +935,34 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
+      // A voice shortcut's Meta would make xterm send the unconverted text.
+      if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();
       else this.ime.keystroke();
     };
+    // Keep xterm's start offset valid if the next composition begins before its timer runs.
+    const takeSuffix = (text: string | null) => {
+      if (!text || !textarea.value.endsWith(text)) return false;
+      textarea.value = textarea.value.slice(0, -text.length);
+      return true;
+    };
     const onInput = (e: InputEvent) => {
       if (e.inputType === "insertFromComposition" || e.inputType === "insertCompositionText") this.ime.input();
+      // xterm already sent direct input. Leaving it in a later keyCode-229 snapshot
+      // makes xterm send DEL when Enter clears the textarea before the diff runs.
+      if (os === "windows" && e.inputType === "insertText" && !e.isComposing && !this.ime.hasPendingInput) {
+        takeSuffix(e.data);
+      }
     };
     const onCompositionStart = () => this.ime.compositionStart();
-    // Bubble phase, i.e. after xterm's own listener: the rebase must land behind the emissions
-    // that xterm's composition and textarea-diff paths already scheduled.
-    const onCompositionEnd = () => this.ime.finish();
+    // Bubble phase, after xterm queued its read of the textarea.
+    const onCompositionEnd = (e: CompositionEvent) => {
+      const composed = this.ime.isComposing;
+      this.ime.finish();
+      // Enter can beat xterm's deferred selection update and flush an empty range.
+      // When WebView2 already applied the commit, send it now and leave its timer nothing to read.
+      if (os === "windows" && composed && takeSuffix(e.data)) this.term.input(e.data);
+    };
     this.host.addEventListener("keydown", onKeyDown, true);
     textarea.addEventListener("input", onInput, true);
     textarea.addEventListener("compositionstart", onCompositionStart, true);
@@ -836,7 +980,8 @@ export class TerminalSession {
 
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
-    if (this.ime.accept(data)) this.input(data);
+    const text = this.ime.remaining(data);
+    if (text && this.ime.accept(text)) this.input(text);
   }
 
   private writePtyOutput(chunk: string) {
@@ -883,7 +1028,9 @@ export class TerminalSession {
     if (this.disposed || this.ptyId === null) return;
     if (this.lastSize.cols === cols && this.lastSize.rows === rows) return;
     this.lastSize = { cols, rows };
-    void commands.termResize(this.ptyId, cols, rows);
+    void (this.desktopPty
+      ? callDesktop("term_resize", { id: this.ptyId, cols, rows }).catch(() => {})
+      : commands.termResize(this.ptyId, cols, rows));
   }
 
   /** Spawns the PTY with the current size. */
@@ -899,6 +1046,7 @@ export class TerminalSession {
       exitCode: null,
       appTitle: null,
       commandRunning: !!custom && !custom.shell,
+      ssh: custom?.ssh,
       progress: null,
     });
     if (!isTauri()) {
@@ -919,9 +1067,16 @@ export class TerminalSession {
       try {
         const attachCols = this.opened ? cols : 0;
         const attachRows = this.opened ? rows : 0;
-        const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
+        const attached = this.desktopPty
+          ? await callDesktop<TerminalAttach>("term_attach", {
+              id: attachId,
+              cols: attachCols,
+              rows: attachRows,
+              onOutput: channel,
+            })
+          : await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
-          if (this.disposed && this.killOnDispose && !this.opts.command?.onExit) void commands.termKill(attachId);
+          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose, this.desktopPty);
           return;
         }
         this.ptyId = attached.session.id;
@@ -932,6 +1087,8 @@ export class TerminalSession {
           title: attached.session.title || "Local",
           cwd: attached.session.cwd || this.snapshot.cwd,
           appTitle: attached.session.appTitle ?? this.snapshot.appTitle,
+          // SSH tabs are the desktop PTYs a remote project can reattach.
+          ssh: this.opts.attachDesktopPty,
           commandRunning: attached.session.commandRunning,
         });
         if (this.opened && (attachCols === 0 || this.term.cols !== attachCols || this.term.rows !== attachRows)) {
@@ -947,9 +1104,12 @@ export class TerminalSession {
         }
       }
     }
+    // A fresh shell after a stale attachment or a restart belongs to the project.
+    this.opts.attachDesktopPty = false;
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
+      const interactive = !custom || !!custom.shell;
       const shell = custom ? custom.program : shellPath;
       const args = custom ? custom.args : shellArgs;
       const cwd = await resolveStartCwd(this.opts.cwd, this.opts.fallbackRoot);
@@ -965,13 +1125,15 @@ export class TerminalSession {
                 env: custom?.onExit ? { ...custom.env } : { ...t.env, ...custom?.env },
                 cols,
                 rows,
-                shellIntegration: (!custom || !!custom.shell) && t.shellIntegration,
+                shellIntegration: interactive && t.shellIntegration,
+                useProjectSdks: interactive && t.useProjectSdks,
               },
               channel,
             ),
           );
       if (this.disposed || generation !== this.generation) {
-        if (!this.disposed || this.killOnDispose) void commands.termKill(info.id);
+        if (!this.disposed) endPty(info.id, true, this.desktopPty);
+        else endPty(info.id, this.onDispose, this.desktopPty);
         return;
       }
       this.ptyId = info.id;
@@ -992,6 +1154,10 @@ export class TerminalSession {
     return this.ptyId;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Backend PTY id for session persistence, including tabs waiting to attach. */
   get persistedTerminalId(): TerminalId | null {
     return this.ptyId ?? this.opts.attachTerminalId ?? null;
@@ -1007,6 +1173,7 @@ export class TerminalSession {
     const custom = this.opts.command;
     if (custom && !custom.shell) return true;
     try {
+      if (this.desktopPty) return await callDesktop<boolean>("term_is_busy", { id: this.ptyId });
       return await call(commands.termIsBusy(this.ptyId));
     } catch {
       return false;
@@ -1014,8 +1181,22 @@ export class TerminalSession {
   }
 
   /** Called when the backend reports the PTY exited. */
-  exited(code: number | null) {
+  async exited(code: number | null) {
     if (this.disposed) return;
+    // Desktop and server exit events share one untagged id space. A sibling may
+    // even have been removed from the tab strip before its exit arrives.
+    const id = this.ptyId;
+    const remote = useRemote.getState().session;
+    if (id !== null && remote?.commands.includes("term_list")) {
+      try {
+        const live = this.desktopPty
+          ? await callDesktop<TerminalSessionInfo[]>("term_list", {})
+          : await commands.termList();
+        if (this.disposed || this.ptyId !== id || live.some((pty) => pty.id === id)) return;
+      } catch {
+        return;
+      }
+    }
     this.ptyId = null;
     this.opts.command?.onExit?.(code, false);
     this.pendingInput = "";
@@ -1062,13 +1243,32 @@ export class TerminalSession {
     // Ctrl-C stops the running command: its D mark must not count as a completion (#3712).
     if (this.snapshot.commandRunning && data.includes("\x03")) this.commandInterrupted = true;
     this.activity.input(Date.now());
-    void call(commands.termWrite(this.ptyId, data)).catch((error) => {
-      notifications().notify({
-        level: "error",
-        title: tx("Cannot write to terminal"),
-        body: error instanceof Error ? tx(error.message) : String(error),
+    this.write(this.ptyId, data);
+  }
+
+  /** One write at a time, in typing order; input for a PTY that has since gone is dropped. */
+  private write(pty: TerminalId, data: string) {
+    if (this.writing) {
+      this.queuedWrite = this.queuedWrite?.pty === pty ? { pty, data: this.queuedWrite.data + data } : { pty, data };
+      return;
+    }
+    this.writing = true;
+    void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
+      .catch((error) => {
+        notifications().notify({
+          // Every further keystroke fails too: replace this terminal's error instead of stacking them.
+          key: `terminal-write-${this.key}`,
+          level: "error",
+          title: tx("Cannot write to terminal"),
+          body: error instanceof Error ? tx(error.message) : String(error),
+        });
+      })
+      .finally(() => {
+        this.writing = false;
+        const next = this.queuedWrite;
+        this.queuedWrite = null;
+        if (next && next.pty === this.ptyId) this.write(next.pty, next.data);
       });
-    });
   }
 
   /** Sends keystrokes buffered while the PTY was starting. */
@@ -1113,6 +1313,7 @@ export class TerminalSession {
   copySelection(): boolean {
     const text = this.term.getSelection();
     if (!text) return false;
+    recordClipboard(text);
     noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
     void writeClipboardText(text).catch(() => undefined);
     return true;
@@ -1246,10 +1447,12 @@ export class TerminalSession {
     return () => this.searchListeners.delete(listener);
   }
 
-  dispose(kill = true) {
+  dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
-    this.killOnDispose = kill;
+    // Only the server keeps its PTYs when leaving a remote project.
+    if (this.desktopPty && !kill) kill = "release";
+    this.onDispose = kill;
     if (kill && (this.snapshot.status === "running" || this.snapshot.status === "starting"))
       this.opts.command?.onExit?.(null, true);
     this.fitter.cancel();
@@ -1261,8 +1464,10 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (kill && this.ptyId !== null && !this.opts.command?.onExit) void commands.termKill(this.ptyId);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.desktopPty);
     this.ptyId = null;
+    this.emitFontZoom(null);
+    this.fontZoomListeners.clear();
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();
     this.host.remove();

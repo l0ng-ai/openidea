@@ -30,6 +30,10 @@ namespace UnityEngine
         public void Translate(Vector3 translation) { }
     }
 
+    public class Collider : Component { }
+
+    public class Collision { }
+
     public struct Vector3
     {
         public float x, y, z;

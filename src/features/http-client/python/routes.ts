@@ -1,3 +1,5 @@
+import { djangoPaths, djangoRoutes } from "./django";
+
 /**
  * Flask and FastAPI routes read from Python sources: route decorators on apps, blueprints
  * and routers, with the prefixes their `Blueprint(url_prefix=…)` / `APIRouter(prefix=…)` and
@@ -6,7 +8,7 @@
  * keywords inside them don't count. A path or prefix may be a module constant or a settings
  * attribute (`settings.API_V1_STR`, a class attribute of the instance); a route whose path or
  * prefix is only known at runtime (an f-string, a computed value) is left out rather than shown
- * under a wrong URL.
+ * under a wrong URL. Django's are read in `django.ts`, from the same parsed files.
  */
 
 export interface PythonSource {
@@ -18,24 +20,29 @@ export interface PythonSource {
 }
 
 export interface PythonRoute {
-  framework: "Flask" | "FastAPI";
+  framework: "Flask" | "FastAPI" | "Django";
   method: string;
   /** The full path, path parameters as `{name}`. */
   url: string;
-  /** Dotted module of the file (`app.routers.items`). */
+  /** Dotted module of the file (`app.routers.items`); for Django, of the view. */
   module: string;
-  /** The view function. */
+  /** The view function or class. */
   handler: string;
+  /** Flask endpoint name (`index`, `admin.index`); absent for FastAPI and Django routes. */
+  endpoint?: string;
+  /** 0-based line and UTF-16 column of the handler's definition name, when it is in the same file. */
+  handlerLine?: number;
+  handlerCol?: number;
   path: string;
   rel: string;
-  /** 0-based line and UTF-16 column of the decorator. */
+  /** 0-based line and UTF-16 column of the decorator, or the `path()` call. */
   line: number;
   col: number;
 }
 
 type Kind = "Flask" | "FastAPI" | "Blueprint" | "APIRouter";
 /** A span of the masked code: an argument, a constant's value. */
-type Span = [number, number];
+export type Span = [number, number];
 
 /** A Flask / FastAPI app, blueprint or router assigned to a name. */
 interface WebObject {
@@ -44,6 +51,8 @@ interface WebObject {
   kind: Kind;
   /** `url_prefix=` / `prefix=` of the constructor. */
   prefix: Span | null;
+  /** A blueprint's name (its first argument), the namespace of its endpoints. */
+  nameSpan: Span | null;
 }
 
 /**
@@ -63,7 +72,11 @@ interface Decorator {
   verb: string;
   path: Span;
   methods: Span | null;
+  /** `endpoint=` of the decorator or second argument of `add_url_rule(…)`. */
+  endpoint: Span | null;
   handler: string;
+  /** Offset of the handler's `def`/`class` name when it is defined in this file. */
+  handlerOffset: number | null;
   offset: number;
 }
 
@@ -73,7 +86,7 @@ export interface PythonFile {
   module: string;
   code: string;
   strings: Map<number, string | null>;
-  /** Local name → imported module and name (`null`: the module itself). */
+  /** Local name → imported module and name (`null`: the module itself); `*module` for a star import. */
   imports: Map<string, { module: string; name: string | null }>;
   objects: WebObject[];
   decorators: Decorator[];
@@ -147,7 +160,7 @@ export function maskPython(text: string): { code: string; strings: Map<number, s
 }
 
 /** Index of the `)` / `]` closing the bracket at `open` in masked code, or the end of the code. */
-function closing(code: string, open: number): number {
+export function closing(code: string, open: number): number {
   let depth = 0;
   for (let i = open; i < code.length; i++) {
     const c = code[i];
@@ -161,7 +174,7 @@ function closing(code: string, open: number): number {
 }
 
 /** The top-level arguments of a call whose `(` is at `open`: positional ones, and keyword ones by name. */
-function callArgs(
+export function callArgs(
   code: string,
   open: number,
 ): { positional: Array<[number, number]>; named: Map<string, [number, number]> } {
@@ -203,7 +216,7 @@ function literal(code: string, strings: Map<number, string | null>, [a, b]: [num
   return code.slice(end + quote, b).trim() ? null : value;
 }
 
-const expression = (code: string, [a, b]: [number, number]) => code.slice(a, b).trim();
+export const expression = (code: string, [a, b]: [number, number]) => code.slice(a, b).trim();
 
 function parseImports(code: string, module: string, isPackage: boolean): PythonFile["imports"] {
   const imports: PythonFile["imports"] = new Map();
@@ -211,13 +224,14 @@ function parseImports(code: string, module: string, isPackage: boolean): PythonF
   const absolute = (dots: string, name: string) => {
     if (!dots) return name;
     const base = pkg.slice(0, Math.max(0, pkg.length - (dots.length - 1)));
-    return [...base, ...(name ? [name] : [])].join(".");
+    return joinModule(...base, name);
   };
   for (const m of code.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm)) {
     const from = absolute(m[1]!, m[2]!);
     for (const part of m[3]!.replace(/[()\\]/g, " ").split(",")) {
       const [name, alias] = part.trim().split(/\s+as\s+/);
       if (name && /^\w+$/.test(name)) imports.set(alias?.trim() || name, { module: from, name });
+      else if (name === "*") imports.set(`*${from}`, { module: from, name: null });
     }
   }
   for (const m of code.matchAll(/^[ \t]*import[ \t]+([^\n]+)/gm)) {
@@ -232,8 +246,14 @@ function parseImports(code: string, module: string, isPackage: boolean): PythonF
   return imports;
 }
 
+/** The folder that `file` is imported from as `module`, with a trailing `/`; null when it isn't that module. */
+export function importRoot(file: PythonFile, module: string): string | null {
+  const path = file.source.path.replace(/(?:\/__init__)?\.py$/, "");
+  return path.endsWith(`/${module.replace(/\./g, "/")}`) ? path.slice(0, path.length - module.length) : null;
+}
+
 /** End of the statement starting at `from`: the next newline outside brackets. */
-function statementEnd(code: string, from: number): number {
+export function statementEnd(code: string, from: number): number {
   let depth = 0;
   for (let i = from; i < code.length; i++) {
     const c = code[i];
@@ -269,6 +289,18 @@ function parseAssignments(file: PythonFile) {
   }
 }
 
+/** Offset of the name in a `def` or `class` definition when the file has exactly one of that name. */
+function definitionOffset(code: string, name: string): number | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(String.raw`(?:^|\n)[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+${escaped}\b`, "g");
+  let offset: number | null = null;
+  for (const m of code.matchAll(pattern)) {
+    if (offset !== null) return null;
+    offset = m.index + m[0].length - name.length;
+  }
+  return offset;
+}
+
 /** Parses one source for `routesOf`. */
 export function parsePython(source: PythonSource): PythonFile {
   const { code, strings } = maskPython(source.text);
@@ -289,13 +321,15 @@ export function parsePython(source: PythonSource): PythonFile {
   parseAssignments(file);
   const ctor = /^[ \t]*(\w+)[ \t]*(?::[^=\n]*)?=[ \t]*(?:\w+\.)?(Flask|FastAPI|Blueprint|APIRouter)[ \t]*\(/gm;
   for (const m of code.matchAll(ctor)) {
-    const { named } = callArgs(code, m.index + m[0].length - 1);
+    const open = m.index + m[0].length - 1;
+    const { positional, named } = callArgs(code, open);
     const kind = m[2] as Kind;
     file.objects.push({
       file,
       name: m[1]!,
       kind,
       prefix: named.get(kind === "Blueprint" ? "url_prefix" : "prefix") ?? null,
+      nameSpan: kind === "Blueprint" ? (positional[0] ?? named.get("name") ?? null) : null,
     });
   }
   const decorator = /^[ \t]*@[ \t]*([\w.]+)\.(\w+)[ \t]*\(/gm;
@@ -306,35 +340,45 @@ export function parsePython(source: PythonSource): PythonFile {
     const { positional, named } = callArgs(code, open);
     const path = positional[0] ?? named.get("rule") ?? named.get("path");
     if (!path) continue;
-    const handler = /^[\s\S]*?\b(?:async[ \t]+)?def[ \t]+(\w+)/.exec(code.slice(closing(code, open) + 1))?.[1] ?? "";
+    const after = closing(code, open) + 1;
+    const definition = /\b(?:async[ \t]+)?def[ \t]+(\w+)/.exec(code.slice(after));
+    const handler = definition?.[1] ?? "";
+    const handlerOffset = definition ? after + definition.index + definition[0].length - handler.length : null;
     file.decorators.push({
       receiver: m[1]!,
       verb,
       path,
       methods: named.get("methods") ?? null,
+      endpoint: named.get("endpoint") ?? null,
       handler,
+      handlerOffset,
       offset: m.index + m[0].indexOf("@"),
     });
   }
   // `app.add_url_rule("/", view_func=index)`: Flask's route without a decorator.
   for (const m of code.matchAll(/([\w.]+)\.add_url_rule[ \t]*\(/g)) {
-    const { positional, named } = callArgs(code, m.index + m[0].length - 1);
+    const open = m.index + m[0].length - 1;
+    const { positional, named } = callArgs(code, open);
     const path = positional[0] ?? named.get("rule");
     const view = named.get("view_func") ?? positional[2];
     if (!path) continue;
-    const handler = view
-      ? (/^([\w.]+)/
-          .exec(expression(code, view))?.[1]
-          ?.replace(/\.as_view$/, "")
-          .split(".")
-          .pop() ?? "")
-      : "";
+    const viewText = view ? expression(code, view) : "";
+    const dotted = /^([\w.]+)/.exec(viewText)?.[1] ?? "";
+    const handler =
+      dotted
+        .replace(/\.as_view$/, "")
+        .split(".")
+        .pop() ?? "";
+    // Only a view named directly here (`index`, `MyView.as_view()`), not one from another module (`views.index`).
+    const local = !!handler && (!dotted.includes(".") || /^[\w]+\.as_view$/.test(dotted));
     file.decorators.push({
       receiver: m[1]!,
       verb: "route",
       path,
       methods: named.get("methods") ?? null,
+      endpoint: positional[1] ?? named.get("endpoint") ?? null,
       handler,
+      handlerOffset: local ? definitionOffset(code, handler) : null,
       offset: m.index,
     });
   }
@@ -366,66 +410,180 @@ export function normalizePath(path: string): string {
   return out.startsWith("/") ? out : `/${out}`;
 }
 
-/** Every Flask and FastAPI route of `sources`. */
+/** Every Flask, FastAPI and Django route of `sources`. */
 export function pythonRoutes(sources: readonly PythonSource[]): PythonRoute[] {
   return routesOf(sources.map(parsePython));
 }
 
+/** Depth of lookups through other names and modules. */
+export const MAX_HOPS = 6;
+
+/** A module imported as `app.routers.items` may live at `src/app/routers/items.py`: match on the dotted suffix. */
+const sameModule = (actual: string, wanted: string) => actual === wanted || actual.endsWith(`.${wanted}`);
+
+const joinModule = (...parts: string[]) => parts.filter(Boolean).join(".");
+
+/** Number of leading folders two paths share. */
+function sharedFolders(a: string, b: string): number {
+  const [x, y] = [a.split("/"), b.split("/")];
+  let n = 0;
+  while (n < x.length - 1 && n < y.length - 1 && x[n] === y[n]) n++;
+  return n;
+}
+
+const projectOf = ({ source }: PythonFile) => source.path.slice(0, source.path.length - source.rel.length);
+
+interface ModuleFiles {
+  /** The files the module may be, the likeliest first. */
+  files: PythonFile[];
+  /** Whether the first one is found from a folder above the importing file. */
+  above: boolean;
+}
+type FindModule = (module: string, user: PythonFile) => ModuleFiles;
+
+/**
+ * Finds the files a module may be as `user` imports it: first those found from a folder above both
+ * (`one/app/api.py` for `app.api` in `one/app/main.py`), the outermost folder first, then any other
+ * (`src/app/api.py` for a test), the nearest first.
+ */
+export function moduleFinder(files: readonly PythonFile[]): FindModule {
+  const lastName = (module: string) => module.slice(module.lastIndexOf(".") + 1);
+  // The project folder may be a package itself, which imports name: `mysite.urls` in `mysite/settings.py`.
+  const paths = new Map<PythonFile, string>();
+  const pathOf = (file: PythonFile) => {
+    let path = paths.get(file);
+    if (path === undefined) {
+      path = joinModule(
+        projectOf(file)
+          .replace(/[/\\]+$/, "")
+          .replace(/[/\\]/g, "."),
+        file.module,
+      );
+      paths.set(file, path);
+    }
+    return path;
+  };
+  const byName = new Map<string, PythonFile[]>();
+  for (const file of files) {
+    const name = lastName(pathOf(file));
+    const same = byName.get(name);
+    if (same) same.push(file);
+    else byName.set(name, [file]);
+  }
+  const found = new Map<PythonFile, Map<string, ModuleFiles>>();
+  return (module, user) => {
+    const known = found.get(user) ?? new Map<string, ModuleFiles>();
+    found.set(user, known);
+    let result = known.get(module);
+    if (!result) {
+      const above: Array<{ file: PythonFile; rank: number }> = [];
+      const others: typeof above = [];
+      for (const file of byName.get(lastName(module)) ?? []) {
+        const path = pathOf(file);
+        if (!sameModule(path, module)) continue;
+        const root = path.slice(0, path.length - module.length);
+        if (projectOf(file) === projectOf(user) && `${pathOf(user)}.`.startsWith(root))
+          above.push({ file, rank: root.length });
+        else others.push({ file, rank: -sharedFolders(file.source.path, user.source.path) });
+      }
+      const ranked = [above, others].flatMap((list) => list.sort((a, b) => a.rank - b.rank));
+      result = { files: ranked.map(({ file }) => file), above: above.length > 0 };
+      known.set(module, result);
+    }
+    return result;
+  };
+}
+
+type Missing = { file: PythonFile; module: string };
+
+/**
+ * Finds the object a dotted name in a file refers to: one of its own, or one it imports, also through
+ * modules that only pass it on (`from .items import router as items_router` in `routers/__init__.py`).
+ * Modules looked for that aren't above the importing file are added to `missing`.
+ */
+function objectResolver(modules: FindModule, missing: Missing[] = []) {
+  type Seen = Map<PythonFile, Set<string>>;
+
+  const lookup = (
+    from: PythonFile,
+    module: string,
+    path: string[],
+    hops: number,
+    seen: Seen,
+  ): WebObject | undefined => {
+    const [head, ...rest] = path;
+    if (!head) return undefined;
+    // `from app.routers import items` then `items.router`: `items` may be a module or a name in `app.routers`.
+    const inner = rest.length ? lookup(from, joinModule(module, head), rest, hops, seen) : undefined;
+    if (inner) return inner;
+    const candidates = modules(module, from);
+    if (!candidates.above && module) missing.push({ file: from, module });
+    for (const file of candidates.files) {
+      const found =
+        (rest.length ? undefined : file.objects.find((o) => o.name === head)) ??
+        (hops < MAX_HOPS ? imported(file, path, hops + 1, seen) : undefined);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const imported = (file: PythonFile, path: string[], hops: number, seen: Seen): WebObject | undefined => {
+    const [head, ...rest] = path;
+    const bound = file.imports.get(head!);
+    if (!bound) return undefined;
+    // Modules may import a name from each other in a circle.
+    const names = seen.get(file) ?? new Set<string>();
+    if (names.has(path.join("."))) return undefined;
+    seen.set(file, names.add(path.join(".")));
+    return lookup(file, bound.module, bound.name ? [bound.name, ...rest] : rest, hops, seen);
+  };
+
+  return (file: PythonFile, dotted: string): WebObject | undefined =>
+    file.objects.find((o) => o.name === dotted) ?? imported(file, dotted.split("."), 0, new Map());
+}
+
 /**
  * Modules that a prefix, path or method list names a value from (`settings.API_V1_STR` after
- * `from app.core.config import settings`) and that `files` lacks: a settings module imports
- * neither framework, so the scan doesn't return it.
+ * `from app.core.config import settings`) and that `files` lacks, and those an app or
+ * router is imported through: a settings module or a package's `__init__.py` imports neither
+ * framework, so the scan doesn't return it.
  */
-export function missingModules(files: readonly PythonFile[]): Array<{ file: PythonFile; module: string }> {
-  const known = (module: string) => files.some((f) => f.module === module || f.module.endsWith(`.${module}`));
-  const out: Array<{ file: PythonFile; module: string }> = [];
+export function missingModules(files: readonly PythonFile[]): Missing[] {
+  const out: Missing[] = [];
+  const modules = moduleFinder(files);
+  const resolve = objectResolver(modules, out);
   for (const file of files) {
+    const known = (module: string) => modules(module, file).above;
     const spans = [
-      ...file.objects.map((o) => o.prefix),
+      ...file.objects.flatMap((o) => [o.prefix, o.nameSpan]),
       ...file.registrations.map((r) => r.prefix),
-      ...file.decorators.flatMap((d) => [d.path, d.methods]),
+      ...file.decorators.flatMap((d) => [d.path, d.methods, d.endpoint]),
+      ...djangoPaths(file),
     ];
     for (const span of spans) {
       const head = span && /^(\w+)(?:\.\w+)?$/.exec(expression(file.code, span))?.[1];
       const bound = head ? file.imports.get(head) : undefined;
       if (!bound) continue;
       // `from a import b`: `b` is a name in module `a`, or the module `a.b`.
-      const candidates = bound.name ? [bound.module, `${bound.module}.${bound.name}`] : [bound.module];
-      if (candidates.some(known)) continue;
-      for (const module of candidates) if (!out.some((m) => m.module === module)) out.push({ file, module });
+      const { module, name } = bound;
+      const candidates = name ? [module, joinModule(module, name)] : [module];
+      if (known(candidates.at(-1)!)) continue;
+      if (name && known(module) && modules(module, file).files[0]!.constants.has(name)) continue;
+      for (const m of candidates) if (m && !known(m)) out.push({ file, module: m });
     }
+    // A route's path starts with `/` or is empty: `@mock.patch("app.x")` is not one.
+    const routed = file.decorators.filter((d) => /^(\/|$)/.test(literal(file.code, file.strings, d.path) ?? ""));
+    const names = [...file.registrations.flatMap((r) => [r.parent, r.child]), ...routed.map((d) => d.receiver)];
+    for (const name of new Set(names)) resolve(file, name);
   }
   return out;
 }
 
-/** Depth of constant lookups through other names and modules. */
-const MAX_HOPS = 6;
-
-/** Every Flask and FastAPI route of the parsed `files`. */
+/** Every Flask, FastAPI and Django route of the parsed `files`. */
 export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
-  const objects = files.flatMap((f) => f.objects);
-  // A module imported as `app.routers.items` may live at `src/app/routers/items.py`: match on the dotted suffix.
-  const sameModule = (actual: string, wanted: string) => actual === wanted || actual.endsWith(`.${wanted}`);
-  const fileOf = (module: string) => files.find((f) => sameModule(f.module, module));
-  const find = (module: string, name: string) =>
-    objects.find((o) => o.name === name && sameModule(o.file.module, module));
-
-  /** The object a dotted name in `file` refers to: one of its own, or one it imports. */
-  const resolve = (file: PythonFile, dotted: string): WebObject | undefined => {
-    const [head, ...rest] = dotted.split(".");
-    if (!head) return undefined;
-    if (!rest.length) {
-      const own = file.objects.find((o) => o.name === head);
-      if (own) return own;
-    }
-    const bound = file.imports.get(head);
-    if (!bound) return undefined;
-    const path = [...(bound.name ? [bound.name] : []), ...rest];
-    const name = path.pop();
-    if (!name) return undefined;
-    // `from app.routers import items` then `items.router`: `items` may be a module or a name in `app.routers`.
-    return find([bound.module, ...path].join("."), name) ?? (path.length ? undefined : find(bound.module, name));
-  };
+  const modules = moduleFinder(files);
+  const resolve = objectResolver(modules);
+  const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
 
   /** The strings a span evaluates to: a literal, a list or tuple of them, or a name for one; null when unknown. */
   const valueOf = (file: PythonFile, span: Span, hops = 0): string[] | null => {
@@ -449,20 +607,20 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       const own = file.constants.get(head);
       if (own) return valueOf(file, own, hops);
       const bound = file.imports.get(head);
-      const from = bound?.name ? fileOf(bound.module) : undefined;
+      const from = bound?.name ? fileOf(bound.module, file) : undefined;
       return from && bound?.name ? named(from, bound.name, hops + 1) : null;
     }
     if (file.instances.has(head)) return classAttr(file, file.instances.get(head)!, attr, hops);
     const bound = file.imports.get(head);
     if (!bound) return null;
     if (!bound.name) {
-      const module = fileOf(bound.module);
+      const module = fileOf(bound.module, file);
       return module ? named(module, attr, hops + 1) : null;
     }
     // `from app.core.config import settings` then `settings.X`; or `from app import config` then `config.X`.
-    const owner = fileOf(bound.module);
+    const owner = fileOf(bound.module, file);
     if (owner?.instances.has(bound.name)) return classAttr(owner, owner.instances.get(bound.name)!, attr, hops);
-    const module = fileOf(`${bound.module}.${bound.name}`);
+    const module = fileOf(joinModule(bound.module, bound.name), file);
     return module ? named(module, attr, hops + 1) : null;
   };
 
@@ -473,23 +631,25 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
     let owner: PythonFile | undefined = file;
     let className = head;
     if (name) {
-      owner = file.imports.get(head)?.name ? undefined : fileOf(file.imports.get(head)?.module ?? "");
+      owner = file.imports.get(head)?.name ? undefined : fileOf(file.imports.get(head)?.module ?? "", file);
       className = name;
     } else if (!file.classes.has(head)) {
       const bound = file.imports.get(head);
-      owner = bound?.name ? fileOf(bound.module) : undefined;
+      owner = bound?.name ? fileOf(bound.module, file) : undefined;
       className = bound?.name ?? head;
     }
     const span = owner?.classes.get(className)?.get(attr);
     return owner && span ? valueOf(owner, span, hops + 1) : null;
   };
 
-  /** One value of a prefix, `""` when none was given, null when it can't be known here. */
-  const prefixOf = (file: PythonFile, span: Span | null): string | null => {
-    if (!span) return "";
+  /** The one string a span evaluates to, null when it can't be known here. */
+  const stringOf = (file: PythonFile, span: Span): string | null => {
     const values = valueOf(file, span);
     return values?.length === 1 ? values[0]! : null;
   };
+
+  /** One value of a prefix, `""` when none was given, null when it can't be known here. */
+  const prefixOf = (file: PythonFile, span: Span | null): string | null => (span ? stringOf(file, span) : "");
 
   const parentsOf = new Map<WebObject, Array<{ parent: WebObject; prefix: string | null; given: boolean }>>();
   for (const file of files) {
@@ -526,6 +686,24 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
     );
   };
 
+  /** The endpoint namespaces of a Flask app or blueprint: `[""]` for an app, `["admin"]`, or `["parent.child"]`. */
+  const endpointNamespaces = (o: WebObject, seen: Set<WebObject>): string[] | null => {
+    if (o.kind === "Flask") return [""];
+    if (o.kind !== "Blueprint") return null;
+    const own = o.nameSpan ? stringOf(o.file, o.nameSpan) : null;
+    if (own === null) return null;
+    const parents = parentsOf.get(o)?.filter((p) => !seen.has(p.parent));
+    if (!parents?.length) return [own];
+    const next = new Set(seen).add(o);
+    const out: string[] = [];
+    for (const { parent } of parents) {
+      const above = endpointNamespaces(parent, next);
+      if (above === null) return null;
+      for (const prefix of above) out.push(prefix ? `${prefix}.${own}` : own);
+    }
+    return [...new Set(out)];
+  };
+
   const routes: PythonRoute[] = [];
   for (const file of files) {
     const lines = lineStarts(file.source.text);
@@ -539,6 +717,16 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       const methods = d.methods ? valueOf(file, d.methods) : VERBS.has(d.verb) ? [d.verb] : ["GET"];
       if (!paths?.length || !methods?.length) continue;
       const at = position(lines, d.offset);
+      const handlerAt = d.handlerOffset === null || !d.handler ? null : position(lines, d.handlerOffset);
+      let endpoint: string | null = null;
+      if (!fastapi) {
+        const explicit = d.endpoint && expression(file.code, d.endpoint) !== "None" ? stringOf(file, d.endpoint) : null;
+        const base = d.endpoint && expression(file.code, d.endpoint) !== "None" ? explicit : d.handler;
+        if (base) {
+          const namespaces = endpointNamespaces(target, new Set());
+          if (namespaces?.length) endpoint = namespaces[0] ? `${namespaces[0]}.${base}` : base;
+        }
+      }
       for (const prefix of new Set(prefixes(target, new Set()))) {
         if (prefix === null) continue;
         for (const path of paths) {
@@ -549,6 +737,8 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
               url: normalizePath(joinPath(prefix, path)),
               module: file.module,
               handler: d.handler,
+              ...(endpoint ? { endpoint } : {}),
+              ...(handlerAt ? { handlerLine: handlerAt.line, handlerCol: handlerAt.col } : {}),
               path: file.source.path,
               rel: file.source.rel,
               ...at,
@@ -558,16 +748,16 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       }
     }
   }
-  return routes;
+  return [...routes, ...djangoRoutes(files, stringOf, valueOf)];
 }
 
-function lineStarts(text: string): number[] {
+export function lineStarts(text: string): number[] {
   const out = [0];
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
   return out;
 }
 
-function position(starts: number[], offset: number): { line: number; col: number } {
+export function position(starts: number[], offset: number): { line: number; col: number } {
   let lo = 0;
   let hi = starts.length - 1;
   while (lo < hi) {

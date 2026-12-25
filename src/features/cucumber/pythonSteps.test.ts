@@ -20,6 +20,21 @@ const step = (text: string): FeatureStep => ({
 const apply = (text: string, insertions: { at: number; text: string }[]) =>
   [...insertions].sort((a, b) => b.at - a.at).reduce((out, i) => out.slice(0, i.at) + i.text + out.slice(i.at), text);
 
+describe("commented Python steps", () => {
+  it("skips commented decorators and matcher switches", () => {
+    const text = `# use_step_matcher("re")
+# @given("an old step")
+class Steps:
+    #@when("older")
+    @when("a cart (full)")  # @then("x")
+    def step_impl(context): ...
+`;
+    const definitions = stepDefinitions(text, "features/steps/cart.py");
+    expect(definitions.map((d) => d.source)).toEqual(["a cart (full)"]);
+    expect(matchesStep(definitions[0]!, step("a cart (full)"))).toBe(true);
+  });
+});
+
 describe("behave steps", () => {
   const BEHAVE = `from behave import given, then
 
@@ -66,6 +81,23 @@ def step_impl(context):
     expect(matchesStep(remove!, step("I remove all items"))).toBe(false);
     // `use_step_matcher("re")` stays in effect: a plain string is a regular expression.
     expect(matchesStep(checkout!, step("I check out"))).toBe(true);
+  });
+
+  it.each([
+    ["a type registered by the project", "a {color:Word} box", "a red box"],
+    ["a registered type named like an Object member", "a {color:constructor} box", "a red box"],
+    ["a registered type with a cardinality", "boxes {colors:Word+}", "boxes red, blue"],
+    ["a date type", "due {at:tg}", "due 20/1/2026 10:21 AM"],
+    ["a strftime date", "due {at:%Y-%m-%d}", "due 2026-01-20"],
+  ])("matches any text for %s", (_, format, text) => {
+    const [def] = stepDefinitions(`from behave import given\n\n@given("${format}")\n`, "steps.py");
+    expect(matchesStep(def!, step(text))).toBe(true);
+  });
+
+  it.each(["d", "5d", "05d", "+d", ">5d", "_>4d", ",d", ".3d"])("matches only numbers for {n:%s}", (spec) => {
+    const [def] = stepDefinitions(`from behave import given\n\n@given("{n:${spec}} items")\n`, "steps.py");
+    expect(matchesStep(def!, step("12 items"))).toBe(true);
+    expect(matchesStep(def!, step("some items"))).toBe(false);
   });
 
   it("writes a pending step_impl and imports the decorator", () => {

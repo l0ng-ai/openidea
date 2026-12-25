@@ -20,7 +20,8 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
-import { maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import { useFilePresentation } from "@/ui/filePresentation";
+import { maybeEditorService, menuGroupItems, type EditorInput } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import clsx from "clsx";
 import {
@@ -34,7 +35,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { DIFF_KIND, diffInput } from "../diffInput";
+import { DIFF_KIND, diffInput, onDiffWindowInput } from "../diffInput";
 import { useDiffSource } from "../diffSource";
 import { buildFileTree, dirKeys, type FileTreeNode } from "../fileTree";
 import styles from "../GitLog.module.css";
@@ -69,6 +70,9 @@ const LogDiffPreview = lazyComponent(() => import("../DiffEditor").then((m) => m
 
 /** Keyboard moves through several files quickly: preview the one the selection settles on. */
 const PREVIEW_DELAY = 120;
+
+/** Key of the single root node wrapping every changed file (IDEA's changes browser root). */
+const CHANGES_ROOT = "changes:root";
 
 function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTreeNode<F> | null {
   for (const n of nodes) {
@@ -253,16 +257,19 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const changes = files ?? [];
     if (!onlyAffected || !affectedPaths) return changes;
     const paths = typeof affectedPaths === "string" ? [affectedPaths] : affectedPaths;
-    return changes.filter((c) =>
-      paths.some((p) => {
-        const matches = (rel: string) => {
-          const abs = absolutePath(rel, c.repo);
-          return abs === p || abs.startsWith(`${p}/`) || (!many && commit?.historyPath === rel);
-        };
-        return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
-      }),
-    );
-  }, [files, commit, many, affectedPaths, onlyAffected]);
+    // A selection entirely before a rename can contain only the file's earlier name.
+    const historyPaths = new Set<string>();
+    for (const revision of chosen) {
+      if (revision.historyPath) historyPaths.add(absolutePath(revision.historyPath, commitRepo(revision)));
+    }
+    return changes.filter((c) => {
+      const matches = (rel: string) => {
+        const abs = absolutePath(rel, c.repo);
+        return historyPaths.has(abs) || paths.some((p) => abs === p || abs.startsWith(`${p}/`));
+      };
+      return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
+    });
+  }, [files, chosen, affectedPaths, onlyAffected]);
   const lineTotals = useMemo(() => {
     if (!showLineStats || !changes.length) return null;
     if (changes.some((f) => f.added === undefined || f.removed === undefined)) return null;
@@ -280,13 +287,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const build = (files: readonly LogChange[]) =>
       groupByDirectory ? buildFileTree(files, changeTreePath) : flatFileNodes(files, changeTreePath);
     const parents = [...new Set(changes.flatMap((f) => (f.group ? [f.group] : [])))];
-    if (!parents.length) return build(changes);
     // A merge with Show Changes to Parents (IDEA): its own changes, then a node per parent.
     const own = changes.filter((f) => !f.group);
     const ownNodes: FileTreeNode<LogChange>[] = own.length
       ? build(own)
-      : [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }];
-    return [
+      : parents.length
+        ? [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }]
+        : [];
+    const built: FileTreeNode<LogChange>[] = [
       ...ownNodes,
       ...parents.map((id): FileTreeNode<LogChange> => {
         const children = keyPrefixed(build(changes.filter((f) => f.group === id)), `parent:${id}:`);
@@ -301,6 +309,10 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
         };
       }),
     ];
+    const total = built.reduce((n, c) => n + c.count, 0);
+    const stats = nodeLineCount({ key: CHANGES_ROOT, name: "", file: null, children: built, count: total });
+    // One root node carries the total (IDEA's changes browser): selecting it selects everything.
+    return [{ key: CHANGES_ROOT, name: fileCount(total), file: null, children: built, count: total, stats }];
   }, [changes, groupByDirectory, changeTreePath, commits, commit, commitRoot]);
   const allDirs = useMemo(() => dirKeys(tree), [tree]);
   const ordered = useMemo(() => filesUnder(tree), [tree]);
@@ -323,8 +335,8 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     }, PREVIEW_DELAY);
   };
 
-  // Follow only this pane's exact diff (path AND revisions); another commit or
-  // Compare with Local must not move its selection. Never take focus from F7.
+  // Follow only this pane's exact diff (path AND revisions), in an editor tab or a diff window;
+  // another commit or Compare with Local must not move its selection. Never take focus from F7.
   const isOnlySelected = useEffectEvent((key: string) => selectedKeys.size === 1 && selectedKeys.has(key));
   useEffect(() => {
     if (!active) return;
@@ -346,7 +358,12 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       setDiffToReveal({ key });
     };
     followDiff(editor?.activeInput?.() ?? null);
-    return editor?.onActiveInputChange?.(followDiff);
+    const offWindow = onDiffWindowInput(followDiff);
+    const offEditor = editor?.onActiveInputChange?.(followDiff);
+    return () => {
+      offWindow();
+      offEditor?.();
+    };
   }, [active, ordered, allDirs, changeTreePath]);
 
   // Tree.reveal needs the expanded rows to have rendered. Suppress the reverse
@@ -552,10 +569,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
                 {parentIndex < 0 ? tx("All Parents") : `${tx("Parent")} ${parentIndex + 1}`}
               </button>
             )}
-            <span className={styles.detailsCount}>
-              {files ? fileCount(changes.length) : ""}
-              {many ? " " + tx`in ${chosen.length} commits` : ""}
-            </span>
+            {many && <span className={styles.detailsCount}>{tx`in ${chosen.length} commits`}</span>}
             {lineTotals && <LineStats added={lineTotals.added} removed={lineTotals.removed} />}
             <span className={styles.grow} />
             <IconButton
@@ -657,6 +671,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 export function changesMenu(changes: LogChange[], source?: { commit: Commit; total: number }): MenuItem[] {
   const one = changes.length === 1 ? changes[0]! : null;
   const edit = source ? { arg: { commit: source.commit, changes }, disabled: changes.length >= source.total } : null;
+  const pluginPaths = [
+    ...new Set(
+      changes
+        .filter((change) => change.after !== null)
+        .map((change) => absolutePath(change.path, change.repo ?? undefined)),
+    ),
+  ];
+  const contributed = pluginPaths.length ? menuGroupItems("gitLogChanges", { paths: pluginPaths }) : [];
   return [
     { kind: "action", action: "vcs.log.changes.showDiff", arg: changes },
     { kind: "action", action: "vcs.log.changes.compareWithLocal", arg: changes, disabled: !one?.after || one.readOnly },
@@ -728,6 +750,7 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
             disabled: !one?.after,
           } satisfies MenuItem,
         ]),
+    ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
 
@@ -768,6 +791,14 @@ function LineStats({ added, removed }: { added: number; removed: number }) {
 
 function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile | LogChange>; flat?: boolean }) {
   const stats = nodeLineCount(node);
+  // The changes root: IDEA's root node with the total (its own line stats come pre-aggregated).
+  if (node.key === CHANGES_ROOT)
+    return (
+      <span className={styles.fileRow}>
+        <span className={styles.fileName}>{node.name}</span>
+        {node.stats && <LineStats added={node.stats.added} removed={node.stats.removed} />}
+      </span>
+    );
   // A merge's "No merge conflicts" and "Changes to <parent>" nodes are labels, not folders (IDEA's tag nodes).
   if (node.key === "merge:none") return <span className={clsx(styles.fileRow, styles.fileDir)}>{node.name}</span>;
   if (!node.file && node.key.startsWith("parent:") && !node.key.slice("parent:".length).includes(":"))
@@ -789,9 +820,14 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
     );
   const f = node.file;
   const kind: EffectiveKind = f.kind === "untracked" ? "added" : f.kind;
+  const repo = "repo" in f ? f.repo : null;
   return (
     <span className={styles.fileRow} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-      <ChangedFileIcon name={node.name} link={f.link} />
+      <ChangedFileIcon
+        name={node.name}
+        path={f.kind === "deleted" ? null : absolutePath(f.path, repo ?? undefined)}
+        link={f.link}
+      />
       <span className={styles.fileName} style={{ color: KIND_COLOR[kind] }}>
         {node.name}
       </span>
@@ -802,14 +838,20 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
   );
 }
 
-/** Like the Project tree: a link shows its target's folder or file icon with IDEA's link arrow. */
-function ChangedFileIcon({ name, link }: { name: string; link?: LinkTarget | null }) {
-  if (!link) return <Icon name={fileIconName(name)} size={16} className={styles.fileIcon} />;
-  const icon = link === "dir" ? "folder" : link === "file" ? fileIconName(name) : "file-unknown";
+/**
+ * A file still in the working tree gets its declaration icon, like the Commit
+ * tool window; files gone from disk (and unmounted paths) fall back to the
+ * file-type icon inside `presentationIcon`.
+ */
+function ChangedFileIcon({ name, path, link }: { name: string; path: string | null; link?: LinkTarget | null }) {
+  const { icon: presentation } = useFilePresentation(path ?? "");
+  const icon = path ? presentation : fileIconName(name);
+  if (!link) return <Icon name={icon} size={16} className={styles.fileIcon} />;
+  const linkIcon = link === "dir" ? "folder" : link === "file" ? fileIconName(name) : "file-unknown";
   const label = link === "unresolved" ? tx("Symbolic link, target not found in this revision") : tx("Symbolic link");
   return (
     <span className={styles.iconStack} data-link={link}>
-      <Icon name={icon} size={16} />
+      <Icon name={linkIcon} size={16} />
       <Icon name="symlink-mark" size={16} className={styles.iconOverlay} label={label} />
     </span>
   );

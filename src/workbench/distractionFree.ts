@@ -12,9 +12,9 @@
  */
 import { create } from "zustand";
 import { registerAction, type Action } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
-import { expireNotification, notify } from "./notificationStore";
+import { expireNotification, isMuted, notify } from "./notificationStore";
 import { enterDistractionFreeLayout, exitDistractionFreeLayout, useToolWindowLayout } from "./toolwindows/store";
 
 /** Kept from the original id so keymaps (VS Code's ⌘K Z, user bindings) stay bound. */
@@ -72,9 +72,10 @@ let hintPending = false;
 function showHint() {
   if (!hintPending || !isDistractionFree() || !useToolWindowLayout.getState().scope) return;
   hintPending = false;
+  if (isMuted({ key: DISTRACTION_FREE_HINT_KEY, title: "Distraction Free Mode" })) return;
   notify({
     key: DISTRACTION_FREE_HINT_KEY,
-    // Its own group: the balloon's "Don't Show Again" turns off this hint only (Settings › Notifications).
+    // Its own group; "Don't Show Again" mutes this notification only (Settings › Notifications).
     group: "distractionFree",
     level: "info",
     title: "Distraction Free Mode",
@@ -90,7 +91,8 @@ export function setDistractionFree(active: boolean) {
   writeStored(active);
   hintPending = active;
   if (active) enterDistractionFreeLayout();
-  else exitDistractionFreeLayout();
+  // Presentation Mode hides the same tool windows.
+  else if (!getContext().presentationMode) exitDistractionFreeLayout();
   if (active) showHint();
   else expireNotification(DISTRACTION_FREE_HINT_KEY);
 }

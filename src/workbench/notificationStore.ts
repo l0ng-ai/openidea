@@ -5,6 +5,7 @@ import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
+import { playTone } from "@/platform/sound";
 import type { NotificationService } from "./contributions";
 
 export type NotificationLevel = "info" | "warning" | "error";
@@ -12,7 +13,10 @@ export type NotificationLevel = "info" | "warning" | "error";
 export interface IdeNotification {
   id: number;
   key?: string;
+  /** What "Don't Show Again" mutes instead of the key or title (see `NotificationService.notify`). */
+  muteId?: string;
   level: NotificationLevel;
+  icon?: string;
   title: string;
   body?: ReactNode;
   actions?: Array<{ label: string; run: () => void }>;
@@ -61,22 +65,130 @@ export function notificationPrefs(group: string): NotificationPrefs {
   return { balloons: n?.balloons !== false, sound: n?.sound === true, display, log: g?.log !== false };
 }
 
-/** Errors always show; other notifications offer "Don't Show Again" for their group. */
-export function canSuppress(n: Pick<IdeNotification, "level" | "group" | "suppressGroupAction">): boolean {
-  return n.suppressGroupAction !== false && n.level !== "error" && notificationPrefs(n.group).display !== "none";
+/** Stable identifier used when muting a single notification with "Don't Show Again". */
+export function notificationSuppressionId(n: { muteId?: string; key?: string; title?: string }): string {
+  return n.muteId ?? n.key ?? n.title ?? "";
+}
+
+/** A notification muted with "Don't Show Again": matched by `id`, listed by `title` (a catalog key unless `verbatim`). */
+export interface MutedNotification {
+  id: string;
+  title: string;
+  verbatim: boolean;
+}
+
+/** Notifications muted via "Don't Show Again" (Settings › Notifications). */
+export function mutedNotifications(): MutedNotification[] {
+  return (useProject.getState().settings?.notifications?.muted ?? []).flatMap((m) =>
+    m.id ? [{ id: m.id, title: m.title || m.id, verbatim: m.verbatim === true }] : [],
+  );
+}
+
+/** Per project root and never in `.openidea/settings.toml`, which the team shares (IDEA's workspace.xml). */
+const PROJECT_MUTED_PREFIX = "openidea.mutedNotifications.v1:";
+
+/** Notifications muted via "Don't Show Again for This Project" in the project at `root`. */
+export function projectMutedNotifications(root: string | undefined): MutedNotification[] {
+  if (!root) return [];
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PROJECT_MUTED_PREFIX + root) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    return (raw as Array<Partial<MutedNotification> | null>).flatMap((m) =>
+      typeof m?.id === "string" && m.id
+        ? [{ id: m.id, title: typeof m.title === "string" ? m.title : m.id, verbatim: m.verbatim === true }]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
+
+function storeProjectMuted(root: string, muted: MutedNotification[]) {
+  try {
+    if (muted.length) localStorage.setItem(PROJECT_MUTED_PREFIX + root, JSON.stringify(muted));
+    else localStorage.removeItem(PROJECT_MUTED_PREFIX + root);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Shows the notifications `ids` in the project at `root` again; returns the ones still muted there. */
+export function restoreInProject(root: string, ids: ReadonlySet<string>): MutedNotification[] {
+  const muted = projectMutedNotifications(root).filter((m) => !ids.has(m.id));
+  storeProjectMuted(root, muted);
+  return muted;
+}
+
+/** Muted everywhere or in the open project. */
+export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boolean {
+  const id = notificationSuppressionId(n);
+  if (!id) return false;
+  const root = useProject.getState().project?.root;
+  return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
+}
+
+/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+export function canSuppress(
+  n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
+    Partial<Pick<IdeNotification, "title">>,
+): boolean {
+  return (
+    n.suppressGroupAction !== false &&
+    n.level !== "error" &&
+    notificationPrefs(n.group).display !== "none" &&
+    !isMuted(n)
+  );
+}
+
+/** `canSuppress`, for the open project only; app-wide notifications (updates) belong to no project. */
+export function canSuppressInProject(n: Parameters<typeof canSuppress>[0]): boolean {
+  return !!useProject.getState().project && n.group !== "updates" && canSuppress(n);
+}
+
+/** `muted` with `n` added, replacing an earlier entry. */
+function withMuted(
+  muted: MutedNotification[],
+  n: { muteId?: string; key?: string; title?: string; verbatim?: boolean },
+) {
+  const id = notificationSuppressionId(n);
+  // The title is kept for Settings: a muted notification never shows again to name itself.
+  const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
+  return [...muted.filter((m) => m.id !== id), entry].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /**
- * "Don't Show Again": the group's balloons are turned off (Settings ›
- * Notifications › "No popup"); its notifications are still logged.
+ * "Don't Show Again": mutes this notification by its mute id (or key, or title when it has
+ * neither) without changing its group setting (Settings › Notifications lists muted ones).
  */
-export async function suppressGroup(group: string): Promise<void> {
-  const groups = { ...(useProject.getState().settings?.notifications?.groups ?? {}) };
-  groups[group] = { ...(groups[group] ?? {}), display: "none", log: groups[group]?.log ?? true };
-  const settings = await call(commands.settingsSet("global", "notifications.groups", JSON.stringify(groups)));
+export async function suppressKey(n: {
+  muteId?: string;
+  key?: string;
+  title?: string;
+  verbatim?: boolean;
+}): Promise<void> {
+  const id = notificationSuppressionId(n);
+  if (!id) return;
+  const muted = withMuted(mutedNotifications(), n);
+  const settings = await call(commands.settingsSet("global", "notifications.muted", JSON.stringify(muted)));
   useProject.setState({ settings });
+  dismissMuted(id);
+}
+
+/** "Don't Show Again for This Project": as `suppressKey`, in the open project only. */
+export function suppressKeyInProject(n: { muteId?: string; key?: string; title?: string; verbatim?: boolean }): void {
+  const id = notificationSuppressionId(n);
+  const root = useProject.getState().project?.root;
+  if (!id || !root) return;
+  storeProjectMuted(root, withMuted(projectMutedNotifications(root), n));
+  dismissMuted(id);
+}
+
+/** Closes the balloons of a notification just muted; the tool window keeps its entries. */
+function dismissMuted(id: string) {
   useNotifications.setState((s) => ({
-    items: s.items.flatMap((x) => (x.group !== group || !x.balloon ? [x] : x.logged ? [{ ...x, balloon: false }] : [])),
+    items: s.items.flatMap((x) =>
+      notificationSuppressionId(x) !== id || !x.balloon ? [x] : x.logged ? [{ ...x, balloon: false }] : [],
+    ),
   }));
 }
 
@@ -87,23 +199,9 @@ function groupOf(n: { group?: string; key?: string }): string {
   return "system";
 }
 
-let audio: AudioContext | null = null;
-
 /** Short notification chime ("Play sound"). */
 function playSound() {
-  try {
-    audio ??= new AudioContext();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.08, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.25);
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + 0.25);
-  } catch {
-    /* no audio output */
-  }
+  playTone({ fadeSec: 0.25 });
 }
 
 interface NotificationState {
@@ -179,6 +277,8 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const id = ++seq;
   const group = groupOf(n);
   const prefs = notificationPrefs(group);
+  // Don't Show Again muted this notification; the answer to a command the user ran still pops up.
+  if (isMuted(n) && n.userInitiated !== true) return id;
   // The answer to a command the user ran is not a notification they opted out of.
   const balloon = n.userInitiated === true || (prefs.balloons && prefs.display !== "none");
   const sticky = prefs.display === "sticky" || (n.sticky ?? BALLOON_TIMEOUT[n.level] === null);
@@ -187,7 +287,9 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const item: IdeNotification = {
     id,
     key: n.key,
+    muteId: n.muteId,
     level: n.level,
+    icon: n.icon,
     title: n.title,
     body: n.body,
     actions: n.actions,
@@ -215,6 +317,51 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     const plain = typeof n.body === "string" ? shown(n.body) : "";
     systemToast(shown(n.title), plain);
   }
+  return id;
+}
+
+/**
+ * Records a notification the user was already shown in another window: the standalone
+ * Settings window has no Notifications tool window, so its balloons would otherwise
+ * never reach the history. No balloon of its own, and none of the original's buttons —
+ * they belong to the window that showed it.
+ */
+export function recordNotification(n: {
+  level: NotificationLevel;
+  title: string;
+  body?: string;
+  group?: string;
+  key?: string;
+  muteId?: string;
+  icon?: string;
+  verbatim?: boolean;
+  suppressGroupAction?: boolean;
+  time?: number;
+}): number {
+  const id = ++seq;
+  const group = groupOf(n);
+  if (!notificationPrefs(group).log) return id;
+  const item: IdeNotification = {
+    id,
+    key: n.key,
+    muteId: n.muteId,
+    level: n.level,
+    icon: n.icon,
+    title: n.title,
+    body: n.body,
+    time: n.time ?? Date.now(),
+    read: false,
+    verbatim: n.verbatim,
+    balloon: false,
+    sticky: false,
+    suppressGroupAction: n.suppressGroupAction,
+    group,
+    logged: true,
+  };
+  useNotifications.setState((s) => {
+    const rest = n.key ? s.items.filter((x) => x.key !== n.key) : s.items;
+    return { items: [item, ...rest].slice(0, MAX_HISTORY) };
+  });
   return id;
 }
 

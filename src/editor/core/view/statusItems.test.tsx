@@ -4,12 +4,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { OutlineItem, Settings } from "@/platform/ipc";
 import type { EditorStatus } from "../controller";
 
-const { openFile } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}) }));
+const { openFile, slots } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}), slots: new Map() }));
 
 vi.mock("../controller", async () => {
   const { create } = await import("zustand");
   return {
-    editorController: () => ({ openFile, slots: new Map() }),
+    editorController: () => ({ openFile, slots }),
     useEditorStatus: create<{ status: EditorStatus | null }>(() => ({ status: null })),
     useGotoLine: create(() => ({ open: false })),
     useTabs: create(() => ({ panes: {}, activePane: "" })),
@@ -38,10 +38,10 @@ vi.mock("@/ui/filePresentation", async (original) => {
 });
 
 const { useEditorStatus, useTabs } = await import("../controller");
-const { useOutline } = await import("../model/document");
+const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
-const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
-const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
+const { clearProjectViewLead, setProjectViewLead, useEditorNavigation } = await import("@/workbench/contributions");
+const { Breadcrumbs, CodeBreadcrumbs, CaretStatus } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
 const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
@@ -115,6 +115,26 @@ describe("caret-driven status widgets", () => {
     expect(commits).toBeGreaterThan(0);
   });
 
+  it("keeps an inactive split's symbol when the active tab shows the same document via a symlink", () => {
+    const alias = "/link/Orders.ts";
+    useProject.setState({ settings: { editor: { breadcrumbs: { show: true, placement: "bottom" } } } as never });
+    useTabs.setState({ activePane: "right", panes: { right: { active: "right-tab" } } } as never);
+    useDocMeta.setState({ [alias]: { doc: 1 } } as never);
+    slots.set("left-tab", { caret: () => caret(3, 0) });
+    useOutline.setState({ [alias]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    useEditorStatus.setState({ status: caret(14, 0) });
+    try {
+      render(<CodeBreadcrumbs path={alias} tabId="left-tab" position="bottom" />);
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("place");
+    } finally {
+      slots.clear();
+      act(() => {
+        useTabs.setState({ panes: {}, activePane: "" });
+        useDocMeta.setState({}, true);
+      });
+    }
+  });
+
   it("renders the active editor's forced breadcrumb visibility", () => {
     useProject.setState({
       settings: {
@@ -150,6 +170,58 @@ describe("caret-driven status widgets", () => {
     expect(crumbs).toContain("script");
     expect(crumbs).toContain("size");
   });
+
+  it("keeps the code breadcrumbs strip mounted when the caret leaves a symbol or the outline temporarily empties", () => {
+    useProject.setState({
+      settings: { editor: { breadcrumbs: { show: true, placement: "bottom" } } } as never,
+    });
+    useOutline.setState({ [PATH]: [item("Orders", 2, 10)] });
+    act(() => useEditorStatus.setState({ status: caret(5, 0) }));
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    try {
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("Orders");
+
+      // Caret moves outside any symbol (e.g. blank lines at file bottom): strip stays mounted.
+      act(() => useEditorStatus.setState({ status: caret(25, 0) }));
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("");
+
+      // Outline temporarily empties while editing a syntax error: strip still stays mounted.
+      act(() => useOutline.setState({ [PATH]: [] }));
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("");
+
+      // Switching to a different file with no outline hides the strip.
+      view.rerender(<CodeBreadcrumbs path="/p/notes.txt" tabId="t1" position="bottom" />);
+      expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+it("shows the active editor's navigation path unless the Project view takes precedence", () => {
+  const run = vi.fn();
+  const input = { kind: "db-table", key: "db-table:pg:public.orders" };
+  useTabs.setState({
+    activePane: "p",
+    panes: { p: { id: "p", active: "t", mru: ["t"], tabs: [{ id: "t", input, preview: false, pinned: false }] } },
+  });
+  useProject.setState({ settings: null });
+  useEditorNavigation.setState({
+    trail: { inputKey: input.key, segments: [{ label: "orders", icon: "db-table", run }] },
+  });
+  const view = render(<Breadcrumbs inStatusBar />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "orders" }));
+    expect(run).toHaveBeenCalledOnce();
+    act(() => setProjectViewLead({ path: "/p/file.ts", dir: false }));
+    expect(screen.queryByText("orders")).toBeNull();
+    expect(screen.getByText("file.ts")).toBeVisible();
+  } finally {
+    view.unmount();
+    clearProjectViewLead();
+    useTabs.setState({ panes: {}, activePane: "" });
+    useEditorNavigation.setState({ trail: null });
+  }
 });
 
 it("shows the member and its directories in workspace breadcrumbs", async () => {
@@ -240,6 +312,42 @@ it("shows the incoming tab's path while a tab switch is still loading", async ()
   view.unmount();
   useTabs.setState({ panes: {}, activePane: "" });
   useProject.setState({ project: null, settings: null });
+});
+
+it.each([
+  ["pluginEditor", "paper.pdf"],
+  ["notebook", "analysis.ipynb"],
+  ["file-loading", "readme.md"],
+])("shows clickable file breadcrumbs for a %s tab without text editor status", async (kind, file) => {
+  const path = `/p/docs/${file}`;
+  useProject.setState({
+    project: { root: "/p", name: "project", settings: {}, trusted: true, isGit: false },
+    settings: {} as Settings,
+  });
+  useEditorStatus.setState({ status: null });
+  useTabs.setState({
+    activePane: "p1",
+    panes: {
+      p1: {
+        id: "p1",
+        tabs: [{ id: "t1", input: { kind, key: `${kind}:${path}`, path }, preview: false, pinned: false }],
+        active: "t1",
+        mru: ["t1"],
+      },
+    },
+  });
+  try {
+    render(<Breadcrumbs inStatusBar />);
+    const bar = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    const buttons = [...bar.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["project", "docs", file]);
+    expect(buttons.map((button) => button.getAttribute("aria-haspopup"))).toEqual(["listbox", "listbox", "listbox"]);
+    fireEvent.click(buttons[1]!);
+    expect(await screen.findByRole("listbox", { name: "docs" })).toBeInTheDocument();
+  } finally {
+    useTabs.setState({ panes: {}, activePane: "" });
+    useProject.setState({ project: null, settings: null });
+  }
 });
 
 it("follows the project view's folder until the editor takes over", async () => {
@@ -365,15 +473,17 @@ it("shows the file's code element icon once its JVM presentation resolves", asyn
   useProject.setState({ project: null, settings: null });
 });
 
-it("elides the middle of a deep path without a duplicate React key", () => {
+it("shows every folder of a deep path, also when names repeat", () => {
   useProject.setState({
     project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
     settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
   });
-  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/orders/Rule.java" } });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/main/Rule.java" } });
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const view = render(<Breadcrumbs className="nav" />);
-  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe("appsrc…exampleordersRule.java");
+  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe(
+    "appsrcmainjavacomexamplemainRule.java",
+  );
   expect(error).not.toHaveBeenCalled();
   error.mockRestore();
   view.unmount();
@@ -452,5 +562,37 @@ describe("code breadcrumb symbol chooser", () => {
     const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
     expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
     view.unmount();
+  });
+});
+
+describe("CaretStatus", () => {
+  afterEach(() => {
+    useEditorStatus.setState({ status: null });
+  });
+
+  it("updates the caret text without re-rendering on caret moves", () => {
+    useEditorStatus.setState({ status: caret(1, 2) });
+    const commits = vi.fn();
+    render(
+      <Profiler id="caret" onRender={commits}>
+        <CaretStatus />
+      </Profiler>,
+    );
+    const button = screen.getByRole("button", { name: "2:3" });
+    const initialCommits = commits.mock.calls.length;
+
+    act(() => useEditorStatus.setState({ status: caret(4, 7) }));
+    expect(screen.getByRole("button", { name: "5:8" })).toBe(button);
+    expect(commits.mock.calls.length).toBe(initialCommits);
+
+    act(() => useEditorStatus.setState({ status: { ...caret(4, 7), selectedChars: 5, selectedLines: 2, carets: 1 } }));
+    expect(button.textContent).toBe("5:8 (5 chars, 2 line breaks)");
+    expect(commits.mock.calls.length).toBe(initialCommits);
+
+    act(() => useEditorStatus.setState({ status: { ...caret(0, 0), carets: 2 } }));
+    expect(button.textContent).toBe("2 carets");
+
+    act(() => useEditorStatus.setState({ status: null }));
+    expect(screen.queryByRole("button", { name: /carets|:/ })).toBeNull();
   });
 });

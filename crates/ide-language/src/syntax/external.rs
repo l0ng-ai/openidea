@@ -127,6 +127,7 @@ pub(crate) fn outline(lang: &LanguageId, text: &str) -> Option<Vec<OutlineItem>>
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         }));
         parents.push(s.parent.map(|p| p as usize).filter(|&p| p < i));
     }
@@ -233,6 +234,8 @@ mod tests {
             [SymbolKind::Function, SymbolKind::Event]
         );
         assert_eq!(outline[1].kind, SymbolKind::Method);
+
+        assert_eq!(super::super::Syntax::new().outline(&lang, text), outline, "without an open document");
 
         let folds = folding(&lang, text).unwrap();
         assert_eq!(folds, [FoldRange { start_line: 0, end_line: 1, kind: FoldKind::Comment }]);

@@ -102,6 +102,90 @@ test("merge controls and pane titles fit while resizing the result", async ({ pa
   await expect.poll(() => text(result(page))).toContain("\nmine\n");
 });
 
+test("merge gutter buttons stay clickable beside the overview scrollbar", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  const buttons = page.locator("#merge-host .cm-merge-op");
+  await expect(buttons).toHaveCount(11);
+  const covered = () =>
+    buttons.evaluateAll((nodes) =>
+      nodes
+        .filter((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        })
+        .map((button) => button.className),
+    );
+  await expect.poll(covered).toEqual([]);
+  const ignores = page.getByRole("region", { name: "Your version" }).locator(".cm-merge-ignore");
+  await ignores.last().click();
+  await expect(ignores).toHaveCount(1);
+});
+
+test("the left merge pane's text does not show beside its gutter, nor its overview lane over it", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 120 }, (_, i) => `line ${i} ${"of the inventory ".repeat(12)}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  const geometry = () =>
+    page
+      .getByRole("region", { name: "Your version" })
+      .locator(".cm-editor")
+      .evaluate((ed) => {
+        const rect = (selector: string) => ed.querySelector(selector)!.getBoundingClientRect();
+        return {
+          laneOverPane: Math.max(0, rect(".cm-openidea-overview").right - rect(".cm-scroller").left),
+          gapAfterGutters: ed.getBoundingClientRect().right - rect(".cm-gutters-after").right,
+        };
+      });
+  await expect.poll(geometry).toEqual({ laneOverPane: 0, gapAfterGutters: 0 });
+});
+
+test("the edge of each merge scrollbar pages the pane and the adjacent divider still resizes", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  for (const [pane, side] of [
+    ["Your version", "left"],
+    ["Result", "right"],
+  ] as const) {
+    const region = page.getByRole("region", { name: pane });
+    const lane = region.locator(".cm-openidea-overview");
+    const top = () => region.locator(".cm-scroller").evaluate((el) => el.scrollTop);
+    const before = await top();
+    const track = (await lane.boundingBox())!;
+    await lane.click({ position: { x: track.width - 1, y: track.height * 0.8 } });
+    await expect.poll(top).toBeGreaterThan(before);
+
+    const divider = page.getByRole("separator", { name: `Resize ${side} merge pane` });
+    const grip = (await divider.boundingBox())!;
+    await page.mouse.move(grip.x + 1, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 31, grip.y + grip.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await divider.boundingBox())!.x).toBeGreaterThan(grip.x + 15);
+  }
+});
+
+test("accepting a longer change keeps the Result viewport at the same line", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  const theirs = base.replace("line 108\n", lines("accepted", "a", "b", "c", "d", "e"));
+  await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), theirs]);
+  const scroller = result(page).locator(".cm-scroller");
+  await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const accept = page.getByRole("region", { name: "Their version" }).locator(".cm-merge-accept");
+  await expect(accept).toBeInViewport();
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  await accept.click();
+  await expect(result(page).getByText("accepted", { exact: true })).toBeInViewport();
+  // Wait for CodeMirror to measure the longer document and adjust the scroll position.
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
+});
+
 test("both merge dividers scroll all three panes and redraw their ribbons", async ({ page }) => {
   await page.setViewportSize({ width: 980, height: 660 });
   const base = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));
@@ -111,7 +195,7 @@ test("both merge dividers scroll all three panes and redraw their ribbons", asyn
   const positions = () => scrollers.evaluateAll((panes) => panes.map((pane) => pane.scrollTop));
   const left = host.getByRole("separator", { name: "Resize left merge pane" });
   const right = host.getByRole("separator", { name: "Resize right merge pane" });
-  const ribbons = host.locator(".cm-mergeBand");
+  const ribbons = host.locator(".cm-diffBand");
   await expect(ribbons).toHaveCount(2);
   const paths = () => ribbons.evaluateAll((bands) => bands.map((band) => band.getAttribute("d")));
 
@@ -275,21 +359,22 @@ test("accepting a deleted version delegates removal and staging to Git", async (
     .toEqual([{ command: "vcsAcceptConflictSide", args: [["/project/demo.ts"], "theirs"] }]);
 });
 
-test("a long side shows only the lines it changed against the base", async ({ page }) => {
+test("a long side marks only the lines and words it changed, without the base's text", async ({ page }) => {
   // Edits spread over a long file make the default diff give up and mark everything between them.
   const base = Array.from({ length: 2000 }, (_, i) => `"node_modules/pkg-${i}": "1.0.${i}",`);
-  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? l.replace('"1.0.', '"2.0.') : l)));
+  const bumped = (l: string) => l.replace('"1.0.', '"2.0.');
+  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? bumped(l) : l)));
   await mountMerge(page, [lines(...base), bump(3), bump(50)]);
   for (const [name, line] of [
     ["Your version", 3],
     ["Their version", 50],
   ] as const) {
-    const deleted = page
-      .getByRole("region", { name })
-      .locator(".cm-diffChunkRows-deleted")
-      .first()
-      .locator(".cm-diffChunkRow");
-    await expect(deleted).toHaveText([base[line]!]);
+    const pane = page.getByRole("region", { name });
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveText(bumped(base[line]!));
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveClass(/cm-mergeLine-modified/);
+    await expect(pane.locator(".cm-mergeWordLayer .cm-mergeWord-modified").first()).toBeVisible();
+    // IDEA shows only the side's own text: no rows of the base in between.
+    await expect(pane.locator(".cm-diffChunkRows, .cm-deletedChunk")).toHaveCount(0);
   }
 });
 
@@ -578,6 +663,44 @@ test("difference navigation focuses and centres the merge result caret with sync
   await check(101);
 });
 
+for (const jump of ["F7", "scrollHeight"]) {
+  test(`a delayed follower clamp after ${jump} does not pull Result away from the conflict`, async ({ page }) => {
+    await page.setViewportSize({ width: 980, height: 660 });
+    const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+    await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), base.replace("line 108\n", "theirs\n")]);
+    const follower = page.getByRole("region", { name: "Your version" }).locator(".cm-scroller");
+    // Simulate WebKit clamping a side pane as CodeMirror replaces its viewport gaps.
+    await follower.evaluate((el) => {
+      el.addEventListener("scroll", function clamp() {
+        if (el.scrollTop < 1000) return;
+        el.removeEventListener("scroll", clamp);
+        requestAnimationFrame(() => {
+          el.addEventListener("scroll", () => el.setAttribute("data-clamped", "true"), { once: true });
+          el.scrollTop = 200;
+        });
+      });
+    });
+    if (jump === "F7") {
+      await result(page)
+        .locator(".cm-content")
+        .click({ position: { x: 10, y: 10 } });
+      await page.keyboard.press("F7");
+    } else {
+      await result(page)
+        .locator(".cm-scroller")
+        .evaluate((el) => (el.scrollTop = el.scrollHeight));
+    }
+    await expect(follower).toHaveAttribute("data-clamped", "true");
+    await expect(result(page).getByText("line 108", { exact: true })).toBeInViewport();
+    await expect(
+      page.getByRole("region", { name: "Your version" }).getByText("ours", { exact: true }),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("region", { name: "Their version" }).getByText("theirs", { exact: true }),
+    ).toBeInViewport();
+  });
+}
+
 test("scrolling one pane sideways scrolls the other two to the same offset", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
   const long = (tag: string) => `const ${tag} = "${"x".repeat(400)}";`;
@@ -619,4 +742,61 @@ test("says when every change is processed and saves the result from the notice",
   // Nothing is left to confirm: the result is written and staged.
   await expect.poll(async () => (await writes(page)).some((call) => call.command === "vcsStage")).toBe(true);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("Find opens the editor's find bar over each merge pane", async ({ page }) => {
+  await mountMerge(page);
+  const host = page.locator("#merge-host");
+  await result(page).locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+F");
+  const bar = result(page).getByRole("search", { name: "Find in file" });
+  await expect(bar).toBeVisible();
+  await expect(host.locator(".cm-search")).toHaveCount(0);
+  await page.keyboard.type("total");
+  await expect(bar.getByText("1/1")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+
+  // Replace in the result; the read-only versions only find.
+  await result(page).locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+R");
+  await expect(result(page).getByRole("search", { name: "Replace in file" })).toBeVisible();
+  const theirs = page.getByRole("region", { name: "Their version" });
+  await theirs.locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+R");
+  await expect(theirs.getByRole("search", { name: "Find in file" })).toBeVisible();
+  // Each pane keeps its own bar.
+  await expect(result(page).getByRole("search", { name: "Replace in file" })).toBeVisible();
+  await expect(host.locator(".cm-search")).toHaveCount(0);
+});
+
+test("Find Next in Your version keeps merge buttons usable and the Result viewport steady", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  const ours = base.replace("line 108\n", "ours\n");
+  const theirs = base.replace("line 108\n", lines("accepted", "a", "b", "c", "d", "e"));
+  await mountMerge(page, [base, ours, theirs]);
+
+  const left = page.getByRole("region", { name: "Your version" });
+  await left.locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+F");
+  const bar = left.getByRole("search", { name: "Find in file" });
+  await expect(bar).toBeVisible();
+  await page.keyboard.type("line 11");
+  await expect(bar.getByText("1/11", { exact: true })).toBeVisible();
+  await page.keyboard.press("Meta+G");
+  await expect(bar.getByText("2/11", { exact: true })).toBeVisible();
+  const scroller = result(page).locator(".cm-scroller");
+  await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const ignore = left.locator(".cm-merge-ignore");
+  await expect(ignore).toBeInViewport();
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  await ignore.click();
+  await expect(ignore).toHaveCount(0);
+  await page.getByRole("region", { name: "Their version" }).locator(".cm-merge-accept").click();
+  await expect(result(page).getByText("accepted", { exact: true })).toBeInViewport();
+  await expect(bar).toBeVisible();
+  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
 });

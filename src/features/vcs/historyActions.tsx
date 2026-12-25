@@ -29,7 +29,6 @@ import { commitWindowFocused, currentChangeTree } from "./actions";
 import { selectedChangeNodes, stagingPatchEntries } from "./changes";
 import { stagingAreaOn } from "./staging";
 import { useCommit } from "./commitStore";
-import { openCommit } from "./commitUi";
 import {
   goToChild,
   goToParent,
@@ -454,6 +453,15 @@ export function registerHistoryActions(): () => void {
       run: withCommits((cs) => writeClipboardText(cs.map((c) => c.summary).join("\n")), { allowReadOnly: true }),
     },
     {
+      id: "vcs.log.copyCommitMessage",
+      title: "Copy Commit Message",
+      category: "Git Log",
+      icon: "copy",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: withCommits((cs) => writeClipboardText(cs.map((c) => c.message).join("\n\n")), { allowReadOnly: true }),
+    },
+    {
       id: "vcs.log.createPatch",
       title: "Create Patch…",
       category: "Git Log",
@@ -729,10 +737,7 @@ export function registerHistoryActions(): () => void {
       category: "Git",
       icon: "commit",
       when: VCS,
-      run: ({ arg }) => {
-        commitChangelist(listArg(arg) ?? useChangelists.getState().state.active);
-        openCommit();
-      },
+      run: ({ arg }) => commitChangelist(listArg(arg) ?? useChangelists.getState().state.active),
     },
 
     // --- shelf ---

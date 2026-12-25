@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
+import type { EventKind, PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
 import { _emitEditorEvent, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
 import { commands } from "@/platform/ipc";
+import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
 import { providePluginEditorContext } from "../editorContext";
 import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
 import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
+import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -40,7 +42,7 @@ beforeEach(async () => {
   activate(a);
   setPluginsBackend({
     ...createMemoryPluginsBackend(),
-    eventKinds: async () => ["caret-moved", "file-closed", "file-saved"],
+    eventKinds: async () => ["caret-moved", "file-closed", "file-saved", "input-mode-changed"],
     postEvents: async (events) => {
       received.push(...events);
     },
@@ -69,6 +71,22 @@ describe("runtime UI caret event lifetime", () => {
   });
 });
 
+it("posts Vim mode transitions immediately and in order without a later duplicate", async () => {
+  const path = "/work/a.ts";
+  _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  expect(received).toEqual([]);
+  for (const mode of ["normal", "insert"]) {
+    _emitEditorEvent({ type: "inputModeChanged", path, mode, sub: null });
+  }
+  expect(received).toEqual([
+    { kind: "fileSaved", value: path },
+    { kind: "inputModeChanged", value: { path, mode: "normal", sub: null } },
+    { kind: "inputModeChanged", value: { path, mode: "insert", sub: null } },
+  ]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(received).toHaveLength(3);
+});
+
 describe("project tree expansion events", () => {
   it("are posted with the folder at once, together with the events already queued", async () => {
     setPluginsBackend({
@@ -88,6 +106,91 @@ describe("project tree expansion events", () => {
     ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toHaveLength(2);
+  });
+});
+
+it("reports the window's focus at once, for a new subscriber too", async () => {
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    eventKinds: async () => ["window-focused"],
+    postEvents: async (events) => {
+      received.push(...events);
+    },
+  });
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([]);
+  window.dispatchEvent(new Event("focus"));
+  expect(received).toEqual([{ kind: "windowFocused" }]);
+  hasFocus.mockReturnValue(true);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([{ kind: "windowFocused" }, { kind: "windowFocused" }]);
+  hasFocus.mockRestore();
+});
+
+describe("problems-changed-paths events", () => {
+  async function withKinds(kinds: EventKind[]) {
+    received = [];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => kinds,
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("coalesces local and backend diagnostic changes into one deduplicated paths event", async () => {
+    await withKinds(["problems-changed-paths"]);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    publishLocalDiagnostics("/work/b.ts", "spelling", []);
+    ipc.emitLocalIdeEvent({ type: "diagnostics", path: "/work/c.ts", source: "rust-analyzer", items: [] });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(received).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toEqual([
+      { kind: "problemsChangedPaths", value: { paths: ["/work/a.ts", "/work/b.ts", "/work/c.ts"], full: false } },
+    ]);
+    // A later batch starts fresh: the paths of the previous flush are not repeated.
+    publishLocalDiagnostics("/work/d.ts", "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received.at(-1)).toEqual({
+      kind: "problemsChangedPaths",
+      value: { paths: ["/work/d.ts"], full: false },
+    });
+  });
+
+  it("promotes more than 256 paths and pathless changes to a full refresh", async () => {
+    await withKinds(["problems-changed-paths"]);
+    for (let i = 0; i < 256; i++) publishLocalDiagnostics(`/work/f${i}.ts`, "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received.at(-1)).toMatchObject({ kind: "problemsChangedPaths", value: { full: false } });
+    expect((received.at(-1) as { value: { paths: string[] } }).value.paths).toHaveLength(256);
+
+    received = [];
+    for (let i = 0; i < 257; i++) publishLocalDiagnostics(`/work/g${i}.ts`, "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([{ kind: "problemsChangedPaths", value: { paths: [], full: true } }]);
+
+    received = [];
+    ipc.emitLocalIdeEvent({ type: "diagnostics", path: "", source: "rust-analyzer", items: [] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([{ kind: "problemsChangedPaths", value: { paths: [], full: true } }]);
+  });
+
+  it("keeps posting the legacy event alongside paths when a plugin wants both", async () => {
+    await withKinds(["problems-changed", "problems-changed-paths"]);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([
+      { kind: "problemsChanged" },
+      { kind: "problemsChangedPaths", value: { paths: ["/work/a.ts"], full: false } },
+    ]);
   });
 });
 
@@ -388,5 +491,111 @@ describe("java-classes-redefined events", () => {
     notifyJavaClassesRedefined(reload);
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toEqual([{ kind: "javaClassesRedefined", value: reload }]);
+  });
+});
+
+describe("OS input-method state events", () => {
+  function watch(kinds: EventKind[]) {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => kinds,
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+  }
+
+  let focused = true;
+
+  beforeEach(() => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    vi.restoreAllMocks();
+  });
+
+  it("announces the current state and posts later transitions without duplicates", async () => {
+    const en = { language: "EN", hkl: "04090409", ime_open: false };
+    const cn = { language: "CN", hkl: "08040804", ime_open: true };
+    const desktop = vi.spyOn(ipc, "callDesktop").mockResolvedValue(en);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+    ]);
+    // Same state on the next tick: no duplicate.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(received).toHaveLength(1);
+    desktop.mockResolvedValue(cn);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+      { kind: "inputMethodChanged", value: { language: "CN", hkl: "08040804", imeOpen: true } },
+    ]);
+    // Re-reading the event kinds announces the state again for a newly subscribed plugin.
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toHaveLength(3);
+    expect(received[2]).toEqual(received[1]);
+  });
+
+  it("polls only while a plugin wants the event", async () => {
+    const desktop = vi
+      .spyOn(ipc, "callDesktop")
+      .mockResolvedValue({ language: "EN", hkl: "04090409", ime_open: false });
+    watch(["file-saved"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).not.toHaveBeenCalled();
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    expect(desktop).toHaveBeenCalledWith("input_method_state", {});
+    watch([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the state only while this window has focus, and at once when it gains focus", async () => {
+    const en = { language: "EN", hkl: "04090409", ime_open: false };
+    const cn = { language: "CN", hkl: "08040804", ime_open: true };
+    const desktop = vi.spyOn(ipc, "callDesktop").mockResolvedValue(en);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = false;
+    desktop.mockResolvedValue(cn);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+      { kind: "inputMethodChanged", value: { language: "CN", hkl: "08040804", imeOpen: true } },
+    ]);
+  });
+
+  it("stops polling when the platform has no input-method state and retries after a refresh", async () => {
+    const unavailable = new Error("Automatic input-method switching is not available on this platform (state)");
+    const desktop = vi.spyOn(ipc, "callDesktop").mockRejectedValue(unavailable);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([]);
+    desktop.mockResolvedValue({ language: "EN", hkl: "04090409", ime_open: false });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+    ]);
   });
 });

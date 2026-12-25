@@ -8,7 +8,8 @@ import { notifications } from "@/workbench/contributions";
 import { Dialog, Icon, Input, List, listNavigate } from "@/ui";
 import { createFromTemplate, packageFor, packageStyleFor } from "./create";
 import { planFile, withKind, type FileTemplate } from "./model";
-import { useFileTemplates } from "./store";
+import { availableFileTemplates, useFileTemplates } from "./store";
+import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
 
@@ -31,19 +32,31 @@ export function openNewFileDialog(r: Request) {
 
 const close = () => useNewFile.setState({ request: null });
 
+/** Both layouts use the same module template, including any user edits. */
+function withModuleLayout(template: FileTemplate): FileTemplate {
+  if (template.id !== "rust") return template;
+  const kinds = template.kinds.flatMap((kind) =>
+    kind.id === "module" && (kind.extension ?? template.extension) === "rs"
+      ? [kind, { ...kind, id: "module-dir", label: "Module (mod.rs)" }]
+      : kind,
+  );
+  return { ...template, kinds };
+}
+
 export function NewFileDialogHost() {
   const { request, seq } = useNewFile();
   const templates = useFileTemplates((s) => s.templates);
-  const enabled = useMemo(() => templates.filter((t) => t.enabled !== false), [templates]);
+  const unity = useProject((s) => !!s.project?.unity);
+  const enabled = useMemo(() => availableFileTemplates(templates, unity), [templates, unity]);
   const [picked, setPicked] = useState<{ seq: number; id: string } | null>(null);
   if (!request) return null;
   const id = request.templateId ?? (picked?.seq === seq ? picked.id : undefined);
-  const template = request.template ?? (id ? templates.find((t) => t.id === id) : undefined);
+  const template = request.template ?? (id ? enabled.find((t) => t.id === id) : undefined);
   if (template)
     return (
       <NameStep
         key={`${seq}:${template.id}`}
-        template={template}
+        template={withModuleLayout(template)}
         directory={request.directory}
         initialName={request.name ?? template.defaultName}
         initialKind={request.kindId}
@@ -97,7 +110,7 @@ function TemplateStep({
           aria-label="File templates"
           renderItem={(t) => (
             <span className={styles.templateRow}>
-              <Icon name={t.icon} size={16} className={styles.icon} />
+              <Icon name={templateIcon(t)} size={16} className={styles.icon} />
               {tx(t.name)}
             </span>
           )}
@@ -144,7 +157,7 @@ function NameStep({
   const [pkg, setPkg] = useState("");
   const root = useProject((s) => s.project?.root ?? "");
   const effective = withKind(template, template.kinds[kind]);
-  const plan = planFile(effective, directory, name);
+  const plan = planFile(effective, directory, name, template.kinds[kind]?.id);
   const packageStyle = packageStyleFor(effective);
 
   useEffect(() => {
@@ -184,6 +197,7 @@ function NameStep({
         values,
         () => !active.current,
       );
+      if (!created && active.current) close();
     } catch (e) {
       if (created) {
         notifications().notify({
@@ -249,7 +263,7 @@ function NameStep({
       <div className={styles.form}>
         {template.fileName === undefined && (
           <div className={hasVariables ? undefined : styles.nameField}>
-            {!hasVariables && <Icon name={template.icon} size={16} className={styles.icon} />}
+            {!hasVariables && <Icon name={templateIcon(template)} size={16} className={styles.icon} />}
             <Input
               className={styles.nameInput}
               variant={hasVariables ? "framed" : "bare"}
@@ -301,7 +315,7 @@ function NameStep({
               }}
               renderItem={(k) => (
                 <>
-                  <Icon name={template.icon} size={16} className={styles.icon} />
+                  <Icon name={k.icon ?? templateIcon(template)} size={16} className={styles.icon} />
                   <span className={styles.kindLabel}>{tx(k.label)}</span>
                 </>
               )}

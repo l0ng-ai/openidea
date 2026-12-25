@@ -5,7 +5,7 @@
  */
 import { javaLanguage } from "@codemirror/lang-java";
 import type { Text } from "@codemirror/state";
-import { baseName, outlineSignature } from "@/editor/navigation/structureNav";
+import { baseName, isUnplaced, outlineSignature, simpleTypeNames, typeOf } from "@/editor/navigation/structureNav";
 import type { HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { isTypeKind } from "../common/open";
 
@@ -15,6 +15,10 @@ export interface InheritedMember {
   path: string;
   /** Name of the supertype declaring it. */
   owner: string;
+  /** Kind of the supertype declaring it. */
+  ownerKind?: OutlineItem["kind"];
+  /** Where the supertype is declared, for navigating a Methods by Defining Type group. */
+  ownerSelection?: Pos;
 }
 
 export interface InheritedDeps {
@@ -120,15 +124,23 @@ export async function inheritedMembers(
     // oxlint-disable-next-line no-await-in-loop -- levels are sequential; outlines within a level are parallel
     const outlineLists = await Promise.all(toOutline.map((s) => outlineOf(s.path)));
     toOutline.forEach((s, i) => {
-      const decl = typeAt(outlineLists[i]!, s.selectionRange.start);
+      const decl = isUnplaced(s) ? typeOf(outlineLists[i]!, s) : typeAt(outlineLists[i]!, s.selectionRange.start);
       // Overloads within one supertype all show; a nearer declaration hides farther ones.
       const declared: string[] = [];
       const fromInterface = decl?.kind === "interface";
       for (const m of decl?.children ?? []) {
         const k = key(m);
-        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(k) || (fromInterface && accessors.has(k))) continue;
-        declared.push(k);
-        out.push({ item: m, path: s.path, owner: baseName(s.name) });
+        const simple = isUnplaced(s) ? key({ ...m, name: simpleTypeNames(m.name) }) : k;
+        const overridden = own.has(k) || own.has(simple);
+        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || overridden || (fromInterface && accessors.has(k))) continue;
+        declared.push(k, simple);
+        out.push({
+          item: m,
+          path: s.path,
+          owner: baseName(s.name),
+          ownerKind: decl?.kind,
+          ownerSelection: decl?.selection_range.start,
+        });
       }
       declared.forEach((n) => own.add(n));
     });

@@ -1,8 +1,11 @@
 import { showBackgroundTasks } from "./StatusBar";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
-import { commands, isCancelled, isTauri } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { call, commands, isCancelled, isTauri, type RemoteTarget } from "@/platform/ipc";
+import { projectLocation, useRemote } from "@/platform/remote";
+import { choosePath } from "@/platform/choosePath";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
+import { closeProject, confirmLeaveProject, dirname, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
 import { showCustomizeToolbar } from "./MainToolbarDialog";
 import { showQuickSwitch } from "./quickSwitch";
@@ -10,9 +13,10 @@ import { notify } from "./notificationStore";
 import { NOTIFICATIONS_TOOL_WINDOW } from "./Notifications";
 import { activateToolWindow } from "./toolwindows/store";
 import { toggleTheme } from "./theme";
-import { cancelTask, canCancel, useTasks } from "./tasks";
+import { INDEX_TASK_ID, cancelTask, canCancel, useTasks } from "./tasks";
 import { maybeEditorService, showStatusInfo } from "./contributions";
 import { toggleStatusWidget } from "./statusBarWidgets";
+import { openRemoteProject } from "./projectWindow";
 
 export async function openProjectDialog() {
   if (!isTauri()) {
@@ -23,6 +27,9 @@ export async function openProjectDialog() {
     });
     return;
   }
+  const target = useRemote.getState().session?.target;
+  // A dev container's window stays with the folder its container was built for.
+  if (target && target.kind !== "devContainer") return openRemoteFolderDialog(target);
   const { open } = await import("@/platform/dialog");
   const defaultPath = useProject.getState().settings?.general?.defaultProjectDirectory?.trim() || undefined;
   const picked = await open({ directory: true, multiple: false, title: "Open Folder", defaultPath });
@@ -37,6 +44,23 @@ export async function openProjectDialog() {
     await confirmProjectTrust(path, "local");
     if (!(await confirmLeaveProject())) return;
     await openProject(path);
+  } catch (e) {
+    if (isCancelled(e)) return;
+    notify({ level: "error", title: "Could not open project", body: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/** Open… in a Remote Development window browses its host, starting beside the current project. */
+async function openRemoteFolderDialog(target: RemoteTarget) {
+  const root = useProject.getState().project?.root;
+  const path = await choosePath({
+    directory: true,
+    title: tx("Open Folder"),
+    defaultPath: root && dirname(root),
+  });
+  if (!path) return;
+  try {
+    await openRemoteProject(target, path);
   } catch (e) {
     if (isCancelled(e)) return;
     notify({ level: "error", title: "Could not open project", body: e instanceof Error ? e.message : String(e) });
@@ -71,8 +95,20 @@ export function registerShellActions(): () => void {
       title: "Close Project",
       category: "File",
       when: "projectOpen",
-      run: async () => {
-        if (!useProject.getState().project || !(await confirmLeaveProject(false))) return;
+      run: async ({ arg }) => {
+        if (import.meta.env.VITE_OPENIDEA_PHONE) {
+          await executeAction("phone.closeProject");
+          return;
+        }
+        // A paired phone confirms one location. The window may have switched since then.
+        const current = () => projectLocation(useProject.getState().project?.root);
+        const target = current();
+        if (!target || (typeof arg === "string" && arg !== target)) return;
+        if (!(await confirmLeaveProject(false, arg === target))) return;
+        if (current() !== target) {
+          maybeEditorService()?.cancelClose?.();
+          return;
+        }
         try {
           await closeProject();
         } catch (e) {
@@ -87,6 +123,17 @@ export function registerShellActions(): () => void {
         }
       },
     },
+    ...([false, true] as const).map((paused) => ({
+      id: paused ? "workbench.pauseIndexing" : "workbench.resumeIndexing",
+      title: paused ? "Pause Indexing" : "Resume Indexing",
+      category: "Window",
+      enabled: () =>
+        useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && !t.done && t.scan?.paused === !paused),
+      run: async () => {
+        const scan = useTasks.getState().tasks.find((t) => t.id === INDEX_TASK_ID)?.scan;
+        if (scan) await call(commands.indexSetPaused(scan.id, paused));
+      },
+    })),
     {
       id: "workbench.stopBackgroundProcesses",
       title: "Stop Background Processes…",

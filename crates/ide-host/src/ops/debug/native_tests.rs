@@ -18,7 +18,7 @@ impl AdapterLauncher for CaptureAdapter {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cpp_debugger_paths_override_adapter_commands() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let root = base.join("project");
     let cwd = root.join("build");
     std::fs::create_dir_all(&cwd).unwrap();

@@ -1,13 +1,32 @@
 /** TODO tool window, project TODO index and in-editor TODO highlighting. */
 import { registerActions } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
 import { registerEditorContribution } from "@/editor/api";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { hasIcon } from "@/ui";
-import { activateSettingsPages } from "./settingsPages";
 import { installTodoReviews, TodoTabs, TodoView, useTodoBadge, useTodoHeaderMenu, useTodoView } from "./TodoView";
 import { todoEditorExtension } from "./highlight";
-import { syncTodoSettingsFromStorage } from "@/platform/todo";
+import { syncTodoSettingsFromStorage, type TodoItem } from "@/platform/todo";
 import { installTodoIndex, scanProject } from "./store";
+import { useTodoLead } from "./TodoView";
+
+function isTodoItem(value: unknown): value is TodoItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as TodoItem;
+  return (
+    typeof item.path === "string" &&
+    typeof item.text === "string" &&
+    Number.isFinite(item.line) &&
+    Number.isFinite(item.col)
+  );
+}
+
+function copyTarget(arg: unknown): TodoItem | null {
+  const explicit = Array.isArray(arg) ? arg[0] : arg;
+  if (explicit !== undefined) return isTodoItem(explicit) ? explicit : null;
+  const lead = useTodoLead.getState().lead;
+  return lead?.kind === "item" && isTodoItem(lead.item) ? lead.item : null;
+}
 
 export function activate(): () => void {
   const disposers = [
@@ -27,7 +46,6 @@ export function activate(): () => void {
       headerMenu: useTodoHeaderMenu,
       useBadge: useTodoBadge,
     }),
-    activateSettingsPages(),
     registerActions([
       {
         id: "todo.refresh",
@@ -36,6 +54,32 @@ export function activate(): () => void {
         icon: "refresh",
         when: "projectOpen",
         run: () => void scanProject(),
+      },
+      {
+        id: "todo.copyText",
+        title: "Copy TODO Text",
+        category: "Tools",
+        when: "projectOpen",
+        hidden: true,
+        keymap: true,
+        enabled: ({ arg }) => copyTarget(arg) !== null,
+        run: ({ arg }) => {
+          const item = copyTarget(arg);
+          if (item) void writeClipboardText(item.text);
+        },
+      },
+      {
+        id: "todo.copyLocation",
+        title: "Copy TODO Location",
+        category: "Tools",
+        when: "projectOpen",
+        hidden: true,
+        keymap: true,
+        enabled: ({ arg }) => copyTarget(arg) !== null,
+        run: ({ arg }) => {
+          const item = copyTarget(arg);
+          if (item) void writeClipboardText(item.path + ":" + String(item.line + 1));
+        },
       },
       {
         id: "todo.showCurrentFile",

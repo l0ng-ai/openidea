@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useFormFactor } from "@/platform/formFactor";
+import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import {
   provideNotificationService,
@@ -75,6 +77,8 @@ describe("tool updates (#7365)", () => {
 
     // Installing the update drops it, from the stored copy too.
     await refreshTools();
+    expect(useToolUpdates.getState().canInstall["rust-analyzer"]).toBe(true);
+    expect(useToolUpdates.getState().canInstall["solargraph"]).toBe(false);
     await installTool("rust-analyzer");
     expect(useToolUpdates.getState().latest).toEqual({});
     expect(JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).updates).toEqual([]);
@@ -205,17 +209,16 @@ describe("tools store", () => {
 
   it("groups tools by language and filters by text and missing tools", () => {
     const langs = groupByLanguage(sampleTools());
-    // Popular languages first, then by name.
     expect(langs.map((l) => l.name)).toEqual([
-      "JavaScript",
-      "TypeScript",
-      "Python",
-      "C++",
       "C",
+      "C++",
       "Go",
-      "Rust",
+      "JavaScript",
       "Kotlin",
+      "Python",
       "Ruby",
+      "Rust",
+      "TypeScript",
       "Zig",
     ]);
     const go = langs.find((l) => l.name === "Go")!;
@@ -235,6 +238,12 @@ describe("tools store", () => {
     expect(filterLanguages(langs, "dlv", false).map((l) => l.name)).toEqual(["Go"]);
     expect(filterLanguages(langs, "codelldb", false).map((l) => l.name)).toEqual(["C++", "C", "Rust"]);
     expect(filterLanguages(langs, "", true).map((l) => l.name)).not.toContain("TypeScript");
+  });
+
+  it("sorts language labels using the supplied locale", () => {
+    const tools = [{ ...sampleTools()[0]!, languages: ["Ö Language", "Z Language"] }];
+    expect(groupByLanguage(tools, "en-US").map((language) => language.name)).toEqual(["Ö Language", "Z Language"]);
+    expect(groupByLanguage(tools, "sv-SE").map((language) => language.name)).toEqual(["Z Language", "Ö Language"]);
   });
 
   it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
@@ -282,8 +291,10 @@ describe("tools store", () => {
     )!;
     expect(yamlMissing.state).toBe("none");
     expect(yamlMissing.missing.map((t) => t.name)).toEqual(["yaml-language-server"]);
+  });
 
-    // Vue with standalone vue-language-server + vtsls carrying TypeScript alternatives.
+  it("requires both Vue servers even with an installed linter", () => {
+    const template = sampleTools().find((t) => t.name === "vtsls")!;
     const vuePrimary = {
       ...template,
       name: "vue-language-server",
@@ -300,8 +311,14 @@ describe("tools store", () => {
       alternatives: ["vtsls", "typescript-language-server"],
       status: "missing" as const,
     };
-    const vueReady = groupByLanguage([vuePrimary, vtslsShared]).find((e) => e.name === "Vue")!;
-    expect(vueReady).toMatchObject({ state: "ready", missing: [] });
+    const vue = (server: typeof template, ts: typeof template) =>
+      groupByLanguage([server, ts, { ...vuePrimary, name: "eslint" }]).find((e) => e.name === "Vue")!;
+    const installed = { ...vtslsShared, status: "installed" as const };
+    const missing = { ...vuePrimary, status: "missing" as const };
+    expect(vue(vuePrimary, vtslsShared)).toMatchObject({ state: "partial", missing: [vtslsShared] });
+    expect(vue(missing, installed)).toMatchObject({ state: "partial", missing: [missing] });
+    expect(vue(missing, vtslsShared)).toMatchObject({ state: "none", missing: [missing, vtslsShared] });
+    expect(vue(vuePrimary, installed)).toMatchObject({ state: "ready", missing: [] });
   });
 
   it("lists tools serving no language under Other Tools, last", () => {
@@ -435,6 +452,32 @@ describe("missing language server prompt", () => {
     });
   });
 
+  it("says why an invoked action can't run when its tool can't be installed here", async () => {
+    const template = sampleTools()[0]!;
+    backend.tools.push({
+      ...template,
+      name: "t4",
+      displayName: "T4 (dotnet-t4)",
+      command: "t4",
+      kind: "cli",
+      languages: ["T4 Template"],
+      status: "missing",
+      installMethod: "dotnet tool",
+      canInstall: false,
+      unavailableReason: ".NET SDK is required",
+      alternatives: [],
+    });
+    // Opening files stays quiet: only an action the user invoked explains itself.
+    expect(await promptInstall("t4")).toBe(false);
+    expect(await promptInstall("t4", true, new Set(), { refactoring: "Run T4 Template" })).toBe(true);
+    expect(notes.at(-1)).toMatchObject({
+      title: "T4 (dotnet-t4) is not installed",
+      body: "Run T4 Template needs T4 (dotnet-t4): .NET SDK is required",
+      key: missingKey("t4"),
+    });
+    expect(notes.at(-1)!.actions!.map((a) => a.label)).toEqual(["Language Servers…"]);
+  });
+
   it("offers a primary analyzer despite installed Python supplemental servers", async () => {
     const template = sampleTools().find((t) => t.name === "basedpyright")!;
     backend.tools.push(
@@ -449,6 +492,17 @@ describe("missing language server prompt", () => {
     backend.tools = backend.tools.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" } : t));
     expect(await promptInstall("basedpyright")).toBe(false);
     expect(notes).toEqual([]);
+  });
+
+  it("offers the missing Vue server even when vtsls and ESLint are installed", async () => {
+    const template = backend.tools.find((t) => t.name === "vtsls")!;
+    backend.tools = [
+      { ...template, languages: ["TypeScript", "Vue"], status: "installed" },
+      { ...template, name: "eslint", languages: ["Vue"], status: "onPath" },
+      { ...template, name: "vue-language-server", languages: ["Vue"] },
+    ];
+    expect(await promptInstall("vue-language-server")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("vue-language-server")]);
   });
 
   it("stays silent when an installed alternative serves the same languages", async () => {
@@ -595,6 +649,35 @@ describe("LanguageServersPage", () => {
     await user.click(language(name)!);
     return screen.getByLabelText(`${name} tools`);
   };
+
+  it("opens one language on a phone and returns to the filtered list", async () => {
+    const user = userEvent.setup();
+    const previous = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    const setNav = vi.fn<(nav: SheetNav | null) => void>();
+    try {
+      render(
+        <SheetNavContext.Provider value={setNav}>
+          <TestSettingsForm>
+            <LanguageServersPage />
+          </TestSettingsForm>
+        </SheetNavContext.Provider>,
+      );
+      await user.type(screen.getByRole("textbox", { name: "Filter languages" }), "gopls");
+      await waitFor(() => expect(language("Go")).not.toBeNull());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      await open(user, "Go");
+      expect(screen.queryByRole("list", { name: "Languages" })).toBeNull();
+      const nav = setNav.mock.calls.at(-1)?.[0];
+      expect(nav?.title).toBe("Go");
+      act(() => nav!.back());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Filter languages" })).toHaveValue("gopls");
+      await waitFor(() => expect(language("Go")).toHaveFocus());
+    } finally {
+      useFormFactor.setState(previous);
+    }
+  });
 
   it("shows a language's tools and installs from the details", async () => {
     const user = userEvent.setup();
@@ -767,7 +850,7 @@ describe("LanguageServersPage", () => {
     renderPage();
     await open(user, "Go");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByLabelText("Rust tools")).toBeInTheDocument();
+    expect(screen.getByLabelText("JavaScript tools")).toBeInTheDocument();
   });
 
   it("filters to languages missing tools and by tool name", async () => {
@@ -862,6 +945,29 @@ describe("language server capability warning", () => {
     try {
       emitLocalIdeEvent(event);
       await waitFor(() => expect(notes).toHaveLength(1));
+      expect(notes[0]!.actions!.map((a) => a.label)).toEqual(["Language Servers…"]);
+    } finally {
+      off();
+    }
+  });
+
+  it("deduplicates warnings without installTool by message", async () => {
+    const off = installServerWarningPrompts();
+    const first = {
+      type: "languageServerWarning" as const,
+      name: "vtsls",
+      message:
+        "Found node_modules in an ancestor directory outside this project (/Users/demo/node_modules). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
+      installTool: "",
+    };
+    const second = { ...first, message: first.message.replace("/Users/demo", "/opt/demo") };
+    try {
+      emitLocalIdeEvent(first);
+      emitLocalIdeEvent(first);
+      emitLocalIdeEvent(second);
+      await waitFor(() => expect(notes).toHaveLength(2));
+      expect(notes[0]!.body).toContain("/Users/demo/node_modules");
+      expect(notes[1]!.body).toContain("/opt/demo/node_modules");
       expect(notes[0]!.actions!.map((a) => a.label)).toEqual(["Language Servers…"]);
     } finally {
       off();

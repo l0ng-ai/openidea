@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentRecoveryReport, AgentTask } from "@/bindings";
@@ -13,12 +14,22 @@ import { EMPTY_ORGANIZE, groupMembers, sectionOfTask, statusGroups } from "./org
 import { SessionComposer } from "./session/SessionComposer";
 import { WorkingRow } from "./session/WorkingRow";
 import { Entry } from "./session/messages";
-import { connect, disconnect, markVisible, resetRecoveryState, trackNetworkOnline, useAgents } from "./store";
+import {
+  connect,
+  composerDraft,
+  updateComposer,
+  disconnect,
+  markVisible,
+  resetRecoveryState,
+  trackNetworkOnline,
+  useAgents,
+} from "./store";
 
 const backend = vi.hoisted(() => ({
   active: null as EditorInput | null,
   tabs: [] as OpenEditorTab[],
   channel: null as { onmessage: (event: AgentEvent) => void } | null,
+  subscribeCalls: 0,
   tasks: [] as AgentTask[],
   entries: [] as AgentEntry[],
   report: {
@@ -54,6 +65,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
+}));
+
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
@@ -62,12 +77,16 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       agentSubscribe: async (channel: typeof backend.channel) => {
+        backend.subscribeCalls += 1;
         backend.channel = channel;
         return { status: "ok", data: backend.tasks };
       },
       agentProviders: async () => ({ status: "ok", data: [] }),
       agentChanges: async () => ({ status: "ok", data: [] }),
       agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: async () => ({ status: "ok", data: backend.entries }),
       agentCommands: async () => ({ status: "ok", data: [] }),
       vcsRemotes: async () => ({ status: "ok", data: [] }),
@@ -126,6 +145,7 @@ beforeEach(() => {
   resetRecoveryState();
   disableRemote();
   useProject.setState({ project: { root: "/project", name: "project", trusted: true } } as never);
+  backend.subscribeCalls = 0;
   backend.tasks = [];
   backend.entries = [];
   backend.report = {
@@ -141,6 +161,27 @@ afterEach(() => {
   resetRecoveryState();
   disableRemote();
   vi.restoreAllMocks();
+});
+
+it("refreshes the open conversation in place and ignores the old subscription", async () => {
+  backend.tasks = [makeTask("current")];
+  await connect();
+  const previous = backend.channel!;
+  updateComposer("current", { text: "unsent" });
+  const positions = useAgents.getState().scrollPositions;
+  useAgents.setState({ docked: "current" });
+  backend.entries = [{ type: "user", text: "during outage", attachments: [] }];
+  backend.tasks = [makeTask("current", { title: "fresh" })];
+  await connect(new AbortController().signal);
+  await vi.waitFor(() => expect(useAgents.getState().entries.get("current")).toEqual(backend.entries));
+  previous.onmessage({ type: "task", task: makeTask("current", { title: "stale" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("fresh");
+  backend.channel!.onmessage({ type: "task", task: makeTask("current", { title: "live" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("live");
+  expect(useAgents.getState().docked).toBe("current");
+  expect(useAgents.getState().scrollPositions).toBe(positions);
+  expect(composerDraft("current").text).toBe("unsent");
+  expect(backend.resumeTask).not.toHaveBeenCalled();
 });
 
 describe("interrupted task grouping and organization", () => {
@@ -443,6 +484,36 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
   });
 
+  it("shows a live last-activity heartbeat once a running turn is quiet for at least a minute and clears it on streamed updates", () => {
+    const now = Date.now();
+    const task = makeTask("heartbeat", { status: "running" });
+    const entries: AgentEntry[] = [
+      { type: "user", text: "run suite", attachments: [], sentMs: now - 30 * 60_000, doneMs: null },
+      { type: "agent", text: "step 1 done", sentMs: now - 4 * 60_000 },
+    ];
+    const view = render(<WorkingRow task={task} entries={entries} subagent={null} revision={1} />);
+    expect(screen.getByText("Updated 4m ago")).toBeVisible();
+
+    // Advancing revision marks fresh streaming activity now, hiding the stale heartbeat.
+    view.rerender(<WorkingRow task={task} entries={entries} subagent={null} revision={2} />);
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
+
+    // A short active run (< 1m idle) never shows the heartbeat.
+    const activeEntries: AgentEntry[] = [
+      { type: "user", text: "quick", attachments: [], sentMs: now - 45_000, doneMs: null },
+      { type: "agent", text: "working", sentMs: now - 10_000 },
+    ];
+    view.rerender(
+      <WorkingRow
+        task={makeTask("fast", { status: "running" })}
+        entries={activeEntries}
+        subagent={null}
+        revision={1}
+      />,
+    );
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
+  });
+
   it("renders synthetic recovery User entries as a compact separator pill instead of a chat bubble", () => {
     const t = makeTask("m1");
     const drafts = { current: new Map() };
@@ -458,6 +529,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     };
     render(
       <Entry
+        index={0}
         task={t}
         entry={recoveryEntry}
         turn={1}
@@ -471,5 +543,78 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
 
     expect(screen.getByRole("separator")).toHaveTextContent("Resumed after window close");
     expect(screen.queryByText(/The previous turn was interrupted because/)).not.toBeInTheDocument();
+  });
+});
+
+describe("remote session & transport switch re-subscription", () => {
+  it("re-subscribes agentSubscribe on SSH <-> P2P transport switch, same-location reconnect, and remote <-> local switch with the same root", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/project",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    backend.tasks = [makeTask("hyperlink", { status: "running" })];
+    backend.report = { instanceId: "daemon-1", firstReconcile: false, autoResumed: [], interrupted: [] };
+
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().tasks.get("hyperlink")?.status).toBe("running"));
+      expect(backend.subscribeCalls).toBe(1);
+      const sshChannel = backend.channel!;
+
+      // Simulate `switchRemoteTransport` (SSH -> P2P iroh on the same host and project root):
+      // `attachRemote` calls `enableRemote(nextSession)` before updating `useProject.project`.
+      enableRemote({
+        target: { kind: "iroh", host: "peer-1" },
+        root: "/project",
+        host: "devbox",
+        os: "linux",
+        commands: [],
+      });
+      // An unrelated settings update mid-attach must not prematurely re-subscribe before `project` updates.
+      useProject.setState({ settings: {} as never });
+      expect(backend.subscribeCalls).toBe(1);
+
+      backend.tasks = [makeTask("hyperlink", { status: "ready" })];
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(2));
+      await vi.waitFor(() => expect(useAgents.getState().tasks.get("hyperlink")?.status).toBe("ready"));
+      const irohChannel = backend.channel!;
+      expect(irohChannel).not.toBe(sshChannel);
+
+      // Live events (such as a newly started automation run) arrive on the new transport channel,
+      // while stale events on the replaced SSH channel are ignored.
+      irohChannel.onmessage({ type: "task", task: makeTask("auto-run-4", { status: "running" }) });
+      expect(useAgents.getState().tasks.get("auto-run-4")?.status).toBe("running");
+      sshChannel.onmessage({ type: "task", task: makeTask("stale-ssh", { status: "running" }) });
+      expect(useAgents.getState().tasks.has("stale-ssh")).toBe(false);
+
+      // Re-connecting to the same remote location (`connectRemote` replacing the underlying connection)
+      // creates a fresh RemoteSession object and must also re-subscribe.
+      enableRemote({
+        target: { kind: "iroh", host: "peer-1" },
+        root: "/project",
+        host: "devbox",
+        os: "linux",
+        commands: [],
+      });
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(3));
+
+      // Switching from remote `/project` to local `/project` (same root string) must also re-subscribe.
+      disableRemote();
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(4));
+
+      // A project metadata refresh without a location, session, or trust change must not re-subscribe.
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true, unity: null } as never });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(backend.subscribeCalls).toBe(4);
+    } finally {
+      dispose();
+    }
   });
 });

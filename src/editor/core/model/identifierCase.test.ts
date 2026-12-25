@@ -87,6 +87,44 @@ describe("cycle identifier case", () => {
     expect(cycleIdentifierCase("Grüße")).toBe("GRÜSSE");
   });
 
+  it("reads the words of a name without lower-case letters in lower case for camelCase and PascalCase", () => {
+    expect(cycleIdentifierCase("MY_VAR_NAME", { kebab: false })).toBe("myVarName");
+    expect(cycleIdentifierCase("MY_VAR_NAME", { kebab: false, camel: false })).toBe("MyVarName");
+    expect(cycleIdentifierCase("USER NAME")).toBe("userName");
+    expect(cycleIdentifierCase("NAME", { snake: false })).toBe("name");
+    expect(cycleIdentifierCase("NAME", { snake: false, camel: false })).toBe("Name");
+    expect(cycleIdentifierCase("ÜBER_GRÖSSE", { kebab: false })).toBe("überGrösse");
+    expect(cycleIdentifierCase("HTTP2_SERVER", { kebab: false })).toBe("http2Server");
+    expect(cycleIdentifierCase("ΟΔΟΣ_ΚΑΛΟΣ", { kebab: false })).toBe("οδοςΚαλος");
+    // With a lower-case letter the acronyms stay, except in camelCase's first word.
+    expect(cycleIdentifierCase("parseHTTP", { snake: false, screaming: false, kebab: false })).toBe("ParseHTTP");
+    expect(cycleIdentifierCase("XMLHttpRequest", { snake: false, screaming: false, kebab: false })).toBe(
+      "xmlHttpRequest",
+    );
+    expect(cycleIdentifierCase("HTTP_server", { screaming: false, kebab: false })).toBe("httpServer");
+    // The other styles keep converting the letters themselves.
+    expect(cycleIdentifierCase("MY_VAR_NAME")).toBe("my-var-name");
+  });
+
+  it("keeps combining marks with their letter", () => {
+    // Decomposed letters (é, ü, й), as in a file name copied from macOS.
+    expect(identifierWords("cafe\u0301AuLait")).toEqual(["cafe\u0301", "Au", "Lait"]);
+    expect(cycleIdentifierCase("cafe\u0301AuLait")).toBe("Cafe\u0301AuLait");
+    expect(cycleIdentifierCase("Cafe\u0301AuLait")).toBe("cafe\u0301_au_lait");
+    expect(cycleIdentifierCase("cafe\u0301_au_lait")).toBe("CAFE\u0301_AU_LAIT");
+    expect(cycleIdentifierCase("U\u0308ber")).toBe("U\u0308BER");
+    expect(cycleIdentifierCase("и\u0306ога")).toBe("И\u0306ога");
+    expect(identifierWords("XME\u0301cole")).toEqual(["XM", "E\u0301cole"]);
+    // Hindi vowel signs.
+    expect(cycleIdentifierCase("\u0939\u093f\u0928\u094d\u0926\u0940_name")).toBe(
+      "\u0939\u093f\u0928\u094d\u0926\u0940_NAME",
+    );
+    expect(cycleIdentifierCase("foo_\u0301bar")).toBe("FOO_\u0301BAR");
+    // An emoji is a separator together with its variation selector.
+    expect(identifierWords("a \u2764\ufe0f b")).toEqual(["a", "b"]);
+    expect(wordSpan(" le cafe\u0301.")).toEqual({ from: 1, to: 9 });
+  });
+
   it("leaves text without a cased letter alone", () => {
     expect(cycleIdentifierCase("2024")).toBeNull();
     expect(cycleIdentifierCase("")).toBeNull();

@@ -44,7 +44,7 @@ async function showFailure(page: Page) {
       const ipcPath = "/src/platform/ipc.ts";
       const store = await import(storePath);
       const { commands } = await import(ipcPath);
-      commands.agentEntries = async () => ({ status: "ok", data: entries });
+      commands.agentConversation = async () => ({ status: "ok", data: { entries, images: [] } });
       commands.agentChanges = async () => ({ status: "ok", data: [] });
       store.useAgents.setState({
         loaded: true,

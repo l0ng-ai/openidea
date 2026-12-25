@@ -12,9 +12,9 @@
 //! by one job at a time a parked thread per active plugin costs little, and
 //! idle reclaim ends it.
 
-use crate::runtime::{CallCancel, CallError, Runtime};
+use crate::runtime::{CallCancel, CallError, CallerDeadline, Runtime};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -78,8 +78,11 @@ impl<R> Pending<R> {
 }
 
 pub struct Actor {
+    pending: Arc<AtomicUsize>,
+    has_reviews: Arc<AtomicBool>,
     tx: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    thread_id: std::thread::ThreadId,
     cancel: Arc<CallCancel>,
     alive: Arc<AtomicBool>,
     /// The trap that ended the actor, until someone takes it to report it.
@@ -100,7 +103,11 @@ impl Actor {
         let crash = Arc::new(Mutex::new(None));
         let last_used = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let has_reviews = Arc::new(AtomicBool::new(false));
         let thread = {
+            let pending = pending.clone();
+            let has_reviews = has_reviews.clone();
             let (alive, busy, last_used, crash) = (alive.clone(), busy.clone(), last_used.clone(), crash.clone());
             std::thread::Builder::new().name(format!("plugin:{name}")).spawn(move || {
                 let mut slot = Some(runtime);
@@ -115,8 +122,10 @@ impl Actor {
                         alive.store(false, Ordering::Release);
                         slot = None;
                     }
+                    has_reviews.store(slot.as_ref().is_some_and(Runtime::has_reviews), Ordering::Release);
                     last_used.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
                     busy.store(false, Ordering::Release);
+                    pending.fetch_sub(1, Ordering::Release);
                     if slot.is_none() {
                         break;
                     }
@@ -129,9 +138,13 @@ impl Actor {
                 }
             })?
         };
+        let thread_id = thread.thread().id();
         Ok(Self {
+            pending,
+            has_reviews,
             tx: Mutex::new(Some(tx)),
             thread: Mutex::new(Some(thread)),
+            thread_id,
             cancel,
             alive,
             crash,
@@ -169,7 +182,8 @@ impl Actor {
                 return;
             }
             let Some(rt) = slot.as_mut() else { return };
-            let outcome = catch_call(|| f(rt));
+            let deadline = give_up.map_or(CallerDeadline::None, CallerDeadline::Soft);
+            let outcome = rt.with_caller_deadline(deadline, |rt| catch_call(|| f(rt)));
             if let Err(CallError::Trap(e)) = &outcome {
                 *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
                 // Before the reply: the caller sees the actor dead.
@@ -178,11 +192,7 @@ impl Actor {
             }
             let _ = reply.send((outcome, Instant::now()));
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         Ok(Pending { result, give_up, alive: self.alive.clone() })
     }
 
@@ -196,7 +206,7 @@ impl Actor {
         grace: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, None, false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::None, f)
     }
 
     /// A cancellable editor call: queued work expires after `soft`, and a
@@ -209,7 +219,7 @@ impl Actor {
         soft: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + soft), false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::Soft(Instant::now() + soft), f)
     }
 
     /// A launch gate's deadline also interrupts running host calls and background tasks.
@@ -220,19 +230,19 @@ impl Actor {
         timeout: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + timeout), true, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::Bounded(Instant::now() + timeout), f)
     }
 
     fn call_cancellable_before<R: Send + 'static>(
         &self,
         cancel: &ide_core::CancellationToken,
         grace: Duration,
-        deadline: Option<Instant>,
-        hard_deadline: bool,
+        caller: CallerDeadline,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
+        let deadline = caller.answer_by();
         let skip = cancel.clone();
         let running = Arc::new(Mutex::new(false));
         let in_job = running.clone();
@@ -249,7 +259,7 @@ impl Actor {
                 }
                 *running = true;
             }
-            let outcome = catch_call(|| f(rt));
+            let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
             *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
             if let Err(CallError::Trap(e)) = &outcome {
                 *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
@@ -262,11 +272,7 @@ impl Actor {
             };
             let _ = reply.send(outcome);
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         let mut cancelled_at: Option<Instant> = None;
         loop {
             match result.recv_timeout(Duration::from_millis(5)) {
@@ -280,7 +286,7 @@ impl Actor {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            let timed_out = hard_deadline && deadline.is_some_and(|t| Instant::now() >= t);
+            let timed_out = matches!(caller, CallerDeadline::Bounded(t) if Instant::now() >= t);
             if !cancel.is_cancelled() && !timed_out {
                 if deadline.is_some_and(|t| Instant::now() >= t) && !*running.lock().unwrap_or_else(|e| e.into_inner())
                 {
@@ -329,12 +335,17 @@ impl Actor {
             }
             done(outcome.map_err(ActorError::Call));
         });
+        let _ = self.enqueue(job);
+    }
+
+    fn enqueue(&self, job: Job) -> Result<(), ActorError> {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        // A job that can't be queued is dropped, and with it `done` (unrun):
-        // the caller sees the actor dead on its next look.
-        if let Some(tx) = tx.as_ref() {
-            let _ = tx.send(job);
-        }
+        let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        tx.send(job).map_err(|_| {
+            self.pending.fetch_sub(1, Ordering::Release);
+            ActorError::Stopped
+        })
     }
 
     /// Cooperatively cancels the running call (see [`call_cancellable`](Self::call_cancellable)).
@@ -364,6 +375,21 @@ impl Actor {
 
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
+    }
+
+    /// Whether the caller is running on this actor's own thread.
+    pub fn is_current_thread(&self) -> bool {
+        std::thread::current().id() == self.thread_id
+    }
+
+    /// Admission and idle shutdown share the sender lock. A queued open counts
+    /// until the worker has published whether it created a live review.
+    pub fn try_stop_idle(&self) -> bool {
+        let mut tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pending.load(Ordering::Acquire) != 0 || self.has_reviews.load(Ordering::Acquire) {
+            return false;
+        }
+        tx.take().is_some()
     }
 
     /// Time since the last call ended (or since start).

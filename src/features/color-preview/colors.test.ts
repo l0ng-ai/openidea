@@ -6,6 +6,67 @@ const isName = (w: string) => NAMES.has(w.toLowerCase());
 const texts = (line: string, language: string) => findColors(line, language, isName).map((c) => c.text);
 
 describe("findColors", () => {
+  it("recognizes CSS color functions regardless of case and preserves the spelling when edited", () => {
+    const line = "color: RGB(255, 0, 0); background: HsL(120deg 100% 50%);";
+    const colors = findColors(line, "css", isName);
+    expect(colors.map((c) => c.format)).toEqual(["rgb", "hsl"]);
+    expect(formatColor([0, 0, 255, 1], colors[0]!)).toBe("RGB(0, 0, 255)");
+    expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
+  });
+
+  it("accepts hue angles in turns, radians and gradians", () => {
+    const hsl = ["hsl(.5turn 100% 50%)", "hsla(3.14rad, 100%, 50%, .5)", "hsl(200grad 100% 50%)"];
+    expect(texts(hsl.join("; "), "css")).toEqual(hsl);
+    expect(texts("color: hsl(1foo 20% 30%); background: rgb(1turn 2 3)", "css")).toEqual([]);
+  });
+
+  it("accepts angle units in modern hue positions", () => {
+    const colors = ["hwb(.5turn 0% 0%)", "lch(50% 30 2rad)", "oklch(60% .1 100grad)"];
+    expect(texts(colors.join("; "), "css")).toEqual(colors);
+  });
+
+  it("accepts none for a missing component", () => {
+    const colors = [
+      "oklch(0.7 0 none)",
+      "oklab(NONE none 0.1 / none)",
+      "lch(50% 0 none/.5)",
+      "lab(none 40 59.5)",
+      "hwb(none 30% 40%)",
+      "rgb(none 128 0)",
+      "rgb(255 none 0 / none)",
+      "hsl(none 0% 50%)",
+      "hsla(120deg none 50% / 0.5)",
+      "color-mix(in oklch, oklch(0.7 0 none), red)",
+    ];
+    for (const color of colors) expect(texts(`  color: ${color};`, "css")).toEqual([color]);
+    // Not with commas, a unit or as part of a word.
+    for (const invalid of [
+      "rgb(none, 0, 0)",
+      "rgb(0 0 0, none)",
+      "hsl(120, none, 50%)",
+      "oklch(0.7, 0, none)",
+      "oklch(0.7 0 none%)",
+      "oklch(0.7 0 nonedeg)",
+      "rgb(0 0none 0)",
+      "rgb(none)",
+    ])
+      expect(texts(`  color: ${invalid};`, "css"), invalid).toEqual([]);
+  });
+
+  it("reads none in rgb() and hsl() as zero", () => {
+    const read = (text: string) => cssColor(findColors(`color: ${text}`, "css", isName)[0]!);
+    expect(read("rgb(none 128 none / none)")).toBe("rgb(0 128 0 / 0)");
+    expect(read("hsl( none None 50%)")).toBe("hsl(0 0% 50%)");
+    expect(read("hsl(120 none 50% / none)")).toBe("hsl(120 0% 50% / 0%)");
+    // In the unit of the other channels, not the alpha's.
+    expect(read("rgb(none 50% 50%)")).toBe("rgb(0% 50% 50%)");
+    expect(read("rgb(none 128 0 / 50%)")).toBe("rgb(0 128 0 / 50%)");
+    expect(read("hsl(120 none 50)")).toBe("hsl(120 0 50)");
+    expect(read("hsl(120 none none)")).toBe("hsl(120 0% 0%)");
+    expect(read("rgb(1 2 3)")).toBe("rgb(1 2 3)");
+    expect(read("oklch(0.7 0 none)")).toBe("oklch(0.7 0 none)");
+  });
+
   it("finds every format in style sheets", () => {
     expect(texts("  background-color: #1b766c;", "css")).toEqual(["#1b766c"]);
     expect(texts("  border: 1px solid #FFF8;", "scss")).toEqual(["#FFF8"]);
@@ -29,6 +90,38 @@ describe("findColors", () => {
     expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
+  it("finds a name that is a function's first argument or follows a comma without a space", () => {
+    const found = (value: string) => texts(`  background: ${value};`, "css");
+    expect(found("linear-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(90deg,red,white 50%,RebeccaPurple)")).toEqual(["red", "white", "RebeccaPurple"]);
+    expect(found("url(a.png), -webkit-repeating-radial-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(calc(1turn / 3),var(--a,red),white)")).toEqual(["red", "white"]);
+    expect(texts("a{filter:drop-shadow(red 0 0 2px);color:light-dark(white,red)}", "css")).toEqual([
+      "red",
+      "white",
+      "red",
+    ]);
+    expect(texts("a{filter:blur(2px)drop-shadow(red 0 0 2px);background:0/var(--a,white)}", "css")).toEqual([
+      "red",
+      "white",
+    ]);
+    expect(texts("  color: rgba(white, 0.5);", "scss")).toEqual(["white"]);
+    expect(texts('<p style="background:linear-gradient(red,white)">', "html")).toEqual(["red", "white"]);
+    expect(findColors("a{background:linear-gradient(red,white)}", "css", isName)[0]).toMatchObject({
+      from: 29,
+      to: 32,
+      format: "name",
+    });
+  });
+
+  it("takes no name from arguments that are no colors", () => {
+    expect(texts("  background: url(red.png) no-repeat, url(white);", "css")).toEqual([]);
+    expect(texts("li:is(red,white):not(red) { margin: 0 }", "css")).toEqual([]);
+    expect(texts("  color: palette(red); fill: my-var(red); transition: all,white;", "scss")).toEqual([]);
+    expect(texts("  background: linear-gradient(var(--red), $white); width: calc(1px),red", "scss")).toEqual([]);
+    expect(texts('<a :class="var(red)" href="https://example.com/a,red">', "vue")).toEqual([]);
+  });
+
   it("takes only quoted hex values in code, and no names", () => {
     expect(texts(`const accent = "#1b766c"; // see #123 and #add`, "typescript")).toEqual(["#1b766c"]);
     expect(texts("color = 'rgb(255, 0, 0)'  # red", "python")).toEqual(["rgb(255, 0, 0)"]);
@@ -41,11 +134,46 @@ describe("findColors", () => {
       "axaml",
       isName,
     );
-    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, undefined]);
+    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, true]);
     expect([cssColor(wide!), cssColor(short!), cssColor(opaque!)]).toEqual(["#2B5797FF", "#F008", "#1b766c"]);
     // Elsewhere an eight-digit hex is CSS's #RRGGBBAA.
     const [css] = findColors('const c = "#FF2B5797";', "typescript", isName);
     expect([css!.argb, cssColor(css!)]).toEqual([undefined, "#FF2B5797"]);
+  });
+
+  it.each([
+    ["kotlin", 'val c = Color.parseColor("#80FF0000")'],
+    ["java", 'int c = android.graphics.Color.parseColor( "#80FF0000" );'],
+    ["kotlin", 'val c = Color(AndroidColor.parseColor("#80FF0000"))'],
+    ["kotlin", 'val c = "#80FF0000".toColorInt()'],
+  ])("reads and writes the hex Android parses alpha first (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(cssColor(color!)).toBe("#FF000080");
+    expect(formatColor([0, 0, 255, 0.5], color!)).toBe("#800000FF");
+  });
+
+  it("puts a new alpha first in an opaque Android color", () => {
+    const [color] = findColors('Color.parseColor("#ff0000")', "kotlin", isName);
+    expect(cssColor(color!)).toBe("#ff0000");
+    expect(formatColor([255, 0, 0, 0.5], color!)).toBe("#80ff0000");
+  });
+
+  it.each([
+    ["kotlin", 'val c = "#80FF0000"'],
+    ["java", 'Color c = Color.web("#80FF0000");'],
+    ["kotlin", 'val c = theme.parseColor("#80FF0000")'],
+    ["kotlin", 'pick(Color.parseColor(name), "#80FF0000")'],
+    ["kotlin", 'pick("#80FF0000", name.toColorInt())'],
+    ["typescript", 'Color.parseColor("#80FF0000")'],
+  ])("keeps CSS's alpha-last hex elsewhere (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(color!.argb).toBeUndefined();
+    expect(cssColor(color!)).toBe("#80FF0000");
+  });
+
+  it("tells an Android color from another color on the same line", () => {
+    const colors = findColors('mix("#80FF0000", Color.parseColor("#80FF0000"))', "kotlin", isName);
+    expect(colors.map(cssColor)).toEqual(["#80FF0000", "#FF000080"]);
   });
 
   it("reads java.awt.Color's int constructor as RGB", () => {
@@ -113,6 +241,22 @@ describe("formatColor", () => {
     expect(formatColor([18, 52, 86, 1], match("red", "name"))).toBe("#123456");
   });
 
+  it("adds alpha in the language's hex order when the original is opaque", () => {
+    for (const input of ["#112233", "#123"]) {
+      for (const [language, expected] of [
+        ["axaml", "#80112233"],
+        ["css", "#11223380"],
+      ] as const) {
+        const [original] = findColors('Fill="' + input + '"', language, isName);
+        expect(cssColor(original!)).toBe(input);
+        const written = formatColor([17, 34, 51, 0.5], original!);
+        expect(written).toBe(expected);
+        const [reopened] = findColors('Fill="' + written + '"', language, isName);
+        expect(cssColor(reopened!)).toBe("#11223380");
+      }
+    }
+  });
+
   it("writes an alpha-first hex back with the alpha first", () => {
     const argb = (text: string): ColorMatch => ({ ...match(text, "hex"), argb: true });
     expect(formatColor([18, 52, 86, 1], argb("#FF2B5797"))).toBe("#FF123456");
@@ -133,6 +277,8 @@ describe("formatColor", () => {
     expect(formatColor([1, 2, 3, 0.5], match("rgba(0, 0, 0, .5)", "rgb"))).toBe("rgba(1, 2, 3, 0.5)");
     expect(formatColor([1, 2, 3, 1], match("rgb(0 0 0 / 50%)", "rgb"))).toBe("rgb(1 2 3 / 1)");
     expect(formatColor([255, 0, 0, 1], match("hsl(0, 0%, 0%)", "hsl"))).toBe("hsl(0, 100%, 50%)");
+    expect(formatColor([1, 2, 3, 1], match("rgb(none 0 0)", "rgb"))).toBe("rgb(1 2 3)");
+    expect(formatColor([1, 2, 3, 1], match("rgb(none 0 0 / 50%)", "rgb"))).toBe("rgb(1 2 3 / 1)");
   });
 });
 

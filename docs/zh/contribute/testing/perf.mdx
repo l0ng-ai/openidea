@@ -1,15 +1,16 @@
 ---
 title: "性能测试"
-description: "用 pnpm perf 测量 UI 交互延迟、帧和内存泄漏，用 pnpm perf:rust 跑后端基准，perf/budgets.json 中的预算，以及 perf/compare 中的外部 IDE 对比。"
+description: "用 pnpm perf 测量 UI 交互延迟、帧和内存泄漏，用 pnpm perf:rust 跑后端基准，用 pnpm perf:csharp 测 C# 与 Unity 耗时，perf/budgets.json 中的预算，以及 perf/compare 中的外部 IDE 对比。"
 ---
 
-共有三个性能工具，都在本地运行（CI 不跑）：
+共有四个性能工具，都在本地运行（CI 不跑）：
 
-| 工具                    | 测量内容                                                       | 对照                                       |
-| ----------------------- | -------------------------------------------------------------- | ------------------------------------------ |
-| `pnpm perf`             | UI 交互延迟、掉帧、主线程耗时、堆和 DOM 规模、内存泄漏、包体积 | `perf/budgets.json` › `ui`，以及本地基线   |
-| `pnpm perf:rust`        | 交互路径上各 crate 的 Criterion 基准                           | `perf/budgets.json` › `rust`，以及本地基线 |
-| `perf/compare/bench.py` | 从外部测量整个 IDE 的启动、就绪、内存和 CPU                    | 不做判定：输出各应用的对比报告             |
+| 工具                    | 测量内容                                                       | 对照                                        |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------------------- |
+| `pnpm perf`             | UI 交互延迟、掉帧、主线程耗时、堆和 DOM 规模、内存泄漏、包体积 | `perf/budgets.json` › `ui`，以及本地基线    |
+| `pnpm perf:rust`        | 交互路径上各 crate 的 Criterion 基准                           | `perf/budgets.json` › `rust`，以及本地基线  |
+| `pnpm perf:csharp`      | C# 与 Unity 补全、解决方案就绪、Roslyn 内存和 GUID 导航        | 不做判定：输出至少 5 次测量的中位数和离散度 |
+| `perf/compare/bench.py` | 从外部测量整个 IDE 的启动、就绪、内存和 CPU                    | 不做判定：输出各应用的对比报告              |
 
 改动交互路径（输入、补全、滚动、打开文件、索引、搜索）时，在改动前后各跑一次，并把数字写进 PR 的验证说明。
 
@@ -35,9 +36,13 @@ pnpm perf -- --only typing --profile --unminified   # CPU profile 和耗时最�
 
 UI 构建和每次尝试都有独立于渲染器动画帧的五分钟墙钟期限。浏览器启动限时 30 秒，上下文及 HTTP 清理限时五秒，必要时有界强制终止浏览器。独立管理的 Playwright 浏览器服务增加一次本地 WebSocket 命令跳转，页面内计时基准不变。
 
-场景（`perf/scenarios.ts`）：`typing`、`typingLarge`、`typingAngular`、`completion`、`consoleOutput`、`terminalTui`、`keyRepeat`、`scroll`、`gitLog`、`gitLogScrollbar`、`resizePanels`、`startup`、`tabs`、`agentTabs`、`popups`、`toolWindows`、`projectTree`、`leaks`。除 `--unminified` 外，每次运行都会检查包体积（`bundle.initialJsKb`、`bundle.initialCssKb`）。
+场景（`perf/scenarios.ts`）：`typing`、`typingLarge`、`typingAngular`、`completion`、`consoleOutput`、`terminalTui`、`keyRepeat`、`scroll`、`gitLog`、`gitLogScrollbar`、`resizePanels`、`startup`、`startupInteractive`、`feedback`、`idle`、`tabsMemory`、`projectClose`、`tabs`、`agentTabs`、`popups`、`toolWindows`、`projectTree`、`leaks`。除 `--unminified` 外，每次运行都会检查包体积（`bundle.initialJsKb`、`bundle.initialCssKb`）。
 
 延迟是从输入到显示结果的第一帧开始的时间，因此约 16.7 ms 就表示“下一帧”。
+
+响应速度场景覆盖 6 类延迟：启动到可交互（首次快捷键、命令面板、打开文件、仍在加载的功能的快捷键；`startup`、`startupInteractive`）、输入（`typing*`、`keyRepeat`、`completion`）、切换（`tabs`、`toolWindows`、`feedback`）、弹出层（`popups`）、点击到可见反馈（`feedback`）和流式输出（`consoleOutput`、`terminalTui`）。`idle`、`tabsMemory` 和 `projectClose` 还会记录渲染进程资源（heap、DOM、listeners、活跃 timer / rAF）以及浏览器进程树 RSS / CPU。`OPENIDEA_PERF_IDLE_MS` 和 `OPENIDEA_PERF_TABS` 用于调整长时间场景的规模。
+
+场景还可以通过 harness 采样渲染进程资源（JS heap、DOM 节点、listeners、活跃 timer / rAF）以及浏览器进程树的 RSS / CPU（`resources()`、`processSample()`、`idleSample()`）。需要统计 timer / 动画帧唤醒的场景通过 `activity: true` 显式开启；探针只计数，不改变调度。`idle` 用 `OPENIDEA_PERF_IDLE_MS`（默认 3000 ms）控制采样时长。
 
 <Note>
   测量在 Chromium 里进行，而桌面应用运行在系统 webview 中（macOS 和 Linux 上是 WebKit，Windows 上是
@@ -58,7 +63,7 @@ UI 构建和每次尝试都有独立于渲染器动画帧的五分钟墙钟期�
 
 ## 后端：`pnpm perf:rust`
 
-`perf/rust.ts` 对 `ide-text`、`ide-language`、`ide-index`、`ide-search`、`ide-host` 和 `ide-heap` 运行 `cargo bench`，读取 Criterion 结果，检查每个基准的平均值（µs）。
+`perf/rust.ts` 对 `ide-text`、`ide-lsp`、`ide-language`、`ide-index`、`ide-search`、`ide-host`、`ide-heap`、`ide-jsonrpc` 和 `ide-vfs` 运行 `cargo bench`，读取 Criterion 结果，检查每个基准的平均值（µs）。
 
 ```sh
 pnpm perf:rust                               # 跑基准并检查
@@ -75,14 +80,39 @@ pnpm perf:rust -- --package ide-text --save-baseline
 | `index_100k/…` | `ide-index`    | 在 10 万文件的索引上查询文件、目录和符号                         |
 | `search_5k/…`  | `ide-search`   | 在 5 千个文件中做字面量、正则和密集匹配搜索                      |
 | `plugins/…`    | `ide-host`     | 加载 50 个插件、冷激活、2 千行文件的语法高亮                     |
+| `jsonrpc/…`    | `ide-jsonrpc`  | 通知序列化（小消息、1 MB 和 5 MB 文本、1 万项）与内存管道往返    |
+| `vfs/…`        | `ide-vfs`      | 排序 1 万/10 万编号名，1 万源码式和非 ASCII 名；列 1 万项目录    |
 
 预期 ID 及其所属包在 `perf/lib/rust.ts` 中独立于收集到的产物声明。选中的包必须提供全部预期 ID，包括仅观察的指标。`--package` 同时限定收集范围和必需预算，使用 `--no-run` 时也如此；未知包会在启动 Cargo 前报错。
 
-九个 ID 仅观察（必须提供有限测量值，但没有绝对预算）：`syntax_2mb/outline_uncached`、`syntax_2mb/folding_uncached`、`index_100k/find_files/zzzz`、`index_100k/find_symbols/renderView`、`startup_20k/reopen_wait_idle`、`search_excluded_subtrees/5k_dependencies`，以及 `search_long_line/1mb`、`5mb`、`20mb`。新增 ID 必须明确设置预算或归类为仅观察。
+三十三个 ID 仅观察（必须提供有限测量值，但没有绝对预算）：`syntax_2mb/outline_uncached`、`syntax_2mb/folding_uncached`、`lsp/did_change_incremental_1mb`、`index_100k/find_files/zzzz`、`index_100k/find_symbols/renderView`、`index_100k/symbols_named_any/50_root`、`50_subdir`、`symbols_named_within/1_root`、`index_100k/hydrate_snapshot`、`save_snapshot`、`compact_symbols`、`class_symbols_100k/insert`、`save_snapshot`、`compact_symbols`、`reinsert`、`inheritance`、`startup_20k/reopen_wait_idle`、`open_cold_wait_idle`、`search_excluded_subtrees/5k_dependencies`、`search_long_line/1mb`、`5mb`、`20mb`、`jsonrpc/prepare_notify/small`、`text_1mb`、`text_5mb`、`items_10k`、`jsonrpc/roundtrip/notify_text_1mb`、`echo_items_10k`、`vfs/natural_sort/numbered_10k`、`numbered_100k`、`source_names_10k`、`unicode_10k`，以及 `vfs/read_dir/numbered_10k`。新增 ID 必须明确设置预算或归类为仅观察。
 
 正常执行将产物隔离到 `<Criterion 根目录>/runs/run-*/criterion`，并保留 `run.json` 清单和 Cargo 日志。`CRITERION_HOME`、`CARGO_TARGET_DIR` 与 Cargo 保持一致。两个产物文件都必须处于记录的运行时间窗口内，未来时间戳会失败。`--no-run` 检查覆盖所选包的最新记录，保留原始产物时间及已有失败；清单引入前的产物明确标为旧产物检查，而非本次执行。
 
 Cargo 包括冷编译在内默认限时 60 分钟（`PERF_RUST_TIMEOUT_MS` 可按毫秒覆盖），随后有界终止所属进程树。Cargo、产物和清单失败都会输出新的 `report-rust.json` 和 Markdown，并保留部分证据。
+
+## C# 与 Unity：`pnpm perf:csharp`
+
+`perf/csharp/run.ts` 在 `unity-app` 夹具和生成的多个项目大解决方案上测量真实的 `roslyn-language-server`。每次尝试都会使用新的项目副本、新的 Roslyn 进程和新的 `openidea-server`，并在报告计时前检查补全和转到定义是否解析到预期的符号与 GUID 资源。
+
+```sh
+pnpm perf:csharp                          # 两个目标，5 次测量 + 1 次预热
+pnpm perf:csharp -- --target unity        # 只测 Unity 夹具
+pnpm perf:csharp -- --target large --large-projects 30 --large-files 40
+pnpm perf:csharp -- --runs 8 --warmup 0 --settle-ms 3000
+```
+
+默认 `--runs` 为 5 且不得小于 5；`--warmup` 默认 1，`--settle-ms` 默认 2000，`--out` 默认 `target/perf-csharp`。`--large-projects` 与 `--large-files` 决定生成解决方案的规模（默认各 20）。传入 `--roslyn <path>` 或设置 `ROSLYN_LANGUAGE_SERVER` 可使用已有 Roslyn；否则首次运行会安装到 `target/perf-csharp/tools/roslyn-language-server`（需要 .NET 10 SDK 和网络）。传入 `--openidea-server <path>` 或设置 `OPENIDEA_SERVER` 可使用已有服务端二进制；否则首次运行会构建 release 版 `target/release/openidea-server`。`--no-build` 禁用自动安装和构建。`--keep-work` 保留临时项目副本以便调试。
+
+每次报告记录测量运行的中位数和离散度：
+
+- `firstCompletionMs`：从启动进程到包含预期条目的第一次补全；
+- `solutionReadyMs`：从启动进程到 Roslyn 的 `workspace/projectInitializationComplete`；
+- `completionTypingMs` 与 `completionTypingP95Ms`：项目就绪后每次按键的文档变更加补全请求延迟；
+- `roslynPeakRssMb` 与 `roslynSettledRssMb`：每 100 ms 采样一次 Roslyn 进程树 RSS 的峰值，以及空闲 `--settle-ms` 后的稳定值；
+- `guidDefinitionFirstMs` 与 `guidDefinitionWarmMs`：通过 `openidea-server` 对 Unity `guid:` 引用执行第一次和后续中位数 `lsp_goto` 的耗时。
+
+`report.json` 和 `report.md` 会记录机器信息（`os`、CPU、核心数、内存）和工具版本（.NET SDK、Roslyn、Node、`openidea-server`）。`report.json` 保留每次尝试的指标、原始按键/GUID 延迟、正确性检查和错误；预热或测量尝试失败都会使命令以非零状态退出。请在同一台机器、相同目标规模下比较改动前后结果。报告格式见 [`perf/csharp/README.md`](https://github.com/l0ng-ai/openidea/blob/main/perf/csharp/README.md)。
 
 ## 代码智能：`pnpm eval`
 

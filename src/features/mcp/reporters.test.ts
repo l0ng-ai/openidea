@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  tauri: true,
+  kind: "file",
+  editorState() {
+    return {
+      selection: { main: this.selection },
+      doc: { lineAt: () => ({ number: 1, from: 0 }), sliceString: () => "hi" },
+    };
+  },
+  tabsChanged: () => {},
   paths: ["/p/a.txt"],
   selection: { from: 3, to: 5 },
   remote: false,
@@ -17,18 +26,8 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/editor/api", () => ({
   openEditorPaths: () => state.paths,
-  activeEditor: () => ({
-    ctx: { path: "/p/a.txt" },
-    view: {
-      state: {
-        selection: { main: state.selection },
-        doc: {
-          lineAt: () => ({ number: 1, from: 0 }),
-          sliceString: () => "hi",
-        },
-      },
-    },
-  }),
+  activeEditor: () =>
+    state.kind === "file" ? { ctx: { path: "/p/a.txt" }, view: { state: state.editorState() } } : null,
   useEditorRegistry: {
     subscribe: (fn: () => void) => {
       state.registryChanged = fn;
@@ -64,6 +63,7 @@ vi.mock("@/platform/remote", () => ({
   },
 }));
 vi.mock("@/platform/ipc", () => ({
+  isTauri: () => state.tauri,
   call: (promise: Promise<unknown>) => promise,
   onIdeEvent: () => () => {},
   ideEventsReady: async () => {},
@@ -76,7 +76,14 @@ vi.mock("@/platform/ipc", () => ({
 vi.mock("@/workbench/contributions", () => ({
   registerOverlay: () => () => {},
   registerStatusItem: () => () => {},
-  editorService: vi.fn(),
+  editorService: () => ({
+    activeInput: () => ({ kind: state.kind }),
+    onOpenTabsChange: (fn: () => void) => {
+      state.tabsChanged = fn;
+      return () => {};
+    },
+    lastTextEditor: () => (state.paths.length ? { path: state.paths[0], state: state.editorState() } : null),
+  }),
 }));
 vi.mock("./ConfirmDialog", () => ({ McpConfirmHost: () => null }));
 vi.mock("./BackgroundStatus", () => ({ BackgroundStatus: () => null }));
@@ -87,6 +94,8 @@ describe("MCP editor reports", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    state.tauri = true;
+    state.kind = "file";
     state.paths = ["/p/a.txt"];
     state.selection = { from: 3, to: 5 };
     state.remote = false;
@@ -99,6 +108,23 @@ describe("MCP editor reports", () => {
     stop();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+  it("schedules no reports or retries without a Tauri runtime", async () => {
+    stop();
+    state.tauri = false;
+    state.uiReady.mockClear();
+    state.reportOpen.mockClear();
+    state.reportFocused.mockClear();
+    stop = activate();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.uiReady).not.toHaveBeenCalled();
+    expect(state.reportOpen).not.toHaveBeenCalled();
+    expect(state.reportFocused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event("focus"));
+    state.registryChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(state.reportFocused).not.toHaveBeenCalled();
   });
   it("debounces editor tabs and sends only changes", async () => {
     await vi.advanceTimersByTimeAsync(200);
@@ -151,6 +177,32 @@ describe("MCP editor reports", () => {
       focused,
     );
     expect(state.reportOpen).toHaveBeenCalledTimes(1);
+  });
+  it("reports the selection after switching to chat before the debounce and clears it on other tabs", async () => {
+    state.kind = "agent-session";
+    state.registryChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(
+      {
+        path: "/p/a.txt",
+        selectedText: "hi",
+        selection: { start: { line: 0, col: 3 }, end: { line: 0, col: 5 } },
+        agentFallback: true,
+      },
+      true,
+    );
+    state.kind = "settings";
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(null, true);
+    state.kind = "agent-session";
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(expect.objectContaining({ agentFallback: true }), true);
+    state.paths = [];
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(null, true);
   });
   it("reports again after reopening the same project", async () => {
     await vi.advanceTimersByTimeAsync(300);

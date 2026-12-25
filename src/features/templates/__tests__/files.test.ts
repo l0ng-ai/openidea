@@ -49,12 +49,61 @@ describe("package inference", () => {
     expect(inferGoPackage("/p/pkg/http-util", "/p")).toBe("httputil");
     expect(inferGoPackage("/p/pkg/x", "/p", "xsvc")).toBe("xsvc");
   });
+
+  it("names a command's own Go packages after their folders", () => {
+    expect(inferGoPackage("/p/cmd/app/internal/config", "/p")).toBe("config");
+    expect(inferGoPackage("/p/cmd/app/internal", "/p")).toBe("internal");
+    expect(inferGoPackage("/p/cmd/internal/flags", "/p")).toBe("flags");
+    expect(inferGoPackage("/p/cmd/app/config", "/p", null, "", true)).toBe("config");
+    expect(inferGoPackage("/p/cmd/app/config", "/p", "main", "", true)).toBe("main");
+    // The next major version of the command itself.
+    expect(inferGoPackage("/p/cmd/app/v2", "/p", null, "module example.com/cmd/app/v2\n", true)).toBe("main");
+    // Without a command above it the folder may be the command.
+    expect(inferGoPackage("/p/cmd/tools/lint", "/p")).toBe("main");
+    expect(inferGoPackage("/p/internal/cmd/app", "/p")).toBe("main");
+    expect(inferGoPackage("/p/cmd/app/internal/cmd/gen", "/p")).toBe("main");
+    expect(inferGoPackage("/p/cmd/internals/app", "/p")).toBe("main");
+  });
+
+  it("names the Go package of a major version folder after its module", () => {
+    const infer = (dir: string, goMod?: string) => inferGoPackage(dir, "/p", null, goMod);
+    expect(infer("/p/foo/v3", "module example.com/foo/v3\n\ngo 1.24\n")).toBe("foo");
+    expect(infer("/p/v2", "// Deprecated: use v3\r\nmodule example.com/http-util/v2 // v2\r\n")).toBe("httputil");
+    expect(infer("/p/foo/v10", 'module "example.com/foo/v10"')).toBe("foo");
+    // The folder name stays when the module path gives no usable name.
+    expect(infer("/p/type/v2", "module example.com/type/v2\n")).toBe("v2");
+    expect(infer("/p/v2", "module example.com/2fa/v2\n")).toBe("v2");
+    expect(infer("/p/v2", "module example.com/v2\n")).toBe("v2");
+    // Without a module of its own the folder is an API version, whose package is `v2`.
+    expect(infer("/p/api/v2")).toBe("v2");
+    expect(infer("/p/api/v2", "module example.com/api\n")).toBe("v2");
+    expect(infer("/p/api/v2", "module example.com/api/v3\n")).toBe("v2");
+    expect(infer("/p/client", "module example.com/foo/v3\n")).toBe("client");
+    expect(infer("/p/v2", "module v2\n")).toBe("v2");
+    expect(inferGoPackage("/p/foo/v3", "/p", "bar", "module example.com/foo/v3\n")).toBe("bar");
+  });
+
+  it("never names a Go package with a keyword", () => {
+    expect(inferGoPackage("/p/internal/type", "/p")).toBe("main");
+    expect(inferGoPackage("/p/go", "/p/go")).toBe("main");
+    expect(inferGoPackage("/p/Default", "/p")).toBe("main");
+    expect(inferGoPackage("/p/types", "/p")).toBe("types");
+    // Predeclared names are ordinary identifiers.
+    expect(inferGoPackage("/p/string", "/p")).toBe("string");
+  });
 });
 
 describe("file naming", () => {
   it("applies styles and extensions", () => {
     expect(styleName("UserService", "snake")).toBe("user_service");
     expect(styleName("user service", "pascal")).toBe("UserService");
+    // Letters of other scripts are kept, never dropped as separators.
+    expect(styleName("战车DaPo", "pascal")).toBe("战车DaPo");
+    expect(styleName("TotalOneLunBattle02玩家角色Op", "pascal")).toBe("TotalOneLunBattle02玩家角色Op");
+    expect(styleName("测试 battle", "pascal")).toBe("测试Battle");
+    expect(styleName("Ärger mit Öl", "pascal")).toBe("ÄrgerMitÖl");
+    expect(styleName("战车DaPo", "snake")).toBe("战车_da_po");
+    expect(styleName("Über Uns", "kebab")).toBe("über-uns");
     expect(planFile(tpl("rust"), "/p/src", "HttpClient")?.path).toBe("/p/src/http_client.rs");
     expect(planFile(tpl("zig"), "/p/src", "HttpServer")?.path).toBe("/p/src/http_server.zig");
     expect(planFile(tpl("tsx"), "/p/src", "user-card.tsx")?.path).toBe("/p/src/UserCard.tsx");
@@ -137,6 +186,57 @@ describe("file naming", () => {
     expect(planFile(tpl("jupyter"), "/p/notebooks", "analysis")?.path).toBe("/p/notebooks/analysis.ipynb");
     expect(planFile(tpl("jupyter"), "/p", "analysis.ipynb")?.path).toBe("/p/analysis.ipynb");
   });
+
+  it("renders Unity assembly definitions with the standard fields and the file name", () => {
+    const asmdef = tpl("asmdef");
+    expect(asmdef).toMatchObject({ extension: "asmdef", icon: "file-json", nameStyle: "asis" });
+    expect(planFile(asmdef, "/p/Assets/Core", "Game.Core")).toMatchObject({
+      path: "/p/Assets/Core/Game.Core.asmdef",
+      name: "Game.Core",
+      fileName: "Game.Core.asmdef",
+    });
+    expect(planFile(asmdef, "/p/Assets/Core", "Game.Core.asmdef")?.path).toBe("/p/Assets/Core/Game.Core.asmdef");
+    const kind = asmdef.kinds.find((k) => k.id === "assembly-definition")!;
+    const plan = planFile(asmdef, "/p/Assets/Core", "Game.Core")!;
+    const { text, caret } = renderFileTemplate(kind.body, { name: plan.name, fileName: plan.fileName });
+    expect(text).toContain('  "name": "Game.Core",\n');
+    expect(text).toContain('  "references": [],\n');
+    expect(text.endsWith("\n")).toBe(true);
+    expect(text.slice(caret)).toBe(
+      '],\n  "includePlatforms": [],\n  "excludePlatforms": [],\n  "allowUnsafeCode": false,\n  "overrideReferences": false,\n  "precompiledReferences": [],\n  "autoReferenced": true,\n  "defineConstraints": [],\n  "versionDefines": [],\n  "noEngineReferences": false\n}\n',
+    );
+    expect(JSON.parse(text)).toEqual({
+      name: "Game.Core",
+      rootNamespace: "",
+      references: [],
+      includePlatforms: [],
+      excludePlatforms: [],
+      allowUnsafeCode: false,
+      overrideReferences: false,
+      precompiledReferences: [],
+      autoReferenced: true,
+      defineConstraints: [],
+      versionDefines: [],
+      noEngineReferences: false,
+    });
+  });
+
+  it("renders Unity assembly references with the file name as the default reference", () => {
+    const asmref = tpl("asmref");
+    expect(asmref).toMatchObject({ extension: "asmref", icon: "file-json", nameStyle: "asis" });
+    expect(planFile(asmref, "/p/Assets/Core", "Game.Core")).toMatchObject({
+      path: "/p/Assets/Core/Game.Core.asmref",
+      name: "Game.Core",
+      fileName: "Game.Core.asmref",
+    });
+    expect(planFile(asmref, "/p/Assets/Core", "Game.Core.asmref")?.path).toBe("/p/Assets/Core/Game.Core.asmref");
+    const kind = asmref.kinds.find((k) => k.id === "assembly-reference")!;
+    const plan = planFile(asmref, "/p/Assets/Core", "Game.Core")!;
+    const { text, caret } = renderFileTemplate(kind.body, { name: plan.name, fileName: plan.fileName });
+    expect(text).toBe('{\n  "reference": "Game.Core"\n}\n');
+    expect(caret).toBe(text.indexOf("\n}\n"));
+    expect(JSON.parse(text)).toEqual({ reference: "Game.Core" });
+  });
 });
 
 describe("PHP namespaces", () => {
@@ -192,13 +292,74 @@ describe("PHP namespaces", () => {
 });
 
 describe("C# namespaces", () => {
+  const project = (properties: string, rest = "") =>
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>${properties}</PropertyGroup>${rest}</Project>`;
+
   it("come from the project's root namespace and the folders below the .csproj", () => {
     expect(csprojRootNamespace('<Project Sdk="Microsoft.NET.Sdk"></Project>', "My.App.csproj")).toBe("My.App");
-    expect(csprojRootNamespace("<RootNamespace>Acme.Shop</RootNamespace>", "Web.csproj")).toBe("Acme.Shop");
+    expect(csprojRootNamespace(project("<RootNamespace>Acme.Shop</RootNamespace>"), "Web.csproj")).toBe("Acme.Shop");
+    expect(csprojRootNamespace(project("<RootNamespace></RootNamespace>"), "Web.csproj")).toBe("Web");
     expect(csprojRootNamespace("", "my-app.csproj")).toBe("my_app");
     expect(inferCsharpNamespace("/Services/Billing", "Acme.Shop")).toBe("Acme.Shop.Services.Billing");
     expect(inferCsharpNamespace("", "Acme.Shop")).toBe("Acme.Shop");
     expect(inferCsharpNamespace("/2024-data", "App")).toBe("App._2024_data");
+  });
+
+  // Expected values are what `dotnet msbuild -getProperty:RootNamespace` prints.
+  it.each([
+    ["My Shop", '<RootNamespace>$(MSBuildProjectName.Replace(" ", "_"))</RootNamespace>', "My_Shop"],
+    ["Repl", `<RootNamespace>$(MSBuildProjectName.Replace('Repl','X').Replace("X", "Y"))</RootNamespace>`, "Y"],
+    ["Billing", "<RootNamespace>Acme.$(MSBuildProjectName)</RootNamespace>", "Acme.Billing"],
+    ["Web", "<RootNamespace>$(AssemblyName)</RootNamespace>", "Web"],
+    ["Web", "<AssemblyName>Acme.Web</AssemblyName><RootNamespace>$(AssemblyName)</RootNamespace>", "Acme.Web"],
+    ["Web", "<RootNamespace>$(AssemblyName)</RootNamespace><AssemblyName>Acme.Web</AssemblyName>", "Web"],
+    ["Core", "<Company>Contoso</Company><rootnamespace>$(company).Core</rootnamespace>", "Contoso.Core"],
+    ["Core", "<RootNamespace>A</RootNamespace><RootNamespace>$(RootNamespace).B</RootNamespace>", "A.B"],
+    ["Core", "<!-- <RootNamespace>Old</RootNamespace>\n--><RootNamespace>New</RootNamespace>", "New"],
+    ["Core", "<!-- <RootNamespace>Old</RootNamespace> -->", "Core"],
+    ["Core", "<RootNamespace>Acme.$(RootNamespace)</RootNamespace>", "Acme.Core"],
+  ])("evaluate the MSBuild properties of %s.csproj: %s", (name, properties, namespace) => {
+    expect(csprojRootNamespace(project(properties), `${name}.csproj`)).toBe(namespace);
+  });
+
+  it.each([
+    "<PropertyGroup Condition=\"'$(Foo)' == '1'\"><RootNamespace>B</RootNamespace></PropertyGroup>",
+    "<PropertyGroup><RootNamespace Condition=\"'$(Foo)' == '1'\">B</RootNamespace></PropertyGroup>",
+    "<Choose><When Condition=\"'$(Foo)' == '1'\"><PropertyGroup><RootNamespace>B</RootNamespace></PropertyGroup></When></Choose>",
+    '<Target Name="T"><PropertyGroup><RootNamespace>B</RootNamespace></PropertyGroup></Target>',
+    '<ItemGroup><Item Include="x"><RootNamespace>B</RootNamespace></Item></ItemGroup>',
+  ])("skip what isn't, or may not be, a property of the project: %s", (rest) => {
+    expect(csprojRootNamespace(project("<RootNamespace>A</RootNamespace>", rest), "Web.csproj")).toBe("A");
+  });
+
+  it.each([
+    "<PropertyGroup Condition=\"'$(TargetFramework)' != ''\"><RootNamespace>A</RootNamespace></PropertyGroup>",
+    "<PropertyGroup><RootNamespace Condition=\"'$(RootNamespace)' == ''\">A</RootNamespace></PropertyGroup>",
+    "<Choose><Otherwise><PropertyGroup><RootNamespace>A</RootNamespace></PropertyGroup></Otherwise></Choose>",
+  ])("take a conditional root namespace when the project sets no other: %s", (rest) => {
+    expect(csprojRootNamespace(project("", rest), "Web.csproj")).toBe("A");
+  });
+
+  it("read a .NET Framework project, with its byte order mark and XML namespace", () => {
+    const text = `\ufeff<?xml version="1.0" encoding="utf-8"?>\r\n<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">\r\n  <PropertyGroup>\r\n    <RootNamespace>Acme.Shop</RootNamespace>\r\n  </PropertyGroup>\r\n</Project>`;
+    expect(csprojRootNamespace(text, "Web.csproj")).toBe("Acme.Shop");
+  });
+
+  it("fall back to the project's name when the root namespace can't be evaluated", () => {
+    // Set in Directory.Build.props, or by a property function other than Replace.
+    for (const value of ["$(CompanyPrefix)Core", "$(MSBuildProjectName.ToLower())", "$(MSBuildProjectName"])
+      expect(csprojRootNamespace(project(`<RootNamespace>${value}</RootNamespace>`), "Acme.Core.csproj")).toBe(
+        "Acme.Core",
+      );
+    const replace = '<RootNamespace>$(MSBuildProjectName.Replace("$(Company).", ""))</RootNamespace>';
+    expect(csprojRootNamespace(project(`<Company>Acme</Company>${replace}`), "Acme.Core.csproj")).toBe("Acme.Core");
+    const prefix = "<Prefix>$(CompanyPrefix)</Prefix><RootNamespace>$(Prefix).Core</RootNamespace>";
+    expect(csprojRootNamespace(project(prefix), "Acme.Core.csproj")).toBe("Acme.Core");
+  });
+
+  it("escape C# keywords", () => {
+    expect(inferCsharpNamespace("/event/Class/record", "Acme")).toBe("Acme.@event.Class.record");
+    expect(csprojRootNamespace("", "Acme.internal.csproj")).toBe("Acme.@internal");
   });
 
   it("are file-scoped from C# 10 and blocks before it (.NET Framework and Unity projects)", () => {
@@ -214,6 +375,9 @@ describe("C# namespaces", () => {
     expect(
       csprojFileScoped("<TargetFrameworkVersion>v4.7.1</TargetFrameworkVersion><LangVersion>9.0</LangVersion>"),
     ).toBe(false);
+    expect(
+      csprojFileScoped(sdk("<!-- <LangVersion>9.0</LangVersion> --><TargetFramework>net8.0</TargetFramework>")),
+    ).toBe(true);
   });
 
   it("render C# classes with a file-scoped namespace, a block, or none", () => {
@@ -229,6 +393,35 @@ describe("C# namespaces", () => {
 });
 
 describe("rendering", () => {
+  it("renders a Java Exception kind extending Exception with the project-tree icon", () => {
+    const java = tpl("java");
+    expect(java.kinds.map((k) => k.id)).toContain("exception");
+    const exception = java.kinds.find((k) => k.id === "exception")!;
+    expect(exception.icon).toBe("exception");
+    expect(
+      renderFileTemplate(exception.body, { name: "Exception", fileName: "Exception.java", packageName: "" }).text,
+    ).toContain("public class Exception extends java.lang.Exception");
+    const r = renderFileTemplate(exception.body, {
+      name: "BoomException",
+      fileName: "BoomException.java",
+      packageName: "com.acme",
+    });
+    expect(r.text).toBe("package com.acme;\n\npublic class BoomException extends java.lang.Exception {\n    \n}\n");
+  });
+
+  it("gives each Java kind the matching project-tree code icon", () => {
+    const icons = Object.fromEntries(tpl("java").kinds.map((k) => [k.id, k.icon]));
+    expect(icons).toMatchObject({
+      class: "class",
+      interface: "interface",
+      enum: "enum",
+      record: "record",
+      annotation: "annotation",
+      exception: "exception",
+      test: "jvm-test",
+    });
+  });
+
   it("substitutes variables and places the caret", () => {
     const kind = tpl("java").kinds[0]!;
     const r = renderFileTemplate(kind.body, { name: "Foo", fileName: "Foo.java", packageName: "com.acme" });

@@ -15,7 +15,7 @@ fn host(dir: &Path) -> Arc<Host> {
 }
 
 fn open(host: &Host, tmp: &tempfile::TempDir) {
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     host.trust.decide(&root, true, false).unwrap();
     host.open_project("main", &root).unwrap();
@@ -44,6 +44,8 @@ async fn agent_environment_values_stay_out_of_agent_files() {
             command: "/opt/mine".into(),
             args: vec![],
             env: env.clone(),
+            icon: None,
+            icon_dark: None,
         },
     )
     .await
@@ -73,7 +75,8 @@ async fn values_in_agent_files_move_to_the_credential_store() {
     .unwrap();
     let host = host(tmp.path());
     open(&host, &tmp);
-    assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
+    // Opening reads no credential: the values move once the agents' environment is first read.
     assert_eq!(env_of(&host, "mine").await, BTreeMap::from([("TOKEN".to_owned(), VALUE.to_owned())]));
+    assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
     host.close_project("main");
 }

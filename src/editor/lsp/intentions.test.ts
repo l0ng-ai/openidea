@@ -361,6 +361,22 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
       setFileDiagnostics(path, "ruff", []);
     },
   );
+
+  it("gives the red bulb only to the fixes of an error, not to every fix of its line", () => {
+    const path = "/p/error-and-typo.py";
+    const view = editorAt(path);
+    view.dispatch(setDiagnostics(view.state, [{ from: 7, to: 9, severity: "error", message: "broken" }]));
+    const items = listedIntentions(view, [
+      { id: "typo", label: "Save 'os' to dictionary", quickFix: true, errorFix: false, run: vi.fn() },
+      { id: "error", label: "Fix it", quickFix: true, errorFix: true, run: vi.fn() },
+      { id: "unknown", label: "Local fix", quickFix: true, run: vi.fn() },
+    ]);
+    expect(Object.fromEntries(items.map((i) => [i.id, i.icon]))).toEqual({
+      typo: "bulb",
+      error: "bulb-fix",
+      unknown: "bulb-fix",
+    });
+  });
 });
 
 describe("silent code actions", () => {
@@ -461,6 +477,32 @@ describe("intention preview", () => {
     expect(await intentionPreview(view, { ...resolved, server: 0 }, cache, new AbortController().signal)).toMatchObject(
       { kind: "diff" },
     );
+  });
+
+  it("tells which rows have a preview without asking for one", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);",
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          asyncIntentionProviders.of(async () => [{ id: "local", label: "Local", run: () => {} }]),
+        ],
+      }),
+    });
+    views.push(view);
+    lspCodeActions.mockResolvedValue({ status: "ok", data: [{ ...resolved, edit: null }] });
+    await showIntentions(view);
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "list") throw new Error("no popup");
+    expect(popup.items.map((item) => [item.label, popup.hasPreview?.(item)])).toEqual([
+      ["Local", false],
+      ["Introduce local variable", true],
+    ]);
+    const source = popup.previewSource?.();
+    expect(popup.previewSource?.()).toBe(source);
+    view.dispatch({ changes: { from: 0, insert: "g();" } });
+    expect(popup.previewSource?.()).not.toBe(source);
+    expect(lspResolveCodeAction).not.toHaveBeenCalled();
   });
 
   it("resolves the action once and shows its diff for this file", async () => {

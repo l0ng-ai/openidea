@@ -10,10 +10,12 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -29,6 +31,7 @@ import { executeAction } from "@/platform/actions";
 import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { useBuildModel } from "@/platform/buildModel";
 import { openProject, useProject } from "@/platform/project";
+import { activate as activateBuild } from "@/features/build";
 import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
@@ -46,10 +49,12 @@ import {
   rootOf,
   selectSession,
   sessionSupports,
+  startSession,
   useDebug,
+  useExecutionPoint,
 } from "@/features/debugger/state";
 import { activate as activateRun } from "@/features/run";
-import { resetRuns, useRun } from "@/features/run/store";
+import { resetRuns, runtime, startRun, useRun } from "@/features/run/store";
 import { newConfigOfType, withParams } from "@/features/run/types";
 import { activateWorkbench } from "@/workbench/activate";
 import { useNotifications } from "@/workbench/notificationStore";
@@ -68,6 +73,8 @@ interface Case {
   system?: boolean;
   /** A saved configuration to debug (the debugger is its explicit choice), instead of the file's context. */
   configId?: string;
+  /** Also runs this configuration without the debugger and checks its output. */
+  runOutput?: string;
   /** Global settings (key: value) written before the project opens. */
   settings?: Record<string, unknown>;
   /** The title of a notification Debug shows. */
@@ -82,8 +89,12 @@ interface Case {
   filledValue?: RegExp;
   /** An expression evaluated there (Evaluate Expression), and its value. */
   evaluate: [string, RegExp];
+  /** A statement executed there, followed by an expression that observes its side effect. */
+  statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
+  /** The exit line the console ends with once the program has finished. */
+  exitLine?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
   memory?: { className: string; instances: number };
   /** JVM languages: a class of the heap snapshot captured there and its instance count. */
@@ -154,6 +165,7 @@ const CASES: Record<string, Case> = {
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
+    statements: [{ execute: "unused = 7;", observe: ["unused", /^7$/] }],
     memory: { className: "com.example.orders.OrderBook", instances: 1 },
     heap: { className: "com.example.orders.OrderBook", instances: 1 },
     instances: { className: "com.example.orders.OrderBook", count: 1, field: "orders" },
@@ -163,14 +175,41 @@ const CASES: Record<string, Case> = {
       next: 'System.out.println("alice placed',
     },
   },
+  "java-analyzer": {
+    fixture: "java-app",
+    setup: (root) => {
+      const file = join(root, "src/main/java/com/example/orders/App.java");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace(
+          "int unused = 42;",
+          'int unused = 42;\n        args = new String[]{"before", "before"};',
+        ),
+      );
+    },
+    tools: ["java-analyzer"],
+    settings: { "languageServers.jdtls.enabled": false },
+    adapter: "java-analyzer",
+    exitLine: "Process finished with exit code 0",
+    file: "src/main/java/com/example/orders/App.java",
+    variable: "book",
+    evaluate: ["book.size()", /^3$/],
+    statements: [
+      { execute: 'args[1] = "sadas"', observe: ["args[1]", /^"sadas"$/] },
+      { execute: "unused = unused + 1;", observe: ["unused", /^43$/] },
+      {
+        execute: '{ unused = 1; unused = unused + 2; args[unused - 2] = "after"; }',
+        observe: ["args[1]", /^"after"$/],
+      },
+      { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
+    ],
+  },
+  // The pinned kotlin-lsp opens a debug server but refuses to debug.
   kotlin: {
     ...kotlin,
-    tools: ["kotlin-lsp"],
-    adapter: "kotlin-lsp",
-    // kotlin-lsp evaluates for itself after each stop, which the inspector's link waits out.
-    retryTimedOut: true,
-    // First "Collecting data…", then the `toString` kotlin-lsp invokes.
-    filledValue: /Library@/,
+    tools: ["kotlin-lsp", "kotlin-debug-adapter"],
+    adapter: "kotlin-debug-adapter",
+    notice: "Debugging Kotlin with kotlin-debug-adapter",
   },
   "kotlin-fwcd": {
     ...kotlin,
@@ -255,7 +294,7 @@ beforeAll(() => {
           : e.type,
     ),
   );
-  const disposers = [activateWorkbench(), activateBuildTools(), activateRun(), activateDebugger()];
+  const disposers = [activateWorkbench(), activateBuildTools(), activateBuild(), activateRun(), activateDebugger()];
   deactivate = () => disposers.reverse().forEach((d) => d());
 });
 afterAll(() => deactivate?.());
@@ -370,8 +409,7 @@ const pausedOrEnded = () => {
   return paused();
 };
 
-async function smoke(language: string) {
-  const c = CASES[language]!;
+async function smoke(language: string, c = CASES[language]!) {
   const root = await open(c);
   // GDB ships with the toolchain (14+ for its DAP interpreter); the IDE does not install it.
   if (c.system) execFileSync(c.adapter, ["--version"], { stdio: "pipe" });
@@ -390,6 +428,23 @@ async function smoke(language: string) {
   if (c.configId) {
     const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
+    if (c.runOutput) {
+      const run = await startRun(config!);
+      expect(run, shown()).toBeTruthy();
+      const finished = await until("the run to exit", () =>
+        useRun
+          .getState()
+          .sessions.find(
+            (session) => session.id === run!.id && (session.status === "finished" || session.status === "failed"),
+          ),
+      );
+      expect(finished.exitCode, shown()).toBe(0);
+      expect(
+        runtime(finished.id)
+          ?.console.lines.map((line) => line.text)
+          .join("\n"),
+      ).toContain(c.runOutput);
+    }
     await executeAction("debug.startConfig", config);
   } else {
     await executeAction("run.debugContext", { path, content });
@@ -437,6 +492,13 @@ async function smoke(language: string) {
   // The value, not kotlin-lsp's "Collecting data…" placeholder.
   const value = await evaluate(c.evaluate[0], "repl", s);
   expect(value.value, c.evaluate[0]).toMatch(c.evaluate[1]);
+  for (const statement of c.statements ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- execute a statement before observing its side effect.
+    await evaluate(statement.execute, "repl", s);
+    // oxlint-disable-next-line no-await-in-loop -- each observation belongs to the preceding statement.
+    const observed = await evaluate(statement.observe[0], "repl", s);
+    expect(observed.value, statement.execute).toMatch(statement.observe[1]);
+  }
   if (c.adapter === "gdb") {
     const expression = await evaluate(c.variable, "watch", s);
     expect(expression.value).toBeTruthy();
@@ -594,6 +656,10 @@ async function smoke(language: string) {
   }
   // Every session ends (a JVM that listens again as its debugger detaches may be attached once more).
   await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  if (c.exitLine) {
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    expect(output, shown()).toContain(c.exitLine);
+  }
 }
 
 /** The line of `path` holding `text`, 0-based like every IPC line. */
@@ -659,11 +725,130 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
   ]);
 }
 
+/** A breakpoint in a dependency source already opened outside the project (#10024). */
+async function javaLibraryBreakpoint() {
+  const root = await open({
+    ...CASES["java-analyzer"]!,
+    setup: (root) => {
+      const src = join(root, "src/main/java/com/example/orders");
+      const classes = join(base, "classes");
+      const jar = join(root, "orders.jar");
+      const jdkTool = (name: string) => (process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", name) : name);
+      for (const file of ["Order.java", "OrderBook.java"]) renameSync(join(src, file), join(base, file));
+      execFileSync(jdkTool("javac"), ["-g", "-d", classes, join(base, "Order.java"), join(base, "OrderBook.java")]);
+      execFileSync(jdkTool("jar"), ["cf", jar, "-C", classes, "."]);
+      execFileSync(jdkTool("javac"), ["-g", "-cp", jar, "-d", join(root, "target/classes"), join(src, "App.java")]);
+    },
+  });
+  await install("java-analyzer");
+  const path = join(base, "OrderBook.java");
+  const line = lineOf(path, "Order order = new Order");
+  addBreakpoint(path, line);
+  await flushBreakpoints();
+  await startSession({
+    name: "Orders",
+    adapter: "java-analyzer",
+    request: "launch",
+    cwd: root,
+    program: null,
+    args: [],
+    env: {},
+    extraJson: JSON.stringify({
+      projectRoot: root,
+      mainClass: "com.example.orders.App",
+      classPaths: [join(root, "target/classes"), join(root, "orders.jar")],
+    }),
+  });
+  const session = await until("library breakpoint", pausedOrEnded);
+  expect(session.frames[0], shown()).toMatchObject({ path, line });
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line, top: true });
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.stepOver");
+  await until("library step", stoppedAfter(stops));
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line: line + 1, top: true });
+  await executeAction("debug.stop");
+}
+
+/**
+ * Reload Changed Classes of a method body in a class with lambdas: the JVM takes the new class
+ * only from the compiler of the one it runs (#8773).
+ */
+async function javaHotSwap(delegateBuild: boolean) {
+  const c = CASES.java!;
+  const root = await open({
+    ...c,
+    settings: { ...c.settings, "languages.java.maven.delegateBuild": delegateBuild },
+  });
+  for (const tool of c.tools)
+    // oxlint-disable-next-line no-await-in-loop -- installs share the tools directory and reconfigure language servers; keep them ordered.
+    await install(tool);
+  const path = join(root, c.file);
+  addBreakpoint(path, lineOf(path, "Set a breakpoint here") + 1);
+  await executeAction("run.debugContext", { path, content: readFileSync(path, "utf8") });
+  const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
+  const size = async () => (await evaluate("book.size()", "repl", paused() ?? s)).value;
+  expect(await size(), shown()).toBe("3");
+
+  const book = join(root, "src/main/java/com/example/orders/OrderBook.java");
+  const reload = async (from: string, to: string) => {
+    writeFileSync(book, readFileSync(book, "utf8").replace(from, to));
+    const since = Date.now();
+    await executeAction("debug.reloadChangedClasses");
+    const note = useNotifications.getState().items.find((n) => /reload|Hot Swap/i.test(n.title));
+    console.info(`java: ${note?.title} in ${Date.now() - since} ms (Maven delegation ${delegateBuild})`);
+    return note?.title;
+  };
+  expect(await reload("orders.size();", "orders.size() + 40;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("43");
+  expect(await reload("+ 40;", "+ 50;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("53");
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
+  java: [() => javaHotSwap(false), () => javaHotSwap(true)],
+  "java-analyzer": [javaLibraryBreakpoint],
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
-  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false), dotnetExceptionTypes],
+  csharp: [
+    dotnetExecutableProfile,
+    () => dotnetExternalCode(true),
+    () => dotnetExternalCode(false),
+    dotnetExceptionTypes,
+  ],
 };
+
+async function dotnetExecutableProfile() {
+  const app = CASES.csharp!;
+  await smoke("csharp Executable profile", {
+    ...app,
+    setup: (root) => {
+      app.setup?.(root);
+      const project = join(root, "Game");
+      mkdirSync(join(project, "Properties"), { recursive: true });
+      writeFileSync(
+        join(project, "Game.csproj"),
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+      );
+      const host = process.platform === "win32" ? "Orders.exe" : "Orders";
+      writeFileSync(
+        join(project, "Properties", "launchSettings.json"),
+        JSON.stringify({
+          profiles: {
+            Editor: {
+              commandName: "Executable",
+              executablePath: `./bin/Debug/net10.0/${host}`,
+              workingDirectory: "$(MSBuildProjectDirectory)/..",
+            },
+          },
+        }),
+      );
+    },
+    configId: "dotnet:Game/Game.csproj:run:Editor",
+    runOutput: '"Quantity":3',
+  });
+}
 
 const THROWS = `namespace Orders;
 

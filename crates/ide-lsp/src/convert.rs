@@ -9,7 +9,7 @@ use ide_core::{
 use lsp_types as lsp;
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,18 +19,27 @@ pub type Lookup<'a> = Box<dyn Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 
 /// the identity; otherwise line text comes from open documents or disk.
 type MapLocation<'a> = Box<dyn Fn(Location) -> Option<Location> + Send + Sync + 'a>;
 type MapEdit<'a> = Box<dyn Fn(&mut WorkspaceEdit) + Send + Sync + 'a>;
+type MapVersion<'a> = Box<dyn Fn(&Path, i32) -> i32 + Send + Sync + 'a>;
 
 pub struct Conv<'a> {
     pub enc: Encoding,
     map_location: Option<MapLocation<'a>>,
     map_edit: Option<MapEdit<'a>>,
+    map_version: Option<MapVersion<'a>>,
     lookup: Lookup<'a>,
     cache: Mutex<HashMap<PathBuf, Option<Arc<DocText>>>>,
 }
 
 impl<'a> Conv<'a> {
     pub fn new(enc: Encoding, lookup: impl Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 'a) -> Self {
-        Self { enc, lookup: Box::new(lookup), cache: Mutex::new(HashMap::new()), map_location: None, map_edit: None }
+        Self {
+            enc,
+            lookup: Box::new(lookup),
+            cache: Mutex::new(HashMap::new()),
+            map_location: None,
+            map_edit: None,
+            map_version: None,
+        }
     }
 
     pub fn with_injections(
@@ -40,6 +49,13 @@ impl<'a> Conv<'a> {
     ) -> Self {
         self.map_location = Some(Box::new(location));
         self.map_edit = Some(Box::new(edit));
+        self
+    }
+
+    /// Maps a version the servers hold for `path` to the editor's own, since a
+    /// revision swap moves the servers' counter away from the editor's.
+    pub fn with_versions(mut self, version: impl Fn(&Path, i32) -> i32 + Send + Sync + 'a) -> Self {
+        self.map_version = Some(Box::new(version));
         self
     }
 
@@ -69,6 +85,14 @@ impl<'a> Conv<'a> {
             Some(text) => text.lsp_to_ide(self.enc, p),
             None => Pos::new(p.line, p.character),
         }
+    }
+
+    /// IDE → server, for a file that may not be open; `None` when its text can't be read.
+    pub fn lsp_pos(&self, path: &Path, p: Pos) -> Option<lsp::Position> {
+        if self.enc == Encoding::Utf16 {
+            return Some(lsp::Position::new(p.line, p.col));
+        }
+        Some(self.text(path)?.ide_to_lsp(self.enc, p))
     }
 
     pub fn range(&self, path: &Path, r: lsp::Range) -> Range {
@@ -687,28 +711,130 @@ fn uri_path(uri: &lsp::Uri) -> Option<PathBuf> {
     p
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum NotebookCell {
+    /// basedpyright's internal name of a cell: the notebook's `file:` URI with the code-cell index.
+    Index(usize),
+    /// An open notebook's `vscode-notebook-cell:` URI: the cell's id.
+    Id(String),
+}
+
+/// A notebook cell of a workspace edit, never the notebook's raw JSON: both basedpyright's
+/// `file.ipynb#<code-cell-index>` and the `vscode-notebook-cell:` form of an open notebook.
+fn notebook_cell(uri: &lsp::Uri) -> Option<(PathBuf, NotebookCell)> {
+    let uri = uri.as_str();
+    if let Some(rest) = uri.strip_prefix("vscode-notebook-cell:") {
+        let (path, fragment) = rest.rsplit_once('#')?;
+        let path = percent_encoding::percent_decode_str(path).decode_utf8().ok()?;
+        if notebook_path(&path) {
+            let id = percent_encoding::percent_decode_str(fragment).decode_utf8().ok()?;
+            return Some((PathBuf::from(path.as_ref()), NotebookCell::Id(id.into_owned())));
+        }
+        return None;
+    }
+    let (file, fragment) = uri.rsplit_once('#')?;
+    if !file.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
+        return None;
+    }
+    let path = uri_to_path(file)?;
+    notebook_path(&path.to_string_lossy()).then_some((path, NotebookCell::Index(fragment.parse().ok()?)))
+}
+
+fn notebook_path(path: &str) -> bool {
+    path.rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, e)| e.eq_ignore_ascii_case("ipynb"))
+}
+
+/// Notebook cell edits, grouped by notebook and, within it, by cell.
+type NotebookEdits = BTreeMap<PathBuf, BTreeMap<NotebookCell, Vec<lsp::TextEdit>>>;
+
+/// Turns a server's cell edits into one edit that rewrites the notebook's JSON: each cell's ranges
+/// are in that cell's source, so they are applied to the cell (validated to still parse as a
+/// notebook), never to the raw JSON coordinates the lossy `uri_to_path` would otherwise give.
+fn notebook_file_edit(
+    enc: Encoding,
+    path: &Path,
+    cells: BTreeMap<NotebookCell, Vec<lsp::TextEdit>>,
+) -> Result<FileEdit, String> {
+    let before = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut notebook =
+        ide_notebook::NotebookDocument::from_text(path.to_owned(), before.clone()).map_err(|e| e.message)?;
+    let snapshot = notebook.snapshot();
+    let code: Vec<&ide_notebook::NotebookCell> = snapshot.cells.iter().filter(|c| c.cell_type == "code").collect();
+    for (cell, edits) in cells {
+        let cell = match &cell {
+            NotebookCell::Index(index) => *code.get(*index).ok_or_else(|| format!("code cell {index} gone"))?,
+            NotebookCell::Id(id) => {
+                snapshot.cells.iter().find(|c| &c.id == id).ok_or_else(|| format!("cell {id} gone"))?
+            }
+        };
+        let source = DocText::new(&cell.source);
+        if edits
+            .iter()
+            .any(|e| [e.range.start, e.range.end].into_iter().any(|p| p.line as usize >= source.line_count()))
+        {
+            return Err(format!("an edit is outside cell {}", cell.id));
+        }
+        let edits: Vec<TextEdit> = edits
+            .into_iter()
+            .map(|e| TextEdit {
+                range: Range::new(source.lsp_to_ide(enc, e.range.start), source.lsp_to_ide(enc, e.range.end)),
+                new_text: e.new_text,
+            })
+            .collect();
+        let mut changed = ide_text::Document::new(&cell.source);
+        changed.apply_edits(&edits).map_err(|e| e.message)?;
+        let version = notebook.version();
+        notebook
+            .edit(version, ide_notebook::NotebookEdit::SetSource { cell: cell.id.clone(), source: changed.text() })
+            .map_err(|e| e.message)?;
+    }
+    let after = notebook.to_text();
+    ide_notebook::NotebookDocument::from_text(path.to_owned(), after.clone()).map_err(|e| e.message)?;
+    let original = ide_text::Document::new(&before);
+    let end = original.offset_to_pos(original.len_utf16());
+    Ok(FileEdit::Edit {
+        path: path.into(),
+        edits: vec![TextEdit { range: Range::new(Pos::default(), end), new_text: after }],
+        version: None,
+    })
+}
+
 pub fn workspace_edit(conv: &Conv, e: lsp::WorkspaceEdit) -> WorkspaceEdit {
     let mut files = Vec::new();
-    let doc_edit = |files: &mut Vec<FileEdit>, e: lsp::TextDocumentEdit| {
-        let Some(path) = uri_path(&e.text_document.uri) else { return };
-        let edits = e
+    let mut notebooks = NotebookEdits::new();
+    let doc_edit = |files: &mut Vec<FileEdit>, notebooks: &mut NotebookEdits, e: lsp::TextDocumentEdit| {
+        let edits: Vec<lsp::TextEdit> = e
             .edits
             .into_iter()
             .map(|e| match e {
                 lsp::OneOf::Left(e) => e,
                 lsp::OneOf::Right(a) => a.text_edit,
             })
-            .map(|e| conv.text_edit(&path, e))
             .collect();
-        files.push(FileEdit::Edit { path: path.into(), edits, version: e.text_document.version });
+        if let Some((path, cell)) = notebook_cell(&e.text_document.uri) {
+            notebooks.entry(path).or_default().entry(cell).or_default().extend(edits);
+            return;
+        }
+        let Some(path) = uri_path(&e.text_document.uri) else { return };
+        let edits = edits.into_iter().map(|e| conv.text_edit(&path, e)).collect();
+        let version = e.text_document.version.map(|v| match &conv.map_version {
+            Some(map) => map(&path, v),
+            None => v,
+        });
+        files.push(FileEdit::Edit { path: path.into(), edits, version });
     };
     if let Some(changes) = e.document_changes {
         match changes {
-            lsp::DocumentChanges::Edits(edits) => edits.into_iter().for_each(|e| doc_edit(&mut files, e)),
+            lsp::DocumentChanges::Edits(edits) => {
+                edits.into_iter().for_each(|e| doc_edit(&mut files, &mut notebooks, e))
+            }
             lsp::DocumentChanges::Operations(ops) => {
                 for op in ops {
                     match op {
-                        lsp::DocumentChangeOperation::Edit(e) => doc_edit(&mut files, e),
+                        lsp::DocumentChangeOperation::Edit(e) => doc_edit(&mut files, &mut notebooks, e),
                         // An operation its `ignoreIfExists` / `ignoreIfNotExists` makes a no-op is
                         // left out (vtsls' extractions "create" the file they then edit).
                         lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Create(c)) => {
@@ -747,10 +873,18 @@ pub fn workspace_edit(conv: &Conv, e: lsp::WorkspaceEdit) -> WorkspaceEdit {
         let mut changes: Vec<_> = changes.into_iter().collect();
         changes.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         for (uri, edits) in changes {
-            if let Some(path) = uri_path(&uri) {
+            if let Some((path, cell)) = notebook_cell(&uri) {
+                notebooks.entry(path).or_default().entry(cell).or_default().extend(edits);
+            } else if let Some(path) = uri_path(&uri) {
                 let edits = conv.text_edits(&path, edits);
                 files.push(FileEdit::Edit { path: path.into(), edits, version: None });
             }
+        }
+    }
+    for (path, cells) in notebooks {
+        match notebook_file_edit(conv.enc, &path, cells) {
+            Ok(edit) => files.push(edit),
+            Err(error) => tracing::warn!("ignoring invalid notebook edit for {}: {error}", path.display()),
         }
     }
     let mut edit = WorkspaceEdit { files, ..Default::default() };
@@ -814,16 +948,24 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
-/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
-/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
-pub fn dedup_locations(v: &mut Vec<Location>) {
-    let mut canonical = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
-    v.retain_mut(|location| {
+/// Incremental location canonicalizer and deduplicator shared across whole-list
+/// and streaming reference passes so each unique path is canonicalized at most once.
+#[derive(Default)]
+pub(crate) struct LocationDeduper {
+    canonical: HashMap<ide_core::IpcPath, Option<PathBuf>>,
+    seen: std::collections::HashSet<Location>,
+}
+
+impl LocationDeduper {
+    /// Canonicalizes `location` (preserving Roslyn metadata source spellings) and
+    /// returns `true` when this location has not been seen before.
+    pub(crate) fn insert(&mut self, location: &mut Location) -> bool {
         let mut key = location.clone();
         if location.uri.is_none() {
-            let real =
-                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+            let real = self
+                .canonical
+                .entry(location.path.clone())
+                .or_insert_with(|| ide_core::canonicalize(&location.path).ok());
             if let Some(real) = real {
                 key.path = real.clone().into();
                 if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
@@ -831,8 +973,15 @@ pub fn dedup_locations(v: &mut Vec<Location>) {
                 }
             }
         }
-        seen.insert(key)
-    });
+        self.seen.insert(key)
+    }
+}
+
+/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
+/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
+pub fn dedup_locations(v: &mut Vec<Location>) {
+    let mut deduper = LocationDeduper::default();
+    v.retain_mut(|location| deduper.insert(location));
 }
 
 fn roslyn_metadata_source(path: &Path) -> bool {
@@ -873,6 +1022,7 @@ pub fn document_symbols(conv: &Conv, path: &Path, r: lsp::DocumentSymbolResponse
                         visibility: None,
                         implements: None,
                         self_type: None,
+                        flavor: None,
                     }
                 })
                 .collect();
@@ -894,6 +1044,7 @@ fn document_symbol(conv: &Conv, path: &Path, s: lsp::DocumentSymbol) -> OutlineI
         visibility: None,
         implements: None,
         self_type: None,
+        flavor: None,
     }
 }
 
@@ -1097,6 +1248,38 @@ pub fn decode_semantic_tokens(data: &[i64], enc: Encoding, text: Option<&DocText
     out.into_flattened()
 }
 
+/// Applies a `SemanticTokensDelta`'s `edits` to the raw (relative) data they were computed
+/// from. `None` when an edit is malformed, overlaps another or falls outside `base`.
+pub fn apply_semantic_token_edits(base: &[i64], edits: &[Value]) -> Option<Vec<i64>> {
+    let mut parsed = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let start = usize::try_from(edit.get("start")?.as_u64()?).ok()?;
+        let delete = usize::try_from(edit.get("deleteCount")?.as_u64()?).ok()?;
+        let data = match edit.get("data") {
+            None | Some(Value::Null) => &[][..],
+            Some(Value::Array(a)) => a.as_slice(),
+            Some(_) => return None,
+        };
+        parsed.push((start, delete, data));
+    }
+    parsed.sort_by_key(|&(start, ..)| start);
+    let inserted: usize = parsed.iter().map(|(_, _, d)| d.len()).sum();
+    let mut out = Vec::with_capacity(base.len() + inserted);
+    let mut at = 0;
+    for (start, delete, data) in parsed {
+        if start < at || start.checked_add(delete)? > base.len() {
+            return None;
+        }
+        out.extend_from_slice(&base[at..start]);
+        for n in data {
+            out.push(n.as_i64()?);
+        }
+        at = start + delete;
+    }
+    out.extend_from_slice(&base[at..]);
+    Some(out)
+}
+
 pub fn code_lens(conv: &Conv, path: &Path, l: lsp::CodeLens) -> CodeLens {
     CodeLens { range: conv.range(path, l.range), command: l.command.map(command) }
 }
@@ -1131,6 +1314,7 @@ pub fn document_color(conv: &Conv, path: &Path, server: ServerId, c: lsp::ColorI
         blue: unit(c.color.blue),
         alpha: unit(c.color.alpha),
         server,
+        resource: false,
     }
 }
 
@@ -1195,6 +1379,9 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
         _ => Severity::Error,
     };
     let tags = d.tags.unwrap_or_default();
+    // svelte-language-server reports an unused selector without the tag; IDEA greys it as unused code.
+    let unused_selector = d.source.as_deref() == Some("svelte")
+        && matches!(&d.code, Some(lsp::NumberOrString::String(c)) if c == "css_unused_selector" || c == "css-unused-selector");
     Diagnostic {
         range: conv.range(path, d.range),
         severity,
@@ -1204,7 +1391,7 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
             lsp::NumberOrString::Number(n) => n.to_string(),
             lsp::NumberOrString::String(s) => s,
         }),
-        unnecessary: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+        unnecessary: unused_selector || tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
         deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
         server: Some(server_name.to_owned()),
     }
@@ -1664,6 +1851,62 @@ mod tests {
     }
 
     #[test]
+    fn workspace_edit_renames_a_closed_notebook_code_cell_as_notebook_json() {
+        let conv = Conv::utf16();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closed.ipynb");
+        let before = r##"{
+ "cells": [
+  {"cell_type":"markdown","id":"notes","metadata":{},"source":["# notes"]},
+  {"cell_type":"code","execution_count":1,"id":"code-a","metadata":{},"outputs":[{"name":"stdout","output_type":"stream","text":["kept\n"]}],"source":["from my_model import langchain_db_url\n","print(langchain_db_url)\n"]}
+ ],
+ "metadata": {},
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+"##;
+        std::fs::write(&path, before).unwrap();
+        let cell_uri = format!("{}#0", crate::uri::path_to_uri_string(&path));
+        let e = serde_json::from_value(json!({
+            "documentChanges": [{
+                "textDocument": { "uri": cell_uri, "version": null },
+                "edits": [
+                    { "range": {"start": {"line":0,"character":21}, "end": {"line":0,"character":37}}, "newText": "langgraph_db_url" },
+                    { "range": {"start": {"line":1,"character":6}, "end": {"line":1,"character":22}}, "newText": "langgraph_db_url" }
+                ]
+            }]
+        }))
+        .unwrap();
+        let w = workspace_edit(&conv, e);
+        let FileEdit::Edit { path: edited, edits, .. } = &w.files[0] else { panic!("expected a notebook edit") };
+        assert_eq!(edited, &ide_core::canonicalize(&path).unwrap());
+        assert_eq!(edits.len(), 1, "the notebook is replaced as valid JSON, not edited at cell coordinates");
+        let document = ide_notebook::NotebookDocument::from_text(path, edits[0].new_text.clone()).unwrap();
+        let snapshot = document.snapshot();
+        assert_eq!(snapshot.cells[0].source, "# notes");
+        assert_eq!(snapshot.cells[1].source, "from my_model import langgraph_db_url\nprint(langgraph_db_url)\n");
+        assert_eq!(snapshot.cells[1].outputs[0]["text"], json!(["kept\n"]));
+    }
+
+    #[test]
+    fn workspace_edit_rejects_an_out_of_range_notebook_cell_edit() {
+        let conv = Conv::utf16();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closed.ipynb");
+        std::fs::write(
+            &path,
+            r#"{"cells":[{"cell_type":"code","execution_count":null,"id":"code-a","metadata":{},"outputs":[],"source":["value = 1\n"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let cell_uri = format!("{}#0", crate::uri::path_to_uri_string(&path));
+        let e = serde_json::from_value(json!({
+            "changes": { cell_uri: [{ "range": {"start": {"line":20,"character":0}, "end": {"line":20,"character":1}}, "newText": "bad" }] }
+        }))
+        .unwrap();
+        assert!(workspace_edit(&conv, e).files.is_empty());
+    }
+
+    #[test]
     fn workspace_edits_preserve_document_versions_and_merge_guards() {
         let conv = Conv::utf16();
         let incoming = |version| {
@@ -1681,6 +1924,21 @@ mod tests {
         merge_workspace_edit(&mut edit, workspace_edit(&conv, incoming(Some(8))));
         assert_eq!(edit.files.len(), 2, "inconsistent version guards must not be discarded");
         assert!(matches!(edit.files[1], FileEdit::Edit { version: Some(8), .. }));
+    }
+
+    /// A revision swap moves the servers' counter away from the editor's: their
+    /// guards still name the editor's version, which is what applying checks.
+    #[test]
+    fn workspace_edits_map_swapped_versions_back_to_the_editor() {
+        let conv = Conv::utf16().with_versions(|_, v| v - 2);
+        let incoming = serde_json::from_value(json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///a.rs", "version": 7 },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        }))
+        .unwrap();
+        assert!(matches!(workspace_edit(&conv, incoming).files[0], FileEdit::Edit { version: Some(5), .. }));
     }
 
     #[test]
@@ -1716,6 +1974,33 @@ mod tests {
     }
 
     #[test]
+    fn semantic_token_edits() {
+        let base = [0, 0, 3, 1, 0, 1, 2, 4, 2, 0, 0, 6, 1, 3, 0];
+        let edits = |v: Value| v.as_array().unwrap().clone();
+        // Replace the second token, append one, out of order (the spec doesn't sort them).
+        let out = apply_semantic_token_edits(
+            &base,
+            &edits(serde_json::json!([
+                { "start": 15, "deleteCount": 0, "data": [1, 0, 2, 5, 0] },
+                { "start": 5, "deleteCount": 5, "data": [1, 4, 4, 2, 1] },
+            ])),
+        );
+        assert_eq!(out.unwrap(), [0, 0, 3, 1, 0, 1, 4, 4, 2, 1, 0, 6, 1, 3, 0, 1, 0, 2, 5, 0]);
+        // A deletion without `data`.
+        let out = apply_semantic_token_edits(&base, &edits(serde_json::json!([{ "start": 0, "deleteCount": 5 }])));
+        assert_eq!(out.unwrap(), base[5..]);
+        // Past the end, overlapping or malformed: rejected, so the caller asks for everything.
+        for bad in [
+            serde_json::json!([{ "start": 14, "deleteCount": 2 }]),
+            serde_json::json!([{ "start": 0, "deleteCount": 6 }, { "start": 5, "deleteCount": 0, "data": [] }]),
+            serde_json::json!([{ "start": 0, "deleteCount": 0, "data": ["x"] }]),
+            serde_json::json!([{ "deleteCount": 0 }]),
+        ] {
+            assert_eq!(apply_semantic_token_edits(&base, &edits(bad)), None);
+        }
+    }
+
+    #[test]
     fn diagnostics_mapping() {
         let conv = Conv::utf16();
         let d: lsp::Diagnostic = serde_json::from_value(json!({
@@ -1728,6 +2013,25 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("42"));
         assert_eq!(d.source.as_deref(), Some("srv"));
         assert!(d.unnecessary && d.deprecated);
+    }
+
+    #[test]
+    fn svelte_unused_selector_is_unnecessary() {
+        let conv = Conv::utf16();
+        let svelte = |code: &str| {
+            let d: lsp::Diagnostic = serde_json::from_value(json!({
+                "range": {"start": {"line":5,"character":2}, "end": {"line":5,"character":15}},
+                "severity": 2, "code": code, "source": "svelte", "message": "Unused CSS selector \".unused-class\""
+            }))
+            .unwrap();
+            diagnostic(&conv, Path::new("/a.svelte"), d, crate::svelte::SERVER)
+        };
+        // Svelte 5 and Svelte 4 codes; the server sends no `Unnecessary` tag for them.
+        let unused = svelte("css_unused_selector");
+        assert!(unused.unnecessary);
+        assert_eq!((unused.severity, unused.code.as_deref()), (Severity::Warning, Some("css_unused_selector")));
+        assert!(svelte("css-unused-selector").unnecessary);
+        assert!(!svelte("a11y_missing_attribute").unnecessary);
     }
 
     #[test]
@@ -1911,7 +2215,7 @@ mod alias_tests {
         let mut locations =
             vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
         dedup_locations(&mut locations);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(src).unwrap());
     }
 
     #[test]
@@ -1927,7 +2231,7 @@ mod alias_tests {
             .collect();
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(real).unwrap());
     }
 
     #[test]
@@ -1943,7 +2247,8 @@ mod alias_tests {
             range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
             uri: None,
         };
-        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
+        let mut locations =
+            vec![at(0), Location { path: ide_core::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
         dedup_locations(&mut locations);
         assert_eq!(locations, vec![at(0), at(2)]);
     }

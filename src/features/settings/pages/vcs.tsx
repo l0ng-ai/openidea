@@ -8,7 +8,15 @@ import { useCallback, useEffect, useId, useMemo, useState, type MouseEvent } fro
 import clsx from "clsx";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { WORKFLOW_LIMITS, type IssueLinkValid, type VcsSettingsValid } from "@/platform/workflowSettings";
+import {
+  WORKFLOW_LIMITS,
+  commitModelOf,
+  commitModelValue,
+  commitProviderOf,
+  commitProviderValue,
+  type IssueLinkValid,
+  type VcsSettingsValid,
+} from "@/platform/workflowSettings";
 import { showInFileManagerLabel } from "@/platform/fileManager";
 import {
   Button,
@@ -23,9 +31,11 @@ import {
   T,
 } from "@/ui";
 import { choosePath } from "@/platform/choosePath";
+import { useMergeEditors } from "@/workbench/contributions";
+import { modelServices, protocolLabels } from "@/workbench/modelServices";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
-import { useSetting } from "../components/context";
-import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
+import { useBackgroundOption, useSetting } from "../components/context";
+import type { AgentModelCatalog, AgentProvider, AiModel, AiService, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -37,6 +47,31 @@ const L = WORKFLOW_LIMITS;
 
 // ---------------------------------------------------------------------------
 // Version Control
+
+/**
+ * Built-in, or the merge editor of an enabled plugin (`[[contributes.mergeEditor]]`). Installing a
+ * plugin never changes it; a chosen plugin that is disabled or gone leaves the built-in editor.
+ */
+function MergeEditorRow() {
+  const editors = useMergeEditors((s) => s.editors);
+  const [chosen] = useSetting<string>("vcs.mergeEditor");
+  const options = useMemo(() => {
+    const out: SelectOption[] = [{ value: "", label: "Built-in" }];
+    for (const editor of [...editors.values()].sort((a, b) => a.label.localeCompare(b.label)))
+      out.push({ value: editor.id, label: editor.label, verbatim: true });
+    if (chosen && !editors.has(chosen))
+      out.push({ value: chosen, label: chosen, verbatim: true, detail: "Not available", disabled: true });
+    return out;
+  }, [editors, chosen]);
+  return (
+    <SettingSelect
+      k="vcs.mergeEditor"
+      label="Merge editor"
+      options={options}
+      hint="Resolve Conflicts opens files in this editor. Plugins that provide a merge editor are listed once enabled; the built-in editor opens while the chosen plugin is unavailable."
+    />
+  );
+}
 
 function HistoryLimitRow() {
   return (
@@ -50,10 +85,15 @@ function HistoryLimitRow() {
   );
 }
 
-type VcsChoice = "git" | "none";
+type VcsChoice = "git" | "subversion" | "none";
 const VCS_OPTIONS: SelectOption<VcsChoice>[] = [
   { value: "git", label: "Git" },
   { value: "none", label: "<none>" },
+];
+/** A folder that is both a Git repository and a Subversion working copy is one or the other. */
+const GIT_OR_SVN_OPTIONS: SelectOption<VcsChoice>[] = [
+  { value: "git", label: "Git" },
+  { value: "subversion", label: "Subversion" },
 ];
 
 /** A mapping's directory as stored: relative to the project root (`.` for the root), absolute outside it. */
@@ -71,6 +111,8 @@ function mappingPath(root: string, key: string): string {
 /**
  * IDEA's Directory Mappings: the detected repositories plus those added by hand. Choosing
  * `<none>` leaves a repository out of the Git and Commit tool windows; its files stay in the project.
+ * A folder that also holds a Subversion working copy (`.git` and `.svn`) offers Subversion
+ * instead: leaving its Git repository out hands the folder to Subversion.
  */
 function MappingsTable() {
   const project = useProject((s) => s.project);
@@ -78,6 +120,8 @@ function MappingsTable() {
   const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
   const [detected, setDetected] = useState<string[] | null>(null);
   const [registered, setRegistered] = useState<{ root: string; kind: VcsKind }[]>([]);
+  // Git roots that are Subversion working copies too, by mapping key.
+  const [svnFolders, setSvnFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [selection, setSelection] = useState<{ keys: ReadonlySet<string>; anchor: string | null }>(() => ({
     keys: new Set(),
     anchor: null,
@@ -120,10 +164,33 @@ function MappingsTable() {
         path: mappingPath(root, key),
         detected: detectedKeys.has(key),
         knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
-        unregistered: excluded.includes(key),
+        // Left out of Git for the Subversion working copy in the same folder: still mapped.
+        unregistered: excluded.includes(key) && !svnFolders.has(key),
         kind: kinds.get(key) ?? ("git" as VcsKind),
+        both: svnFolders.has(key),
       }));
-  }, [root, detected, registered, added, excluded, project?.isGit]);
+  }, [root, detected, registered, added, excluded, project?.isGit, svnFolders]);
+
+  // Every folder Git maps or could map, whichever system has it now.
+  const gitKeys = root
+    ? [...new Set([...(detected ?? []).map((path) => mappingKey(root, path)), ...added, ...excluded])].sort().join("\n")
+    : "";
+  useEffect(() => {
+    if (!root || !gitKeys) return;
+    let live = true;
+    const keys = gitKeys.split("\n");
+    void Promise.all(
+      keys.map((key) =>
+        call(commands.fsEntryKind(`${mappingPath(root, key)}/.svn`)).then(
+          (kind) => kind === "dir",
+          () => false,
+        ),
+      ),
+    ).then((svn) => live && setSvnFolders(new Set(keys.filter((_, i) => svn[i]))));
+    return () => {
+      live = false;
+    };
+  }, [root, gitKeys]);
 
   const activeRows = rows.filter((row) => !row.unregistered);
   const unregisteredRows = rows.filter((row) => row.unregistered);
@@ -133,12 +200,13 @@ function MappingsTable() {
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
   // A working copy of another system is found by its own scan, not by these mappings: removing
   // its row would change nothing.
-  const canRemove = selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git");
+  const canRemove =
+    selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git" && !row.both);
 
   const setVcs = (key: string, vcs: VcsChoice) =>
     setMappings({
       added,
-      excluded: vcs === "none" ? [...new Set([...excluded, key])] : excluded.filter((k) => k !== key),
+      excluded: vcs === "git" ? excluded.filter((k) => k !== key) : [...new Set([...excluded, key])],
     });
 
   const register = (mappings: readonly { key: string; detected: boolean }[]) => {
@@ -249,7 +317,16 @@ function MappingsTable() {
           </span>
         </td>
         <td>
-          {row.kind === "subversion" ? (
+          {row.both ? (
+            <Select
+              value={excluded.includes(row.key) ? "subversion" : "git"}
+              options={GIT_OR_SVN_OPTIONS}
+              variant="ghost"
+              className={styles.mappingSelect}
+              aria-label={tx`VCS of ${name}`}
+              onChange={(v) => setVcs(row.key, v)}
+            />
+          ) : row.kind === "subversion" ? (
             <span className={styles.mappingDirectory}>
               <Icon name="subversion" size={16} className={styles.mappingIcon} />
               <T>Subversion</T>
@@ -471,7 +548,10 @@ function ProtectedBranchesRow() {
   );
 }
 
-/** Saved git HTTPS credentials (Settings › Git › Passwords): list and forget. */
+/** Key prefix of a saved SSH private key passphrase (`ide-ssh::git_creds::SSH_KEY`). */
+const SSH_KEY = "ssh-key:";
+
+/** Saved git HTTPS credentials and SSH key passphrases (Settings › Git › Passwords): list and forget. */
 function GitCredentialsRow() {
   const [hosts, setHosts] = useState<string[]>([]);
   useEffect(() => {
@@ -487,7 +567,7 @@ function GitCredentialsRow() {
       <Row
         label="Passwords"
         hint={
-          'Credentials the IDE answers git\'s HTTPS prompts with. Saved after a successful fetch / pull / push when "Remember for this host" was checked.'
+          'Credentials the IDE answers git\'s HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when "Remember for this host" or "Save passphrase" was checked.'
         }
       >
         <span className={styles.empty}>
@@ -500,7 +580,7 @@ function GitCredentialsRow() {
       label="Passwords"
       stacked
       hint={
-        "Credentials the IDE answers git's HTTPS prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
+        "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
       }
     >
       <div className={styles.tableBox}>
@@ -508,7 +588,15 @@ function GitCredentialsRow() {
           <tbody>
             {hosts.map((h) => (
               <tr key={h}>
-                <td className={styles.mono}>{h}</td>
+                <td>
+                  {h.startsWith(SSH_KEY) ? (
+                    <>
+                      <T>SSH Key Passphrase</T> <span className={styles.mono}>{h.slice(SSH_KEY.length)}</span>
+                    </>
+                  ) : (
+                    <span className={styles.mono}>{h}</span>
+                  )}
+                </td>
                 <td style={{ width: 90 }}>
                   <Button size="small" onClick={() => void forget(h)}>
                     <T>Forget</T>
@@ -605,6 +693,20 @@ const INCOMING: SelectOption[] = [
   { value: "never", label: "Never" },
 ];
 
+function IncomingCheckRow() {
+  const background = useBackgroundOption(
+    "Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying.",
+  );
+  return (
+    <SettingSelect
+      k="vcs.git.incomingCheck"
+      label="Explicitly check for incoming commits on remotes"
+      options={INCOMING}
+      {...background}
+    />
+  );
+}
+
 const FETCH_TAGS: SelectOption<FetchTagsMode>[] = [
   { value: "auto", label: "Auto", detail: "Follow Git config" },
   { value: "sync", label: "Sync", detail: "Delete local tags missing on remote" },
@@ -643,6 +745,23 @@ function MessageLimits() {
 
 const AUTOMATIC = "";
 
+/** The providers with an enabled model; `null` until they are loaded. */
+function useModelProviders(): AiService[] | null {
+  const [services, setServices] = useState<AiService[] | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    modelServices
+      .load()
+      .then((catalog) => live && setServices(catalog.services.filter((s) => s.models.some((m) => m.enabled))))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return services;
+}
+
 /** The installed coding agents, as the agents feature reports them; empty where agents can't run. */
 function useInstalledAgents(): AgentProvider[] {
   const [agents, setAgents] = useState<AgentProvider[]>([]);
@@ -661,32 +780,51 @@ function useInstalledAgents(): AgentProvider[] {
 
 type ModelCatalog = Pick<AgentModelCatalog, "config" | "thoughtLevels">;
 
-/** The models `agent` offers, from its catalog; asks the agent for it once when it hasn't reported one. */
-function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
-  const [catalog, setCatalog] = useState<{ provider: string } & ModelCatalog>();
+/** Reports the model catalog of agent `id`, asking the agent for it once when it hasn't reported one; returns the stop. */
+function watchCatalog(id: string, report: (catalog: AgentModelCatalog) => void): () => void {
+  let live = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let polls = 0;
+  const load = () =>
+    call(commands.agentRefreshModels(id, false, null))
+      .then((c) => {
+        if (!live) return;
+        report(c);
+        if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
+      })
+      .catch(() => {});
+  void load();
+  return () => {
+    live = false;
+    clearTimeout(timer);
+  };
+}
+
+/** `catalog` once it lists models, else what `agent` itself reports. */
+const catalogOf = (agent: AgentProvider, catalog: ModelCatalog | undefined): ModelCatalog =>
+  catalog?.config.some((o) => o.category === "model")
+    ? catalog
+    : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+
+const modelsOf = (catalog: ModelCatalog | undefined) => catalog?.config.find((o) => o.category === "model");
+
+/** The models `agent` offers, from its catalog. */
+export function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
+  const [catalog, setCatalog] = useState<AgentModelCatalog>();
   const id = agent?.id;
+  useEffect(() => (id ? watchCatalog(id, setCatalog) : undefined), [id]);
+  return agent && catalogOf(agent, catalog?.provider === agent.id ? catalog : undefined);
+}
+
+/** The models of every one of `agents`; their catalogs are only asked for once `wanted`. */
+function useModelCatalogs(agents: readonly AgentProvider[], wanted: boolean) {
+  const [catalogs, setCatalogs] = useState<ReadonlyMap<string, ModelCatalog>>(new Map());
   useEffect(() => {
-    if (!id) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
-    const load = () =>
-      call(commands.agentRefreshModels(id, false, null))
-        .then((c) => {
-          if (!live) return;
-          setCatalog(c);
-          if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
-        })
-        .catch(() => {});
-    void load();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [id]);
-  if (!agent) return undefined;
-  const fresh = catalog?.provider === agent.id && catalog.config.some((o) => o.category === "model");
-  return fresh ? catalog : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+    if (!wanted) return;
+    const stops = agents.map((p) => watchCatalog(p.id, (c) => setCatalogs((all) => new Map(all).set(p.id, c))));
+    return () => stops.forEach((stop) => stop());
+  }, [agents, wanted]);
+  return agents.map((agent) => ({ agent, models: modelsOf(catalogOf(agent, catalogs.get(agent.id)))?.values ?? [] }));
 }
 
 const CATALOG_POLL_MS = 1_500;
@@ -712,49 +850,115 @@ function CommitAgentRows() {
   const [agent, setAgent] = useSetting<string>("vcs.commit.agent");
   const [model, setModel] = useSetting<string>("vcs.commit.agentModel");
   const [effort, setEffort] = useSetting<string>("vcs.commit.agentEffort");
+  const services = useModelProviders();
+  const providerId = commitProviderOf(agent);
+  const provider = services?.find((s) => s.id === providerId);
+  const [browsing, setBrowsing] = useState(false);
   const catalog = useModelCatalog(agents.find((p) => p.id === agent));
-  const models = catalog?.config.find((o) => o.category === "model");
+  const models = modelsOf(catalog);
+  const offered = useModelCatalogs(agents, browsing && !agent).filter((o) => o.models.length > 0);
   const shown = model || models?.current;
   const levels = (shown ? catalog?.thoughtLevels[shown] : undefined)?.find((o) => o.category === "thought_level");
   const agentOptions = choiceOptions(
     tx("Automatic (the agent of the latest task)"),
     agents.map((p) => ({ value: p.id, name: p.name })),
-    agent,
+    providerId === null ? agent : AUTOMATIC,
   );
+  if (services?.length || providerId !== null) {
+    agentOptions.push({ value: "providers", label: "Providers", section: true });
+    agentOptions.push(
+      ...(services ?? []).map((s) => ({ value: commitProviderValue(s.id), verbatim: true, label: s.name })),
+    );
+    if (providerId !== null && !provider) {
+      agentOptions.push({ value: agent, label: services ? "Unavailable provider" : "Loading…" });
+    }
+  }
   const pick = (next: string) => {
     if (next === agent) return;
     setAgent(next);
-    setModel(AUTOMATIC);
+    const first = services?.find((s) => s.id === commitProviderOf(next))?.models.find((m) => m.enabled);
+    setModel(first ? commitModelValue(first) : AUTOMATIC);
+    setEffort(AUTOMATIC);
+  };
+  // Without a chosen agent the list has every agent's and provider's models, and choosing one chooses its agent too.
+  const modelOptions =
+    providerId === null
+      ? choiceOptions(tx("The agent's current model"), models?.values ?? [], model)
+      : providerModelOptions(provider?.models ?? [], model);
+  const owners = new Map<string, { agent: string; model: string }>();
+  if (!agent) {
+    for (const { agent: owner, models: values } of offered) {
+      modelOptions.push({ value: owner.id, verbatim: true, label: owner.name, section: true });
+      for (const v of values) {
+        const value = JSON.stringify([owner.id, v.value]);
+        owners.set(value, { agent: owner.id, model: v.value });
+        modelOptions.push({ value, verbatim: true, label: v.name, keywords: owner.name });
+      }
+    }
+    for (const service of services ?? []) {
+      const owner = commitProviderValue(service.id);
+      modelOptions.push({ value: owner, verbatim: true, label: service.name, section: true });
+      for (const option of providerModelOptions(service.models, AUTOMATIC)) {
+        const value = JSON.stringify([owner, option.value]);
+        owners.set(value, { agent: owner, model: option.value });
+        modelOptions.push({ ...option, value, keywords: service.name });
+      }
+    }
+  }
+  const pickModel = (next: string) => {
+    const owner = owners.get(next);
+    if (owner) setAgent(owner.agent);
+    setModel(owner?.model ?? next);
     setEffort(AUTOMATIC);
   };
   return (
     <>
-      <Row label="Agent" hint="Commit messages are short: a fast model with low effort is usually enough.">
+      <Row
+        label="Agent"
+        hint={
+          providerId === null
+            ? "Commit messages are short: a fast model with low effort is usually enough."
+            : "The changes are sent straight to the provider's model, without starting an agent."
+        }
+      >
         <Select value={agent} options={agentOptions} onChange={pick} aria-label={tx("Agent")} />
       </Row>
-      <Row label="Model" disabled={!agent}>
+      <Row label="Model" hint={agent ? undefined : "Choosing a model also chooses its agent."}>
         <Select
           value={model}
-          options={choiceOptions(tx("The agent's current model"), models?.values ?? [], model)}
-          onChange={(next) => {
-            setModel(next);
-            setEffort(AUTOMATIC);
-          }}
-          disabled={!agent}
+          options={modelOptions}
+          onChange={pickModel}
+          onOpen={() => setBrowsing(true)}
+          searchable
+          searchPlaceholder="Search models"
           aria-label={tx("Model")}
         />
       </Row>
-      <Row label="Effort" disabled={!agent}>
+      <Row label="Effort" disabled={!agent || providerId !== null}>
         <Select
           value={effort}
           options={choiceOptions(tx("The agent's default"), levels?.values ?? [], effort)}
           onChange={setEffort}
-          disabled={!agent}
+          disabled={!agent || providerId !== null}
           aria-label={tx("Effort")}
         />
       </Row>
     </>
   );
+}
+
+/** A provider's enabled models, naming the protocol of those it offers over several, and keeping a saved one it dropped. */
+function providerModelOptions(models: readonly AiModel[], saved: string): SelectOption<string>[] {
+  const enabled = models.filter((m) => m.enabled);
+  const options: SelectOption<string>[] = enabled.map((m) => ({
+    value: commitModelValue(m),
+    label: m.id,
+    verbatim: true,
+    detail: enabled.some((o) => o !== m && o.id === m.id) ? protocolLabels[m.protocol] : undefined,
+  }));
+  return saved && !options.some((o) => o.value === saved)
+    ? [...options, { value: saved, verbatim: true, label: commitModelOf(saved).id }]
+    : options;
 }
 
 function AgentInstructionsRow() {
@@ -799,6 +1003,11 @@ function CommitChecks() {
             k="vcs.commit.fixOnCommit"
             label="Fix Ruff safe lint issues"
             hint="Runs ruff check --fix-only on Python files before composing the commit. This does not format code."
+          />
+          <BoundToggle
+            k="vcs.commit.goFix"
+            label="Run go fix"
+            hint="Applies the fixes go fix suggests to Go files before composing the commit. Needs Go 1.26 or later."
           />
         </>
       }
@@ -1036,6 +1245,12 @@ export const VCS_PAGES: PageSpec[] = [
             label: "Open diff as editor tab",
             hint: "When off, diffs you open (changes, history, Compare) show in a separate window.",
           },
+          {
+            kind: "custom",
+            label: "Merge editor",
+            keywords: ["Built-in", "merge tool", "conflicts", "resolve", "plugin"],
+            component: MergeEditorRow,
+          },
         ],
       },
       {
@@ -1141,7 +1356,14 @@ export const VCS_PAGES: PageSpec[] = [
           {
             kind: "toggle",
             key: "vcs.git.showBranchInProjectView",
-            label: "Show branch and incoming/outgoing commits in the Project view",
+            label: "Show the current branch beside repository roots in the Project view",
+            hint: "Only applies to projects with several Git repositories.",
+          },
+          {
+            kind: "toggle",
+            key: "vcs.git.showSyncDetailsInProjectView",
+            label: "Also show incoming/outgoing commits and local changes in the Project view",
+            hint: "Only applies to projects with several Git repositories and when the branch is shown.",
           },
           {
             kind: "toggle",
@@ -1259,14 +1481,7 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Explicitly check for incoming commits on remotes",
             keywords: ["Auto", "Always", "Never", "fetch", "check remote refs"],
-            component: () => (
-              <SettingSelect
-                k="vcs.git.incomingCheck"
-                label="Explicitly check for incoming commits on remotes"
-                options={INCOMING}
-                hint="Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying."
-              />
-            ),
+            component: IncomingCheckRow,
           },
           {
             kind: "number",

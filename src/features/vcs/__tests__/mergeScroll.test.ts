@@ -1,5 +1,60 @@
-import { describe, expect, it } from "vitest";
-import { ScrollEchoes } from "../mergeScroll";
+import { EditorView } from "@codemirror/view";
+import { describe, expect, it, vi } from "vitest";
+import { MergeNavigation, ScrollEchoes, syncMergeScroll } from "../mergeScroll";
+
+it("keeps a jump in charge through delayed side scrolls until input or a quiet interval", () => {
+  vi.useFakeTimers();
+  const pane = () => {
+    const view = new EditorView({ doc: "line\n".repeat(200) });
+    Object.defineProperty(view.scrollDOM, "scrollHeight", { value: 3000 });
+    Object.defineProperty(view, "documentTop", { get: () => -view.scrollDOM.scrollTop });
+    vi.spyOn(view, "dispatch").mockImplementation(() => {});
+    return view;
+  };
+  const views = { ours: pane(), result: pane(), theirs: pane() };
+  const scroll = (view: EditorView, top: number) => {
+    view.scrollDOM.scrollTop = top;
+    view.scrollDOM.dispatchEvent(new Event("scroll"));
+  };
+  const navigation = new MergeNavigation();
+  const stop = syncMergeScroll(views, navigation);
+  try {
+    navigation.lead("result");
+    scroll(views.result, 1500);
+    expect(views.ours.scrollDOM.scrollTop).toBe(1500);
+    vi.advanceTimersByTime(100);
+    scroll(views.ours, 200);
+    expect(views.result.scrollDOM.scrollTop).toBe(1500);
+    vi.advanceTimersByTime(100);
+    scroll(views.theirs, 300);
+    expect(views.result.scrollDOM.scrollTop).toBe(1500);
+    expect(views.ours.dispatch).toHaveBeenCalledOnce();
+    expect(views.theirs.dispatch).toHaveBeenCalledOnce();
+    navigation.interrupt();
+    scroll(views.ours, 400);
+    expect(views.result.scrollDOM.scrollTop).toBe(400);
+
+    navigation.lead("result");
+    scroll(views.result, 1000);
+    vi.advanceTimersByTime(150);
+    scroll(views.theirs, 500);
+    expect(views.result.scrollDOM.scrollTop).toBe(500);
+
+    // A direct jump to the end of a side pane has the same delayed layout risk.
+    scroll(views.ours, 3000);
+    scroll(views.result, 200);
+    expect(views.ours.scrollDOM.scrollTop).toBe(3000);
+    navigation.interrupt();
+    scroll(views.theirs, 600);
+    scroll(views.theirs, 3000);
+    scroll(views.result, 800);
+    expect(views.theirs.scrollDOM.scrollTop).toBe(800);
+  } finally {
+    stop();
+    for (const view of Object.values(views)) view.destroy();
+    vi.useRealTimers();
+  }
+});
 
 describe("ScrollEchoes", () => {
   it("recognizes the scroll event a move causes, once", () => {

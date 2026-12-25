@@ -77,6 +77,15 @@ export function groupBy<K extends string>(
   return [...groups].map(([k, list]) => ({ key: k, endpoints: list }));
 }
 
+/** The module a source belongs to: the folder holding its `src/main/` or generated sources, else its project folder. */
+export function moduleDir(path: string, project: ProjectInfo | null): string {
+  const norm = path.replaceAll("\\", "/");
+  const genAt = norm.search(/\/(?:target\/generated-sources|build\/generated)\//);
+  if (genAt >= 0) return norm.slice(0, genAt);
+  const at = norm.lastIndexOf("/src/main/");
+  return at >= 0 ? norm.slice(0, at) : (projectFolder(project, path)?.root ?? "").replaceAll("\\", "/");
+}
+
 /** Where "jump to source" goes: the declaration (already 0-based in the shared model). */
 export function navigationTarget(e: EndpointRow): { path: string; line: number; col: number } {
   return { path: e.file, line: Math.max(0, e.line), col: Math.max(0, e.col) };

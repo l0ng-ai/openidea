@@ -12,7 +12,7 @@ mod common;
 
 use ide_core::{ChangeSet, DocId, IdeEvent, Pos, Range, RequestId, TextChange};
 use ide_host::{Host, HostConfig, ops};
-use ide_lsp::types::{FormatOptions, GotoKind};
+use ide_lsp::types::{FormatOptions, GotoKind, ReferenceAccess, References};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -216,7 +216,7 @@ impl Smoke {
         warm_up: Duration,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
         copy_dir(&fixture_dir(fixture), &root);
         for (path, text) in files {
             let path = root.join(path);
@@ -374,7 +374,7 @@ impl Smoke {
         let (_, target) = self.locate(to).await;
         let want = self.path(to.file);
         self.retry("go to definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if locs.iter().any(|l| *l.path == *want && l.range.start.line == target.line) => Ok(()),
                 _ => Err(found),
@@ -407,6 +407,45 @@ impl Smoke {
         .await;
     }
 
+    async fn usage_access(&self, of: At, expected: &[(At, ReferenceAccess)]) {
+        let (doc, pos) = self.locate(of).await;
+        let mut want = Vec::new();
+        for (usage, access) in expected {
+            let (_, start) = self.locate(*usage).await;
+            want.push((self.path(usage.file), start, access));
+        }
+        self.retry("usage access", self.warm_up, || async {
+            let found = ops::lsp::lsp_references(
+                &self.host,
+                WINDOW,
+                RequestId(1),
+                doc,
+                pos,
+                true,
+                true,
+                false,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            let matches = |refs: &References| {
+                want.iter().all(|(path, start, access)| {
+                    refs.classified.iter().any(|r| {
+                        *r.location.path == **path
+                            && r.location.range.start == *start
+                            && r.access
+                                .as_ref()
+                                .is_some_and(|a| std::mem::discriminant(a) == std::mem::discriminant(access))
+                    })
+                })
+            };
+            match &found {
+                Ok(refs) if matches(refs) => Ok(()),
+                _ => Err(found),
+            }
+        })
+        .await;
+    }
+
     async fn hover(&self, over: At, shows: &str) {
         let (doc, pos) = self.locate(over).await;
         self.retry("hover", self.warm_up, || async {
@@ -423,7 +462,16 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(line).await;
         let trigger = line.text.ends_with('.').then(|| ".".to_string());
         self.retry("completion", self.warm_up, || async {
-            let found = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(3), doc, pos, trigger.clone()).await;
+            let found = ops::lsp::lsp_completion(
+                &self.host,
+                WINDOW,
+                RequestId(3),
+                doc,
+                pos,
+                trigger.clone(),
+                ops::Channel::new(|_| {}),
+            )
+            .await;
             match &found {
                 Ok(list)
                     if list.items.iter().any(|i| i.label == offers || i.filter_text.as_deref() == Some(offers)) =>
@@ -537,7 +585,7 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -622,7 +670,9 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(a.typed).await;
         assert!(!before.contains(a.result), "{a:?}: the file already contains the result");
         self.retry("auto-import completion", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let items = match &list {
                 Ok(l) => l.items.iter().filter(|i| i.label == a.label).cloned().collect::<Vec<_>>(),
                 Err(e) => return Err(format!("{e}")),
@@ -662,7 +712,9 @@ impl Smoke {
     async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
         let (doc, pos, before) = self.type_line(typed).await;
         self.retry("completion without the item", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let labels: Vec<String> = match list {
                 Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
                 Err(e) => vec![e.to_string()],
@@ -805,7 +857,7 @@ impl Smoke {
     async fn library_definition(&self, from: At) {
         let (doc, pos) = self.locate(from).await;
         self.retry("go to a library's definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if !locs.is_empty() && locs.iter().all(|l| !l.path.starts_with(&self.root)) => Ok(()),
                 _ => Err(found.map(|l| l.into_iter().map(|l| l.path).collect::<Vec<_>>())),
@@ -920,8 +972,10 @@ async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
     smoke.library_definition(m.library).await;
     let (symbol, to, files) = m.rename;
     smoke.rename(symbol, to, files).await;
-    ops::doc::doc_save_all(&smoke.host, WINDOW)
-        .await
+    smoke
+        .host
+        .project(WINDOW)
+        .and_then(|project| project.documents.save_all())
         .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
     for file in files {
         let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();
@@ -1021,7 +1075,7 @@ async fn typescript_import_style() {
     let set = async |key: &str, value: &str| {
         let scope = ide_workspace::settings::SettingsScope::Project;
         let key = format!("editor.codeStyle.languages.typescript.{key}");
-        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).unwrap();
+        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).await.unwrap();
         lsp.reconfigure().await;
     };
     let alpha = typed("src/app/main.ts", "export const ready", "alphaH");
@@ -1121,19 +1175,24 @@ async fn typescript_project_errors() {
         move || errors(file).is_some_and(|e| e.iter().any(|m| m.contains(text)))
     };
     let clear = |file: &'static str| move || errors(file).is_some_and(|e| e.is_empty());
-    let set = |on: bool| {
-        let scope = ide_workspace::settings::SettingsScope::Project;
-        ops::project::settings_set(
-            &smoke.host,
-            WINDOW,
-            scope,
-            "languages.typescript.watchProblems".into(),
-            on.to_string(),
-        )
-        .unwrap();
+    let host = smoke.host.clone();
+    let set = move |on: bool| {
+        let host = host.clone();
+        async move {
+            let scope = ide_workspace::settings::SettingsScope::Project;
+            ops::project::settings_set(
+                &host,
+                WINDOW,
+                scope,
+                "languages.typescript.watchProblems".into(),
+                on.to_string(),
+            )
+            .await
+            .unwrap();
+        }
     };
 
-    set(true);
+    set(true).await;
     wait("the first compilation", has("src/probe.ts", "not assignable")).await;
     wait("the solution's error", has("packages/app/index.ts", "not assignable to type 'string'")).await;
 
@@ -1156,7 +1215,7 @@ async fn typescript_project_errors() {
         move || errors("src/index.ts").is_some_and(|e| !e.is_empty() && !e.iter().any(|m| m.contains("formatMoney")));
     wait("index.ts fixed", fixed).await;
 
-    set(false);
+    set(false).await;
     wait("every error cleared", || {
         ["src/probe.ts", "src/index.ts", "packages/app/index.ts"].into_iter().all(|f| clear(f)())
     })
@@ -1333,6 +1392,19 @@ const GO: Checks = Checks {
 #[ignore = "language smoke: needs gopls"]
 async fn go() {
     smoke("go", GO).await;
+    // Find Usages tells the reads of a field from the writes.
+    let smoke = Smoke::start("go", &GO).await.named("go_usage_access");
+    let next_id = |line| at("internal/store/store.go", line, "nextID");
+    smoke
+        .usage_access(
+            next_id("nextID int"),
+            &[
+                (next_id("return &Store{nextID: 1"), ReferenceAccess::Write),
+                (next_id("n := &Note{ID: s.nextID"), ReferenceAccess::Read),
+                (next_id("s.nextID++"), ReferenceAccess::Write),
+            ],
+        )
+        .await;
 }
 
 const JAVA: Checks = Checks {
@@ -1490,6 +1562,36 @@ const KOTLIN: Checks = Checks {
 #[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
 async fn kotlin() {
     smoke("kotlin", KOTLIN).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs fwcd kotlin-language-server, Android SDK 36, Gradle and JDKs 17 and 21"]
+async fn kotlin_android_classpath() {
+    const TEST: &str = "app/src/androidTest/kotlin/com/example/notes/MainActivityTest.kt";
+    const MAIN: &str = "app/src/main/kotlin/com/example/notes/Probe.kt";
+    let smoke = Smoke::open(
+        "kotlin",
+        "android-app",
+        &[
+            (".openidea/settings.toml", "[languageServers.kotlin-lsp]\nenabled = false\n"),
+            (MAIN, "package com.example.notes\nimport org.junit.Test\n"),
+        ],
+        Duration::from_secs(120),
+    )
+    .await
+    .named("kotlin_android_classpath");
+
+    // Wait for a real error to prove the service is reporting diagnostics.
+    let (doc, original) = smoke.doc(TEST).await;
+    let at = utf16_len(&original[..original.find("assertTrue(").unwrap()]);
+    smoke.replace(doc, at, at + utf16_len("assertTrue"), "assertTypo").await;
+    smoke.diagnostic(TEST, "assertTypo").await;
+    smoke.restore(doc, &original).await;
+    smoke.diagnostic_gone(TEST, "").await;
+
+    smoke.doc(MAIN).await;
+    smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
 const PHP: Checks = Checks {

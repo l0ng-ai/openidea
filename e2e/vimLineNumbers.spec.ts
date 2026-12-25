@@ -49,8 +49,9 @@ test("set relativenumber in the rc file switches the editor's line numbers (#734
   await applyRc(page, "set nonumber relativenumber");
   await expect(numbers.nth(2)).toHaveText("0");
 
+  // No numbers; the gutter stays only for breakpoint dots.
   await applyRc(page, "set nonu nornu");
-  await expect(editor.locator(".cm-lineNumbers")).toHaveCount(0);
+  await expect(numbers.filter({ hasText: /\d/ })).toHaveCount(0);
 
   await applyRc(page, "");
   await expect(numbers.nth(0)).toHaveText("1");

@@ -20,10 +20,10 @@ import { typeRows } from "./AddConfigPopup";
 import { runBeforeLaunch } from "./beforeLaunch";
 import { buildRows } from "./ConfigChooser";
 import { ConfigForm, memberRows } from "./ConfigForm";
-import { compoundChildren, compoundCycle, formatEnv, parseEnv, validateConfig } from "./configs";
+import { compoundChildren, compoundCycle, formatEnv, parseEnv, parsePastedEnv, validateConfig } from "./configs";
 import { contextConfig } from "./context";
 import { EditConfigsOverlay, moveConfig, treeRows } from "./EditConfigsDialog";
-import { pasteRows } from "./EnvDialog";
+import { EnvDialog, pasteRows, rowsText } from "./EnvDialog";
 import {
   CURRENT_FILE,
   prepareLaunch,
@@ -92,12 +92,15 @@ it.each([undefined, false])(
 );
 
 describe("configuration types", () => {
-  it("runs a new Shell Script in a terminal, other new types in the plain console", () => {
+  it("runs a new Shell Script or npm configuration in a terminal, other new types in the plain console", () => {
     expect(newConfigOfType(typeFor("shell")!, []).emulateTerminal).toBe(true);
+    expect(newConfigOfType(typeFor("npm")!, []).emulateTerminal).toBe(true);
     expect(newConfigOfType(typeFor("jar-application")!, []).emulateTerminal).toBeUndefined();
     // A template that turned it off still wins.
     const template = { ...newConfigOfType(typeFor("shell")!, []), emulateTerminal: false };
     expect(newConfigOfType(typeFor("shell")!, [], template).emulateTerminal).toBe(false);
+    const npmTemplate = { ...newConfigOfType(typeFor("npm")!, []), emulateTerminal: false };
+    expect(newConfigOfType(typeFor("npm")!, [], npmTemplate).emulateTerminal).toBe(false);
   });
 
   it("shows the JAR fields, validates the path and edits shared working directory and environment", () => {
@@ -144,6 +147,10 @@ describe("configuration types", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /\$PROJECT_DIR\$/ }));
     expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$PROJECT_DIR$/web" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /\$ModuleFileDir\$/ }));
+    expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$ModuleFileDir$/web" });
   });
 
   it("runs an Application with the chosen JRE and the classpath of the chosen module", () => {
@@ -998,7 +1005,7 @@ describe("environment variables", () => {
       { key: "A", value: "1" },
       { key: "B", value: "x;y\\z" },
     ]);
-    expect(parseEnv('# comment\nexport A=1\nB = "two words"\n\nbad\n')).toEqual([
+    expect(parsePastedEnv('# comment\nexport A=1\nB = "two words"\n\nbad\n')).toEqual([
       { key: "A", value: "1" },
       { key: "B", value: "two words" },
     ]);
@@ -1006,6 +1013,128 @@ describe("environment variables", () => {
       { key: "A", value: "1" },
       { key: "C", value: "3" },
     ]);
+  });
+
+  const pasted = (text: string) => parsePastedEnv(text).map((v) => [v.key, v.value]);
+
+  it("reads pasted .env lines without their comments and quotes", () => {
+    const text = [
+      "\ufeff# database",
+      'TITLE="My app"   # shown in the header',
+      "PORT=8080\t# local",
+      "EMPTY= # optional",
+      "COLOR=#fff",
+      "ANCHOR=/docs#top",
+      "HASH='a # b'",
+      'JSON="{\\"a\\": \\"b\\"}"',
+      'LINES="a\\tb\\nc"',
+      "RAW='a\\nb'",
+      "URL=http://${HOST}/x",
+      "PATHS=a;b\\\\c",
+    ].join("\r\n");
+    expect(pasted(text)).toEqual([
+      ["TITLE", "My app"],
+      ["PORT", "8080"],
+      ["EMPTY", ""],
+      ["COLOR", "#fff"],
+      ["ANCHOR", "/docs#top"],
+      ["HASH", "a # b"],
+      ["JSON", '{"a": "b"}'],
+      ["LINES", "a\tb\nc"],
+      ["RAW", "a\\nb"],
+      ["URL", "http://${HOST}/x"],
+      ["PATHS", "a;b\\\\c"],
+    ]);
+  });
+
+  it("reads a pasted quoted value that spans lines", () => {
+    expect(pasted('KEY="-----BEGIN KEY-----\r\nabc==\r\n# not a comment\r\n-----END KEY-----" # key\r\nB=2')).toEqual([
+      ["KEY", "-----BEGIN KEY-----\nabc==\n# not a comment\n-----END KEY-----"],
+      ["B", "2"],
+    ]);
+    expect(pasted("A=\"x\nB='y\nC=3")).toEqual([
+      ["A", '"x'],
+      ["B", "'y"],
+      ["C", "3"],
+    ]);
+    expect(pasted('DIR="C:\\app\\"\nB="2"\nMSG=\'tis\nN=\'bob\'')).toEqual([
+      ["DIR", '"C:\\app\\"'],
+      ["B", "2"],
+      ["MSG", "'tis"],
+      ["N", "bob"],
+    ]);
+  });
+
+  it("tells one pasted .env line from the text of the field", () => {
+    expect(pasted('export TITLE="My app" # title')).toEqual([["TITLE", "My app"]]);
+    expect(pasted("PORT=8080 # local\n")).toEqual([["PORT", "8080"]]);
+    expect(pasted('A="x;y"')).toEqual([["A", "x;y"]]);
+    expect(pasted("# A=1")).toEqual([]);
+    expect(pasted("A=C:\\dir")).toEqual([["A", "C:\\dir"]]);
+    expect(pasted("A=C:\\\\dir")).toEqual([["A", "C:\\dir"]]);
+    expect(pasted('A="x";B=y\\;z # 1')).toEqual([
+      ["A", '"x"'],
+      ["B", "y;z # 1"],
+    ]);
+  });
+
+  it("copies rows as lines that paste back unchanged", () => {
+    const values = [
+      "",
+      "1",
+      "a b",
+      " a ",
+      "a # b",
+      "#a",
+      "a;b",
+      "a\\\\b",
+      '"a"',
+      "it's",
+      "'",
+      ' "x',
+      "'a' # \"$b\"",
+      "a \nb",
+      "a\r\nb='",
+    ];
+    const rows = values.map((value, i) => ({ key: `V${i}`, value }));
+    expect(pasteRows([], rowsText(rows))).toEqual(rows);
+    for (const row of rows) expect(pasteRows([], rowsText([row]))).toEqual([row]);
+    expect(
+      rowsText([
+        { key: "A", value: "a b" },
+        { key: "B", value: "a # b" },
+      ]),
+    ).toBe("A=a b\nB='a # b'");
+  });
+
+  it("keeps a quoted value typed in the field as written", () => {
+    expect(parseEnv('A="x y" # c')).toEqual([{ key: "A", value: '"x y" # c' }]);
+  });
+
+  it("keeps the line breaks of a value when another variable is edited in the field", () => {
+    const type = typeFor("shell")!;
+    const config = { ...newConfigOfType(type, []), env: { KEY: "a\r\nb;c", B: "2" } };
+    const changed = vi.fn();
+    render(<ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={changed} modifyRequest={0} />);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Environment variables" });
+    const edit = (value: string) => {
+      fireEvent.change(field, { target: { value } });
+      return changed.mock.lastCall![0].env;
+    };
+    expect(edit(`${field.value}1`)).toEqual({ KEY: "a\r\nb;c", B: "21" });
+    expect(edit("KEY=ab;B=2")).toEqual({ KEY: "ab", B: "2" });
+  });
+
+  it("pastes a .env file into the Environment Variables dialog", async () => {
+    const readText = vi.fn(async () => 'TITLE="My app" # title\nPORT=8080 # local\n');
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { readText } }));
+    const ok = vi.fn();
+    render(<EnvDialog env={{ PORT: "1" }} includeSystemEnv onOk={ok} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    expect(await screen.findByDisplayValue("My app")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(ok).toHaveBeenCalledWith({ PORT: "8080", TITLE: "My app" }, true);
+    vi.unstubAllGlobals();
   });
 });
 
@@ -1040,6 +1169,25 @@ describe("Run/Debug Configurations tree", () => {
   it("moves within the same type and folder", () => {
     expect(moveConfig(configs, "c", -1).map((c) => c.id)).toEqual(["c", "b", "a", "d"]);
     expect(moveConfig(configs, "b", -1).map((c) => c.id)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("expands and collapses folders with one click on the disclosure area", () => {
+    useRun.setState({ configs: [cfg("foldered", { kind: "npm", folder: "Web" })], loaded: true, editorOpen: true });
+    render(<EditConfigsOverlay />);
+    const folder = screen.getByRole("treeitem", { name: "Web" });
+    const disclosure = folder.querySelector("[aria-hidden='true']")!;
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(disclosure, { clientX: 0, detail: 1 });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("treeitem", { name: "Web" }).querySelector("[aria-hidden='true']")!, {
+      clientX: 0,
+      detail: 1,
+    });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: "Web" }), { clientX: 100 });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("adds a configuration of the picked type and edits it", async () => {
@@ -1099,6 +1247,8 @@ describe("debug-only types (Remote JVM Debug)", () => {
     useRun.setState({ configs: [], loaded: true, editorOpen: true });
     render(<EditConfigsOverlay />);
     fireEvent.click(screen.getByRole("button", { name: "Add New Configuration" }));
+    // The list only renders the rows in view: find the type first.
+    fireEvent.change(await screen.findByLabelText("Search configuration types"), { target: { value: "Test Remote" } });
     fireEvent.click(await screen.findByText("Test Remote"));
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:5005");
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "6006" } });
@@ -1219,5 +1369,36 @@ describe("detected plugin configurations in ConfigForm", () => {
     expect(termItem.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(termItem);
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ emulateTerminal: false }));
+  });
+});
+
+describe("Run/Debug Configuration pointer drag", () => {
+  it("moves a configuration between folders and the top level", () => {
+    const boot = cfg("boot", { kind: "spring-boot" });
+    const maven = cfg("maven", { kind: "maven" });
+    useRun.setState({ configs: [boot, maven], loaded: true, editorOpen: true });
+    render(<EditConfigsOverlay />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Create New Folder" }));
+
+    const drag = (source: HTMLElement, target: HTMLElement, pointerId: number) => {
+      fireEvent.pointerDown(source, { button: 0, pointerId, clientX: 5, clientY: 5 });
+      fireEvent.pointerMove(target, { buttons: 1, pointerId, clientX: 20, clientY: 20 });
+      if (target.dataset.runConfigDrop === "folder") expect(target.className).toContain("editItemDropTarget");
+      fireEvent.pointerUp(target, { button: 0, pointerId, clientX: 20, clientY: 20 });
+    };
+    const bootItem = screen.getByRole("treeitem", { name: /boot/ });
+    const tree = screen.getByRole("tree", { name: "Run configurations" });
+    drag(bootItem, tree, 1);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "34px" });
+
+    const topLevelBoot = screen.getByRole("treeitem", { name: /boot/ });
+    const folder = screen.getByRole("treeitem", { name: "New Folder" });
+    drag(topLevelBoot, folder, 2);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "50px" });
+
+    const mavenGroup = screen.getByRole("treeitem", { name: "Maven" });
+    drag(screen.getByRole("treeitem", { name: /boot/ }), mavenGroup, 3);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "34px" });
   });
 });

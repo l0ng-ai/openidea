@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask } from "@/bindings";
+import { conversationOf } from "@/test/conversation";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
 import {
   askingChoices,
   commitMessageOf,
@@ -14,9 +16,11 @@ import { useAgents, type Draft } from "./store";
 const backend = vi.hoisted(() => ({
   create: vi.fn(),
   entries: vi.fn(),
+  respond: vi.fn(),
   cancel: vi.fn(),
   remove: vi.fn(),
   log: vi.fn(),
+  complete: vi.fn(),
   notify: vi.fn(),
   changes: vi.fn(),
   setMessage: vi.fn(),
@@ -27,7 +31,12 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentCreate: backend.create,
+    agentCompletePrompt: backend.complete,
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: backend.entries,
+    agentRespond: backend.respond,
     agentCancel: backend.cancel,
     agentDelete: backend.remove,
     vcsLog: backend.log,
@@ -213,6 +222,11 @@ describe("askingChoices", () => {
     expect(askingChoices([codex])).toEqual([{ id: "mode", value: "read-only" }]);
   });
 
+  it("never takes Auto review, whose reviewer agent approves instead of asking", () => {
+    const codex = option("mode", "mode", ["auto", "auto-review", "full-access"], "full-access");
+    expect(askingChoices([codex])).toEqual([]);
+  });
+
   it("turns allow-all permissions and bypassed approvals off", () => {
     const options = [
       option("permissions", "perm", ["on", "off"], "on"),
@@ -377,6 +391,7 @@ describe("generateCommitMessage", () => {
     backend.setMessage.mockReturnValue(true);
     backend.revision.mockReturnValue(changes.revision);
     backend.log.mockImplementation(() => ok([{ summary: "feat: earlier" }]));
+    backend.respond.mockImplementation(() => ok(null));
     backend.cancel.mockImplementation(() => ok(null));
     backend.remove.mockImplementation(() => ok(null));
     useAgents.setState({
@@ -414,6 +429,45 @@ describe("generateCommitMessage", () => {
     expect(useAgents.getState().unread.has("new")).toBe(false);
   });
 
+  describe("with a provider chosen in the settings", () => {
+    const choose = (agent: string, agentModel: string) => {
+      useProject.setState({ settings: { vcs: { commit: { agent, agentModel } } } as unknown as Settings });
+    };
+    afterEach(() => choose("", ""));
+
+    it("asks its model once, without an agent or a task", async () => {
+      choose("service:s1", "chatCompletions:qwen3:8b");
+      useAgents.setState({ providers: [], tasks: new Map() });
+      backend.complete.mockImplementation(() => ok("```\nFix the thing\n```"));
+      await generateCommitMessage();
+      expect(backend.complete).toHaveBeenCalledExactlyOnceWith(
+        "s1",
+        "qwen3:8b",
+        "chatCompletions",
+        expect.stringContaining(PATCH.trimEnd()),
+      );
+      expect(backend.create).not.toHaveBeenCalled();
+      expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+      expect(notified()).toEqual([]);
+    });
+
+    it("reports a failed request instead of falling back to an agent", async () => {
+      choose("service:gone", "anthropic:alpha");
+      backend.complete.mockImplementation(() =>
+        Promise.resolve({
+          status: "error",
+          error: { kind: "notFound", message: "This model is no longer available." },
+        }),
+      );
+      await generateCommitMessage();
+      expect(backend.create).not.toHaveBeenCalled();
+      expect(backend.setMessage).not.toHaveBeenCalled();
+      expect(notified()).toEqual([
+        expect.objectContaining({ level: "error", body: expect.stringContaining("no longer available") }),
+      ]);
+    });
+  });
+
   it("does not bother the agent when nothing is included", async () => {
     backend.changes.mockResolvedValue({ ...changes, patch: " \n" });
     await generateCommitMessage();
@@ -428,12 +482,118 @@ describe("generateCommitMessage", () => {
     expect(notified()).toEqual([expect.objectContaining({ level: "warning", title: "No coding agent available" })]);
   });
 
-  it("stops and removes a task that asks for permission", async () => {
-    createdTask("needsInput");
+  it("stops and removes a task left asking for input", async () => {
+    vi.useFakeTimers();
+    try {
+      createdTask("needsInput");
+      const pending = generateCommitMessage();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pending;
+      expect(backend.setMessage).not.toHaveBeenCalled();
+      expect(backend.cancel).toHaveBeenCalledWith("new", null);
+      expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+      expect(notified()).toEqual([
+        expect.objectContaining({
+          level: "error",
+          title: "Couldn't generate the commit message",
+          body: "The agent asked for permission to continue",
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function createdTaskAfterPermission(entry: AgentEntry, reply = "Fix the thing") {
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set("new", task("new", request.provider, { status: "needsInput" })),
+        }));
+      }, 0);
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set("new", task("new", request.provider, { status: "ready" })),
+        }));
+      }, 20);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    backend.entries.mockImplementation(() => ok([entry, { type: "agent", text: reply }]));
+  }
+
+  it("denies a permission request and finishes the message anyway", async () => {
+    createdTaskAfterPermission({
+      type: "permission",
+      id: 7,
+      title: "Run command?",
+      options: [
+        { id: "allow", name: "Allow", kind: "allow_once" },
+        { id: "decline", name: "Decline", kind: "reject_once" },
+      ],
+      chosen: null,
+    });
     await generateCommitMessage();
+    expect(backend.respond).toHaveBeenCalledWith("new", 7, "decline");
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+    expect(notified()).toEqual([]);
+  });
+
+  it("cancels a request that has no reject option", async () => {
+    createdTaskAfterPermission({
+      type: "permission",
+      id: 7,
+      title: "Run command?",
+      options: [{ id: "allow", name: "Allow", kind: "allow_once" }],
+      chosen: null,
+    });
+    await generateCommitMessage();
+    expect(backend.respond).toHaveBeenCalledWith("new", 7, null);
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+    expect(notified()).toEqual([]);
+  });
+
+  it("denies a second request that arrives while the first is being answered", async () => {
+    const request = (id: number): AgentEntry => ({
+      type: "permission",
+      id,
+      title: "Run command?",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      chosen: null,
+    });
+    createdTaskAfterPermission(request(7));
+    const answer: AgentEntry = { type: "agent", text: "Fix the thing" };
+    backend.entries.mockImplementationOnce(() => ok([request(7)]));
+    backend.entries.mockImplementation(() => ok([request(7), request(8), answer]));
+    backend.respond.mockImplementationOnce(() => {
+      setTimeout(() => useAgents.setState((s) => ({ tasks: new Map(s.tasks) })), 0);
+      return ok(null);
+    });
+    await generateCommitMessage();
+    expect(backend.respond.mock.calls).toEqual([
+      ["new", 7, "decline"],
+      ["new", 8, "decline"],
+    ]);
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+  });
+
+  it("fails at once when the request is a question, not a permission", async () => {
+    createdTask("needsInput");
+    backend.entries.mockImplementation(() =>
+      ok([
+        {
+          type: "permission",
+          id: 7,
+          title: "Which?",
+          options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+          questions: [{ header: "Q", question: "Which?", options: [] }],
+          chosen: null,
+        },
+      ]),
+    );
+    await generateCommitMessage();
+    expect(backend.respond).not.toHaveBeenCalled();
     expect(backend.setMessage).not.toHaveBeenCalled();
-    expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(notified()).toEqual([
       expect.objectContaining({
         level: "error",
@@ -457,6 +617,28 @@ describe("generateCommitMessage", () => {
     });
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "not signed in" })]);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+  });
+
+  it("reports an interrupted task instead of writing its partial output", async () => {
+    backend.entries.mockReturnValue(ok([{ type: "agent", text: "pi v1.8.0\n## Context\n- AGENTS.md" }]));
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set(
+            "new",
+            task("new", request.provider, {
+              status: "ready",
+              interrupted: { reason: "networkTimeout", atMs: 1 },
+            }),
+          ),
+        }));
+      }, 0);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    await generateCommitMessage();
+    expect(backend.setMessage).not.toHaveBeenCalled();
+    expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "The agent stopped" })]);
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 

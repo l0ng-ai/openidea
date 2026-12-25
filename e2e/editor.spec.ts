@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, openFromTree, test, testWindows } from "./fixtures";
 
 test("opens a file from the project tree and types into it", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
@@ -119,10 +119,17 @@ test("Go to Line keeps its label beside the selected coordinates and returns foc
   await page.setViewportSize({ width: 360, height: 500 });
   const label = dialog.getByText("Line and column", { exact: true });
   await expect(label).toBeVisible();
-  const text = (await label.boundingBox())!;
-  const field = (await coordinates.boundingBox())!;
-  expect(text.x + text.width).toBeLessThan(field.x);
-  expect(Math.abs(text.y + text.height / 2 - field.y - field.height / 2)).toBeLessThan(2);
+  // Sample both boxes in the same frame while the dialog is opening.
+  const { horizontalGap, centerOffset } = await label.or(coordinates).evaluateAll(([label, coordinates]) => {
+    const text = label!.getBoundingClientRect();
+    const field = coordinates!.getBoundingClientRect();
+    return {
+      horizontalGap: field.left - text.right,
+      centerOffset: Math.abs(text.y + text.height / 2 - field.y - field.height / 2),
+    };
+  });
+  expect(horizontalGap).toBeGreaterThan(0);
+  expect(centerOffset).toBeLessThan(2);
   await expect(coordinates).toHaveCSS("font-size", await label.evaluate((el) => getComputedStyle(el).fontSize));
 
   await coordinates.fill("0:2");
@@ -188,6 +195,24 @@ test("opening several files creates tabs and ⌘W closes the active one", async 
   await page.keyboard.press("Meta+w");
   await expect(tabs).toHaveCount(1);
   await expect(tabs.first()).toHaveText(/build\.gradle\.kts/);
+});
+
+testWindows("Ctrl+F4 in a background tab's menu closes that tab", async ({ workbench: page }) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "build.gradle.kts");
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const current = tabs.getByRole("tab", { name: "build.gradle.kts" });
+  const background = tabs.getByRole("tab", { name: "settings.gradle.kts" });
+  await background.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: "Close Ctrl+F4", exact: true })).toBeVisible();
+
+  await page.keyboard.press("Control+F4");
+
+  await expect(menu).toBeHidden();
+  await expect(background).toHaveCount(0);
+  await expect(current).toHaveAttribute("aria-selected", "true");
 });
 
 test("breadcrumbs follow the caret into the symbol under it", async ({ workbench: page }) => {
@@ -502,6 +527,57 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   expect(reset.excalidraw).toBeCloseTo(base.excalidraw, 1);
 });
 
+test("renames matching XML opening and closing tags together as you type", async ({ workbench: page }) => {
+  const pomPath = "/dev/acme-api/pom.xml";
+  await page.evaluate(async (path) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const contribModule = "/src/workbench/contributions.ts";
+    const [{ docBackend }, { editorService }] = await Promise.all([
+      import(/* @vite-ignore */ backendModule),
+      import(/* @vite-ignore */ contribModule),
+    ]);
+    (docBackend() as { files: Map<string, string> }).files.set(
+      path,
+      "<project>\n  <dependency>\n    <groupId>com.example</groupId>\n  </dependency>\n</project>\n",
+    );
+    await editorService().openFile(path);
+  }, pomPath);
+
+  const editor = page.locator('.cm-editor[data-language="XML"]:visible').last();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(".cm-content")).toContainText("<groupId>com.example</groupId>");
+
+  // Place caret at the end of `<groupId` and type `s` — both tags rename together.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const at = text.indexOf("<groupId>") + "<groupId".length;
+    view.dispatch({ selection: { anchor: at } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.type("s");
+  await expect(editor.locator(".cm-content")).toContainText("<groupIds>com.example</groupIds>");
+
+  // Select the entire tag name, delete it to `<>...</>`, and type `artifactId` — both tags restore.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const from = text.indexOf("<groupIds>") + 1;
+    view.dispatch({ selection: { anchor: from, head: from + "groupIds".length } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-content")).toContainText("<>com.example</>");
+  await page.keyboard.type("artifactId");
+  await expect(editor.locator(".cm-content")).toContainText("<artifactId>com.example</artifactId>");
+});
+
 for (const mode of ["Preview Only", "Editor and Preview"]) {
   test(`Markdown ${mode} reveals a cross-file heading on first open`, async ({ workbench: page }) => {
     const path = "/dev/acme-api/linked-heading.md";
@@ -628,7 +704,7 @@ test("keeps diagrams and their math labels when editing or switching Markdown ta
   const preview = page.getByRole("document", { name: "Markdown preview" });
   // Mermaid rendering is deferred while editing the source.
   await preview.focus();
-  const diagram = preview.locator(".mermaid-output .pan-zoom-content > svg");
+  const diagram = preview.locator(".mermaid-output .pan-zoom-content svg");
   await expect(diagram.locator("foreignObject math")).toHaveCount(1);
   const original = await diagram.elementHandle();
   const formula = preview.locator("[data-math-svg] > svg").first();
@@ -699,7 +775,7 @@ test("Markdown preview aligns Mermaid diagrams to their container align attribut
   const offsets = await outputs.evaluateAll((els) =>
     els.map((out) => {
       const outRect = out.getBoundingClientRect();
-      const svgRect = out.querySelector("svg")!.getBoundingClientRect();
+      const svgRect = out.querySelector(".mermaid-drawing")!.shadowRoot!.querySelector("svg")!.getBoundingClientRect();
       return {
         leftGap: svgRect.left - outRect.left,
         rightGap: outRect.right - svgRect.right,
@@ -716,7 +792,9 @@ test("Markdown preview aligns Mermaid diagrams to their container align attribut
   expect(Math.abs(offsets[3]!.leftGap - offsets[3]!.rightGap)).toBeLessThanOrEqual(1.5);
 });
 
-test("the bookmark gutter takes no width until the file has a bookmark", async ({ workbench: page }) => {
+test("the bookmark gutter collapses when empty and scales numbered bookmarks with editor zoom", async ({
+  workbench: page,
+}) => {
   const editor = await openFromTree(page, "README.md");
   const column = editor.locator(".cm-gutter.cm-openidea-bookmarks");
   const width = () => column.evaluate((el) => el.getBoundingClientRect().width);
@@ -725,7 +803,33 @@ test("the bookmark gutter takes no width until the file has a bookmark", async (
   await editor.locator(".cm-content").click();
   await page.keyboard.press("F3");
   await expect(column.locator(".cm-openidea-bookmark")).toBeVisible();
-  await expect.poll(width).toBeGreaterThan(0);
+  const plainWidth = await width();
+  expect(plainWidth).toBeGreaterThan(0);
+
+  await page.keyboard.press("Control+Shift+1");
+  const marker = column.locator(".cm-openidea-bookmarkMnemonic");
+  await expect(marker).toHaveText("1");
+  const checkSize = async (size: number) => {
+    await expect(marker).toHaveCSS("width", `${size}px`);
+    await expect(marker).toHaveCSS("height", `${size}px`);
+    await expect(marker).toHaveCSS("font-size", `${size * 0.75}px`);
+    await expect(marker).toHaveCSS(
+      "font-family",
+      await editor.locator(".cm-content").evaluate((el) => getComputedStyle(el).fontFamily),
+    );
+  };
+  await checkSize(14);
+  expect(await width()).toBe(plainWidth);
+  await page.evaluate(async () => {
+    const path = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ path);
+    for (let i = 0; i < 4; i++) await executeAction("editor.increaseFontSize");
+  });
+  await checkSize(18);
+  expect(await width()).toBe(plainWidth + 4);
+
+  await page.keyboard.press("Control+Shift+1");
+  await expect.poll(width).toBe(0);
 });
 
 test("single-line selection stays on its own row when font glyphs exceed line height", async ({ workbench: page }) => {
@@ -874,6 +978,29 @@ test("vertical tabs leave a narrow editor group most of its width", async ({ wor
     const [paneBox, contentBox] = await Promise.all([pane.boundingBox(), pane.getByRole("tabpanel").boundingBox()]);
     expect(contentBox!.width).toBeGreaterThanOrEqual(paneBox!.width * 0.6 - 1);
   }
+});
+
+test("vertical editor tabs are as tall as horizontal ones and packed closely", async ({ workbench: page }) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "README.md");
+  const strip = page.getByRole("tablist", { name: "Editor tabs" });
+  const horizontal = (await strip.getByRole("tab").first().boundingBox())!.height;
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const schemaModule = "/src/features/settings/model/schema.ts";
+    const [{ useProject }, { DEFAULT_SETTINGS }] = await Promise.all([
+      import(/* @vite-ignore */ projectModule),
+      import(/* @vite-ignore */ schemaModule),
+    ]);
+    const base = useProject.getState().settings ?? DEFAULT_SETTINGS;
+    useProject.setState({
+      settings: { ...base, editor: { ...base.editor, tabs: { ...base.editor.tabs, placement: "left" } } },
+    });
+  });
+  await expect(strip).toHaveAttribute("aria-orientation", "vertical");
+  const [first, second] = await Promise.all([0, 1].map((i) => strip.getByRole("tab").nth(i).boundingBox()));
+  expect(first!.height).toBeCloseTo(horizontal, 0);
+  expect(second!.y - first!.y - first!.height).toBeCloseTo(2, 0);
 });
 
 test("dragging the vertical tab column's edge resizes it and the width is kept", async ({ workbench: page }) => {
@@ -1261,6 +1388,10 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
     // Option is pressed once the drag is under way: Option+press itself starts a column selection.
     if (copy) await page.keyboard.down("Alt");
     await page.mouse.move(to.x, to.y, { steps: 4 });
+    // The cursor follows the drop: the plain arrow while it moves, `copy` with the modifier.
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor))
+      .toBe(copy ? "copy" : "default");
     await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
     await page.mouse.up();
     if (copy) await page.keyboard.up("Alt");
@@ -1283,4 +1414,39 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
   await expect.poll(docText).toBe("alpha beta");
   await page.keyboard.type("X");
   await expect.poll(docText).toBe("alXpha beta");
+});
+
+testWindows("Ctrl held from the press drags a copy, as in VS Code", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const content = editor.locator(".cm-content");
+  const [grab, target] = (await content.evaluate(async (el) => {
+    const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+    const { EditorView } = await import(/* @vite-ignore */ viewModule);
+    const view = EditorView.findFromDOM(el as HTMLElement)!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "alpha beta\ngamma\ndelta" } });
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    view.focus();
+    return [2, 17].map((p) => {
+      const c = view.coordsAtPos(p, 1)!;
+      return { x: c.left + 1, y: (c.top + c.bottom) / 2 };
+    });
+  })) as [{ x: number; y: number }, { x: number; y: number }];
+  await page.keyboard.down("Control");
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 4 });
+  // Ctrl held from the press: the cursor is `copy` for the whole drag.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor)).toBe("copy");
+  await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  await expect
+    .poll(() =>
+      content.evaluate(async (el) => {
+        const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+        const { EditorView } = await import(/* @vite-ignore */ viewModule);
+        return EditorView.findFromDOM(el as HTMLElement)!.state.doc.toString();
+      }),
+    )
+    .toBe("alpha beta\ngamma\nalphadelta");
 });

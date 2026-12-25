@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -6,6 +7,9 @@ const ipc = vi.hoisted(() => ({ entries: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: ipc.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
@@ -18,6 +22,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
 
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({ default: { initialize: mermaid.initialize, render: mermaid.render } }));
+// jsdom runs no module scripts in frames: Mermaid draws in this document.
+vi.mock("@/features/viewers/markdown/mermaidRealm", () => ({
+  loadMermaidRealm: async () => ({ mermaid: (await import("mermaid")).default, document }),
+}));
 
 import { SessionEditor } from "./SessionEditor";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";

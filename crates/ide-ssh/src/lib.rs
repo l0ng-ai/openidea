@@ -16,8 +16,9 @@ pub mod target;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tunnel;
+pub mod windows;
 
-pub use filesystem::{FsConnection, RemoteFs};
+pub use filesystem::{CustomRemoteFs, FsConnection, FsFuture, RemoteFs};
 pub use manager::SshManager;
 pub use russh::Sig;
 pub use session::{ConnectError, ExecOutput, Output, RemoteProcess, Session, UnknownHostKey};

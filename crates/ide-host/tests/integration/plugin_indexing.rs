@@ -20,7 +20,7 @@ impl Fixture {
     }
     fn with_manifest(edit: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
         host.set_project_policy(Arc::new(|_| true));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/indexer");
@@ -56,6 +56,7 @@ fn method() -> SymbolTag {
         range: Range::new(Pos::new(0, 4), Pos::new(0, 8)),
         definition: true,
         bases: Vec::new(),
+        flavor: None,
     }
 }
 const SOURCE: &str = "def source:item\nref mapping:item\n";
@@ -123,6 +124,73 @@ fn warmed_clicks_never_read_or_parse_files() {
     assert!(f.host.navigation_at(&f.root, &mapping, 1, reference_pos(), None, |_| None).is_none());
 }
 
+/// The fixture's manifest for API 1.24 with `filenames` next to its `extensions`.
+fn with_filenames(filenames: &str) -> impl FnOnce(&Path) {
+    let filenames = filenames.to_owned();
+    move |pkg: &Path| {
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("^1.2\"", "^1.24\"")
+            .replace("extensions = [\"idx\"]", &format!("extensions = [\"idx\"]\nfilenames = {filenames}"));
+        std::fs::write(manifest, text).unwrap();
+    }
+}
+
+#[test]
+fn files_are_indexed_by_name_and_glob_as_well_as_by_extension() {
+    let f = Fixture::with_manifest(with_filenames(r#"["BUILD", ".bazelrc", "*.bzl.template"]"#));
+    let files = f.host.navigation_files(&f.root);
+    assert_eq!(files.filenames, ["BUILD", ".bazelrc", "*.bzl.template"]);
+    for (path, indexed) in [
+        ("pkg/sub/BUILD", true),
+        (".bazelrc", true),
+        ("tools/x.bzl.template", true),
+        ("src/a.idx", true),
+        ("x.template", false),
+        ("BUILD.bazel", false),
+        ("build", false),
+    ] {
+        assert_eq!(files.matches(&f.root.join(path)), indexed, "{path}");
+    }
+    // An extensionless `BUILD` and a dotfile reach each other through the graph.
+    let build = f.index("pkg/sub/BUILD", SOURCE, &[method()], Some(1), "app");
+    let bazelrc = f.index(".bazelrc", MAPPING, &[], Some(1), "app");
+    let result = f.host.navigation_at(&f.root, &bazelrc, 1, reference_pos(), None, |_| None).unwrap();
+    assert_eq!(result.targets[0].path.0, build);
+    let reverse = f.host.navigation_at(&f.root, &build, 1, reference_pos(), None, |_| None).unwrap();
+    assert_eq!(reverse.targets[0].path.0, bazelrc);
+    // A file no key matches is not given to the plugin.
+    let other = f.index("x.template", MAPPING, &[], Some(1), "app");
+    assert!(f.host.navigation_at(&f.root, &other, 1, reference_pos(), None, |_| None).is_none());
+}
+
+#[test]
+fn file_names_need_api_1_24_and_must_be_names() {
+    let install = |engine: &str, filenames: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/indexer");
+        let pkg = tmp.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        std::fs::copy(fixture.join("dist/plugin.wasm"), pkg.join("dist/plugin.wasm")).unwrap();
+        let manifest = std::fs::read_to_string(fixture.join("plugin.toml"))
+            .unwrap()
+            .replace("^1.2\"", &format!("{engine}\""))
+            .replace("extensions = [\"idx\"]", filenames);
+        std::fs::write(pkg.join("plugin.toml"), manifest).unwrap();
+        host.install_from_dir(&pkg, &Consent::all()).map(|_| ()).map_err(|e| e.message)
+    };
+    let older = install("^1.23", "filenames = [\"BUILD\"]").unwrap_err();
+    assert!(older.contains("new in plugin API 1.24"), "{older}");
+    install("^1.24", "filenames = [\"BUILD\"]").unwrap();
+    install("^1.24", "extensions = [\"idx\"]").unwrap();
+    for bad in ["filenames = [\"pkg/BUILD\"]", "filenames = [\"..\"]", "filenames = []", "filenames = [\"\"]"] {
+        assert!(install("^1.24", bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn permissions_and_paths_are_checked_before_indexing() {
     let f = Fixture::new();
@@ -137,7 +205,7 @@ fn permissions_and_paths_are_checked_before_indexing() {
             .is_err()
     );
     f.host.set_project_policy(Arc::new(|_| false));
-    assert!(f.host.navigation_extensions(&f.root).is_empty());
+    assert!(f.host.navigation_files(&f.root).is_empty());
     assert!(
         f.host
             .index_navigation(
@@ -245,6 +313,7 @@ fn two_windows_of_same_root_keep_unsaved_snapshots_isolated() {
                         selected_paths: Vec::new(),
                         global_settings: false,
                         git_action: None,
+                        confirmed_tool_call: false,
                     },
                 )
                 .unwrap();
@@ -509,4 +578,96 @@ fn empty_edges_do_not_consume_graph_slots_and_batch_isolates_invalid_documents()
     );
     assert!(cancelled_res.is_err());
     assert!(f.host.navigation_markers(&f.root, &[cancelled_file], None, |_| None).is_empty());
+}
+
+#[test]
+fn edge_capped_graph_skips_uncovered_batch_files_without_running_wasm() {
+    // Non-exact remainder: 50 files × 3,999 edges = 199,950 (< MAX_GRAPH_EDGES = 200,000).
+    // In one batch of 81 snapshots (`MAX_ACTOR_CHUNK = 16`):
+    // - chunks 0..=3 (indices 0..64): 4 actor calls; file #50 overflows inside chunk 3 and sets `edge_capped`.
+    // - chunk 4 (indices 64..80): 16 uncovered files, skipped entirely (0 actor calls).
+    // - chunk 5 (index 80): already-covered `files[0]` update, still runs (1 actor call → 5 total).
+    let f = Fixture::new();
+    let mut big_lines = String::new();
+    for j in 0..3_999 {
+        big_lines.push_str(&format!("def e:{j}\n"));
+    }
+    let mut files = Vec::with_capacity(80);
+    for i in 0..80 {
+        let p = f.root.join(format!("cap/f{i:02}.idx"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let text = big_lines.replace("def e:", &format!("def f{i}:"));
+        std::fs::write(&p, &text).unwrap();
+        files.push((p, text));
+    }
+    let mut snapshots: Vec<Snapshot<'_>> =
+        files.iter().map(|(p, text)| Snapshot { path: p, version: None, text, symbols: &[], scope: "app" }).collect();
+    snapshots.push(Snapshot { path: &files[0].0, version: Some(2), text: &files[0].1, symbols: &[], scope: "app" });
+
+    let calls_before = f.host.info_of("test.indexer").unwrap().stats.calls;
+    let summary = f
+        .host
+        .index_navigation_batch(
+            &f.root,
+            &snapshots,
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    assert_eq!(summary.skipped_invalid, 0, "uncovered edge-cap skips must not count as invalid");
+    assert_eq!(
+        f.host.info_of("test.indexer").unwrap().stats.calls,
+        calls_before + 5,
+        "chunk 4 of uncovered files must be skipped without invoking WASM while chunk 5 updates covered file"
+    );
+    assert!(f.host.indexed_symbol_at(&f.root, &files[64].0, Pos::new(0, 4), None).is_none());
+
+    // Updating covered `files[0]` with equal edges must keep `edge_capped` set so a follow-up
+    // batch still skips uncovered files before invoking WASM.
+    let extra_a = f.root.join("cap/extra_a.idx");
+    let extra_b = f.root.join("cap/extra_b.idx");
+    std::fs::write(&extra_a, SOURCE).unwrap();
+    std::fs::write(&extra_b, MAPPING).unwrap();
+    let calls_before_followup = f.host.info_of("test.indexer").unwrap().stats.calls;
+    let followup = f
+        .host
+        .index_navigation_batch(
+            &f.root,
+            &[
+                Snapshot { path: &extra_a, version: Some(1), text: SOURCE, symbols: &[], scope: "app" },
+                Snapshot { path: &extra_b, version: Some(1), text: MAPPING, symbols: &[], scope: "app" },
+            ],
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    assert_eq!(followup.skipped_invalid, 0);
+    assert_eq!(
+        f.host.info_of("test.indexer").unwrap().stats.calls,
+        calls_before_followup,
+        "follow-up batch of uncovered files must invoke zero WASM calls after covered equal-edge update"
+    );
+
+    // Freeing net edges (shrinking `files[0]`) clears `edge_capped` so new files can be indexed again.
+    std::fs::write(&files[0].0, SOURCE).unwrap();
+    f.host
+        .index_navigation_batch(
+            &f.root,
+            &[Snapshot { path: &files[0].0, version: Some(4), text: SOURCE, symbols: &[], scope: "app" }],
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    f.host
+        .index_navigation_batch(
+            &f.root,
+            &[Snapshot { path: &extra_a, version: Some(2), text: SOURCE, symbols: &[], scope: "app" }],
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    assert!(
+        f.host.indexed_symbol_at(&f.root, &extra_a, Pos::new(0, 5), None).is_some(),
+        "freeing net edges must allow new files to enter the graph"
+    );
 }

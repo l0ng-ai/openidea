@@ -4,6 +4,7 @@
  * Before launch list.
  */
 import { writeClipboardText } from "@/platform/clipboard";
+import { formatBinding } from "@/platform/keymap";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { useRunTargets } from "@/platform/pluginRunTargets";
@@ -43,10 +44,10 @@ import {
   compoundCycle,
   configIcon,
   formatArgs,
+  editedEnv,
   formatEnv,
   kindLabel,
   parseArgs,
-  parseEnv,
   type ConfigErrors,
 } from "./configs";
 import { gradleContainsModule } from "./gradleRun";
@@ -293,6 +294,7 @@ const CWD_MACRO_LABELS: Record<(typeof CWD_MACROS)[number], string> = {
   ContentRoot: "Content root",
   MODULE_DIR: "Module directory",
   MODULE_WORKING_DIR: "Module working directory",
+  ModuleFileDir: "Module file directory",
   USER_HOME: "User home directory",
 };
 
@@ -382,6 +384,11 @@ export function ConfigForm({
   const setArgs = (text: string) => {
     setArgsText(text);
     const args = parseArgs(text);
+    // Losing cmakeProfile makes the next refresh treat this edit as a profile switch.
+    if (config.kind === "cmake") {
+      update({ args });
+      return;
+    }
     const module = parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass ? config.module : undefined;
     update({ args, params: {}, module });
   };
@@ -401,7 +408,7 @@ export function ConfigForm({
   const fullCustomForm = config.kind === "tomcat" || (!!type?.customForm && type.customFormLayout === "full");
   const buildPolicyApplies = (c: RunConfig) => isJvmApplication(c) || c.kind === "maven" || c.kind === "gradle";
   // Compound and debug-only types (Remote JVM Debug) start no process of their own.
-  const noProcess = compound || !!type?.debugOnly;
+  const noProcess = compound || !!type?.debugOnly || !!type?.noProcess;
   const params = compound ? {} : formParams(config, type);
   const update = (patch: Partial<RunConfig>) => onChange({ ...config, ...patch });
   const setParam = (key: string, value: string) => {
@@ -581,7 +588,7 @@ export function ConfigForm({
             >
               <T>Modify options</T> <Icon name="chevron-down" size={12} />
             </button>
-            <span className={styles.chooserMuted}>⌥M</span>
+            <span className={styles.chooserMuted}>{formatBinding("Alt+M")}</span>
             <Menu
               open={modifyOpen}
               anchor={modifyRef}
@@ -708,7 +715,7 @@ export function ConfigForm({
                       invalid={!!errors.env}
                       onChange={(e) => {
                         setEnvText(e.target.value);
-                        update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
+                        update({ env: editedEnv(config.env, e.target.value) });
                       }}
                       onBlur={() => setEnvText(null)}
                     />

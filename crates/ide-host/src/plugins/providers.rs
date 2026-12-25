@@ -18,9 +18,19 @@
 //! label = "API key"
 //! description = "Create one at https://example.com/keys"
 //! ```
+//!
+//! And `[[contributes.secretGroups]]` (API 1.26): a namespace whose entries a plugin
+//! creates at runtime with `host::secret_set("<group>/<id>", …)`, usable as
+//! `{{secret:<group>/<id>}}`. Settings › Plugins shows one row per group.
+//!
+//! ```toml
+//! [[contributes.secretGroups]]
+//! name = "credential"
+//! label = "Connection passwords"
+//! ```
 
 use ide_extension::{
-    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id,
+    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, UiStore, decode, validate_item_id,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -30,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const POINT_ID: &str = "providers";
 pub const SECRETS_POINT: &str = "secrets";
+pub const SECRET_GROUPS_POINT: &str = "secretGroups";
 
 /// What a plugin can provide in the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -42,6 +53,7 @@ pub enum ProviderKind {
     LineMarkers,
     SemanticTokens,
     Hover,
+    HoverAppend,
     InlayHints,
     Diagnostics,
     Formatting,
@@ -60,6 +72,16 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenamePolicy,
+    RenderedDoc,
+}
+
+/// Whether an applicable policy permits the rename. A nonempty reason refuses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamePolicyCheck {
+    pub applies: bool,
+    pub reason: Option<String>,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -78,6 +100,8 @@ type Declared = (u64, String, Vec<ProviderKind>, Vec<String>);
 /// Provider declarations of enabled plugins.
 #[derive(Default)]
 pub struct Providers {
+    tab_titles: RwLock<Vec<(u64, String, Vec<globset::GlobMatcher>)>>,
+    tab_title_revision: AtomicU64,
     items: RwLock<Vec<Declared>>,
     seq: AtomicU64,
 }
@@ -107,6 +131,38 @@ impl Providers {
         }
     }
 
+    fn add_tab_titles(self: &Arc<Self>, plugin: String, globs: Vec<globset::GlobMatcher>) -> Disposable {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        self.tab_titles.write().push((seq, plugin, globs));
+        self.tab_title_revision.fetch_add(1, Ordering::Release);
+        let weak = Arc::downgrade(self);
+        Disposable::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.tab_titles.write().retain(|(s, ..)| *s != seq);
+                this.tab_title_revision.fetch_add(1, Ordering::Release);
+            }
+        })
+    }
+
+    pub(super) fn tab_title_revision(&self) -> u64 {
+        self.tab_title_revision.load(Ordering::Acquire)
+    }
+
+    pub(super) fn declares_tab_titles(&self, plugin: &str) -> bool {
+        self.tab_titles.read().iter().any(|(_, id, _)| id == plugin)
+    }
+
+    fn tab_title_plugins(&self, path: &std::path::Path) -> Vec<String> {
+        let Some(name) = path.file_name() else { return Vec::new() };
+        let mut seen = HashSet::new();
+        self.tab_titles
+            .read()
+            .iter()
+            .filter(|(_, id, globs)| globs.iter().any(|g| g.is_match(name)) && seen.insert(id.clone()))
+            .map(|(_, id, _)| id.clone())
+            .collect()
+    }
+
     /// Plugins providing `kind` for `language`, in declaration order.
     pub fn plugins_for(&self, kind: ProviderKind, language: &str) -> Vec<String> {
         self.matching::<Vec<_>>(kind, language).into_iter().map(|(plugin, _)| plugin).collect()
@@ -114,9 +170,13 @@ impl Providers {
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
     pub fn languages(&self, kind: ProviderKind) -> Vec<String> {
+        self.languages_for(kind, None)
+    }
+
+    pub(super) fn languages_for(&self, kind: ProviderKind, plugin: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
-        for (_, _, kinds, languages) in self.items.read().iter() {
-            if !kinds.contains(&kind) {
+        for (_, id, kinds, languages) in self.items.read().iter() {
+            if plugin.is_some_and(|p| p != id) || !kinds.contains(&kind) {
                 continue;
             }
             for language in languages {
@@ -197,6 +257,49 @@ impl Providers {
     }
 }
 
+pub struct TabTitlesPoint {
+    store: Arc<Providers>,
+}
+
+impl TabTitlesPoint {
+    pub fn new(store: Arc<Providers>) -> Self {
+        Self { store }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TabTitlesDecl {
+    patterns: Vec<String>,
+}
+
+impl ExtensionPoint for TabTitlesPoint {
+    fn id(&self) -> &'static str {
+        "editorTabTitles"
+    }
+
+    fn placement(&self) -> Placement {
+        Placement::Workspace
+    }
+
+    fn prepare(&self, pkg: &Package, decl: toml::Value) -> Result<Prepared, String> {
+        let d: TabTitlesDecl = decode(self.id(), decl)?;
+        pkg.manifest.needs_api("contributes.editorTabTitles", 26)?;
+        if pkg.manifest.wasm.is_none() || !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::ProjectRead) {
+            return Err("contributes.editorTabTitles needs code and the project.read capability".into());
+        }
+        super::ui_points::file_patterns(&d.patterns, "contributes.editorTabTitles")?;
+        let globs = d
+            .patterns
+            .iter()
+            .map(|p| globset::Glob::new(p).map(|g| g.compile_matcher()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let (store, plugin) = (self.store.clone(), pkg.id().to_owned());
+        Ok(Prepared::new(d.patterns.join(", "), move || Ok(store.add_tab_titles(plugin, globs))))
+    }
+}
+
 pub struct ProvidersPoint {
     store: Arc<Providers>,
 }
@@ -233,6 +336,12 @@ impl ExtensionPoint for ProvidersPoint {
         if d.kinds.contains(&ProviderKind::Hover) {
             pkg.manifest.needs_api("contributes.providers: hover", 3)?;
         }
+        if d.kinds.contains(&ProviderKind::HoverAppend) {
+            pkg.manifest.needs_api("contributes.providers: hover-append", 24)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::CodeSemantics) {
+                return Err("contributes.providers: hover-append needs the `code.semantics` capability".into());
+            }
+        }
         if d.kinds.contains(&ProviderKind::InlayHints) {
             pkg.manifest.needs_api("contributes.providers: inlay-hints", 3)?;
         }
@@ -268,6 +377,15 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
+        }
+        if d.kinds.contains(&ProviderKind::RenamePolicy) {
+            pkg.manifest.needs_api("contributes.providers: rename-policy", 27)?;
+        }
+        if d.kinds.contains(&ProviderKind::RenderedDoc) {
+            pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::EditorRead) {
+                return Err("contributes.providers: rendered-doc needs the `editor.read` capability".into());
+            }
         }
         for l in &d.languages {
             if l != "*"
@@ -310,6 +428,44 @@ pub(super) fn secret(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     }
     let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
     Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// One `[[contributes.secretGroups]]` entry: a namespace the plugin fills
+/// at runtime with `host::secret_set("<name>/<id>", …)`.
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
+pub struct SecretGroupDecl {
+    /// Names the group in the manifest and Settings; stable across releases.
+    pub name: String,
+    /// What the user is storing, in their own words.
+    pub label: String,
+    /// Where to get the values, or how they are used; may be empty.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+pub(super) fn secret_group(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    pkg.manifest.needs_api("contributes.secretGroups", 26)?;
+    let d: SecretGroupDecl = decode(SECRET_GROUPS_POINT, decl)?;
+    validate_item_id(&d.name, "secret group name")?;
+    if d.label.trim().is_empty() || d.label.len() > 128 || d.description.as_ref().is_some_and(|x| x.len() > 1024) {
+        return Err(format!("secret group {:?}: `label` 1–128 bytes, `description` up to 1 KiB", d.name));
+    }
+    let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
+    Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// True when `name` is a declared secret, or a `group/entry` pair whose
+/// group the plugin declares and whose entry is a valid id.
+pub(super) fn secret_name_ok(declared: &[String], groups: &[String], name: &str) -> bool {
+    declared.iter().any(|d| d == name)
+        || name.split_once('/').is_some_and(|(group, entry)| {
+            validate_item_id(entry, "secret group entry").is_ok() && groups.iter().any(|g| g == group)
+        })
+}
+
+/// The keys a plugin declares under one UI point.
+pub(super) fn ui_keys(ui: &UiStore, point: &str, plugin: &str) -> Vec<String> {
+    ui.items(point, Some(plugin)).into_iter().map(|c| c.key).collect()
 }
 
 // ---- dispatch ---------------------------------------------------------------
@@ -433,6 +589,16 @@ impl PluginHost {
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
     }
+    /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
+    pub(super) fn navigation_calls<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
+        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+    }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
         &self,
@@ -450,7 +616,7 @@ impl PluginHost {
     ) -> Vec<Arc<LoadedPlugin>> {
         self.provider_plugins(kind, &doc.language)
             .into_iter()
-            .filter(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)) && keep(p.id()))
+            .filter(|p| self.enabled_for_path(p, &doc.path) && keep(p.id()))
             .collect()
     }
     fn edit_calls_plugins<R: Send + 'static>(
@@ -466,7 +632,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
+        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+    }
+    fn calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        (soft, hard): (Duration, Duration),
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let queued: Vec<_> = plugins
             .into_iter()
             .filter_map(|plugin| {
@@ -560,9 +733,7 @@ impl PluginHost {
     }
 
     pub(super) fn has_document_providers(&self, kind: ProviderKind, doc: &ProviderDocument) -> bool {
-        self.provider_plugins(kind, &doc.language)
-            .into_iter()
-            .any(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)))
+        self.provider_plugins(kind, &doc.language).into_iter().any(|p| self.enabled_for_path(&p, &doc.path))
     }
 
     pub fn provide_completion(
@@ -672,12 +843,53 @@ impl PluginHost {
 
     pub fn provide_definition(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<Location> {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::Definition, &doc.language, move |rt, timeout| {
-            rt.provide_definition(&d, at, timeout)
-        })
-        .into_iter()
-        .flat_map(|(_, locations)| locations)
-        .collect()
+        self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| rt.provide_definition(&d, at, timeout))
+            .into_iter()
+            .flat_map(|(_, locations)| locations)
+            .collect()
+    }
+
+    pub fn has_rename_policy_for(&self, doc: &ProviderDocument) -> bool {
+        !self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true).is_empty()
+    }
+
+    /// A declared policy is an authoritative check, not a best-effort edit provider.
+    /// A failed/late check must not quietly permit an edit it could have refused.
+    pub fn check_rename_policy(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<RenamePolicyCheck> {
+        use ide_plugin::RenamePolicyDecision;
+        let plugins = self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true);
+        let expected = plugins.len();
+        let d = Arc::new(doc.clone());
+        let name = new_name.map(str::to_owned);
+        let answers = self.edit_calls_plugins(plugins, move |rt, timeout| {
+            rt.check_rename_policy(&d, at, name.as_deref(), invocation.clone(), timeout)
+        });
+        let mut check = RenamePolicyCheck::default();
+        for (_, answer) in &answers {
+            match answer {
+                RenamePolicyDecision::NotApplicable => {}
+                RenamePolicyDecision::Allowed => check.applies = true,
+                RenamePolicyDecision::Rejected(reason) => {
+                    check.applies = true;
+                    check.reason = Some(if reason.trim().is_empty() {
+                        "The plugin refused the rename".into()
+                    } else {
+                        reason.clone()
+                    });
+                    return Ok(check);
+                }
+            }
+        }
+        if answers.len() != expected {
+            return Err(ide_core::IdeError::invalid("A rename policy could not complete. Try again before renaming."));
+        }
+        Ok(check)
     }
 
     pub fn provide_prepare_rename(
@@ -785,7 +997,7 @@ impl PluginHost {
         } else {
             self.provider_plugins(ProviderKind::Diagnostics, language)
         };
-        plugins.into_iter().filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project).collect()
+        plugins.into_iter().filter(|p| self.enabled_for_project(p, project)).collect()
     }
 
     pub(super) fn provide_project_diagnostics(
@@ -820,7 +1032,7 @@ impl PluginHost {
         let mut plugins = self
             .provider_plugins(ProviderKind::Diagnostics, &doc.language)
             .into_iter()
-            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
+            .filter(|p| self.enabled_for_project(p, project))
             .peekable();
         if plugins.peek().is_none() {
             return Vec::new();
@@ -845,6 +1057,62 @@ impl PluginHost {
             .collect()
     }
 
+    fn can_append_hover(&self, plugin: &LoadedPlugin, path: &std::path::Path) -> bool {
+        if !self.enabled_for_path(plugin, path) {
+            return false;
+        }
+        self.ledger
+            .lock()
+            .get(&plugin.subject())
+            .is_some_and(|grant| grant.confirmed && grant.has(&Capability::CodeSemantics))
+    }
+
+    pub(crate) fn has_hover_append(&self, path: &std::path::Path, language: &str) -> bool {
+        self.provider_plugins(ProviderKind::HoverAppend, language).into_iter().any(|p| self.can_append_hover(&p, path))
+    }
+
+    /// Mouse hover only, using the language server's unmerged documentation.
+    pub fn provide_hover_append(
+        &self,
+        path: &std::path::Path,
+        language: &str,
+        markup: ide_lsp::types::Markup,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Vec<String> {
+        let markup = Arc::new(markup);
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = self
+                .provider_plugins(ProviderKind::HoverAppend, language)
+                .into_iter()
+                .filter(|p| self.can_append_hover(p, path))
+                .take(4)
+                .map(|plugin| {
+                    let markup = Arc::clone(&markup);
+                    let invocation = invocation.clone();
+                    let language = language.to_owned();
+                    scope.spawn(move || {
+                        if cancel.is_cancelled() || !self.can_append_hover(&plugin, path) {
+                            return None;
+                        }
+                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                        if activated {
+                            self.changed();
+                        }
+                        let started = Instant::now();
+                        let result = actor.call_bounded(cancel, CANCEL_GRACE, timeout, move |rt| {
+                            rt.provide_hover_append(&language, &markup.kind, &markup.value, invocation, timeout)
+                        });
+                        let answer = self.finish_provider_call(&plugin, &actor, started, result)?;
+                        (!cancel.is_cancelled() && self.can_append_hover(&plugin, path)).then_some(answer).flatten()
+                    })
+                })
+                .collect();
+            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
+        })
+    }
+
     pub fn provide_inlay_hints(&self, doc: &ProviderDocument, range: ide_core::Range) -> Vec<PluginInlayHint> {
         let d = Arc::new(doc.clone());
         self.edit_calls(ProviderKind::InlayHints, &doc.language, move |rt, timeout| {
@@ -867,10 +1135,8 @@ impl PluginHost {
         if ranges.is_empty() || nodes.is_empty() || cancel.is_cancelled() {
             return Vec::new();
         }
-        let plugins: Vec<_> = self
-            .syntax_decoration_plugins(&doc.language)
-            .filter(|p| p.dev_root.as_ref().is_none_or(|root| doc.path.starts_with(root)))
-            .collect();
+        let plugins: Vec<_> =
+            self.syntax_decoration_plugins(&doc.language).filter(|p| self.enabled_for_path(p, &doc.path)).collect();
         if plugins.is_empty() || ide_plugin::validate_syntax_snapshot(&doc.text, ranges, nodes).is_err() {
             return Vec::new();
         }
@@ -916,20 +1182,22 @@ impl PluginHost {
         !self.provider_plugins(ProviderKind::InlineCompletion, language).is_empty()
     }
 
-    /// Ghost text from the first plugin that has some. Not bound by the
-    /// edit-path soft deadline (it may need the network) but by `cancel`:
-    /// the editor cancels a request as soon as the user types on.
+    /// Ghost text variants of every plugin offering some, in provider order,
+    /// each tagged with its plugin's id. The plugins are asked at once. Not
+    /// bound by the edit-path soft deadline (they may need the network) but by
+    /// `cancel`: the editor cancels a request as soon as the user types on.
     pub fn provide_inline_completion(
         &self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         cancel: &CancellationToken,
-    ) -> Option<(String, InlineSuggestion)> {
-        for p in self.provider_plugins(ProviderKind::InlineCompletion, &doc.language) {
+    ) -> Vec<(String, InlineSuggestion)> {
+        let plugins = self.provider_plugins(ProviderKind::InlineCompletion, &doc.language);
+        let ask = |p: &Arc<LoadedPlugin>| -> Vec<InlineSuggestion> {
             if cancel.is_cancelled() {
-                return None;
+                return Vec::new();
             }
-            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            let Ok((actor, activated)) = self.ensure_active(p, None) else { return Vec::new() };
             if activated {
                 self.changed();
             }
@@ -937,8 +1205,83 @@ impl PluginHost {
             let started = Instant::now();
             let result =
                 actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_inline_completion(&d, at, timeout));
-            if let Some(Some(s)) = self.finish_provider_call(&p, &actor, started, result) {
-                return Some((p.id().to_owned(), s));
+            self.finish_provider_call(p, &actor, started, result).unwrap_or_default()
+        };
+        let answers: Vec<Vec<InlineSuggestion>> = match plugins.as_slice() {
+            [] => Vec::new(),
+            [only] => vec![ask(only)],
+            many => std::thread::scope(|scope| {
+                let asked: Vec<_> = many.iter().map(|p| scope.spawn(|| ask(p))).collect();
+                asked.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            }),
+        };
+        plugins.iter().zip(answers).flat_map(|(p, items)| items.into_iter().map(|s| (p.id().to_owned(), s))).collect()
+    }
+
+    /// First usable, matching provider supplying a title or tooltip, in declaration order.
+    pub fn provide_editor_tab_title(
+        &self,
+        project: &std::path::Path,
+        path: &std::path::Path,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Option<ide_plugin::EditorTabPresentation> {
+        if !path.starts_with(project) || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        for p in self.providers.tab_title_plugins(path).into_iter().filter_map(|id| self.get(&id).ok()) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if !usable_provider(&p)
+                || !self.enabled_for_path(&p, path)
+                || !p.meta.lock().granted.contains(&Capability::ProjectRead)
+            {
+                continue;
+            }
+            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            if activated {
+                self.changed();
+            }
+            let (project, path, invocation) = (project.to_owned(), path.to_owned(), invocation.clone());
+            let started = Instant::now();
+            let result = actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| {
+                rt.provide_editor_tab_title(&project, &path, invocation, Duration::from_millis(500))
+            });
+            if let Some(Some(answer)) = self.finish_provider_call(&p, &actor, started, result) {
+                return Some(answer);
+            }
+        }
+        None
+    }
+
+    /// Alternate HTML for one rendered doc comment: the first enabled plugin declaring
+    /// `rendered-doc` for its language with the `editor.read` grant that answers.
+    pub fn provide_rendered_doc(
+        &self,
+        path: &std::path::Path,
+        doc: &ide_plugin::RenderedDoc,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let timeout = Duration::from_millis(500);
+        for p in self.provider_plugins(ProviderKind::RenderedDoc, &doc.language) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if !self.enabled_for_path(&p, path) || !p.meta.lock().granted.contains(&Capability::EditorRead) {
+                continue;
+            }
+            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            if activated {
+                self.changed();
+            }
+            let (doc, invocation) = (doc.clone(), invocation.clone());
+            let started = Instant::now();
+            let result = actor
+                .call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_rendered_doc(&doc, invocation, timeout));
+            if let Some(Some(html)) = self.finish_provider_call(&p, &actor, started, result) {
+                return Some(html);
             }
         }
         None
@@ -948,6 +1291,43 @@ impl PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_title_declarations_require_api_code_and_valid_file_patterns() {
+        let point = TabTitlesPoint::new(Arc::new(Providers::default()));
+        let manifest = r#"id = "fixture"
+name = "Fixture"
+version = "1.0.0"
+engines.openidea = "^1.26"
+wasm = "plugin.wasm"
+[capabilities]
+optional = ["project.read"]
+"#;
+        let check = |manifest: &str, declaration: &str| {
+            let pkg = Package::new(ide_extension::Manifest::parse(manifest).unwrap(), "/fixture".into());
+            point.prepare(&pkg, toml::from_str(declaration).unwrap()).is_ok()
+        };
+        let good = r#"patterns = ["module.yaml", "*.catalog"]"#;
+        assert!(check(manifest, good));
+        assert!(!check(&manifest.replace("^1.26", "^1.25"), good));
+        assert!(!check(&manifest.replace("optional = [\"project.read\"]", "optional = []"), good));
+        assert!(!check(manifest, r#"patterns = ["src/module.yaml"]"#));
+        assert!(!check(manifest, r#"patterns = []"#));
+    }
+
+    #[test]
+    fn tab_title_patterns_match_basename_once_in_declaration_order() {
+        let providers = Arc::new(Providers::default());
+        let matcher = |p: &str| globset::Glob::new(p).unwrap().compile_matcher();
+        let first = providers.add_tab_titles("first".into(), vec![matcher("module.yaml"), matcher("*.yaml")]);
+        let _second = providers.add_tab_titles("second".into(), vec![matcher("module.yaml")]);
+        let _more = providers.add_tab_titles("first".into(), vec![matcher("*.yaml")]);
+        let path = std::path::Path::new("/p/module.yaml");
+        assert_eq!(providers.tab_title_plugins(path), vec!["first", "second"]);
+        assert!(providers.tab_title_plugins(std::path::Path::new("/p/module.yaml/other.txt")).is_empty());
+        drop(first);
+        assert_eq!(providers.tab_title_plugins(path), vec!["second", "first"]);
+    }
 
     #[test]
     fn provider_snapshots_preserve_order_first_generation_and_language_matching() {
@@ -980,6 +1360,18 @@ mod tests {
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_policy_requires_api27() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.26", false), ("^1.27", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename-policy']\nlanguages=['toml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 
     #[test]

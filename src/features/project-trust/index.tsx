@@ -8,6 +8,8 @@ import { provideProjectTrustPrompt, type ProjectTrustScope } from "@/platform/pr
 import { askOverSplash } from "@/platform/splash";
 import { registerOverlay, registerSettingsPage, registerWorkbenchBanner } from "@/workbench/contributions";
 import { Button, Checkbox, Dialog, T } from "@/ui";
+import { activateFileTrust } from "./fileTrust";
+import { PathLine } from "./PathLine";
 import styles from "./trust.module.css";
 
 const usePrompt = create<{
@@ -15,7 +17,8 @@ const usePrompt = create<{
   scope: ProjectTrustScope;
   requireTrust: boolean;
   folder: boolean;
-  finish: ((open: boolean) => void) | null;
+  isCurrent?: () => boolean;
+  finish: ((open: boolean, error?: unknown) => void) | null;
 }>(() => ({
   path: null,
   scope: "current",
@@ -23,17 +26,6 @@ const usePrompt = create<{
   folder: false,
   finish: null,
 }));
-
-/** One line; a long path loses its middle, so the final folder stays visible. */
-function PathLine({ path }: { path: string }) {
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return (
-    <span className={styles.pathLine} title={path}>
-      <span className={styles.pathHead}>{path.slice(0, Math.max(cut, 0))}</span>
-      <span className={styles.pathTail}>{path.slice(Math.max(cut, 0))}</span>
-    </span>
-  );
-}
 
 function TrustDialog() {
   const { path, folder, requireTrust } = usePrompt();
@@ -97,13 +89,20 @@ function TrustDialog() {
   );
 }
 
+/** The project that keeps the window restricted; null: the window's own folder, or there is none. */
 async function untrustedAttachment() {
   const project = useProject.getState().project;
-  if (!project?.workspace || project.workspace.projects[0] !== project.root) return null;
+  if (!project?.workspace) return null;
+  const attached = project.workspace.projects[0] === project.root;
+  if (!attached) {
+    // A workspace folder is trusted first; then only the projects restricted by the user are left.
+    const own = await call(commands.projectTrustStatus(project.root)).catch(() => null);
+    if (!own?.trusted) return null;
+  }
   for (const path of project.workspace.projects) {
     // oxlint-disable-next-line no-await-in-loop -- returns the first untrusted project in workspace order; later paths are intentionally not queried after a hit.
     const status = await call(commands.projectTrustStatus(path)).catch(() => null);
-    if (status && !status.trusted) return status;
+    if (status && !status.trusted && (attached || status.decided)) return status;
   }
   return null;
 }
@@ -235,6 +234,27 @@ function TrustSettings() {
           </Button>
         </div>
       ))}
+      {decisions?.files?.length ? (
+        <>
+          <h3>
+            <T>Trusted files</T>
+          </h3>
+          <p className={styles.hint}>
+            <T>
+              Files you trusted when opening them without a project. Files in a trusted project or location need no
+              entry here.
+            </T>
+          </p>
+          {decisions.files.map((path) => (
+            <div className={styles.row} key={path}>
+              <span className={styles.path}>{path}</span>
+              <Button onClick={() => void revoke("lightEdit.revokeFileTrust", path)}>
+                <T>Revoke Trust</T>
+              </Button>
+            </div>
+          ))}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -243,35 +263,58 @@ async function decide(trusted: boolean) {
   const pending = usePrompt.getState();
   const path = pending.path ?? useProject.getState().project?.root;
   if (!path || (pending.requireTrust && !trusted)) return;
+  const stillPending = () => usePrompt.getState().finish === pending.finish;
+  const cancelIfStale = () => {
+    if (pending.isCurrent?.() !== false) return false;
+    if (stillPending()) pending.finish?.(false);
+    return true;
+  };
+  if (cancelIfStale()) return;
   const folder = trusted && pending.folder;
-  if (pending.scope === "local") {
-    await callDesktop("project_trust_set", { path, trusted, folder });
-  } else {
-    await call(commands.projectTrustSet(path, trusted, folder));
-    if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
-    const project = await commands.projectCurrent();
-    if (project) useProject.setState({ project, settings: project.settings });
+  try {
+    if (pending.scope === "local") {
+      await callDesktop("project_trust_set", { path, trusted, folder });
+    } else {
+      await call(commands.projectTrustSet(path, trusted, folder));
+      if (cancelIfStale()) return;
+      if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
+      const project = await commands.projectCurrent();
+      if (cancelIfStale()) return;
+      if (project) useProject.setState({ project, settings: project.settings });
+    }
+  } catch (error) {
+    if (!pending.finish || !stillPending()) throw error;
+    pending.finish(false, error);
+    return;
   }
-  pending.finish?.(true);
+  if (stillPending()) pending.finish?.(true);
 }
 
-function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTrust = false): Promise<boolean> {
+function promptForTrust(
+  status: TrustStatus,
+  scope: ProjectTrustScope,
+  requireTrust = false,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   usePrompt.getState().finish?.(false);
-  const answer = new Promise<boolean>((resolve) =>
+  const answer = new Promise<boolean>((resolve, reject) =>
     usePrompt.setState({
       path: status.root,
       scope,
       requireTrust,
       folder: false,
-      finish: (open) => {
+      isCurrent,
+      finish: (open, error) => {
         usePrompt.setState({
           path: null,
           scope: "current",
           requireTrust: false,
           finish: null,
           folder: false,
+          isCurrent: undefined,
         });
-        resolve(open);
+        if (error) reject(error);
+        else resolve(open);
       },
     }),
   );
@@ -293,19 +336,20 @@ async function trustProject() {
 export function activate(): () => void {
   initializeRemoteTrustMigration();
   const disposers = [
-    provideProjectTrustPrompt(async (path, scope, requireTrust) => {
+    provideProjectTrustPrompt(async (path, scope, requireTrust, isCurrent) => {
       const status = await (scope === "local"
         ? callDesktop<TrustStatus>("project_trust_status", { path })
         : call(commands.projectTrustStatus(path)));
-      if (requireTrust) return status.trusted || promptForTrust(status, scope, true);
+      if (isCurrent?.() === false) return false;
+      if (requireTrust) return status.trusted || promptForTrust(status, scope, true, isCurrent);
       if (scope === "current" && isRemoteRoot(path)) {
         // The server's answer covers what runs there; commands run here need this machine's own.
         const desktop = await call(commands.remoteTrustStatus());
         if (status.decided && desktop.decided && status.trusted === desktop.trusted) return true;
-        return promptForTrust(status, scope);
+        return promptForTrust(status, scope, false, isCurrent);
       }
       if (status.decided) return true;
-      return promptForTrust(status, scope);
+      return promptForTrust(status, scope, false, isCurrent);
     }),
     registerOverlay({ id: "project.trustDialog", component: TrustDialog }),
     registerWorkbenchBanner({
@@ -368,9 +412,12 @@ export function activate(): () => void {
         },
       },
     ]),
+    activateFileTrust(),
     onIdeEvent("projectTrustChanged", (e) => {
       const project = useProject.getState().project;
       if (project?.root === e.root) useProject.setState({ project: { ...project, trusted: e.trusted } });
+      // The banner names the project that keeps the workspace restricted.
+      else if (project?.workspace?.projects.includes(e.root)) useProject.setState({ project: { ...project } });
     }),
   ];
   return () => {

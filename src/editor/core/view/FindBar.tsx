@@ -8,6 +8,8 @@
  * Exclude with Preserve Case, Esc closes. `FindPanel` is the bar itself, for
  * any CodeMirror view (the diff viewer's sides); `FindBar` is it on an editor pane.
  */
+import { useFormFactor } from "@/platform/formFactor";
+import { useTouchEditing } from "../cm/touchReadMode";
 import { SearchHistoryMenu } from "@/ui/SearchHistoryMenu";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { create } from "zustand";
@@ -15,6 +17,7 @@ import clsx from "clsx";
 import type { EditorView } from "@codemirror/view";
 import { Button, IconButton, Menu, SearchField, T, type MenuItem } from "@/ui";
 import { SEARCH_CONTEXTS, rememberSearch } from "@/platform/search";
+import { identifierAround } from "@/platform/codePoints";
 import { editorController, useFindBars, useTabs } from "../controller";
 import {
   countMatches,
@@ -281,9 +284,6 @@ export function searchAgain(target: FindTarget, forward: boolean): boolean {
   return true;
 }
 
-/** Java identifier characters, which IDEA's Find Word at Caret reads as the word. */
-const IDENTIFIER_CHAR = /[\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Sc}]/u;
-
 /** IDEA's Find Word at Caret / Find Previous Word at Caret on the active editor of `paneId`. */
 export function findWordAtCaretInPane(paneId: string, forward: boolean) {
   const tabId = activeTab(paneId);
@@ -302,12 +302,10 @@ export function findWordAtCaret(target: FindTarget, forward: boolean): boolean {
   let { from, to } = state.selection.main;
   if (from === to) {
     const line = state.doc.lineAt(from);
-    let start = from - line.from;
-    let end = start;
-    while (start > 0 && IDENTIFIER_CHAR.test(line.text[start - 1]!)) start--;
-    while (end < line.length && IDENTIFIER_CHAR.test(line.text[end]!)) end++;
-    from = line.from + start;
-    to = line.from + end;
+    const span = identifierAround(line.text, from - line.from);
+    if (!span) return false;
+    from = line.from + span.from;
+    to = line.from + span.to;
   }
   if (from === to || to - from >= MAX_QUERY) return false;
   const search = state.sliceDoc(from, to);
@@ -387,6 +385,8 @@ export function FindBar({ paneId }: { paneId: string }) {
 
 export interface FindPanelProps {
   target: FindTarget;
+  /** Focus moved into the bar. */
+  onFocus?: () => void;
   /** Changes when the target's view does (another tab, a rebuilt viewer). */
   version: unknown;
   replace: boolean;
@@ -398,7 +398,7 @@ export interface FindPanelProps {
   onClose(): void;
 }
 
-export function FindPanel({ target, version, replace, seq, onReplaceShown, onClose }: FindPanelProps) {
+export function FindPanel({ target, version, replace, seq, onFocus, onReplaceShown, onClose }: FindPanelProps) {
   const id = target.id;
   const lastOptions = useFindOptions();
   const opts = useFindSessions((s) => s[id]) ?? lastOptions;
@@ -487,7 +487,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     if (changed && valid && opts.search && useFindPreferences.getState().scrollToResults) {
       const from = view.state.selection.main.from;
       view.dispatch({ selection: { anchor: from } });
-      findNext(view);
+      findNext(view, { includeCurrent: true });
     }
     recount(target);
   }, [opts, target, version, inChanges, replace]);
@@ -646,13 +646,16 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     { kind: "separator" },
     { label: "Scroll to Results During Typing", checked: scrollToResults, run: () => invoke("find.scrollToResults") },
   ];
-  const canReplace = !!opts.search && !invalid;
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const editing = useTouchEditing((s) => s.editing);
+  const canReplace = !!opts.search && !invalid && (!phone || editing);
 
   return (
     <div className={styles.findContainer}>
       <div
         ref={panelRef}
         onFocusCapture={() => {
+          onFocus?.();
           focusedTarget = target;
           setContext("findBarFocus", true);
           setContext(

@@ -22,7 +22,7 @@ struct Project {
 impl Project {
     async fn new(files: &[(&str, &str)]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("app");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("app");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
         for (name, text) in files {

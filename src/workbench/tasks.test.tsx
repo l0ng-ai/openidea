@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
 const cancelTaskCommand = vi.hoisted(() => vi.fn(async (_id: number) => true));
+const indexSetPaused = vi.hoisted(() => vi.fn(async () => ({ status: "ok", data: null })));
 const activeTasksCommand = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 const isTauriMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/platform/ipc", async (orig) => {
@@ -10,7 +12,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: isTauriMock,
-    commands: { ...actual.commands, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
+    commands: { ...actual.commands, indexSetPaused, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
   };
 });
 
@@ -28,6 +30,7 @@ function deferred() {
 
 afterEach(() => {
   useTasks.setState({ tasks: [], indexing: null });
+  useProject.setState({ project: null, lightEdit: false });
   useRemote.setState({ session: null, lost: null });
   isTauriMock.mockReturnValue(false);
   activeTasksCommand.mockResolvedValue([]);
@@ -109,9 +112,10 @@ describe("remote task lifetime", () => {
         cancellable: false,
       };
       upsertTask({ ...backendTask, id: "client-task" });
+      upsertTask({ ...backendTask, id: "plugin:7", title: "Plugin work" });
       emitLocalIdeEvent({ ...backendTask, id: 1 });
       vi.advanceTimersByTime(500);
-      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", "plugin:7", 1]);
       emitLocalIdeEvent({ ...backendTask, id: 2 });
       setIndexing(true, 1, 1);
 
@@ -124,6 +128,23 @@ describe("remote task lifetime", () => {
       emitLocalIdeEvent({ ...backendTask, id: 1, title: "New backend task" });
       vi.advanceTimersByTime(500);
       expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("clears project indexing state when closing a project without a trailing backend event", () => {
+    useProject.setState({ project: { name: "a", root: "/a", trusted: true, isGit: false, settings: {} } as never });
+    const uninstall = installTaskEvents();
+    try {
+      upsertTask({ id: "tools:gopls", title: "Installing gopls", message: null, fraction: null, done: false });
+      setIndexing(true, 12, 34);
+      expect(useTasks.getState().indexing).toEqual({ files: 12, symbols: 34 });
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["tools:gopls", "indexing"]);
+
+      useProject.setState({ project: null });
+      expect(useTasks.getState().indexing).toBeNull();
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["tools:gopls"]);
     } finally {
       uninstall();
     }
@@ -352,6 +373,48 @@ it("shows progress and uncancellable tasks through an action without the status 
     expect(screen.getByText("Reading files")).toBeVisible();
     fireEvent.keyDown(document, { key: "Escape" });
   } finally {
+    dispose();
+  }
+});
+
+it("pauses and resumes the same project scan from its progress row", async () => {
+  const { registerShellActions } = await import("./shellActions");
+  const { executeAction } = await import("@/platform/actions");
+  const dispose = registerShellActions();
+  const uninstall = installTaskEvents();
+  try {
+    setIndexing(true, 10, 20, { id: 77, paused: false });
+    const progress = {
+      type: "task" as const,
+      id: 77,
+      title: "Indexing",
+      message: "10 / 50 files",
+      fraction: 0.2,
+      done: false,
+      cancellable: false,
+    };
+    emitLocalIdeEvent(progress);
+    render(<BackgroundTasksHost />);
+    await act(() => executeAction("view.backgroundTasks"));
+    fireEvent.click(screen.getByRole("button", { name: "Pause Indexing" }));
+    expect(indexSetPaused).toHaveBeenCalledWith(77, true);
+    act(() => {
+      emitLocalIdeEvent({
+        type: "indexState",
+        indexing: true,
+        files: 10,
+        symbols: 20,
+        scan: { id: 77, paused: true },
+      });
+      emitLocalIdeEvent(progress);
+    });
+    expect(screen.getByText("Indexing Paused")).toBeVisible();
+    expect(screen.getByText("20%")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Resume Indexing" }));
+    expect(indexSetPaused).toHaveBeenCalledWith(77, false);
+    fireEvent.keyDown(document, { key: "Escape" });
+  } finally {
+    uninstall();
     dispose();
   }
 });

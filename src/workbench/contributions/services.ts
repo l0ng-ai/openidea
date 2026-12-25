@@ -69,6 +69,13 @@ export interface ServiceProviderContribution {
   /** Inline quick-action buttons shown directly on a tree row. */
   rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
+  /**
+   * Several selected nodes, all of this provider: toolbar buttons and menu entries that
+   * replace the same-keyed ones merged from each node's own, so that one dialog covers
+   * them all (a merged entry would open one per node, and a merged `…` entry is disabled).
+   */
+  batchActions?(items: ServiceTreeItem[]): ServiceItemAction[];
+  batchMenu?(items: ServiceTreeItem[]): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
   /** Double click / Enter. */
@@ -158,7 +165,22 @@ export function showServiceView(id: string, focus = false) {
   toolWindowService().show(SERVICES_WINDOW, focus);
 }
 
+export interface DatabaseSearchObject {
+  key: string;
+  name: string;
+  container: string;
+  icon: string;
+  open(): void;
+}
+
+export interface DatabaseSearchIndex {
+  /** Reads the tables of connected sources first; never connects one. */
+  objects(): Promise<DatabaseSearchObject[]>;
+  consoleFolderLabel(folder: string): string | undefined;
+}
+
 export interface DatabaseService {
+  searchIndex(): Promise<DatabaseSearchIndex | undefined>;
   parseJetBrainsDataSources(
     xml: string | undefined,
     localXml?: string,
@@ -176,6 +198,7 @@ export const maybeDatabaseService = (): DatabaseService | undefined => databaseS
 
 /** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
 export interface AgentsService {
+  confirmDiscardAutomationPrompt?(): Promise<boolean>;
   /** The existing task's session with `prompt` in its message field, focused, not sent. */
   openTaskWithPrompt(taskId: string, prompt: string): void;
 }
@@ -183,6 +206,37 @@ export interface AgentsService {
 let agentsServiceImpl: AgentsService | undefined;
 export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
 export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
+
+/** Active HTTP Client environment per file, provided by the HTTP Client feature. */
+export interface HttpClientEnvironmentService {
+  environmentsByFile(): Record<string, string>;
+  setEnvironment(path: string, environment: string | null): void;
+}
+
+let httpClientEnvironmentServiceImpl: HttpClientEnvironmentService | undefined;
+export const provideHttpClientEnvironmentService = (s: HttpClientEnvironmentService | undefined) =>
+  void (httpClientEnvironmentServiceImpl = s);
+export const maybeHttpClientEnvironmentService = (): HttpClientEnvironmentService | undefined =>
+  httpClientEnvironmentServiceImpl;
+
+const httpEnvironmentListeners = new Set<(path: string, environment: string | null) => void>();
+export function onHttpEnvironmentChanged(listener: (path: string, environment: string | null) => void): () => void {
+  httpEnvironmentListeners.add(listener);
+  return () => void httpEnvironmentListeners.delete(listener);
+}
+export function notifyHttpEnvironmentChanged(path: string, environment: string | null): void {
+  for (const listener of httpEnvironmentListeners) listener(path, environment);
+}
+
+/** Reading Remote Host files directly into memory, provided by the deployment feature. */
+export interface RemoteHostService {
+  /** Reads `remotePath` on `serverId` up to `maxBytes` without touching the edit cache, or null when skipped. */
+  readRemoteFile(serverId: string, remotePath: string, maxBytes: number): Promise<Uint8Array | null>;
+}
+
+let remoteHostServiceImpl: RemoteHostService | undefined;
+export const provideRemoteHostService = (s: RemoteHostService | undefined) => void (remoteHostServiceImpl = s);
+export const maybeRemoteHostService = (): RemoteHostService | undefined => remoteHostServiceImpl;
 
 export interface ServicesActionOptions {
   /** When true, returns false if no matching action is enabled (allowing global fallbacks). */
@@ -320,6 +374,54 @@ export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[
   return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
 }
 
+/** A node of the Maven or Gradle tool window that belongs to a project, as contributors see it. */
+export interface BuildNodeContext {
+  tool: "maven" | "gradle";
+  /** `project`, `phase`, `goal`, `task`, `dependency`, or a folder of the tree (`lifecycle`, `plugins`, …). */
+  kind: string;
+  name: string;
+  /** Absolute path of the folder of the node's project. */
+  projectDir: string;
+  /** Absolute path of the project's `pom.xml` or build script, if any. */
+  projectFile: string | null;
+  /** Gradle path of the project (`:app`); null for Maven. */
+  projectPath: string | null;
+}
+
+export type BuildNodeMenuProvider = (tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]) => MenuItem[];
+const buildNodeMenuProviders = new Set<BuildNodeMenuProvider>();
+
+export function registerBuildNodeMenuProvider(provider: BuildNodeMenuProvider): () => void {
+  buildNodeMenuProviders.add(provider);
+  return () => void buildNodeMenuProviders.delete(provider);
+}
+
+/** The contributed context menu entries for the selected `nodes` of the Maven or Gradle tool window. */
+export function buildNodeMenuItems(tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]): MenuItem[] {
+  return [...buildNodeMenuProviders].flatMap((provider) => provider(tool, nodes));
+}
+
+/** The `when` keys of `node`, one of `count` selected; of the empty selection without it. */
+export const buildNodeWhenContext = (node: BuildNodeContext | undefined, count: number) => ({
+  buildNodeKind: node?.kind ?? "",
+  buildNodeName: node?.name ?? "",
+  buildProjectPath: node?.projectPath ?? "",
+  buildSelectionCount: count,
+});
+
+/** The argument (JSON text) of a command run on `nodes`. */
+export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
+  JSON.stringify({
+    nodes: nodes.map(({ tool, kind, name, projectDir, projectFile, projectPath }) => ({
+      tool,
+      kind,
+      name,
+      projectDir,
+      projectFile,
+      projectPath,
+    })),
+  });
+
 // ---------------------------------------------------------------------------
 // Project endpoints supplied by framework features for request-path search.
 
@@ -355,6 +457,18 @@ export function onEndpointsChanged(listener: () => void): () => void {
 /** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
 export function endpointsChanged() {
   notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
+}
+
+const runConfigurationsListeners = new Set<() => void>();
+export function onRunConfigurationsChanged(listener: () => void): () => void {
+  runConfigurationsListeners.add(listener);
+  return () => {
+    runConfigurationsListeners.delete(listener);
+  };
+}
+/** A plugin's dynamic run configurations changed: `onRunConfigurationsChanged` listeners reload. */
+export function runConfigurationsChanged() {
+  notifyEach(runConfigurationsListeners, (listener) => listener(), "run configurations changed");
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {

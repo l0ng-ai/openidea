@@ -8,7 +8,7 @@ import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { isLinewiseClipboardText } from "../clipboardHistory";
-import { isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
+import { IMAGE_FILE, isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
 
 export const clipboardDocumentPath = Facet.define<string, string>({ combine: (paths) => paths[0] ?? "" });
 
@@ -59,6 +59,18 @@ function pasteAbove(view: EditorView, text: string, userEvent: string) {
   view.dispatch({ changes, selection: state.selection.map(changes, 1), userEvent, scrollIntoView: true });
 }
 
+/**
+ * Whether copied lines are pasted over whole lines, as Copy without a selection leaves its lines
+ * selected: the line break in the selection is replaced too, so each pasted line needs its own.
+ */
+export function replacesWholeLines(state: EditorState, text: string): boolean {
+  const atLineStart = (pos: number) => state.doc.lineAt(pos).from === pos;
+  return (
+    isLinewiseClipboardText(text) &&
+    state.selection.ranges.every((range) => !range.empty && atLineStart(range.from) && atLineStart(range.to))
+  );
+}
+
 export function dispatchPaste(view: EditorView, text: string, userEvent = "input.paste") {
   const state = view.state;
   const ranges = state.selection.ranges;
@@ -96,11 +108,13 @@ export function dispatchPaste(view: EditorView, text: string, userEvent = "input
       return;
     }
   }
-  const lines = pasteLinesPerCaret(text, ranges.length, linewise && mode === "trim");
+  const wholeLines = replacesWholeLines(state, text);
+  const perCaret = pasteLinesPerCaret(text, ranges.length, linewise && mode === "trim");
+  const lines = wholeLines ? (perCaret ?? [text]).map((line) => line + state.lineBreak) : perCaret;
   if (lines) {
     let i = 0;
     const spec = view.state.changeByRange((range) => {
-      const insert = lines[i++]!;
+      const insert = state.toText(lines[i++]!);
       return {
         changes: { from: range.from, to: range.to, insert },
         range: EditorSelection.cursor(range.from + insert.length),
@@ -149,6 +163,12 @@ export async function pasteEditorClipboard(view: EditorView) {
       const paths: string[] = await call(commands.clipboardFileList()).catch(() => []);
       const image = paths.length ? null : await call(commands.clipboardImage()).catch(() => null);
       if (pasteMarkdownImages(view, image ?? paths)) return;
+      // Other files take the paste event's form; the clipboard text beside them is only their names.
+      const format = clipboardFileFormatter(view);
+      if (paths.length && format && !paths.some((path) => IMAGE_FILE.test(path))) {
+        pasteEditorText(view, format(paths));
+        return;
+      }
     }
     // Successful native paste preserves image blobs and may complete after execCommand returns.
     if (markdown && !native && document.queryCommandSupported("paste")) {

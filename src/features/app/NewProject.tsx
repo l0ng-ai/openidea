@@ -25,15 +25,19 @@ import {
   type Sdk,
   type SdkKind,
 } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { choosePath } from "@/platform/choosePath";
+import { dirname, useProject } from "@/platform/project";
+import { defaultMavenParent, mavenParentDir, type MavenParentOption } from "@/platform/mavenParent";
 import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
-import { isRemoteWindow } from "@/platform/remote";
+import { openRemoteProject } from "@/workbench/projectWindow";
+import { isRemoteWindow, remoteLocation, useRemote } from "@/platform/remote";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
   Checkbox,
+  DependencyPicker,
   Dialog,
   type DialogButton,
   Icon,
@@ -55,7 +59,7 @@ import {
   versionAtLeast,
   type Values,
 } from "./newProjectTemplate";
-import { defaultProjectDirectory, openProjectInWindow } from "./windows";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
 
 const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
@@ -78,7 +82,7 @@ export function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
-  return openProjectInWindow(dir, useProject.getState().project !== null);
+  return openProjectWithPolicy(dir);
 }
 
 export function NewProjectOverlay() {
@@ -121,25 +125,32 @@ function errorText(e: unknown) {
 const LOCATION_KEY = "openidea.newProject.location";
 const DEFAULT_NAME = "untitled";
 
-function lastLocation(): string {
+function lastLocation(key: string): string {
   try {
-    return localStorage.getItem(LOCATION_KEY) ?? "";
+    return localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function saveLocation(dir: string) {
+function saveLocation(key: string, dir: string) {
   try {
-    localStorage.setItem(LOCATION_KEY, dir);
+    localStorage.setItem(key, dir);
   } catch {
     // Not kept: the next project starts from the default location.
   }
 }
 
+function locationKey(): string {
+  const target = useRemote.getState().session?.target;
+  return target ? `${LOCATION_KEY}.${remoteLocation(target, "/")}` : LOCATION_KEY;
+}
+
 /** Default Project Directory, else where the last project was created, else the parent of the open project. */
 function initialLocation(): string {
-  const preset = defaultProjectDirectory() || lastLocation();
+  const remote = useRemote.getState().session;
+  if (remote) return lastLocation(locationKey()) || dirname(remote.root);
+  const preset = defaultProjectDirectory() || lastLocation(LOCATION_KEY);
   if (preset) return preset;
   const root = useProject.getState().project?.root;
   return root ? root.slice(0, Math.max(root.lastIndexOf("/"), 1)) : "";
@@ -242,6 +253,7 @@ function namePatternError(pattern: string | null | undefined, name: string): str
 
 const NO_VALUES: Values = {};
 const NO_FIELDS: Field[] = [];
+const NO_MAVEN_PARENTS: readonly MavenParentOption[] = [];
 
 interface Job {
   steps: string[];
@@ -318,6 +330,13 @@ function Frame({ title = "New Project", standalone, onClose, buttons, children, 
   );
 }
 
+/** The wizard with one generator: no generator list, and the fields of `values` fixed and hidden. */
+export interface GeneratorPreset {
+  title: string;
+  generator: string;
+  values: Values;
+}
+
 /**
  * The wizard. `standalone`: it fills the New Project window, and the created project opens in
  * `parent` (the window's project window) instead of here.
@@ -327,7 +346,9 @@ export function NewProjectDialog({
   standalone = false,
   onCreated,
   moduleRoot,
+  preset,
   location: presetLocation,
+  mavenParents = NO_MAVEN_PARENTS,
 }: {
   onClose: () => void;
   standalone?: boolean;
@@ -335,13 +356,16 @@ export function NewProjectDialog({
   onCreated?: (dir: string, values?: Values) => Promise<void>;
   /** New Module reuses the generators, keeping the result in the open project. */
   moduleRoot?: string;
+  preset?: GeneratorPreset;
   location?: string;
+  /** Maven POMs that can own a generated module. Only used by New Module. */
+  mavenParents?: readonly MavenParentOption[];
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const [catalog, setCatalog] = useState<GeneratorInfo[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [selected, setSelected] = useState("empty");
+  const [selected, setSelected] = useState(preset?.generator ?? "empty");
   /** The Xcode Project chooser: its tab, and whether the template's options are shown. */
   const [platform, setPlatform] = useState("ios");
   const [xcodeStep, setXcodeStep] = useState<"template" | "options">("template");
@@ -353,7 +377,12 @@ export function NewProjectDialog({
   /** The project path last found taken (something other than an empty folder is there). */
   const [takenPath, setTakenPath] = useState<string | null>(null);
   const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
-  const [git, setGit] = useState(!moduleRoot);
+  /** The chosen parent POM (`""` = none); `null` until one is chosen. */
+  const [chosenParent, setChosenParent] = useState<string | null>(null);
+  /** The result joins the open project: no repository of its own, and its location isn't kept. */
+  const joins = !!moduleRoot || !!preset;
+  const title = preset?.title ?? (moduleRoot ? "New Module" : "New Project");
+  const [git, setGit] = useState(!joins);
   /** Values the user set, per generator; the rest are rendered defaults. */
   const [edited, setEdited] = useState<Record<string, Values>>({});
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
@@ -399,7 +428,11 @@ export function NewProjectDialog({
   }, []);
 
   const generator = catalog?.find((g) => g.id === selected) ?? null;
-  const ownValues = edited[selected] ?? NO_VALUES;
+  const editedValues = edited[selected] ?? NO_VALUES;
+  const ownValues = useMemo(
+    () => (preset ? { ...editedValues, ...preset.values } : editedValues),
+    [editedValues, preset],
+  );
   // A project service's metadata depends only on its server (and, for .NET, the pinned SDK).
   const dynamicKey = `${selected}\0${ownValues.server ?? ""}\0${ownValues.sdk ?? ""}`;
   const dynamicFields = dynamic && dynamic.key === dynamicKey ? dynamic.fields : NO_FIELDS;
@@ -419,6 +452,15 @@ export function NewProjectDialog({
     return out;
   }, [fields, name, ownValues, xcode, platform]);
   const valuesKey = JSON.stringify(values);
+  const mavenParentVisible =
+    !!moduleRoot &&
+    (generator?.id === "java" || generator?.id === "kotlin") &&
+    values.build === "maven" &&
+    mavenParents.length > 0;
+
+  const mavenParent = mavenParentVisible
+    ? (chosenParent ?? defaultMavenParent(mavenParents, presetLocation ?? moduleRoot))
+    : "";
 
   useEffect(() => {
     if (!generator?.dynamic) return;
@@ -471,17 +513,20 @@ export function NewProjectDialog({
 
   const syntaxError = projectNameError(name);
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
-  const path = location.trim() && !syntaxError ? joinPath(location.trim(), folder) : "";
+  const remote = useRemote((s) => s.session);
+  const invalidLocation = !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
+  const path = location.trim() && !syntaxError && !invalidLocation ? joinPath(location.trim(), folder) : "";
   const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
   const nameError =
     syntaxError ??
+    (invalidLocation ? "Enter an absolute location" : null) ??
     (moduleLocationError ? "Create the module inside the opened project" : null) ??
     namePatternError(generator?.namePattern, name) ??
     (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
 
   useEffect(() => {
     const dir = location.trim();
-    if (nameEdited || !dir) return;
+    if (nameEdited || !dir || invalidLocation) return;
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldFreeName(dir, DEFAULT_NAME))
@@ -492,7 +537,7 @@ export function NewProjectDialog({
       live = false;
       clearTimeout(timer);
     };
-  }, [location, nameEdited]);
+  }, [location, nameEdited, invalidLocation]);
 
   useEffect(() => {
     if (!path) return;
@@ -510,7 +555,7 @@ export function NewProjectDialog({
     // `path` already reflects `location` and `name`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
-  const visibleFields = fields.filter((f) => isVisible(f, values));
+  const visibleFields = fields.filter((f) => isVisible(f, values) && !(preset && f.id in preset.values));
   const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
   const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
   // A service with nothing to add (`dotnet` missing) leaves the fixed fields, which is a loaded answer.
@@ -519,20 +564,17 @@ export function NewProjectDialog({
     !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
 
   const browse = async () => {
-    if (!isTauri()) return;
-    const { open } = await import("@/platform/dialog");
-    const picked = await open({
+    const dir = await choosePath({
       directory: true,
-      multiple: false,
       title: "Project Location",
-      defaultPath: location || undefined,
+      defaultPath: invalidLocation ? undefined : location || undefined,
     });
-    const dir = Array.isArray(picked) ? picked[0] : picked;
     if (dir) setLocation(dir);
   };
 
   const createProject = async () => {
     if (invalid || job || !generator) return;
+    const key = locationKey();
     const request = nextRequestId();
     const channel = new Channel<ScaffoldEvent>();
     const next: Job = {
@@ -548,6 +590,7 @@ export function NewProjectDialog({
       );
     const submitted: Values = {};
     for (const f of fields) if (isVisible(f, values)) submitted[f.id] = values[f.id] ?? "";
+    if (mavenParentVisible && mavenParent) submitted.mavenParent = mavenParent;
     if (xcode) submitted.platform = platform;
     try {
       const dir = await call(
@@ -563,7 +606,7 @@ export function NewProjectDialog({
           channel,
         ),
       );
-      if (!moduleRoot) saveLocation(location.trim());
+      if (!joins) saveLocation(key, location.trim());
       saveRemembered(fields, submitted);
       if (onCreated) {
         if (moduleRoot) await onCreated(dir, submitted);
@@ -571,7 +614,8 @@ export function NewProjectDialog({
         return;
       }
       onClose();
-      await openProjectInWindow(dir, useProject.getState().project !== null);
+      if (remote) await openRemoteProject(remote.target, dir);
+      else await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
@@ -580,13 +624,7 @@ export function NewProjectDialog({
 
   if (job)
     return (
-      <ProgressView
-        title={moduleRoot ? "New Module" : "New Project"}
-        job={job}
-        standalone={standalone}
-        onBack={() => setJob(null)}
-        onClose={onClose}
-      />
+      <ProgressView title={title} job={job} standalone={standalone} onBack={() => setJob(null)} onClose={onClose} />
     );
 
   const choosingTemplate = xcode && xcodeStep === "template";
@@ -633,7 +671,19 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
+                {g.id === XCODE_ENTRY ? (
+                  <XcodeIcon />
+                ) : g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
                 <span>{tx(g.name)}</span>
               </button>
             ))}
@@ -664,7 +714,7 @@ export function NewProjectDialog({
           id="np-name"
           data-autofocus
           value={name}
-          invalid={!!nameError}
+          invalid={!!nameError && !invalidLocation}
           onChange={(e) => {
             setNameEdited(true);
             setName(e.target.value);
@@ -676,6 +726,7 @@ export function NewProjectDialog({
         <div className={styles.location}>
           <Input
             id="np-location"
+            invalid={invalidLocation}
             variant="bare"
             className={styles.locationInput}
             value={location}
@@ -696,7 +747,29 @@ export function NewProjectDialog({
             : path &&
               txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
         </div>
-        {generator?.git && !moduleRoot && (
+        {mavenParentVisible && (
+          <>
+            <label className={styles.label} htmlFor="np-maven-parent">
+              <T>Parent:</T>
+            </label>
+            <Select
+              id="np-maven-parent"
+              className={`${styles.fieldSelect} ${styles.parentSelect}`}
+              value={mavenParent}
+              options={[
+                { value: "", label: tx("None") },
+                ...mavenParents.map((parent) => ({ value: parent.value, label: parent.label })),
+              ]}
+              onChange={(value) => {
+                setChosenParent(value);
+                const parent = mavenParents.find((candidate) => candidate.value === value);
+                setLocation(parent ? mavenParentDir(parent) : (presetLocation ?? moduleRoot));
+              }}
+              aria-label={tx("Parent:")}
+            />
+          </>
+        )}
+        {generator?.git && !joins && (
           <>
             <span />
             <Checkbox checked={git} onChange={setGit} label="Create Git repository" />
@@ -764,6 +837,12 @@ export function NewProjectDialog({
     formView
   );
 
+  if (preset)
+    return (
+      <Frame title={title} standalone={false} onClose={onClose} buttons={buttons}>
+        {catalogError ? <div className={styles.error}>{txTemplate(catalogError)}</div> : content}
+      </Frame>
+    );
   if (standalone)
     return (
       <Frame standalone onClose={onClose} buttons={buttons} sidebar={generators}>
@@ -771,13 +850,7 @@ export function NewProjectDialog({
       </Frame>
     );
   return (
-    <Frame
-      title={moduleRoot ? "New Module" : "New Project"}
-      standalone={false}
-      form
-      onClose={onClose}
-      buttons={buttons}
-    >
+    <Frame title={title} standalone={false} form onClose={onClose} buttons={buttons}>
       <SplitGroup
         className={styles.layout}
         elementRef={layout}
@@ -969,7 +1042,14 @@ function FieldRow({
       />
     );
   } else if (kind.type === "dependencies")
-    control = <DependencyPicker id={id} groups={kind.groups} value={value} onChange={onChange} />;
+    control = (
+      <DependencyPicker
+        id={id}
+        groups={kind.groups}
+        chosen={value.split(",").filter(Boolean)}
+        onChange={(ids) => onChange(ids.join(","))}
+      />
+    );
   else
     control = (
       <Input
@@ -990,66 +1070,6 @@ function FieldRow({
         {hint}
       </div>
     </>
-  );
-}
-
-/** Ids picked out of grouped items (Spring starters, Quarkus extensions); the value is comma-separated. */
-function DependencyPicker({
-  id,
-  groups,
-  value,
-  onChange,
-}: {
-  id: string;
-  groups: { name: string; items: { id: string; name: string; description: string }[] }[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const tx = useTx();
-  const [filter, setFilter] = useState("");
-  const chosen = value.split(",").filter(Boolean);
-  const toggle = (dep: string) =>
-    onChange((chosen.includes(dep) ? chosen.filter((d) => d !== dep) : [...chosen, dep]).join(","));
-  const names = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i.name] as const)));
-  const q = filter.trim().toLowerCase();
-  const shown = groups
-    .map((g) => ({
-      ...g,
-      items: g.items.filter((i) => !q || i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)),
-    }))
-    .filter((g) => g.items.length);
-  return (
-    <div className={styles.dependencies}>
-      {chosen.length > 0 && (
-        <div className={styles.chips}>
-          {chosen.map((d) => (
-            <button
-              key={d}
-              type="button"
-              className={styles.chip}
-              onClick={() => toggle(d)}
-              aria-label={tx`Remove ${names.get(d) ?? d}`}
-            >
-              {names.get(d) ?? d}
-              <Icon name="close" size={12} />
-            </button>
-          ))}
-        </div>
-      )}
-      <Input id={id} value={filter} placeholder="Search" onChange={(e) => setFilter(e.target.value)} />
-      <div className={styles.depList}>
-        {shown.map((g) => (
-          <div key={g.name}>
-            <div className={styles.groupLabel}>{g.name}</div>
-            {g.items.map((i) => (
-              <div key={i.id} className={styles.depItem} title={i.description}>
-                <Checkbox checked={chosen.includes(i.id)} onChange={() => toggle(i.id)} label={i.name} />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 

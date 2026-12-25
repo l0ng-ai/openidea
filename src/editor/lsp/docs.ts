@@ -4,7 +4,8 @@
  * walk the history, Edit Source (F4) jumps to the declaration, and F1 on a
  * focused popup moves it to the Documentation tool window, which then shows
  * F1's documentation instead of a popup while it is open. The hover's
- * documentation is the same view with its own history.
+ * documentation is the same view with its own history. Pinning ("Keep This
+ * Documentation") keeps the window's content until the pin is released.
  */
 import { openCodeLocation } from "@/editor/api";
 import { create, createStore, type StoreApi } from "zustand";
@@ -17,6 +18,7 @@ import { resolveGoRef, signatureRef } from "./docLinks/go";
 import { docUrlResolver } from "./docLinks";
 import { signatureNameTarget } from "./docLinks/signature";
 import type { DocTarget } from "./docLinks/symbols";
+import { languageSemantics } from "./semantic/languages";
 import { lspRequest } from "./lsp";
 import { readFileLines, withDocument } from "./files";
 
@@ -46,6 +48,21 @@ interface DocWindowState extends DocHistory {
 
 export const useDocWindow = create<DocWindowState>(() => ({ entries: [], index: 0, themeClasses: "" }));
 
+interface DocWindowOptions {
+  /** Keep This Documentation: F1 and auto-update requests do not replace the shown content. */
+  pinned: boolean;
+}
+
+export const useDocWindowOptions = create<DocWindowOptions>(() => ({ pinned: false }));
+
+export function docWindowPinned(): boolean {
+  return useDocWindowOptions.getState().pinned;
+}
+
+export function setDocWindowPinned(pinned: boolean) {
+  useDocWindowOptions.setState({ pinned });
+}
+
 export function docWindowVisible(): boolean {
   try {
     return toolWindowService().isVisible(DOCUMENTATION_WINDOW);
@@ -54,10 +71,15 @@ export function docWindowVisible(): boolean {
   }
 }
 
-/** Shows `entry` in the Documentation tool window (a new history step). */
+/**
+ * Shows `entry` in the Documentation tool window (a new history step) unless pinned.
+ * An already visible window only gets the new content: showing it again would make it
+ * the last-used tool window and persist the layout on every auto-update.
+ */
 export function showInDocWindow(entry: DocEntry, themeClasses: string) {
+  if (docWindowPinned()) return;
   useDocWindow.setState((s) => ({ ...pushHistory(s, entry), themeClasses: themeClasses || s.themeClasses }));
-  toolWindowService().show(DOCUMENTATION_WINDOW, false);
+  if (!docWindowVisible()) toolWindowService().show(DOCUMENTATION_WINDOW, false);
 }
 
 /** F1 on a focused documentation popup: the popup's (or the hover's) history moves to the tool window. */
@@ -65,7 +87,8 @@ export function moveDocPopupToWindow(host: "popup" | HoverDoc = "popup"): boolea
   const h = history(host);
   if (!h) return false;
   const popup = useLspPopup.getState().popup;
-  const themeClasses = host === "popup" && popup?.kind === "doc" ? popup.themeClasses : "";
+  const themeClasses =
+    host === "popup" ? (popup?.kind === "doc" ? popup.themeClasses : "") : host.getState().themeClasses;
   useDocWindow.setState((s) => ({ entries: h.entries, index: h.index, themeClasses: themeClasses || s.themeClasses }));
   closeHost(host);
   toolWindowService().show(DOCUMENTATION_WINDOW, true);
@@ -78,12 +101,13 @@ export function moveDocPopupToWindow(host: "popup" | HoverDoc = "popup"): boolea
 
 interface HoverDocState extends DocHistory {
   close: () => void;
+  themeClasses: string;
 }
 
 export type HoverDoc = StoreApi<HoverDocState>;
 
-export function hoverDoc(entry: DocEntry, close: () => void): HoverDoc {
-  return createStore<HoverDocState>(() => ({ entries: [entry], index: 0, close }));
+export function hoverDoc(entry: DocEntry, close: () => void, themeClasses = ""): HoverDoc {
+  return createStore<HoverDocState>(() => ({ entries: [entry], index: 0, close, themeClasses }));
 }
 
 /** The size the documentation popup was last resized to, kept across sessions as IDEA does. */
@@ -226,6 +250,19 @@ export function docLinkHandler(host: DocHost): DocLinkHandler {
   };
 }
 
+// Signature links search the declaration in the source. Display-only breaks must not extend that search.
+const sourceLines = new WeakMap<HTMLElement, number>();
+
+export function prepareDocSignature(code: HTMLElement, language: string | null) {
+  const format = languageSemantics(language)?.formatDocSignature;
+  if (!format) return;
+  const text = (code.textContent ?? "").trimEnd();
+  const formatted = format(text);
+  if (formatted === text) return;
+  sourceLines.set(code.parentElement!, text.split("\n").length);
+  code.textContent = formatted;
+}
+
 /** The signature block of gopls documentation, whose type names `linkSignatureTypes` follows. */
 const GO_SIGNATURE = ":scope > pre:first-of-type > code.language-go";
 /** Names in other languages' signatures worth asking about (grammars without type names tag them as variables). */
@@ -264,7 +301,7 @@ export function linkSignatureTypes(dom: HTMLElement, host: DocHost, entry: DocEn
     if (!ref) {
       ref = (async () => {
         const decl = await entry.source?.().catch(() => null);
-        const lines = (block.textContent ?? "").trimEnd().split("\n").length;
+        const lines = sourceLines.get(block) ?? (block.textContent ?? "").trimEnd().split("\n").length;
         return decl ? signatureNameTarget(decl, name.textContent ?? "", lines) : null;
       })().catch(() => null);
       refs.set(name, ref);

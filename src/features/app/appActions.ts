@@ -1,9 +1,9 @@
-import { redo, undo } from "@codemirror/commands";
-import { EditorView } from "@codemirror/view";
-import type { Action } from "@/platform/actions";
+import { executeAction, isActionKeyEnabled, type Action } from "@/platform/actions";
+import { actionForShortcut } from "@/platform/keymap";
+import { shortcutFamilies } from "@/platform/keymaps/shortcutInheritance";
 import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { selectReadingPane } from "@/ui";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
@@ -16,6 +16,35 @@ import { readClipboardPlainText } from "@/platform/clipboard";
 
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** The scene assistant passes explicit HKLs as its `arg`: `EN=<hkl>,CN=<hkl>`. */
+function inputLayouts(arg: unknown): { english: string; chinese: string } {
+  const raw = typeof arg === "string" ? arg : "";
+  let english = "";
+  let chinese = "";
+  for (const part of raw.split(",")) {
+    const [key, value] = part.split("=");
+    if (key === "EN" && value) english = value;
+    if (key === "CN" && value) chinese = value;
+  }
+  return { english, chinese };
+}
+
+async function switchInputMethod(language: "EN" | "CN" | "TOGGLE", arg: unknown): Promise<void> {
+  const layouts = inputLayouts(arg);
+  if (language === "TOGGLE") {
+    await callDesktop("input_method_toggle", {
+      englishLayout: layouts.english,
+      chineseLayout: layouts.chinese,
+    });
+  } else {
+    await callDesktop("input_method_set", {
+      language,
+      englishLayout: layouts.english,
+      chineseLayout: layouts.chinese,
+    });
+  }
 }
 
 export async function showLog(): Promise<void> {
@@ -35,7 +64,7 @@ export async function showLog(): Promise<void> {
  * completion, refactorings).
  */
 export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll") {
-  return () => {
+  return async () => {
     if (command === "undo" || command === "redo") {
       const focused = document.activeElement;
       if (
@@ -44,6 +73,10 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
         maybeEditorService()?.documentHistory?.(command)
       )
         return;
+      const [{ redo, undo }, { EditorView }] = await Promise.all([
+        import("@codemirror/commands"),
+        import("@codemirror/view"),
+      ]);
       const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
       if (view) {
         (command === "undo" ? undo : redo)(view);
@@ -54,6 +87,7 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
     if (command === "selectAll" && selectReadingPane(document.activeElement)) return;
     if (command === "paste") {
       const focused = document.activeElement;
+      const { EditorView } = await import("@codemirror/view");
       const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
       const selection = view && view.contentDOM === focused ? view.state.selection : undefined;
       return readClipboardPlainText().then((text) => {
@@ -99,6 +133,22 @@ export function appActions(): Action[] {
     run: editCommand(command),
   });
   const actions: Action[] = [
+    {
+      id: "view.jumpToSource",
+      title: "Jump to Source",
+      category: "View",
+      icon: "edit-source",
+      hidden: true,
+      keymap: true,
+      run: () => {
+        // Direct invocations (e.g. IdeaVim's EditSource) also target the focused view.
+        const target = shortcutFamilies.get("view.jumpToSource")!.findLast((id) => {
+          const action = actionForShortcut(id);
+          return action && isActionKeyEnabled(action);
+        });
+        if (target) void executeAction(target);
+      },
+    },
     { id: "app.about", title: t("app.action.about"), category: t("app.category.help"), icon: "info", run: showAbout },
     { id: "app.quit", title: t("app.action.quit", { os }), category: t("app.category.file"), run: () => quitApp() },
     {
@@ -122,6 +172,30 @@ export function appActions(): Action[] {
     edit("edit.copy", "copy", "app.action.copy"),
     edit("edit.paste", "paste", "app.action.paste"),
     edit("edit.selectAll", "selectAll", "app.action.selectAll"),
+    {
+      id: "inputMethod.switchToEnglish",
+      title: t("app.action.inputMethodEnglish"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "english", "英文", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("EN", c.arg),
+    },
+    {
+      id: "inputMethod.switchToChinese",
+      title: t("app.action.inputMethodChinese"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "chinese", "中文", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("CN", c.arg),
+    },
+    {
+      id: "inputMethod.toggle",
+      title: t("app.action.inputMethodToggle"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "toggle", "切换", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("TOGGLE", c.arg),
+    },
   ];
   if (!import.meta.env.VITE_OPENIDEA_PHONE) {
     actions.push({

@@ -5,7 +5,7 @@
 //! on the client for `Ui` points — nothing else.
 
 use ide_extension::{ExtensionRegistry, Package, UiDecl, UiPoint, UiStore, decode, validate_item_id, validate_when};
-use ide_language::plugin_point::{LanguagesPoint, PluginLanguages};
+use ide_language::plugin_point::{LanguageServersPoint, LanguagesPoint, PluginLanguages};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -80,14 +80,22 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(COMMANDS, ui.clone(), command)))?;
     registry.register(Arc::new(super::theme::ThemesPoint::new(ui.clone())))?;
     registry.register(Arc::new(LanguagesPoint::new(languages.clone())))?;
+    registry.register(Arc::new(LanguageServersPoint::new(languages.clone())))?;
     registry.register(Arc::new(UiPoint::new(super::icons::POINT_ID, ui.clone(), super::icons::icon_theme)))?;
     registry.register(Arc::new(super::run_detectors::RunDetectorsPoint::new(run_detectors.clone())))?;
     registry.register(Arc::new(super::java_agents::JavaAgentsPoint::new(java_agents.clone())))?;
     registry.register(Arc::new(super::skills::SkillsPoint::new(skills.clone())))?;
     registry.register(Arc::new(super::devices::DevicesPoint::new(devices.clone())))?;
+    registry.register(Arc::new(super::project_generators::ProjectGeneratorsPoint))?;
     registry.register(Arc::new(super::navigation::IndexersPoint))?;
+    registry.register(Arc::new(super::providers::TabTitlesPoint::new(providers.clone())))?;
     registry.register(Arc::new(super::providers::ProvidersPoint::new(providers.clone())))?;
     registry.register(Arc::new(UiPoint::new(super::providers::SECRETS_POINT, ui.clone(), super::providers::secret)))?;
+    registry.register(Arc::new(UiPoint::new(
+        super::providers::SECRET_GROUPS_POINT,
+        ui.clone(),
+        super::providers::secret_group,
+    )))?;
     registry.register(Arc::new(UiPoint::new(super::search::POINT, ui.clone(), super::search::declaration)))?;
     registry.register(Arc::new(UiPoint::new(super::endpoints::POINT, ui.clone(), super::endpoints::declaration)))?;
     registry.register(Arc::new(UiPoint::new(
@@ -99,6 +107,8 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(super::mcp::POINT, ui.clone(), super::mcp::declaration)))?;
     use super::ui_points as p;
     registry.register(Arc::new(UiPoint::new(p::MENUS, ui.clone(), p::menu)))?;
+    registry.register(Arc::new(UiPoint::new(p::DOCUMENT_SESSIONS, ui.clone(), p::document_session)))?;
+    registry.register(Arc::new(UiPoint::new(p::TOOLS_SUBMENUS, ui.clone(), p::tools_submenu)))?;
     registry.register(Arc::new(UiPoint::new(p::KEYMAPS, ui.clone(), p::keymap)))?;
     registry.register(Arc::new(UiPoint::new(p::STATUS_BAR, ui.clone(), p::status_item)))?;
     registry.register(Arc::new(UiPoint::new(p::SETTINGS, ui.clone(), p::settings)))?;
@@ -107,7 +117,10 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(p::CUSTOM_EDITORS, ui.clone(), p::custom_editor)))?;
     registry.register(Arc::new(UiPoint::new(p::EDITOR_PANELS, ui.clone(), p::editor_panel)))?;
     registry.register(Arc::new(UiPoint::new(p::OVERLAYS, ui.clone(), p::overlay)))?;
+    registry.register(Arc::new(UiPoint::new(p::PROGRESS_BAR, ui.clone(), p::progress_bar)))?;
+    registry.register(Arc::new(UiPoint::new(p::CARET_EFFECTS, ui.clone(), p::caret_effect)))?;
     registry.register(Arc::new(UiPoint::new(p::DIALOGS, ui.clone(), p::dialog)))?;
+    registry.register(Arc::new(UiPoint::new(p::WEB_TABS, ui.clone(), p::web_tab)))?;
     registry.register(Arc::new(UiPoint::new(p::RUN_CONFIG_TYPES, ui.clone(), p::run_config_type)))?;
     registry.register(Arc::new(UiPoint::new(p::RUN_ANYTHING, ui.clone(), p::run_anything)))?;
     registry.register(Arc::new(UiPoint::new(p::CLONE_SOURCES, ui.clone(), p::clone_source)))?;
@@ -116,6 +129,8 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(p::FILE_TEMPLATES, ui.clone(), p::file_template)))?;
     registry.register(Arc::new(UiPoint::new(p::COMMIT_CHECKS, ui.clone(), p::commit_check)))?;
     registry.register(Arc::new(UiPoint::new(p::SERVER_COMMANDS, ui.clone(), p::server_command)))?;
+    registry.register(Arc::new(UiPoint::new(p::MERGE_EDITOR, ui.clone(), p::merge_editor)))?;
+    registry.register(Arc::new(UiPoint::new(p::URL_HANDLERS, ui.clone(), p::url_handler)))?;
     registry.register(Arc::new(UiPoint::new(ide_extension::LOCALES_POINT, ui.clone(), p::locales)))?;
     Ok(())
 }

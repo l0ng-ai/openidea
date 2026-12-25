@@ -54,7 +54,10 @@ pub async fn spell_check(
     let result = blocking(move || {
         let path = project.documents.snapshot(doc)?.path.0.clone();
         let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        if snap.large
+            || path.strip_prefix(project.root_of(&path)).is_ok_and(ide_vfs::is_generated_source)
+            || ide_spell::generated_header(&snap.text)
+        {
             return Ok((path, Vec::new()));
         }
         let regions = if PROSE.contains(&snap.language.as_str()) {

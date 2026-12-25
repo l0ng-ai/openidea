@@ -13,7 +13,7 @@ import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
-import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type ScriptKind } from "./objects";
+import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type DbObjectRef, type ScriptKind } from "./objects";
 import {
   connectedTargets,
   createsDatabases,
@@ -23,10 +23,11 @@ import {
   openDialog,
   openSourceDialog,
   sourceById,
+  tableDropTarget,
   useDatabase,
 } from "./store";
 import { readClipboardPlainText } from "@/platform/clipboard";
-import { useRemote } from "@/platform/remote";
+import { commandSession } from "@/platform/hostCommands";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
 
 const act = (
@@ -134,7 +135,7 @@ function sqlScripts(n: DbNode, table: boolean): MenuItem {
 /** Export / Restore with the client tools of a PostgreSQL or MySQL node; they run on this machine, so not in remote windows. */
 function dumpItems(n: DbNode, restore: boolean): MenuItem[] {
   const source = sourceById(nodeTarget(n));
-  if (useRemote.getState().session) return [];
+  if (commandSession()) return [];
   const [dump, load] = dumpScope(n, source)
     ? ["db.dumpWithPgDump", "db.restoreWithPgRestore"]
     : mysqlDumpScope(n, source)
@@ -193,10 +194,29 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
       disabled: !connected,
     }),
     sep,
+    // Runs the picked script on every selected data source, one after the other.
+    { label: "SQL Scripts", submenu: [act("db.runSqlScript", sources[0]!)] },
+    sep,
     moveSourcesMenu(sources),
     sep,
     act("db.drop", sources[0]!, { label: tx`Remove ${count} Data Sources…` }),
   ];
+}
+
+function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefined {
+  const count = objects.length;
+  if (count <= 1) return undefined;
+  if (objects.some((object) => object.kind !== objects[0]!.kind)) return tx`Drop ${count} Objects…`;
+  switch (objects[0]?.kind) {
+    case "table":
+      return tx`Drop ${count} Tables…`;
+    case "view":
+      return tx`Drop ${count} Views…`;
+    case "materializedView":
+      return tx`Drop ${count} Materialized Views…`;
+    default:
+      return undefined;
+  }
 }
 
 /** Context menu of a tree node (`null`: the empty area). */
@@ -208,6 +228,14 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     const disabled = !databaseDropTarget(selected);
     builtin = builtin.map((item) =>
       "action" in item && item.action === "db.drop" ? { ...item, arg: selected, disabled } : item,
+    );
+  } else if (selected.some((node) => node.kind === "table")) {
+    const target = tableDropTarget(selected);
+    const label = target ? batchTableDropLabel(target.objects) : undefined;
+    builtin = builtin.map((item) =>
+      "action" in item && item.action === "db.drop"
+        ? { ...item, arg: selected, disabled: !target, ...(label ? { label } : {}) }
+        : item,
     );
   }
   let plugins: MenuItem[] = [];
@@ -295,10 +323,12 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
   const quickDoc = act("db.quickDoc", n);
-  const rename = act("db.rename", n, { disabled: !(n.kind === "source" || (o && canRename(driver, o))) });
-  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) });
+  const rename = act("db.rename", n, {
+    disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),
+  });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
+  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) || readOnly });
   const newSchema = newSchemaTarget(n) ? [act("db.newSchema", n, { disabled: readOnly })] : [];
   const navigation = (extra: MenuItem[] = []): MenuItem => ({
     label: "Navigation",
@@ -474,6 +504,7 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
       ];
     case "group":
     case "key":
+    case "check":
       return [
         ...(n.kind === "group" && n.group === "columns"
           ? [{ label: "New", icon: "plus", submenu: [act("db.newColumn", n, { disabled: !canModifyTable(driver) })] }]

@@ -183,6 +183,13 @@ pub(crate) fn serving_root(host: &Host, path: &Path, within: Option<&Path>) -> O
     Policy::current(host)?.resolve(path, within)
 }
 
+/// Why [`serving_root`] serves nothing for the existing `path`, and what to ask the user for.
+pub(crate) fn refusal(host: &Host, path: &Path) -> &'static str {
+    let policy = Policy::current(host);
+    let (mode, decisions) = policy.map_or_else(Default::default, |p| (Some(p.mode), p.decisions));
+    policy::refusal(mode.unwrap_or(McpBackgroundProjects::Off), &decisions, path)
+}
+
 /// How long a project may stay idle; `None` when `minutes` is 0 (never unloaded).
 fn idle_limit(minutes: u32) -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(u64::from(minutes.min(MAX_IDLE_MINUTES)) * 60))
@@ -268,8 +275,11 @@ impl BackgroundProjects {
         if let Some((project, call)) = self.reach(host, root, key) {
             return Ok((key.to_owned(), project, Some(call)));
         }
-        if let Some((window, project)) = host.window_project(root) {
-            return Ok((window, project, None));
+        let existing = host.window_project(root);
+        if let Some((window, project)) = existing.as_ref()
+            && !Host::is_retained(window)
+        {
+            return Ok((window.clone(), project.clone(), None));
         }
         let _opening = {
             let mut state = self.state.lock();
@@ -285,6 +295,10 @@ impl BackgroundProjects {
         };
         if serving_root(host, root, None).as_deref() != Some(root) {
             return Err(IdeError::unavailable(format!("{} is not served in the background", root.display())));
+        }
+        // Reuse the phone's silent view only if background policy allows this root.
+        if let Some((holder, project)) = existing {
+            return Ok((holder, project, None));
         }
         let limit = project_limit(host.global_settings.effective().mcp_server.background_project_limit);
         while self.state.lock().entries.len() >= limit {
@@ -443,11 +457,11 @@ impl BackgroundProjects {
 }
 
 impl Host {
-    /// The window, and its project, that has `root` open as a project (not in LightEdit).
+    /// A window with `root` open, falling back to a retained view if no window remains.
     pub(crate) fn window_project(&self, root: &Path) -> Option<(String, Arc<Project>)> {
         let projects = self.projects.read();
         let windows = projects.iter().filter(|(w, p)| !BackgroundProjects::is_key(w) && !p.light && p.root == root);
-        windows.min_by_key(|(w, _)| w.as_str()).map(|(w, p)| (w.clone(), p.clone()))
+        windows.min_by_key(|(w, _)| (Self::is_retained(w), w.as_str())).map(|(w, p)| (w.clone(), p.clone()))
     }
 
     /// Unloads the background projects the settings and trust decisions no longer serve:

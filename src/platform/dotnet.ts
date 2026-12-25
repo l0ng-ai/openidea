@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import { parseArgs, parseWindowsArgs } from "./commandLine";
 import { call, commands, ideEventsReady, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "./ipc";
 import { dirname, useProject } from "./project";
 import { tx } from "./i18n";
@@ -17,6 +18,10 @@ export interface DotnetProject {
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
   analyzers?: string[];
+  /** Names in the project folder that hold its file items: item files, and folders with items inside. */
+  itemNames?: string[];
+  /** File items from outside the project folder, under the name a solution shows them by (`Link`). */
+  linkedItems?: Array<{ path: string; link: string }>;
   packages: Array<{ id: string; version: string }>;
   test: boolean;
   runner: DotnetRunner;
@@ -40,6 +45,12 @@ export interface DotnetWorkspace {
   projects: DotnetProject[];
   solutions: DotnetSolution[];
   errors?: string[];
+}
+
+export function dotnetLaunchArgs(params: Readonly<Record<string, string>>, windows: boolean): string[] {
+  const override = params.programArgs?.trim() ? params.programArgs : undefined;
+  const text = override ?? params.profileArgs ?? "";
+  return windows && params.profileExecutable ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
 }
 
 export function dotnetConfig(args: string[], cwd: string): RunConfig {
@@ -149,7 +160,14 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
   return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
-const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+/**
+ * Whether a solution lists native C++ projects only, as CMake's Visual Studio generator writes. One
+ * without projects stays: a new solution is empty until a project is added.
+ */
+export const isNativeSolution = (projects: readonly string[]) =>
+  projects.length > 0 && projects.every((p) => /\.vcx?proj$/i.test(p));
+
+export const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
 
 /**
  * The solution folders of a `.sln` (folder-type projects, their `NestedProjects` parents and
@@ -234,6 +252,14 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
   return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
 }
 
+export const isXmlSolution = (path: string) => /\.slnx$/i.test(path);
+
+export function parseSolution(path: string, text: string): DotnetSolution {
+  const xml = isXmlSolution(path);
+  const folders = solutionFolders(text, xml, dirname(path));
+  return { path, projects: solutionPaths(text, xml, dirname(path)), ...(folders.length && { folders }) };
+}
+
 export function globalRunner(text: string): DotnetRunner {
   const json = JSON.parse(
     text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|,\s*(?=[}\]])/g, (token) =>
@@ -258,6 +284,42 @@ export async function runnerMode(dir: string): Promise<DotnetRunner> {
   return "vstest";
 }
 
+/** The item types a solution shows as a project's files, as Rider and Visual Studio do. */
+const FILE_ITEMS = [
+  "Compile",
+  "Content",
+  "None",
+  "EmbeddedResource",
+  "AdditionalFiles",
+  "Page",
+  "Resource",
+  "ApplicationDefinition",
+  "Folder",
+];
+
+/** A project's file items: the names in its folder that hold them, and the ones linked from elsewhere. */
+export function projectItems(
+  project: string,
+  items: Record<string, Array<Record<string, string>>>,
+): Required<Pick<DotnetProject, "itemNames" | "linkedItems">> {
+  const folder = dirname(project);
+  const names = new Map<string, string>();
+  const linked = new Map<string, { path: string; link: string }>();
+  for (const type of FILE_ITEMS)
+    for (const item of items[type] ?? []) {
+      if (!item.Identity || item.Visible?.toLowerCase() === "false") continue;
+      const path = dotnetAbsolutePath(folder, item.Identity).replace(/\/+$/, "");
+      const link = item.Link?.replace(/\\/g, "/");
+      if (link || !path.startsWith(`${folder}/`)) {
+        linked.set(path, { path, link: link || path.slice(path.lastIndexOf("/") + 1) });
+        continue;
+      }
+      const name = path.slice(folder.length + 1).split("/")[0]!;
+      if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+  return { itemNames: [...names.values()], linkedItems: [...linked.values()] };
+}
+
 export async function evaluateProject(
   path: string,
   configuration = "Debug",
@@ -273,7 +335,7 @@ export async function evaluateProject(
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
-        "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
+        `-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer,${FILE_ITEMS.join(",")}`,
       ],
       dirname(path),
       signal,
@@ -312,6 +374,7 @@ export async function evaluateProject(
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
+    ...projectItems(path, data.Items ?? {}),
     packages,
     test:
       p.IsTestProject === "true" ||
@@ -329,7 +392,19 @@ export async function evaluateProject(
   };
 }
 
-export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promise<DotnetWorkspace> {
+/** MSBuild evaluations run side by side: one at a time, a solution of 100 projects took half a minute. */
+const EVALUATION_CONCURRENCY = 4;
+
+/**
+ * The solutions and projects under `root`, each project evaluated with MSBuild. `onSolutions` gets
+ * the solutions as soon as their files are read, before any evaluation: their structure (folders,
+ * project files) needs none, so the Solution pane can show it while the projects are evaluated.
+ */
+export async function dotnetWorkspace(
+  root: string,
+  signal?: AbortSignal,
+  onSolutions?: (solutions: DotnetSolution[]) => void,
+): Promise<DotnetWorkspace> {
   const paths = new Set<string>();
   const solutions: DotnetSolution[] = [];
   const queue = [root];
@@ -347,29 +422,69 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
       else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
       else if (/\.slnx?$/i.test(entry.name)) {
         // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
-        const text = await call(commands.fsReadText(entry.path));
-        const xml = /\.slnx$/i.test(entry.name);
-        const projects = solutionPaths(text, xml, dirname(entry.path));
-        const folders = solutionFolders(text, xml, dirname(entry.path));
-        solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
+        const solution = parseSolution(entry.path, await call(commands.fsReadText(entry.path)));
+        const { projects } = solution;
+        if (isNativeSolution(projects)) continue;
+        solutions.push(solution);
         projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
       }
     }
   }
-  const projects: DotnetProject[] = [];
-  const errors: string[] = [];
-  for (const path of paths) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- `paths` grows with discovered references; cancellation and error order stay intact
-      const project = await evaluateProject(path, "Debug", "", signal);
-      projects.push(project);
-      project.references.forEach((reference) => paths.add(reference));
-    } catch (e) {
-      signal?.throwIfAborted();
-      errors.push(`${path}: ${String(e)}`);
-    }
-  }
-  return { projects, solutions, errors };
+  if (solutions.length) onSolutions?.(solutions);
+  // Results keep the discovery order of `paths`, which grows with the references found.
+  const results = new Map<string, DotnetProject | string>();
+  const toEvaluate = [...paths];
+  let next = 0;
+  // A pool: each finished evaluation may queue references, and frees its slot for them; done when
+  // the queue is drained and nothing runs. An abort rejects and starts nothing more.
+  await new Promise<void>((resolve, reject) => {
+    let running = 0;
+    let stopped = false;
+    const pump = () => {
+      if (stopped) return;
+      if (signal?.aborted) {
+        stopped = true;
+        signal.removeEventListener("abort", pump);
+        reject(signal.reason);
+        return;
+      }
+      while (running < EVALUATION_CONCURRENCY && next < toEvaluate.length) {
+        const path = toEvaluate[next++]!;
+        running++;
+        void evaluateProject(path, "Debug", "", signal)
+          .then(
+            (project) => {
+              results.set(path, project);
+              for (const reference of project.references)
+                if (!paths.has(reference)) {
+                  paths.add(reference);
+                  toEvaluate.push(reference);
+                }
+            },
+            (e: unknown) => {
+              results.set(path, `${path}: ${String(e)}`);
+            },
+          )
+          .finally(() => {
+            running--;
+            pump();
+          });
+      }
+      if (!running) {
+        stopped = true;
+        signal?.removeEventListener("abort", pump);
+        resolve();
+      }
+    };
+    signal?.addEventListener("abort", pump);
+    pump();
+  });
+  const ordered = [...paths].map((path) => results.get(path)!);
+  return {
+    projects: ordered.filter((r): r is DotnetProject => typeof r !== "string"),
+    solutions,
+    errors: ordered.filter((r): r is string => typeof r === "string"),
+  };
 }
 
 export function dotnetTestArgs(

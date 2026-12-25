@@ -11,21 +11,27 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext } from "@/editor/api";
+import {
+  blockRangeFormatter,
+  registerEditorContribution,
+  type EditorDocContext,
+  type WorkingCopyResolver,
+} from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { lspDoc } from "./lsp";
+import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
-import { completionExtension } from "./completion";
+import { registerKeyClaim } from "@/platform/keymap";
+import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
-import { navigationExtension } from "./navigation";
+import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
 import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
@@ -34,10 +40,14 @@ import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
+import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { pythonDocstringCompletionExtension } from "./semantic/python/docstringCompletion";
+import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
+import { installJavaModuleNavigationEvents } from "./javaModuleNavigation";
 import { installAvailabilityEvents } from "./availability";
 import { registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
 import { lspTheme } from "./theme";
@@ -46,7 +56,9 @@ import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
 import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
+import { lazyWhen } from "@/ui";
 import { MemberChooserDialog } from "./MemberChooserDialog";
+import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
@@ -55,7 +67,13 @@ import {
   pythonStubGutter,
   registerNavigationActions,
   springAopGutter,
+  springEventGutter,
+  recursionGutter,
+  lambdaGutter,
+  phpInheritDoc,
   springBeanGutter,
+  PythonCreateTestDialog,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
@@ -68,6 +86,8 @@ import {
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+
+const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -91,8 +111,11 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
+    blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -117,17 +140,42 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     completionExtension(),
     navigationExtension(),
     intentionsExtension(),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
   ];
 }
 
 /**
  * A diff pane showing a file's open document: hover / quick docs, ⌘/Ctrl-click
  * navigation and semantic highlighting, so colours match the editor while
- * reviewing. Editing features stay with text editors; panes without a document
- * (revisions) get nothing from the semantic extension (`docOf` is null).
+ * reviewing. Editing features are added only to editable panes (see
+ * {@link editableDiffLspExtensions}); panes without a document (revisions) get
+ * nothing from the semantic extension (`docOf` is null).
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
+}
+
+/** A pane showing a past revision: ⌘/Ctrl-click and the navigation actions continue in the working copy. */
+export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] {
+  return [workingCopyTarget.of(target), workingCopyNavigation()];
+}
+
+/**
+ * An editable diff pane showing a file's open document: the editing features of
+ * a text editor on top of the diff pane's review features (completion, the
+ * live-template completion source, parameter info, auto-import and imports on
+ * paste, JSX attribute values).
+ */
+function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
+  return [
+    signatureExtension(),
+    completionExtension(),
+    autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
+    jsxAttrValueExtension(ctx.language),
+    ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    importsOnPasteExtension(),
+  ];
 }
 
 /** Above the dialog (`--z-dialog`), as a popup opened from it. */
@@ -149,7 +197,13 @@ export function activateDiffLsp(): () => void {
   const disposers = [
     installAvailabilityEvents(),
     // These windows have no editor tabs, so only the diff panes get extensions.
-    registerEditorContribution({ id: "lsp", order: 50, extensions: () => [], diffExtensions: diffLspExtensions }),
+    registerEditorContribution({
+      id: "lsp",
+      order: 50,
+      extensions: () => [],
+      diffExtensions: diffLspExtensions,
+      diffEditExtensions: editableDiffLspExtensions,
+    }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
   ];
   return () => disposers.reverse().forEach((d) => d());
@@ -160,12 +214,16 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
+    installJavaModuleNavigationEvents(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      diffEditExtensions: editableDiffLspExtensions,
+      revisionExtensions: revisionLspExtensions,
       findPreviewExtensions: findPreviewLspExtensions,
     }),
     // After the run icons (order 55), as their own gutter column.
@@ -173,14 +231,30 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
     registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     registerEditorContribution({ id: "lsp.springAop", order: 59, extensions: springAopGutter }),
+    registerEditorContribution({ id: "lsp.springEvents", order: 60, extensions: springEventGutter }),
+    registerEditorContribution({ id: "lsp.recursiveCalls", order: 61, extensions: recursionGutter }),
+    registerEditorContribution({ id: "lsp.lambdas", order: 62, extensions: lambdaGutter }),
+    registerEditorContribution({ id: "lsp.phpInheritDoc", order: 63, extensions: phpInheritDoc }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
-    registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
+    registerEditorContribution({
+      id: "lsp.parameterTab",
+      order: 95,
+      extensions: () => parameterTabKeys,
+      diffEditExtensions: () => parameterTabKeys,
+    }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
+    registerOverlay({
+      id: "editor-lsp.goTypeFromJson",
+      component: lazyWhen(useTypeFromJsonOpen, () =>
+        import("./GoTypeFromJsonDialog").then((m) => m.GoTypeFromJsonDialog),
+      ),
+    }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
@@ -198,6 +272,7 @@ export function activate(): () => void {
       component: DocumentationWindow,
     }),
     registerLspActions(),
+    registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
     registerNavigationActions(),

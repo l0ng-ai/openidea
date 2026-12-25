@@ -30,3 +30,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.interactive {
+  border: none;
+  font-family: inherit;
+}
+.interactive:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.interactive:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.selected,
+.selected:hover {
+  background: var(--bg-tab-selected);
+  box-shadow: inset 0 0 0 1px var(--border-tab-selected);
+  color: var(--fg-strong);
+}

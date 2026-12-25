@@ -30,7 +30,9 @@ What each action runs:
 
 Maven and Gradle use the wrapper or installation configured in Settings (see below). A TypeScript project without a `tsconfig.json` but with a `build` script runs that script.
 
-Output streams into the **Build** tool window (bottom). Compiler errors and warnings are grouped by file, appear in the Problems view and are underlined in the editor. **Stop Build** cancels a running build.
+By default, builds run in the background and show progress in the status bar. The **Build** tool window opens on failure. To see the output after a successful build, click **Show Build** in the notification. You can change when the window opens under **Settings › Build, Execution, Deployment › Compiler**.
+
+The **Build** tool window streams the output. Compiler errors and warnings are grouped by file, appear in the Problems view and are underlined in the editor. **Stop Build** cancels a running build.
 
 ## Maven
 
@@ -38,10 +40,12 @@ When the project has a `pom.xml`, a **Maven** tool window appears on the right. 
 
 The tree shows **Profiles**, then each project with **Lifecycle**, **Plugins** (expand to see goals), **Dependencies**, **Run Configurations** and its modules. Double-click a goal to run it, or select several and run them together. Right-click a goal for **Run '…'**, **Debug '…'** and **Create Run Configuration…**. Running a goal from the tree creates a temporary run configuration.
 
+**Lifecycle** lists the nine basic phases (`clean` … `deploy`). Turn off **Show Basic Phases Only** in the tool window's **⋮** menu to list every phase, such as `generate-sources` or `integration-test`.
+
 Toolbar:
 
 - **Reload All Maven Projects** re-reads the POMs and dependency trees.
-- **Add Maven Projects** adds a `pom.xml` the import did not find. Right-click a project to unlink it.
+- **Add Maven Projects** adds a POM the import did not find: a `pom.xml`, or an alternate POM named `pom-*.xml` (for example `pom-dev.xml`), also one next to a `pom.xml` in the same folder. An alternate POM's project is shown as `pom-dev.xml (name)`, and its goals run with `-f pom-dev.xml`. Running or debugging a Java class still uses the folder's `pom.xml` when there is one. Right-click a project to unlink it.
 - **Run Maven Build** runs the selected goal.
 - **Execute Maven Goal…** opens a prompt with goal completion (`Tab` to complete, `Enter` to run). It also lists recent commands.
 - **Toggle Offline Mode** (`-o`) and **Toggle 'Skip Tests' Mode** (`-DskipTests`) apply to every Maven run.
@@ -50,13 +54,15 @@ Toolbar:
 
 Profile checkboxes in the tree apply to every Maven run as well.
 
+Right-click a dependency for **Jump to Source** (`F4`), which opens the module's `pom.xml` at its `<dependency>` (for a transitive dependency, the direct dependency that brings it in), or **Copy Coordinates**.
+
 ### Reloading after changes
 
-When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own.
+When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own. A top-level project whose files and settings are the same as in one of the last ten different syncs, for example after switching back to a branch, gets the results of that sync without running Maven, and the sync output says so. Projects that depend on SNAPSHOTs from outside the project or declare version ranges always run Maven, and so does **Reload All Maven Projects**.
 
 ### Editor support in `pom.xml`
 
-`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it.
+`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it. On a `<module>` (or Maven 4 `<subproject>`), it opens that module's `pom.xml`.
 
 ### Maven settings
 
@@ -64,7 +70,7 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 
 | Setting                                     | What it does                                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Delegate IDE build/run actions to Maven** | Run and Debug build Maven modules with Maven (`javac`) instead of jdtls                                                                                                  |
+| **Delegate IDE build/run actions to Maven** | Run and Debug build Maven modules with Maven instead of the IDE's Java build                                                                                             |
 | **Run tests using**                         | **OpenIDEA** (default): a JUnit 5 test run from the gutter starts on jdtls' test classpath, without Maven, with the module's Surefire configuration. **Maven**: Surefire |
 | **JRE**                                     | JDK for Maven sync, builds, goals and tests                                                                                                                              |
 | **Maven home path**                         | A Maven installation to use instead of the project's `mvnw`                                                                                                              |
@@ -75,15 +81,23 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Thread count**                            | Passed as `-T` (for example `4` or `2C`)                                                                                                                                 |
 | **Use Maven Daemon (mvnd)**                 | Runs builds, sync and run configurations through `mvnd`; falls back to `mvn` if it is missing or the JDK is older than 17                                                |
 
+**Open settings.xml** (Find Action, or the context menu of a module's `pom.xml`) opens the user settings file set above, else `~/.m2/settings.xml`, and creates it from a template first if it doesn't exist.
+
 ## Gradle
 
 When the project has Gradle build files, a **Gradle** tool window appears on the right. On first open, OpenIDEA reads the task list with Gradle in the background.
 
-The tree shows the root project with its **Tasks** (grouped), **Run Configurations** and subprojects. Double-click a task to run it. The toolbar has **Reload All Gradle Projects**, **Link Gradle Projects** (add a build the project did not find), **Run Gradle Task**, **Execute Gradle Task…**, **Toggle Offline Mode** (`--offline`) and **Analyze Dependencies…**.
+The tree shows the root project with its **Tasks** (grouped), **Run Configurations** and subprojects. Double-click a task to run it. The toolbar has **Reload All Gradle Projects**, **Link Gradle Projects** (add a build the project did not find), **Run Gradle Task**, **Execute Gradle Task…**, **Toggle Offline Mode** (`--offline`) and **Analyze Dependencies…**. Builds included with `includeBuild` are listed with their own tasks.
+
+Builds linked in IntelliJ IDEA (`.idea/gradle.xml`) are imported too, also when they are nested in another build. Once you link or unlink a build in OpenIDEA, the project's own list is used instead.
 
 When a build script changes, the tool window shows **Build files changed since the last reload** with a **Load Gradle Changes** button.
 
-In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows the declaration. In the catalog, `version.ref` and bundle members link to their entries.
+In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries, and one that names no entry gets a warning (the **Unresolved reference in version catalog** [inspection](/en/guide/inspections)).
+
+Convention plugins look entries up by name instead: `libs.findLibrary("spring-core")`, `findVersion`, `findBundle` and `findPlugin`. Navigation, hover and completion of the alias work there too, in Gradle scripts and in the Kotlin, Java and Groovy sources of `buildSrc` and included builds. For those sources, OpenIDEA reads the catalogs of the build that includes them, as Gradle does when the plugin is applied there.
+
+OpenIDEA reads unsaved catalog edits without running Gradle. Gradle automatically imports only `gradle/libs.versions.toml`. Declare other catalogs in `settings.gradle` or `settings.gradle.kts`. If the settings script computes the import path for a catalog named `tools`, OpenIDEA looks for `gradle/tools.versions.toml`. References in the catalog are case-sensitive and treat `-`, `_` and `.` as equivalent separators.
 
 ### Gradle settings
 

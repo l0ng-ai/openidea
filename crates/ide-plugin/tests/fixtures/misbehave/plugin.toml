@@ -15,8 +15,16 @@ id = "echo"
 title = "echo"
 
 [[contributes.commands]]
+id = "message"
+title = "message"
+
+[[contributes.commands]]
 id = "panic"
 title = "panic"
+
+[[contributes.commands]]
+id = "stderr"
+title = "stderr"
 
 [[contributes.commands]]
 id = "spin"

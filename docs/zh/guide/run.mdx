@@ -15,22 +15,23 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 打开项目时，OpenIDEA 会扫描构建文件（文件夹里包含多个项目时也会扫描嵌套项目），列出能运行的内容：
 
-| 构建文件                                                                                        | 生成的配置                                                                                                                         |
-| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`                                                                                  | 每个 `scripts` 条目一个，使用锁文件对应的包管理器（npm、pnpm、yarn 或 bun）。`test`、`test:*`、`jest`、`vitest` 脚本会标记为测试。 |
-| `deno.json` / `deno.jsonc`                                                                      | Deno task                                                                                                                          |
-| `playwright.config.*`                                                                           | 运行 `playwright test` 的脚本是测试配置；没有这样的脚本时为 `npx playwright test`                                                  |
-| `cypress.config.*` / `cypress` 依赖                                                             | 运行 `cypress run` 的脚本是测试配置；没有这样的脚本时为 `npx cypress run`（Cypress 配置）                                          |
-| `Cargo.toml`                                                                                    | 每个二进制一个 `cargo run`，以及 `cargo test`、`cargo build`；包含 workspace 成员                                                  |
-| `build.gradle(.kts)` / `pom.xml`                                                                | Gradle、Maven 运行配置                                                                                                             |
-| `go.mod` / `go.work`                                                                            | Go 程序和测试                                                                                                                      |
-| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django、Flask 和 FastAPI 应用                                                                                 |
-| `composer.json`、`phpunit.xml`                                                                  | PHPUnit                                                                                                                            |
-| Ruby 项目（`Gemfile`、`Rakefile` 等）                                                           | Rake task、RSpec、Minitest                                                                                                         |
-| `CMakeLists.txt`                                                                                | CMake 构建和运行目标                                                                                                               |
-| `.csproj` / `.sln`                                                                              | .NET 项目和测试                                                                                                                    |
-| `Makefile`、`justfile`                                                                          | Make、just 目标                                                                                                                    |
-| `project.godot`                                                                                 | Godot                                                                                                                              |
+| 构建文件                                                                                        | 生成的配置                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `package.json`                                                                                  | 每个 `scripts` 条目一个，使用锁文件对应的包管理器（npm、pnpm、yarn 或 bun）。`test`、`test:*`、`jest`、`vitest` 脚本会标记为测试。                     |
+| `deno.json` / `deno.jsonc`                                                                      | Deno task                                                                                                                                              |
+| `playwright.config.*`                                                                           | 运行 `playwright test` 的脚本是测试配置；没有这样的脚本时为 `npx playwright test`                                                                      |
+| `cypress.config.*` / `cypress` 依赖                                                             | 运行 `cypress run` 的脚本是测试配置；没有这样的脚本时为 `npx cypress run`（Cypress 配置）                                                              |
+| `Cargo.toml`                                                                                    | 每个二进制一个 `cargo run`，以及 `cargo test`、`cargo build`；包含 workspace 成员                                                                      |
+| `build.gradle(.kts)` / `pom.xml`                                                                | Gradle、Maven 运行配置                                                                                                                                 |
+| `go.mod` / `go.work`                                                                            | Go 程序和测试                                                                                                                                          |
+| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django、Flask 和 FastAPI 应用                                                                                                     |
+| `composer.json`、`phpunit.xml`                                                                  | PHPUnit                                                                                                                                                |
+| Ruby 项目（`Gemfile`、`Rakefile` 等）                                                           | Rake task、RSpec、Minitest                                                                                                                             |
+| `gleam.toml`                                                                                    | `gleam test`；主模块（`src/<name>.gleam`）定义了 `pub fn main` 时还有 `gleam run`。两者都使用项目为 mise 或 asdf 固定的 Gleam、Erlang 和 rebar3 版本。 |
+| `CMakeLists.txt`                                                                                | CMake 构建和运行目标                                                                                                                                   |
+| `.csproj` / `.sln`                                                                              | .NET 项目和测试                                                                                                                                        |
+| `Makefile`、`justfile`                                                                          | Make、just 目标                                                                                                                                        |
+| `project.godot`                                                                                 | Godot                                                                                                                                                  |
 
 插件也可以提供检测器。构建文件变化时检测到的配置会自动重新加载；需要手动刷新时，在“查找操作”里运行 **重新加载运行配置**。
 
@@ -51,6 +52,8 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
   </Step>
   <Step title="保存下来">上下文运行生成的是临时配置。打开配置选择器，选择 **保存“…”配置**，就能把它转成用户配置。</Step>
 </Steps>
+
+在 Terraform 或 OpenTofu 文件（`.tf`、`.tofu`）中，▶ 图标位于第一个块旁边，可以在该文件所在的文件夹里运行 `init`、`validate`、`plan`、`apply` 或 `destroy`。命令在终端中运行，因此 `apply` 和 `destroy` 会照常要求确认。菜单还会列出该文件夹的其他 Terraform 配置，并在文件夹尚未初始化时给出提示。文件夹里有 `.tofu` 文件，或锁文件由 `tofu init` 生成时，使用 `tofu` 命令；两者都没有而您的配置只使用 `tofu` 时也是如此。
 
 测试运行过后，装订区图标会变成绿色或红色，表示该测试上一次的结果。
 
@@ -81,6 +84,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 - **添加新配置**（`⌘N` / `Ctrl+N`，或 `Alt+Insert`）：弹出配置类型列表。
 - **复制配置**、**创建新文件夹**、**上移** / **下移**：整理列表。按 `Delete` 删除选中项。
+- **排序配置**：按名称排序选中配置所在类型或文件夹中已保存的配置。文件夹保持在前，自动检测的配置和临时配置位置不变。
 - **编辑配置模板…**：设置每种类型新建配置时的默认值。
 - **存储为项目文件**：决定配置保存在哪里（见下文“配置的存储位置”）。
 - **修改选项**（`⌥M` / `Alt+M`）：往表单里加可选字段。
@@ -111,9 +115,9 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 ### 通用字段
 
-- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python 和 Node.js 配置（用 tsx 运行的 Node.js 暂不支持），Docker 或 Compose 目标中还可以调试 PHP 配置，见 [Python 调试](/zh/languages/python#调试)、[JavaScript 调试](/zh/languages/javascript#调试) 与 [PHP 调试](/zh/languages/php#调试)。参见 [SSH](/zh/guide/remote/ssh)。
-- **工作目录**：相对于项目根目录，留空即项目根目录。可以使用路径宏 `$PROJECT_DIR$`、`$ContentRoot$`、`$MODULE_DIR$`、`$MODULE_WORKING_DIR$` 和 `$USER_HOME$`，在配置启动时展开，因此共享的配置在每台机器上都能用。
-- **环境变量**：`VAR=value` 形式，用 `;` 分隔。点旁边的列表按钮打开“环境变量”对话框，可以关闭 **包括系统环境变量**。
+- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python、Node.js 和 Go 配置（用 tsx 运行的 Node.js 暂不支持），Docker 或 Compose 目标中还可以调试 PHP 配置，见 [Python 调试](/zh/languages/python#调试)、[JavaScript 调试](/zh/languages/javascript#调试)、[Go 调试](/zh/languages/go#调试) 与 [PHP 调试](/zh/languages/php#调试)。参见 [SSH](/zh/guide/remote/ssh)。
+- **工作目录**：相对于项目根目录，留空即项目根目录。可以使用路径宏 `$PROJECT_DIR$`、`$ContentRoot$`、`$MODULE_DIR$`、`$MODULE_WORKING_DIR$`、`$ModuleFileDir$` 和 `$USER_HOME$`，在配置启动时展开，因此共享的配置在每台机器上都能用。
+- **环境变量**：`VAR=value` 形式，用 `;` 分隔。运行和调试时，变量值中的路径宏会按工作目录的规则展开。例如，`.openidea/run.toml` 中的 `APP_CONF_PATH=$PROJECT_DIR$/cmd/server` 会保留宏，方便在不同机器上使用。点旁边的列表按钮打开“环境变量”对话框，可以关闭 **包括系统环境变量**。
 - **调试适配器**：按“调试”时这个配置使用哪个调试器（如 `debugpy`、`js-debug`、`codelldb`、`delve`）。
 
 ### 环境变量与 `.env` 文件
@@ -147,9 +151,11 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 - **运行 Shell 命令**
 - **激活工具窗口**
 
+外部工具的文件宏（`$FilePath$`、`$FileDir$`、`$FileName$` 等）在项目视图获得焦点时使用其中选中的文件或文件夹，否则使用编辑器中打开的文件。选中文件夹时，`$FileDir$` 和 `$FilePath$` 都是该文件夹本身，`$FileName$` 是它的名称。
+
 Java、Maven、Gradle 配置还可以通过 **构建** 选项决定启动前怎么构建：**自动（增量）**、**构建（Make）**、**重新构建**、**不构建** 或 **构建，不检查错误**。
 
-Maven 模块在 **自动** 和 **构建（Make）** 时由 jdtls（ECJ）构建，**重新构建** 时由 Maven 构建。打开 **设置 › 构建、执行、部署 › Maven › 将 IDE 构建/运行操作委托给 Maven** 后每次都用 Maven（项目的 `javac`）构建；编辑器的 **问题** 仍来自 jdtls。
+Maven 模块由 IDE 自己的 Java 构建来编译：用 Maven 给编译器的配置运行 `javac`，输出写到模块的 `target/classes` 和 `target/test-classes`。它不能构建的模块（例如 Kotlin）由 Maven 构建。打开 **设置 › 构建、执行、部署 › Maven › 将 IDE 构建/运行操作委托给 Maven** 后，所有模块都用 Maven 构建；编辑器的 **问题** 仍来自 jdtls。
 
 ### 复合配置
 
@@ -159,9 +165,10 @@ Maven 模块在 **自动** 和 **构建（Make）** 时由 jdtls（ECJ）构建�
 
 每次启动都会在底部的 **运行** 工具窗口里开一个标签页。工具栏有 **重新运行**、**调试**、**重新运行失败的测试**（测试运行时）、**更新应用**、**查找…**、**滚动到末尾**、**软换行**、**全部清除** 和 **编辑配置…**。
 
-- 输出里的文件路径和堆栈帧都可以点击跳转。工具栏的 **沿堆栈跟踪向上** / **沿堆栈跟踪向下**（或 **上一个 / 下一个匹配项**，`⌥⌘↑` / `⌥⌘↓`，Windows 和 Linux 上为 `Ctrl+Alt+↑` / `Ctrl+Alt+↓`）选中上一个 / 下一个链接并打开它；折叠起来的行里的链接会跳过。测试运行时这两个快捷键改为在失败的测试之间跳转。
+- 输出里的文件路径和堆栈帧都可以点击跳转。在 Java 或 Kotlin 程序的日志行中，指针移到该行时，记录器的类名（`com.acme.OrderService`，也包括缩写形式 `c.a.OrderService`）会变成跳转到该类的链接。工具栏的 **沿堆栈跟踪向上** / **沿堆栈跟踪向下**（或 **上一个 / 下一个匹配项**，`⌥⌘↑` / `⌥⌘↓`，Windows 和 Linux 上为 `Ctrl+Alt+↑` / `Ctrl+Alt+↓`）选中上一个 / 下一个链接并打开它；折叠起来的行里的链接会跳过。测试运行时这两个快捷键改为在失败的测试之间跳转。
 - 重复的行可以折叠。折叠规则、缓冲区大小和控制台编码在 **设置 › 构建、执行、部署 › 控制台** 中配置。控制台右键菜单中的 **折叠与此类似的行** 会打开该页面，并把选中的文本（或右键所在的行）添加为折叠规则。
 - 控制台右键菜单中的 **使用 Google 搜索** 会在浏览器中搜索选中的输出（例如一条错误信息）。
+- 控制台右键菜单中的 **与剪贴板比较** 会打开剪贴板与选中输出的差异对比；未选中任何内容时与全部输出比较。
 - 日志行可按级别着色（`ERROR`、`WARN`、`INFO`、`DEBUG`、`TRACE`）；程序自行输出的颜色保持不变。默认关闭，可在 **设置 › 构建、执行、部署 › 控制台** 开启并修改颜色。
 - 测试运行时，标签页会在输出旁显示测试树，参见[测试](/zh/guide/testing)。
 
@@ -172,7 +179,7 @@ Maven 模块在 **自动** 和 **构建（Make）** 时由 jdtls（ECJ）构建�
 “查找操作”里有两个导入操作（对话框里也有入口）：
 
 - **从 .vscode/launch.json 导入运行配置**：导入 Python 和 Node.js 的 launch / attach 配置、Dart 的 launch 配置（Flutter 应用导入为 Flutter 配置）以及 compounds。`${workspaceFolder}`、`${env:NAME}` 这类含义固定的变量会被替换；用到 `${file}`、`${input:…}`、`${command:…}` 的条目会被跳过。
-- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/*.run.xml`、`.idea/runConfigurations/*.xml` 和 `.idea/workspace.xml`。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Go、Flutter 和复合配置会被转换，其他类型跳过。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
+- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/**/*.run.xml`、`.idea/runConfigurations/**/*.xml`（含子目录）和 `.idea/workspace.xml`，包括项目里向下两层以内的 IDEA 项目（例如一个文件夹下有多个仓库，各自带 `.run`），其中 `$PROJECT_DIR$` 指该项目自己的文件夹。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Maven、Go、Flutter、Docker（Dockerfile 构建/运行、Docker 镜像、Docker Compose）和复合配置会被转换，其他类型跳过。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
 
 导入完成后会有通知告诉你导入了多少、哪些被跳过以及原因。
 

@@ -4,7 +4,9 @@
  * default, no explicit program) with any saved command as its first input, and
  * closing ends the PTY.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useProject } from "@/platform/project";
+import { provideEditorService, useEditorTabTitles, type EditorService } from "@/workbench/contributions";
 import { useClis } from "./cli";
 import { TerminalSession } from "./session";
 import {
@@ -17,6 +19,7 @@ import {
   disposeAllClis,
   disposeCli,
   isCliSession,
+  reattachCli,
   startCli,
 } from "./cliSessions";
 
@@ -27,6 +30,7 @@ const ipc = vi.hoisted(() => ({
     fsEntryKind: vi.fn(),
     findFiles: vi.fn(),
     termSpawn: vi.fn(),
+    termAttach: vi.fn(),
     termKill: vi.fn(),
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
@@ -80,6 +84,26 @@ describe("terminal editor sessions", () => {
     await feed("\x1b]0;claude\x07");
     expect(toolWindow).not.toHaveBeenCalled();
     expect(useClis.getState().sessions["cli:moved"]?.appTitle).toBe("claude");
+  });
+
+  it("re-renders the editor tab titles only when the title the tab shows can change", async () => {
+    useProject.setState({ settings: { terminal: { appTitleAsTabName: "always" } } as never });
+    try {
+      const feed = await start(startCli("cli:titled", "/repo", ""));
+      const revision = () => useEditorTabTitles.getState().revision;
+      const before = revision();
+      await feed("\x1b]0;Test Title\x07");
+      expect(useClis.getState().sessions["cli:titled"]?.appTitle).toBe("Test Title");
+      expect(revision()).toBe(before + 1);
+      // Output that leaves the title alone does not touch the tab strip.
+      await feed("hello\r\n");
+      await feed("\x1b]0;Test Title\x07");
+      expect(revision()).toBe(before + 1);
+      await feed("\x1b]2;pi\x07");
+      expect(revision()).toBe(before + 2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("runs the saved command as the login shell's first input", async () => {
@@ -160,5 +184,66 @@ describe("terminal editor sessions", () => {
     disposeAllClis();
     expect(ipc.commands.termKill).toHaveBeenCalledTimes(2);
     expect(useClis.getState().sessions).toEqual({});
+  });
+});
+
+describe("a terminal editor tab whose session ends", () => {
+  const closeInput = vi.fn(async () => true);
+  beforeEach(() => provideEditorService({ closeInput } as unknown as EditorService));
+  afterEach(() => {
+    provideEditorService(undefined);
+    useProject.setState({ settings: null });
+  });
+
+  /** The backend reports the exit; the session tells its owner once the last output has landed. */
+  const exit = async (session: TerminalSession) => {
+    vi.useFakeTimers();
+    try {
+      await session.exited(0);
+      await vi.runAllTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(session.state.status).toBe("exited");
+  };
+
+  it("closes when the session was moved from the tool window", async () => {
+    const session = new TerminalSession({ key: "s4", cwd: "/repo", onChange() {}, onFocus() {} });
+    await start(session);
+    adoptCli("cli:e1", session);
+    await exit(session);
+    // The tab's key, not the one the session had in the tool window.
+    expect(closeInput).toHaveBeenCalledExactlyOnceWith("cli:e1");
+  });
+
+  it("closes when the session was started in the editor", async () => {
+    const session = startCli("cli:e2", "/repo", "");
+    await start(session);
+    await exit(session);
+    expect(closeInput).toHaveBeenCalledExactlyOnceWith("cli:e2");
+  });
+
+  it("closes when the session was reattached", async () => {
+    ipc.commands.termAttach.mockResolvedValueOnce({ session: { id: 43, title: "zsh", cwd: "/repo" }, buffered: "" });
+    expect(await reattachCli("cli:e3", 43, "/repo")).toBe(true);
+    await exit(cliSession("cli:e3")!);
+    expect(closeInput).toHaveBeenCalledExactlyOnceWith("cli:e3");
+  });
+
+  it("stays with Close session when it ends off", async () => {
+    useProject.setState({ settings: { terminal: { closeOnExit: false } } as never });
+    const session = startCli("cli:e4", "/repo", "");
+    await start(session);
+    await exit(session);
+    expect(closeInput).not.toHaveBeenCalled();
+  });
+
+  it("stays when the program's tab is kept", async () => {
+    const command = { program: "php", args: ["artisan", "about"], keepOpen: true };
+    const session = new TerminalSession({ key: "s5", cwd: "/repo", command, onChange() {}, onFocus() {} });
+    await start(session);
+    adoptCli("cli:e5", session);
+    await exit(session);
+    expect(closeInput).not.toHaveBeenCalled();
   });
 });

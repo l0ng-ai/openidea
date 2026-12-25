@@ -1,3 +1,4 @@
+import "./index";
 import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { completedSyntaxTree } from "@/test/syntax";

@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
-import { call, commands, isCancelled, nextRequestId, type ProjectDiscovery, type RequestId } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isCancelled,
+  nextRequestId,
+  type ProjectDiscovery,
+  type RequestId,
+  type WorkspaceCreated,
+} from "@/platform/ipc";
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { useRemote } from "@/platform/remote";
+import { ask } from "@/workbench/messages";
 import { openRemoteProject } from "@/workbench/projectWindow";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { basename, dirname, useProject } from "@/platform/project";
@@ -10,6 +19,9 @@ import { tx } from "@/platform/i18n";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, T } from "@/ui";
 import { openProjectWithPolicy } from "./windows";
 import styles from "./WorkspaceDialog.module.css";
+
+/** Projects of an existing workspace named in the question about it. */
+const MAX_NAMED_PROJECTS = 5;
 
 const useWorkspaceDialog = create<{ mode: "create" | "manage" | null }>(() => ({ mode: null }));
 export const showWorkspaceDialog = (mode: "create" | "manage") => useWorkspaceDialog.setState({ mode });
@@ -19,11 +31,36 @@ export function WorkspaceDialogHost() {
   return mode ? <WorkspaceDialog mode={mode} onClose={() => useWorkspaceDialog.setState({ mode: null })} /> : null;
 }
 
+/** Names the workspace that is already at the chosen location and asks what to do with it. */
+async function askExisting({ root, workspace, open }: Exclude<WorkspaceCreated, string>) {
+  const shown = workspace.projects.slice(0, MAX_NAMED_PROJECTS).map(basename).join(", ");
+  const count = workspace.projects.length - MAX_NAMED_PROJECTS;
+  const names = count > 0 ? tx`${shown} and ${count} more` : shown;
+  const found = names
+    ? tx`${root} already contains the workspace "${workspace.name}" with these projects: ${names}.`
+    : tx`${root} already contains the workspace "${workspace.name}". It has no projects.`;
+  const replacing = open
+    ? tx("It is open in a window. To change its projects, use Manage Workspace there.")
+    : tx("Replacing it changes its name and project list. Project folders stay in place.");
+  const { button } = await ask({
+    title: "Workspace Already Exists",
+    body: `${found}\n\n${replacing}`,
+    icon: "warning",
+    buttons: [
+      ...(open ? [] : [{ id: "replace", label: "Replace" }]),
+      { id: "open", label: "Open Existing", primary: true },
+    ],
+  });
+  return button;
+}
+
 function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose: () => void }) {
   const project = useProject.getState().project;
   const workspace = mode === "manage" ? project?.workspace : null;
   const [name, setName] = useState(workspace?.name ?? "Workspace");
   const [path, setPath] = useState(workspace ? project!.root : project ? `${dirname(project.root)}/workspace` : "");
+  const locationRef = useRef<HTMLInputElement>(null);
+  const returnToLocation = useRef(false);
   const [projects, setProjects] = useState<string[]>(
     workspace?.projects ?? (project && !project.workspace ? [project.root] : []),
   );
@@ -46,6 +83,26 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
       }
     };
   }, []);
+  // The proposed location is often taken by the workspace created there before.
+  const [proposed] = useState(path);
+  useEffect(() => {
+    if (mode !== "create" || !proposed) return;
+    let live = true;
+    const parent = dirname(proposed);
+    call(commands.scaffoldFreeName(parent, basename(proposed)))
+      .then((free) => live && setPath((current) => (current === proposed ? `${parent}/${free}` : current)))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [mode, proposed]);
+  // The form stays disabled until the prompt closes and the save finishes.
+  useEffect(() => {
+    if (!busy && returnToLocation.current) {
+      returnToLocation.current = false;
+      locationRef.current?.focus();
+    }
+  }, [busy]);
   const disabled = busy || scanning;
   const add = (value: string) => {
     const path = value.trim();
@@ -89,6 +146,35 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
       }
     }
   };
+  /** Asks about trust for the `included` projects the workspace does not have yet; false: one is restricted. */
+  const confirmAdded = async (included: string[], linked: string[]): Promise<boolean> => {
+    for (const path of included.filter((p) => !linked.includes(p))) {
+      // oxlint-disable-next-line no-await-in-loop -- trust prompts are modal and must not stack for multiple paths
+      await confirmProjectTrust(path);
+      // oxlint-disable-next-line no-await-in-loop -- the status check follows this path's trust confirmation
+      if (!(await call(commands.projectTrustStatus(path))).trusted) {
+        setError(
+          tx`Cannot attach ${path} because it is restricted. Open it separately and choose Trust Project, then attach it again.`,
+        );
+        return false;
+      }
+    }
+    return true;
+  };
+  /**
+   * The workspace to open: the new one, or the one already there, which a window may have `open`;
+   * null: back to the form.
+   */
+  const createWorkspace = async (
+    included: string[],
+    replace = false,
+  ): Promise<{ root: string; open: boolean } | null> => {
+    const result = await call(commands.workspaceCreate(path.trim(), name.trim(), included, replace));
+    if (typeof result === "string") return { root: result, open: false };
+    const choice = await askExisting(result);
+    if (choice === "open") return result;
+    return choice === "replace" ? createWorkspace(included, true) : null;
+  };
   const save = async () => {
     if (disabled || discovery) return;
     setBusy(true);
@@ -96,23 +182,19 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     try {
       const included = adding.trim() ? [...new Set([...projects, adding.trim()])] : projects;
       if (mode === "create") {
-        const root = await call(commands.workspaceCreate(path.trim(), name.trim(), included));
+        // Unless the dialog closes: the prompts about trust and an existing workspace took the focus.
+        returnToLocation.current = true;
+        const chosen = (await confirmAdded(included, [])) ? await createWorkspace(included) : null;
+        if (!chosen) return;
+        const { root, open } = chosen;
         // Created on this window's host: a remote window opens it there too.
         const remote = useRemote.getState().session;
         if (remote) await openRemoteProject(remote.target, root);
-        else await openProjectWithPolicy(root);
+        // Its window comes to the front without the question where to open it.
+        else if (!open || (await call(commands.windowOpenProject(root, false, [], false))).kind !== "focused")
+          await openProjectWithPolicy(root);
       } else {
-        for (const path of included.filter((p) => !workspace?.projects.includes(p))) {
-          // oxlint-disable-next-line no-await-in-loop -- trust prompts are modal and must not stack for multiple paths
-          await confirmProjectTrust(path);
-          // oxlint-disable-next-line no-await-in-loop -- the status check follows this path's trust confirmation
-          if (!(await call(commands.projectTrustStatus(path))).trusted) {
-            setError(
-              tx`Cannot attach ${path} because it is restricted. Open it separately and choose Trust Project, then attach it again.`,
-            );
-            return;
-          }
-        }
+        if (!(await confirmAdded(included, workspace?.projects ?? []))) return;
         const updated = await call(commands.workspaceUpdate(name.trim(), included));
         useProject.setState({ project: updated, settings: updated.settings });
       }
@@ -233,6 +315,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
           <T>Location</T>
           <div className={styles.row}>
             <Input
+              ref={locationRef}
               aria-label="Workspace location"
               value={path}
               disabled={disabled || mode === "manage"}

@@ -4,12 +4,13 @@ import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { hasFileType } from "@/platform/fileTypes";
 import { call, commands, isTauri, type Browser } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { hasIcon } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 
-/** Django and Jinja2 templates are HTML files retyped (by the banner, or in `templates`): they keep the preview. */
-const HTML_LANGUAGES = ["html", "django-html", "jinja-html"];
+/** Django, Jinja2 and Go templates are HTML files retyped (by the banner, or in `templates`): they keep the preview. */
+const HTML_LANGUAGES = ["html", "django-html", "jinja-html", "gohtml"];
 const HTML_EXTENSIONS = new Set(["html", "htm", "xhtml", "shtml"]);
 
 /** Files that get the browser bar and the built-in preview: HTML by Settings › File Types. */
@@ -39,6 +40,27 @@ export const browserIcon = (id: string) => (hasIcon(`browser-${id}`) ? `browser-
 
 /** Editor tabs showing the built-in preview beside the editor (each split pane has its own). */
 export const useWebPreview = create<Record<string, boolean>>(() => ({}));
+
+/** Paths explicitly switched to Built-in Preview; consumed reactively by `WebEditor` regardless of mount order. */
+export const usePendingWebPreview = create<Record<string, boolean>>(() => ({}));
+
+export function requestPreviewOnMount(path: string) {
+  usePendingWebPreview.setState({ [ipcPath(path)]: true });
+}
+
+export function consumePreviewOnMount(path: string) {
+  const key = ipcPath(path);
+  usePendingWebPreview.setState((s) => {
+    if (!s[key]) return s;
+    const next = { ...s };
+    delete next[key];
+    return next;
+  }, true);
+}
+
+export function clearPendingPreviews() {
+  usePendingWebPreview.setState({}, true);
+}
 
 export function togglePreview(tabId: string, on = !useWebPreview.getState()[tabId]) {
   useWebPreview.setState({ [tabId]: on });

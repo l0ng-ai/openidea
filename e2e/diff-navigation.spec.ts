@@ -119,6 +119,138 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(toolbar).not.toContainText("0 included");
 });
 
+// #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
+// the text moved right and the caret stayed drawn where the text had been.
+const recheckCases = [
+  { name: "an edit is rechecked", from: "hunk", to: "hunk", long: false },
+  { name: "an edit is rechecked, with a long line", from: "hunk", to: "hunk", long: true },
+  { name: "the first change shows the column", from: "empty", to: "hunk", long: false },
+  { name: "an edit back to the original hides the column", from: "hunk", to: "empty", long: false },
+  { name: "a failed recheck hides the column", from: "hunk", to: "throw", long: false },
+] as const;
+for (const { name, from, to, long } of recheckCases) {
+  test(`keeps the caret at the typed text when ${name}`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    await page.evaluate(
+      async ({ from, long }) => {
+        const path = "/dev/acme-api/version.d.ts";
+        const first = long ? `interface Version { // ${"x".repeat(600)}` : "interface Version {";
+        const before = `${first}\n  id: string;\n}\n`;
+        const after = `${first}\n  id: string;\n  checksum?: string; // \n}\n`;
+        const state = window as unknown as { recheck: string };
+        state.recheck = from;
+        const handlers = window.__ipc.handlers;
+        handlers.vcs_file_at = () => before;
+        handlers.vcs_diff_hunks = () => {
+          if (state.recheck === "throw") throw new Error("unavailable");
+          if (state.recheck === "empty") return [];
+          return [{ kind: "added", start: 2, lines: 1, oldStart: 2, oldLines: 0, oldText: "" }];
+        };
+        handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+        const backendPath = "/src/editor/core/backend.ts";
+        const { docBackend } = await import(/* @vite-ignore */ backendPath);
+        (docBackend() as MemoryBackend).files.set(path, after);
+        const storePath = "/src/features/vcs/store.ts";
+        const { useVcs } = await import(/* @vite-ignore */ storePath);
+        const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+        useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(/* @vite-ignore */ inputPath);
+        await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+      },
+      { from, long },
+    );
+
+    const right = page.locator(".cm-merge-b");
+    const marker = right.locator(".cm-include-hunk");
+    await expect(right.locator(".cm-content")).toBeVisible();
+    await expect(marker).toHaveCount(from === "hunk" ? 1 : 0);
+    await right.locator(".cm-line").nth(2).click();
+    await page.keyboard.press("End");
+    await page.evaluate((to) => ((window as unknown as { recheck: string }).recheck = to), to);
+    await page.keyboard.type("md");
+    // The column is back, or gone, once the edit has been rechecked.
+    if (to === "hunk") await expect(marker).toBeEnabled();
+    else await expect(right.locator(".cm-include-control")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+            cmTile: { view: EditorView };
+          };
+          const view = content.cmTile.view;
+          const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+          return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+        }),
+      )
+      .toBeLessThan(3);
+  });
+}
+
+test("keeps the gutter width and caret when an existing hunk is offscreen", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: false }));
+    const path = "/dev/acme-api/version.d.ts";
+    const lines = Array.from({ length: 500 }, (_, i) => "// line " + i);
+    const before = lines.join("\n") + "\n";
+    lines[450] = "// existing change";
+    const after = lines.join("\n") + "\n";
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    handlers.vcs_diff_hunks = ({ newText }) => {
+      const hunk = (start: number) => ({
+        kind: "modified",
+        start,
+        lines: 1,
+        oldStart: start,
+        oldLines: 1,
+        oldText: "// line " + start + "\n",
+      });
+      return newText === after ? [hunk(450)] : [hunk(2), hunk(450)];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+  const right = page.locator(".cm-merge-b");
+  const marker = right.locator(".cm-include-hunk");
+  const gutter = right.locator(".cm-include-gutter");
+  await expect(right.locator(".cm-content")).toBeVisible();
+  await expect(marker).toHaveCount(1);
+  await right.locator(".cm-content").evaluate((content) => {
+    const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).to }, scrollIntoView: true });
+    view.focus();
+  });
+  await expect(marker).toHaveCount(0);
+  await expect.poll(async () => (await gutter.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+  const width = (await gutter.boundingBox())!.width;
+  await page.keyboard.type("md");
+  await expect(marker).toBeEnabled();
+  expect((await gutter.boundingBox())!.width).toBe(width);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+          cmTile: { view: EditorView };
+        };
+        const view = content.cmTile.view;
+        const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+        return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+      }),
+    )
+    .toBeLessThan(3);
+});
+
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
   const toolbar = await openChain(page);
   await page.setViewportSize({ width: 400, height: 600 });
@@ -139,7 +271,8 @@ test("a narrow diff keeps navigation, settings and the difference count visible"
     });
   });
   expect(clipped).toEqual([]);
-  await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
+  await toolbar.getByRole("button", { name: "Diff Options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
   await toolbar.getByRole("button", { name: "Next Difference", exact: true }).click();
@@ -229,7 +362,7 @@ test("a medium-width diff keeps its full status beside the viewer tools", async 
 
   const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
   const status = toolbar.getByText("Contents differ only in line separators", { exact: true });
-  const settings = toolbar.getByRole("button", { name: "Settings", exact: true });
+  const settings = toolbar.getByRole("button", { name: "Diff Options", exact: true });
   await expect(status).toBeVisible();
   expect((await toolbar.boundingBox())!.width).toBeGreaterThan(380);
   await expect.poll(() => status.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
@@ -241,6 +374,7 @@ test("a medium-width diff keeps its full status beside the viewer tools", async 
   await expect(toolbar.getByRole("button", { name: "Compare Next File", exact: true })).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "Unified Viewer", exact: true })).toBeHidden();
   await settings.click();
+  await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
 });
@@ -295,11 +429,17 @@ test("maximizes a diff preview tab and restores its previous layout", async ({ w
   const project = page.getByRole("tree", { name: "Project", exact: true });
   await expect(project).toBeVisible();
   const before = (await viewer.boundingBox())!;
-  await toolbar.getByRole("button", { name: "Maximize Editor", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   await expect(project).toBeHidden();
   await expect.poll(async () => (await viewer.boundingBox())!.width).toBeGreaterThan(before.width + 100);
   await expect(toolbar).toContainText("1 difference");
-  await toolbar.getByRole("button", { name: "Restore Size", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   await expect(project).toBeVisible();
   await expect.poll(async () => Math.abs((await viewer.boundingBox())!.width - before.width)).toBeLessThan(2);
   await expect(toolbar).toContainText("1 difference");
@@ -357,7 +497,10 @@ test("skips binary and unchanged siblings and restores after changing preview fi
   await page.keyboard.press("Shift+F7");
   await page.keyboard.press("Shift+F7");
   await expect(selected).toContainText("a.ts");
-  await toolbar.getByRole("button", { name: "Restore Size", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   const maximized = await page.evaluate(async () => {
     const layoutPath = "/src/workbench/toolwindows/store.ts";
     return (await import(layoutPath)).useToolWindowLayout.getState().maximized;
@@ -631,4 +774,25 @@ test("Find Usages and Show Usages work on a declaration in the working-copy pane
   await expect(popup.getByRole("option", { name: /^settings\.gradle\.kts/ })).toBeVisible();
   await expect(diffTab).toBeVisible();
   await expect.poll(async () => (await requests()).length).toBe(2);
+});
+
+test("Escape twice closes two diff tabs without refocusing by hand", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(inputPath);
+    for (const name of ["a.ts", "b.ts"]) {
+      await openDiff({
+        path: `/dev/acme-api/${name}`,
+        left: { type: "text", text: "before", label: "HEAD" },
+        right: { type: "text", text: "after", label: "Working tree" },
+      });
+    }
+  });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab");
+  await expect(tabs).toHaveCount(2);
+  await expect(page.locator("[data-editor-focus] .cm-content:focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(tabs).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(tabs).toHaveCount(0);
 });

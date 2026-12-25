@@ -17,6 +17,9 @@ pub(crate) enum Format {
     Maven,
     /// Gradle: javac's `A.java:12: error: msg` and Kotlin's `e: file:///p/A.kt:12:5 msg`.
     Gradle,
+    /// [`Format::Gradle`] for a build of Android modules, with the messages of AAPT2, the resource
+    /// and manifest mergers, KSP, R8 and D8 ([`super::android::Output`]).
+    AndroidGradle,
     /// `cargo --message-format=json`.
     Cargo,
     /// `tsc`: `a.ts(12,5): error TS2322: msg` or the pretty `a.ts:12:5 - error TS2322: msg`.
@@ -27,6 +30,8 @@ pub(crate) enum Format {
     Gcc,
     /// MSBuild (`dotnet build`): `C:\p\A.cs(12,5): error CS1002: msg [C:\p\App.csproj]`.
     Msbuild,
+    /// `dotnet-t4`: `/tmp/t4-x1y2/Model.tt(12,5): ERROR: msg`, with the template copied to a temp folder.
+    T4,
     /// `xcodebuild`: swiftc / clang lines like [`Format::Gcc`], their notes (`path:3:6: note:` or
     /// Swift's `` `- note: `` in the code excerpt), `App.xcodeproj: App: ld: warning: msg` and
     /// `Undefined symbols for architecture arm64:` with its indented details.
@@ -58,10 +63,12 @@ pub(crate) struct RawMessage {
     pub code: Option<String>,
     /// Directory relative paths resolve against first (cargo: the package of the message).
     pub base: Option<String>,
+    /// Android: the Gradle task that failed with the message, or a file of the module it is about.
+    pub origin: Option<String>,
 }
 
 impl RawMessage {
-    fn new(severity: Severity, text: impl Into<String>, unit: ColUnit) -> Self {
+    pub(super) fn new(severity: Severity, text: impl Into<String>, unit: ColUnit) -> Self {
         RawMessage {
             severity,
             text: text.into(),
@@ -73,10 +80,11 @@ impl RawMessage {
             unit,
             code: None,
             base: None,
+            origin: None,
         }
     }
 
-    fn at(mut self, path: &str, line: u32, col: Option<u32>) -> Self {
+    pub(super) fn at(mut self, path: &str, line: u32, col: Option<u32>) -> Self {
         self.path = Some(path.to_owned());
         self.line = Some(line);
         self.col = col;
@@ -103,6 +111,7 @@ struct Pending {
 pub(crate) struct OutputParser {
     format: Format,
     pending: Option<Pending>,
+    android: super::android::Output,
 }
 
 fn num(s: &str) -> Option<u32> {
@@ -110,7 +119,7 @@ fn num(s: &str) -> Option<u32> {
 }
 
 /// `path:12:5` / `path:12` at the start of `s` (path may contain `:` on Windows) → (path, line, col, rest).
-fn path_line_col(s: &str) -> Option<(&str, u32, Option<u32>, &str)> {
+pub(super) fn path_line_col(s: &str) -> Option<(&str, u32, Option<u32>, &str)> {
     // Scan `:` positions; the first one followed by digits and `:` / end is the line.
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -194,7 +203,7 @@ fn kotlin_location(s: &str, severity: Severity) -> Option<RawMessage> {
     Some(RawMessage::new(severity, msg, ColUnit::Char).at(&from_file_uri(path), line, col))
 }
 
-fn kotlin_line(line: &str) -> Option<RawMessage> {
+pub(super) fn kotlin_line(line: &str) -> Option<RawMessage> {
     let (severity, rest) = if let Some(r) = line.strip_prefix("e: ") {
         (Severity::Error, r)
     } else {
@@ -208,9 +217,11 @@ fn kotlin_line(line: &str) -> Option<RawMessage> {
 /// (and localized javac prefixes such as Chinese/Japanese `错误:` / `錯誤:` / `エラー:` / `警告:`).
 fn javac_header(line: &str) -> Option<RawMessage> {
     let (path, ln, col, rest) = path_line_col(line)?;
-    if !looks_like_source_path(path) {
-        return None;
-    }
+    looks_like_source_path(path).then(|| javac_message(path, ln, col, rest))?
+}
+
+/// The message after javac's `A.java:12`.
+pub(super) fn javac_message(path: &str, ln: u32, col: Option<u32>, rest: &str) -> Option<RawMessage> {
     let rest = rest.trim_start_matches(':').trim_start();
     let (severity, msg) = ["error:", "错误:", "錯誤:", "エラー:"]
         .into_iter()
@@ -311,6 +322,28 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
         (m.line, m.col, m.end_line, m.end_col) = (at(0), at(1), at(2), at(3));
     }
     m.code = Some(code.to_owned());
+    Some(m)
+}
+
+/// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a `t4-*`
+/// folder under the temp directory, so a path there is reduced to the file name, which resolves against the
+/// template's folder (the step's working directory).
+fn t4_line(line: &str) -> Option<RawMessage> {
+    let line = line.trim();
+    let (head, severity, msg) = [(": ERROR: ", Severity::Error), (": WARNING: ", Severity::Warning)]
+        .into_iter()
+        .find_map(|(word, severity)| line.find(word).map(|i| (&line[..i], severity, &line[i + word.len()..])))?;
+    let (path, pos) = match head.strip_suffix(')').and_then(|h| h.rsplit_once('(')) {
+        Some((path, pos)) => (path, pos.split(',').map(num).collect::<Vec<_>>()),
+        None => (head, Vec::new()),
+    };
+    // The copy lives in a `t4-<random>` folder (its parent can be a short 8.3 path on Windows); split
+    // on both separators so the same line is read the same on every platform.
+    let mut parts = path.rsplit(['/', '\\']);
+    let (name, folder) = (parts.next().unwrap_or(path), parts.next().unwrap_or(""));
+    let mut m = RawMessage::new(severity, msg.trim(), ColUnit::Utf16);
+    m.path = Some(if folder.starts_with("t4-") { name } else { path }.to_owned());
+    (m.line, m.col) = (pos.first().copied().flatten(), pos.get(1).copied().flatten());
     Some(m)
 }
 
@@ -433,11 +466,13 @@ fn cargo_json(v: &Value) -> Option<(Option<RawMessage>, String)> {
 
 impl OutputParser {
     pub(crate) fn new(format: Format) -> Self {
-        OutputParser { format, pending: None }
+        OutputParser { format, pending: None, android: Default::default() }
     }
 
     fn flush(&mut self, out: &mut Vec<RawMessage>) {
-        if let Some(p) = self.pending.take() {
+        if let Some(p) = self.pending.take()
+            && !(self.format == Format::AndroidGradle && super::android::is_noise(&p.msg))
+        {
             out.push(p.msg);
         }
     }
@@ -446,6 +481,14 @@ impl OutputParser {
     fn continue_pending(&mut self, line: &str) -> bool {
         let format = self.format;
         let Some(p) = &mut self.pending else { return false };
+        // Gradle prints its task headers on the other stream: one may come between a message's lines.
+        if format == Format::AndroidGradle && line.starts_with("> Task ") {
+            return true;
+        }
+        // So may another tool's message, where javac's source line is expected.
+        if format == Format::AndroidGradle && super::android::starts_message(line) {
+            return false;
+        }
         if p.source_lines > 0 {
             let t = line.trim_end();
             if t.trim_start() == "^" {
@@ -472,11 +515,14 @@ impl OutputParser {
         if format == Format::Xcode {
             return xcode_detail(&mut p.msg, line);
         }
-        if matches!(format, Format::Maven | Format::Gradle | Format::Tsc)
-            && body.starts_with("  ")
+        if matches!(format, Format::Maven | Format::Gradle | Format::AndroidGradle | Format::Tsc)
+            && (body.starts_with("  ") || format == Format::AndroidGradle && body.starts_with('\t'))
             && !body.trim().is_empty()
         {
-            p.msg.text.push('\n');
+            // A manifest merger message has no text on its first line.
+            if !p.msg.text.is_empty() {
+                p.msg.text.push('\n');
+            }
             p.msg.text.push_str(body.trim());
             return true;
         }
@@ -500,18 +546,27 @@ impl OutputParser {
             return out;
         }
         self.flush(&mut out.messages);
+        if self.format == Format::AndroidGradle
+            && let Some(messages) = self.android.feed(&line)
+        {
+            out.messages.extend(messages);
+            return out;
+        }
         let parsed = match self.format {
             Format::Maven => maven_line(&line),
             Format::Gradle => javac_header(&line).or_else(|| kotlin_line(&line)),
+            Format::AndroidGradle => super::android::compiler_line(&line),
             Format::Tsc => tsc_line(&line),
             Format::Go => go_line(&line),
             Format::Gcc => gcc_line(&line),
             Format::Msbuild => msbuild_line(&line),
+            Format::T4 => t4_line(&line),
             Format::Xcode => xcode_line(&line),
             Format::Cargo => None,
         };
         if let Some(msg) = parsed {
-            let javac = self.format == Format::Gradle
+            let javac = matches!(self.format, Format::Gradle | Format::AndroidGradle)
+                && !msg.text.is_empty()
                 && msg.unit == ColUnit::Char
                 && !line.starts_with("e: ")
                 && !line.starts_with("w: ");
@@ -523,6 +578,7 @@ impl OutputParser {
     pub(crate) fn finish(&mut self) -> Vec<RawMessage> {
         let mut out = Vec::new();
         self.flush(&mut out);
+        out.extend(self.android.finish());
         out
     }
 }
@@ -699,6 +755,22 @@ mod tests {
         assert_eq!((out[2].path.as_deref(), out[2].line), (Some("/p/App/App.csproj"), None));
         assert_eq!(out[2].text, "Unable to find package Foo.");
         assert_eq!((out[3].path.as_deref(), out[3].code.as_deref()), (None, Some("MSB1009")));
+    }
+
+    #[test]
+    fn t4_errors_name_the_template_not_its_temp_copy() {
+        let out = parse(
+            Format::T4,
+            "Processing 'Model.tt' failed.\n\
+             /var/folders/j2/T/t4-SMi5th/Model.tt(2,10): ERROR: Cannot implicitly convert type 'string' to 'int'\n\
+             /p/Shared.ttinclude(4,1): WARNING: Unused\n\
+             C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\t4-bt15h2yo.ixs\\Model.tt(3,1): ERROR: Windows copy\n",
+        );
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(pos(&out[2]), (Severity::Error, "Model.tt", 3, Some(1)));
+        assert_eq!(pos(&out[0]), (Severity::Error, "Model.tt", 2, Some(10)));
+        assert_eq!(out[0].text, "Cannot implicitly convert type 'string' to 'int'");
+        assert_eq!(pos(&out[1]), (Severity::Warning, "/p/Shared.ttinclude", 4, Some(1)));
     }
 
     #[test]

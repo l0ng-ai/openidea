@@ -5,13 +5,13 @@ use crate::state::AppState;
 use crate::windows::{self, Launch, OpenOutcome, WindowsState};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_tools::mirror::Candidate;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State, WebviewWindow, Window};
+use tauri::{AppHandle, Emitter, State, WebviewWindow, Window};
 
 /// Opens `path` in a new window (`new_window`) or tells the caller to open it
 /// itself (`current`). A project already open in some window is focused instead.
@@ -31,7 +31,9 @@ pub async fn window_open_project(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -81,7 +83,9 @@ pub async fn window_open_remote(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -252,6 +256,16 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
         .map_err(|e| IdeError::internal(e.to_string()))
 }
 
+/// Asks for attention on this window's taskbar button (macOS: one bounce of the Dock icon) unless
+/// an OpenIDEA window is focused. `window_flash_taskbar(false)` stops it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeResult<()> {
+    crate::events::flash_taskbar_unless_focused(&app, Some(window.label()));
+    Ok(())
+}
+
 /// Appearance › Smooth scrolling for this window's web view (Linux only)
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -325,7 +339,9 @@ pub fn window_take_settings_init(
         launch,
         remote,
         project,
-        global_settings: state.host.with_proxy_password(state.global_settings.effective()),
+        global_settings: state
+            .host
+            .with_settings_sync_password(state.host.with_proxy_password(state.global_settings.effective())),
         updates: updates_configured(&app),
     }
 }
@@ -411,9 +427,14 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     );
     // Members of a tab group asking to close together are one window closing: the first of them
     // is the last window left (the frontend may return it to the welcome screen); the others just close.
+    let dormant = if windows.is_whole_window_close(window.label()) {
+        windows.dormant_count_outside_group(window.label())
+    } else {
+        windows.dormant_count()
+    };
     let count = match pending.first() {
-        Some(keeper) if pending.len() > 1 && keeper == window.label() => all.len() - pending.len() + 1,
-        _ => all.len(),
+        Some(keeper) if pending.len() > 1 && keeper == window.label() => all.len() - pending.len() + 1 + dormant,
+        _ => all.len() + dormant,
     };
     let quitting = windows.quitting();
     let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
@@ -541,6 +562,7 @@ pub fn menu_set_remote_recent(
     projects: Vec<menu::RemoteRecent>,
 ) {
     if menu::store_remote_recent(&menu_state, projects) {
+        state.mobile.projects_changed();
         menu::install(&app, &menu_state, &state.recent.list());
     }
 }
@@ -710,10 +732,49 @@ fn update_endpoints(app: &AppHandle, source: UpdateSource) -> Vec<String> {
     }
 }
 
+/// Each endpoint through the Tools › Download Mirrors GitHub prefixes, as tool downloads use
+/// them: a `github.com` endpoint is tried through every mirror first, then on its own host; CNB
+/// and custom endpoints stay as they are. The order of `endpoints` (the chosen source first) holds.
+fn mirrored(endpoints: &[String], downloads: &ide_core::settings::ToolDownloadSettings) -> Vec<Candidate> {
+    endpoints.iter().flat_map(|url| ide_tools::mirror::candidates(url, downloads)).collect()
+}
+
+pub(crate) fn download_settings(app: &AppHandle) -> ide_core::settings::ToolDownloadSettings {
+    use tauri::Manager;
+    app.state::<AppState>().global_settings.effective().tool_downloads
+}
+
+fn update_candidates(app: &AppHandle, source: UpdateSource) -> Vec<Candidate> {
+    mirrored(&update_endpoints(app, source), &download_settings(app))
+}
+
+/// The host a candidate goes through, the way the failure message names it: the mirror's,
+/// else the endpoint's own (`cnb.cool`, `github.com`).
+fn candidate_host(candidate: &Candidate) -> &str {
+    let url = candidate.mirror.as_deref().unwrap_or(&candidate.url);
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// One message for a check or download where every candidate failed: each host and why.
+pub(crate) fn failure_summary(failures: &[(&Candidate, String)]) -> String {
+    if failures.is_empty() {
+        return "no update endpoint".into();
+    }
+    failures
+        .iter()
+        .map(|(candidate, reason)| format!("{}: {reason}", candidate_host(candidate)))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Bounds connection establishment (TCP and TLS) for the updater. reqwest divides this
 /// across a host's resolved addresses, so a CDN hostname with four A records gets about
-/// 3.75s each — enough for a slow link, while still leaving the 60s check budget intact.
+/// 3.75s each — enough for a slow link, while still leaving the check budget intact.
 const UPDATER_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long one candidate may take to answer a check before the next one is tried.
+const CANDIDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn configure_updater_client(
     builder: reqwest::ClientBuilder,
@@ -722,15 +783,10 @@ fn configure_updater_client(
     ide_http::client::with_proxy(builder, proxy).connect_timeout(UPDATER_CONNECT_TIMEOUT)
 }
 
-pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
+/// An updater that reads only `endpoint`, so each candidate's failure is its own.
+fn updater_for(app: &AppHandle, endpoint: &str) -> IdeResult<tauri_plugin_updater::Updater> {
     use tauri_plugin_updater::UpdaterExt;
-    if !updates_configured(app) {
-        return Ok(None);
-    }
-    let endpoints = update_endpoints(app, source)
-        .iter()
-        .map(|u| u.parse().map_err(|e| IdeError::invalid(format!("update endpoint {u}: {e}"))))
-        .collect::<IdeResult<Vec<_>>>()?;
+    let endpoint = endpoint.parse().map_err(|e| IdeError::invalid(format!("update endpoint {endpoint}: {e}")))?;
     let proxy = ide_core::proxy_settings::proxy();
     let mut builder = app.updater_builder();
     if let Some(target) = crate::updates::portable_target(
@@ -742,11 +798,52 @@ pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option
     }
     builder
         .configure_client(move |b| configure_updater_client(b, &proxy))
-        .endpoints(endpoints)
+        .endpoints(vec![endpoint])
         .map_err(|e| IdeError::invalid(e.to_string()))?
         .build()
-        .map(Some)
         .map_err(|e| IdeError::unavailable(e.to_string()))
+}
+
+/// Why a manifest request failed. The updater drops the status of an unsuccessful response
+/// (it only reports "release not found"), so that case asks the endpoint once more for it.
+async fn check_failure(url: &str, error: tauri_plugin_updater::Error) -> String {
+    if !matches!(error, tauri_plugin_updater::Error::ReleaseNotFound) {
+        return ide_http::client::describe(&error);
+    }
+    let Ok(client) = ide_http::client::shared() else { return error.to_string() };
+    match tokio::time::timeout(UPDATER_CONNECT_TIMEOUT, client.get(url).send()).await {
+        Ok(Ok(response)) if !response.status().is_success() => format!("HTTP {}", response.status().as_u16()),
+        _ => error.to_string(),
+    }
+}
+
+/// The update the first answering candidate announces (`None`: up to date). Mirrors that fail
+/// move behind the others for later checks; when all fail, the error names each and why.
+pub(crate) async fn find_update(
+    app: &AppHandle,
+    source: UpdateSource,
+) -> IdeResult<Option<tauri_plugin_updater::Update>> {
+    let candidates = update_candidates(app, source);
+    let mut failures = Vec::new();
+    for candidate in &candidates {
+        let updater = updater_for(app, &candidate.url)?;
+        let result = match tokio::time::timeout(CANDIDATE_CHECK_TIMEOUT, updater.check()).await {
+            Ok(Ok(update)) => Ok(update),
+            Ok(Err(error)) => Err(check_failure(&candidate.url, error).await),
+            Err(_) => Err("timed out".to_owned()),
+        };
+        if let Some(mirror) = &candidate.mirror {
+            ide_tools::mirror::report(mirror, result.is_ok());
+        }
+        match result {
+            Ok(update) => return Ok(update),
+            Err(reason) => {
+                tracing::warn!(url = %candidate.url, %reason, "update check failed");
+                failures.push((candidate, reason));
+            }
+        }
+    }
+    Err(IdeError::unavailable(failure_summary(&failures)))
 }
 
 #[desktop_command(trust = always)]
@@ -757,13 +854,10 @@ pub async fn app_check_update(app: AppHandle, source: UpdateSource) -> IdeResult
 }
 
 pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
-    let Some(updater) = updater(app, source)? else {
+    if !updates_configured(app) {
         return Ok(UpdateCheck { enabled: false, update: None });
-    };
-    let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
-        .await
-        .map_err(|e| IdeError::unavailable(e.to_string()))?
-        .map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?;
+    }
+    let update = find_update(app, source).await?;
     Ok(UpdateCheck {
         enabled: true,
         update: update.map(|u| UpdateInfo {
@@ -791,16 +885,23 @@ pub fn app_update_window_ready(
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_update_status(state: State<'_, AppState>) -> IdeResult<UpdateStatus> {
+pub fn app_update_status(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> IdeResult<UpdateStatus> {
+    if let Some(snapshot) = state.updates.replay_install_snapshot() {
+        let _ = app.emit_to(window.label(), crate::updates::UPDATE_INSTALL_EVENT, &snapshot);
+    }
     Ok(state.updates.state.lock().policy.status.clone())
 }
 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_update_announcement(state: State<'_, AppState>, version: String, automatic: bool) -> IdeResult<bool> {
-    let claimed = state.updates.state.lock().policy.announce(&version);
-    Ok(!automatic || claimed)
+pub fn app_update_announcement(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    version: String,
+    automatic: bool,
+) -> IdeResult<bool> {
+    Ok(state.updates.claim_announcement(window.label(), &version, automatic))
 }
 
 /// Progress of [`app_install_update`], streamed to the UI's background task.
@@ -815,7 +916,7 @@ pub enum UpdateProgress {
 
 /// Limits download events to one per whole percent (or per 256 KiB without a length).
 #[derive(Default)]
-struct ProgressThrottle {
+pub(crate) struct ProgressThrottle {
     last_step: Option<u64>,
 }
 
@@ -823,7 +924,7 @@ impl ProgressThrottle {
     const UNKNOWN_STEP: u64 = 256 * 1024;
 
     /// Converts the downloader's absolute byte count into a throttled event.
-    fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
+    pub(crate) fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
         let step = match total {
             Some(t) if t > 0 => downloaded.min(t) * 100 / t,
             _ => downloaded / Self::UNKNOWN_STEP,
@@ -836,79 +937,34 @@ impl ProgressThrottle {
     }
 }
 
-/// Set while an update is being downloaded or installed (by any window).
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-
-struct InstallingGuard;
-
-impl InstallingGuard {
-    fn acquire() -> Option<Self> {
-        (!INSTALLING.swap(true, Ordering::SeqCst)).then_some(Self)
-    }
+/// Runs the platform installer on a verified package, dropping its download checkpoint
+/// first. On Windows the NSIS installer replaces this process and ends it, so the code
+/// after `install` — including a later `remove_file` — never runs there, and the package
+/// (about 64 MB) would stay in the update cache for good.
+pub(crate) fn install_verified(
+    path: &Path,
+    bytes: Vec<u8>,
+    install: impl FnOnce(Vec<u8>) -> IdeResult<()>,
+) -> IdeResult<()> {
+    let _ = std::fs::remove_file(path);
+    install(bytes)
 }
 
-impl Drop for InstallingGuard {
-    fn drop(&mut self) {
-        INSTALLING.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Downloads and installs the available update, streaming progress to `on_progress`.
-/// Cancellable through `request` until the download completes; the UI then restarts
-/// with `app_restart`. One install runs at a time.
+/// Downloads and installs the available update, streaming progress to `on_progress` and
+/// broadcasting app-wide status to every open window. Cancellable through `request` until
+/// the download completes; a waiting window then restarts with `app_restart`, the others
+/// offer it. One install runs at a time; concurrent callers join it.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn app_install_update(
     app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
     source: UpdateSource,
     request: RequestId,
     on_progress: Channel<UpdateProgress>,
 ) -> IdeResult<()> {
-    let _guard =
-        InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
-    let token = state.host.begin_request(request);
-    let result = async {
-        let mut throttle = ProgressThrottle::default();
-        let progress = on_progress.clone();
-        let downloaded = tokio::select! {
-            result = crate::updates::download_update(&app, source, &token, move |done, total| {
-                if let Some(p) = throttle.report(done, total) {
-                    let _ = progress.send(p);
-                }
-            }) => result?,
-            _ = token.cancelled() => return Err(IdeError::cancelled()),
-        };
-        let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
-        if token.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let _ = on_progress.send(UpdateProgress::Installing);
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(windows)]
-            if update.target.ends_with("-portable") {
-                let exe = tauri::utils::platform::current_exe()?;
-                return ide_tools::portable_update::install(&exe, &bytes);
-            }
-            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-                return crate::updates::install_rpm(&bytes);
-            }
-            update.install(bytes).map_err(|e| {
-                tracing::error!(target = %update.target, error = %e, "update install failed");
-                IdeError::internal(e.to_string())
-            })
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?;
-        if installed.is_ok() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        installed
-    }
-    .await;
-    state.host.end_request(request);
-    result
+    crate::updates::install_update(&app, window.label(), source, request, on_progress).await
 }
 
 /// Release notes of `version` from the update manifest (`latest.json`), read
@@ -927,9 +983,9 @@ pub async fn app_release_notes(
     version: String,
     source: UpdateSource,
 ) -> IdeResult<Option<BTreeMap<String, String>>> {
-    let endpoints = update_endpoints(&app, source);
+    let candidates = update_candidates(&app, source);
     let client = ide_http::client::shared()?;
-    for endpoint in endpoints {
+    for Candidate { url: endpoint, .. } in candidates {
         // A hanging endpoint must not leave the page on "Fetching release notes…".
         let fetched = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let Ok(response) = client.get(&endpoint).send().await else {
@@ -1040,6 +1096,27 @@ mod tests {
     }
 
     #[test]
+    fn the_update_package_is_dropped_before_the_installer_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0.1.59-windows.part");
+        std::fs::write(&path, b"MZ").unwrap();
+        let installed = install_verified(&path, b"MZ".to_vec(), |bytes| {
+            // The NSIS installer ends this process, so the checkpoint cannot wait for it.
+            assert!(!path.exists(), "the package must be gone before the installer starts");
+            assert_eq!(bytes, b"MZ");
+            Ok(())
+        });
+        assert!(installed.is_ok());
+        assert!(!path.exists());
+
+        // A failed install leaves no package either: the next attempt downloads it again.
+        std::fs::write(&path, b"MZ").unwrap();
+        let failed = install_verified(&path, b"MZ".to_vec(), |_| Err(IdeError::internal("installer failed")));
+        assert!(failed.is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn throttle_without_length_reports_per_step() {
         let mut t = ProgressThrottle::default();
         assert!(t.report(10, None).is_some());
@@ -1088,6 +1165,81 @@ mod tests {
                 "{version} on {channel:?} via {source:?}"
             );
         }
+    }
+
+    fn downloads(mirror: &str) -> ide_core::settings::ToolDownloadSettings {
+        ide_core::settings::ToolDownloadSettings { github_mirror: mirror.into(), ..Default::default() }
+    }
+
+    fn urls(candidates: &[Candidate]) -> Vec<String> {
+        candidates.iter().map(|c| c.url.clone()).collect()
+    }
+
+    /// Source × mirrors: the chosen source keeps its place, each GitHub endpoint is tried
+    /// through every mirror before its own host, and CNB is never rewritten.
+    #[test]
+    fn github_endpoints_go_through_the_configured_mirrors() {
+        use UpdateChannel::{Nightly, Stable};
+        use UpdateSource::{Cnb, Github};
+        let stable = vec![STABLE_ENDPOINT.to_string()];
+        let via = |mirror: &str, url: &str| format!("{mirror}/{url}");
+        let (a, b) = ("https://a.mirror.test", "https://b.mirror.test");
+        for (channel, source, mirror, expected) in [
+            (Stable, Github, "", vec![STABLE_ENDPOINT.into(), CNB_ENDPOINT.into()]),
+            (Stable, Cnb, "", vec![CNB_ENDPOINT.into(), STABLE_ENDPOINT.into()]),
+            (Nightly, Github, "", vec![NIGHTLY_ENDPOINT.into()]),
+            (
+                Stable,
+                Github,
+                "https://a.mirror.test, https://b.mirror.test",
+                vec![via(a, STABLE_ENDPOINT), via(b, STABLE_ENDPOINT), STABLE_ENDPOINT.into(), CNB_ENDPOINT.into()],
+            ),
+            (
+                Stable,
+                Cnb,
+                "https://a.mirror.test https://b.mirror.test",
+                vec![CNB_ENDPOINT.into(), via(a, STABLE_ENDPOINT), via(b, STABLE_ENDPOINT), STABLE_ENDPOINT.into()],
+            ),
+            (Nightly, Cnb, "https://a.mirror.test", vec![via(a, NIGHTLY_ENDPOINT), NIGHTLY_ENDPOINT.into()]),
+        ] {
+            let endpoints = source_endpoints(stable.clone(), channel, source, "0.1.57");
+            assert_eq!(
+                urls(&mirrored(&endpoints, &downloads(mirror))),
+                expected,
+                "{channel:?} via {source:?} {mirror:?}"
+            );
+        }
+        // A custom endpoint (a fork's, or OPENIDEA_UPDATE_ENDPOINT) is not a github.com address.
+        let custom = vec!["https://updates.example.test/latest.json".to_string()];
+        assert_eq!(urls(&mirrored(&custom, &downloads(a))), custom);
+    }
+
+    /// A mirror whose check failed is tried after the others until it delivers again.
+    #[test]
+    fn a_failed_mirror_moves_behind_the_others() {
+        let endpoints = vec![STABLE_ENDPOINT.to_string(), CNB_ENDPOINT.to_string()];
+        let setting = downloads("https://first.updater.test https://second.updater.test");
+        let order = || mirrored(&endpoints, &setting).iter().map(|c| candidate_host(c).to_owned()).collect::<Vec<_>>();
+        ide_tools::mirror::report("https://first.updater.test", false);
+        assert_eq!(order(), ["second.updater.test", "first.updater.test", "github.com", "cnb.cool"]);
+        ide_tools::mirror::report("https://first.updater.test", true);
+        assert_eq!(order(), ["first.updater.test", "second.updater.test", "github.com", "cnb.cool"]);
+    }
+
+    #[test]
+    fn the_failure_names_each_candidate_and_its_reason() {
+        let candidates =
+            mirrored(&[CNB_ENDPOINT.to_string(), STABLE_ENDPOINT.to_string()], &downloads("https://gh-proxy.test/"));
+        let failures: Vec<_> = candidates
+            .iter()
+            .zip(["HTTP 429", "timed out", "error sending request"])
+            .map(|(c, r)| (c, r.to_owned()))
+            .collect();
+        assert_eq!(
+            failure_summary(&failures),
+            "cnb.cool: HTTP 429; gh-proxy.test: timed out; github.com: error sending request"
+        );
+        assert_eq!(failure_summary(&[]), "no update endpoint");
     }
 
     /// A fork's own endpoint keeps serving its own channel.
@@ -1148,11 +1300,22 @@ mod tests {
     }
 
     #[test]
-    fn only_one_install_at_a_time() {
-        let first = InstallingGuard::acquire().expect("first install starts");
-        assert!(InstallingGuard::acquire().is_none());
-        drop(first);
-        assert!(InstallingGuard::acquire().is_some());
+    fn only_one_install_starts_while_second_window_joins() {
+        let mut coord = crate::updates::InstallCoordinator::default();
+        let first = coord.begin_or_join("main", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(1));
+        let first_id = match first {
+            crate::updates::InstallHandle::Started { id, .. } => id,
+            _ => panic!("expected first install to start"),
+        };
+        assert!(matches!(
+            coord.begin_or_join("project-2", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(2)),
+            crate::updates::InstallHandle::Joined { id, .. } if id == first_id
+        ));
+        let _ = coord.finish(first_id, Err(IdeError::cancelled()));
+        assert!(matches!(
+            coord.begin_or_join("project-2", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(3)),
+            crate::updates::InstallHandle::Started { .. }
+        ));
     }
 }
 
@@ -1196,6 +1359,7 @@ ide_command::desktop_domain!(
     window_open_remote,
     window_open_settings,
     window_ready_to_close,
+    window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
     window_start_dictation,

@@ -98,6 +98,7 @@ function semanticAttributes(token: string, fallback: string) {
     "--openidea-token-bg": `var(--syn-${token}-bg, initial)`,
     textDecoration: `var(--syn-${token}-effect, none)`,
     WebkitTextDecoration: `var(--syn-${token}-effect, none)`,
+    textDecorationThickness: `var(--syn-${token}-effect-thickness, auto)`,
   };
 }
 
@@ -117,6 +118,7 @@ function inheritedStyle(token: string, parent: string) {
     ...inlineTokenBackground,
     textDecoration: v("-effect", "none"),
     WebkitTextDecoration: v("-effect", "none"),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -132,6 +134,7 @@ function fallbackStyle(token: string, parents: string[]) {
     ...inlineTokenBackground,
     textDecoration: v("-effect", "none"),
     WebkitTextDecoration: v("-effect", "none"),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -142,6 +145,7 @@ function reassignedStyle(token: string, parents: string[]) {
     ...fallbackStyle(token, parents),
     textDecoration: effect,
     WebkitTextDecoration: effect,
+    textDecorationThickness: `var(--syn-${token}-effect-thickness, auto)`,
     textUnderlineOffset: "3px",
   };
 }
@@ -158,6 +162,7 @@ function staticFieldStyle(tokens: string[]) {
     "--openidea-token-bg": v(chain, "-bg", "initial"),
     textDecoration: v(chain, "-effect", "none"),
     WebkitTextDecoration: v(chain, "-effect", "none"),
+    textDecorationThickness: v(chain, "-effect-thickness", "auto"),
   };
 }
 
@@ -319,6 +324,9 @@ export const lspTheme = EditorView.theme({
   // shrink and scroll inside the popup instead of running past its border.
   ".cm-tooltip.cm-tooltip-hover": { ...tooltipSurface, display: "flex", flexDirection: "column" },
   ".cm-tooltip-hover > .cm-tooltip-section": { minHeight: 0, flexShrink: 1 },
+  // CodeMirror's light base theme hardcodes a `#bbb` top border here; stacked sections
+  // separate with the popup border, like every other divider in the app.
+  ".cm-tooltip-hover > .cm-tooltip-section:not(:first-child)": { borderTop: "1px solid var(--border-popup)" },
   ".cm-lsp-hover": {
     maxWidth: "min(580px, var(--cm-diagnostic-hover-width, 580px))",
     maxHeight: "380px",
@@ -327,6 +335,12 @@ export const lspTheme = EditorView.theme({
   },
   // With documentation the doc view pads its own body and keeps its toolbar at the bottom.
   ".cm-lsp-hover.cm-lsp-hover-doc": { padding: "0" },
+  ".cm-lsp-hover-doc > .cm-lsp-hover-append": {
+    borderTop: "1px solid var(--border-popup)",
+    maxHeight: "min(11rem, 26vh)",
+    overflow: "auto",
+    padding: "var(--space-2)",
+  },
   ".cm-lsp-hover-doc > .cm-lsp-hover-diagnostics": {
     padding: "10px 14px",
     borderBottom: "1px solid var(--border-popup)",
@@ -437,6 +451,8 @@ export const lspTheme = EditorView.theme({
     boxShadow: "var(--shadow-popup)",
     whiteSpace: "pre-wrap",
   },
+  ".cm-lsp-import-hint": { all: "unset", cursor: "default" },
+  ".cm-lsp-import-hint-keys": { color: "var(--fg-muted)", marginLeft: "var(--space-1)" },
   ".cm-lsp-hint-spinner": { display: "inline-flex", verticalAlign: "-2px", marginRight: "var(--space-2)" },
   // The hint is the tooltip element itself: beat the editor theme's `.cm-tooltip` width.
   ".cm-tooltip.cm-lsp-hint": { maxWidth: "min(480px, 100%)" },
@@ -588,7 +604,7 @@ export const lspTheme = EditorView.theme({
     justifyContent: "center",
     width: "18px",
     color: "var(--fg-bulb, var(--warning))",
-    cursor: "pointer",
+    cursor: "default",
   },
   // Above the sticky gutters (z-index 200).
   ".cm-lsp-bulb-gutter": { zIndex: "201", backgroundColor: "var(--bg-editor-gutter, var(--bg-editor))" },
@@ -638,6 +654,8 @@ export const lspTheme = EditorView.theme({
     ...semanticStyle("python-docstring-tag", "doc-comment-tag"),
     textDecoration: "var(--syn-python-docstring-tag-effect, var(--syn-doc-comment-tag-effect, none))",
     WebkitTextDecoration: "var(--syn-python-docstring-tag-effect, var(--syn-doc-comment-tag-effect, none))",
+    textDecorationThickness:
+      "var(--syn-python-docstring-tag-effect-thickness, var(--syn-doc-comment-tag-effect-thickness, auto))",
   },
   ".cm-sem-python-docstring-keyword": semanticStyle("python-docstring-keyword", "doc-comment-tag-value"),
   ".cm-sem-python-bytes": semanticStyle("python-bytes", "string"),
@@ -660,7 +678,8 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-js-interface": inheritedStyle("javascript-interface", "type"),
   ".cm-sem-js-type-alias": inheritedStyle("javascript-type-alias", "type"),
   ".cm-sem-js-type-parameter": inheritedStyle("javascript-type-parameter", "type"),
-  // IntelliJ's Java Interface / Abstract class / Enum / Type parameter: unset, they keep the type colour.
+  // IntelliJ's Java Interface / Abstract class / Enum: unset, they keep the type colour. Type parameters
+  // have their own colour in the built-in themes; a theme without one keeps the type colour.
   ".cm-sem-java-interface": inheritedStyle("java-interface", "type"),
   ".cm-sem-java-abstract-class": inheritedStyle("java-abstract-class", "type"),
   ".cm-sem-java-enum": inheritedStyle("java-enum", "type"),
@@ -681,6 +700,8 @@ export const lspTheme = EditorView.theme({
   // Kotlin's top-level function calls; a library's own stay Predefined functions (the rule below).
   ".cm-sem-kotlin-extension-call": inheritedStyle("kotlin-extension-call", "function-call"),
   ".cm-sem-kotlin-package-call": inheritedStyle("kotlin-package-call", "function-call"),
+  // IntelliJ's Kotlin type parameter falls back to Java's.
+  ".cm-sem-kotlin-type-parameter": inheritedStyle("kotlin-type-parameter", "java-type-parameter"),
   // Predefined function / type: unset, they keep the Predefined symbol style.
   ".cm-sem-function:where(.cm-sem-builtin)": inheritedStyle("builtin-function", "builtin"),
   ".cm-sem-function.cm-sem-python-method-call": semanticStyle("python-method-call", "function-call"),
@@ -704,6 +725,15 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-property": semanticStyle("property", "property"),
   ".cm-sem-parameter": semanticStyle("param", "variable"),
   ".cm-sem-parameter.cm-sem-unused": { color: "var(--fg-unused, var(--fg-faint))" },
+  // Scala's declaration roles: unset, each keeps the colour of the role it refines.
+  ".cm-sem-scala-class": inheritedStyle("scala-class", "type"),
+  ".cm-sem-scala-trait": inheritedStyle("scala-trait", "type"),
+  ".cm-sem-scala-object": inheritedStyle("scala-object", "type"),
+  ".cm-sem-scala-enum": inheritedStyle("scala-enum", "type"),
+  ".cm-sem-scala-enum-entry": inheritedStyle("scala-enum-entry", "constant"),
+  ".cm-sem-scala-type-alias": inheritedStyle("scala-type-alias", "type"),
+  ".cm-sem-scala-type-parameter": inheritedStyle("scala-type-parameter", "java-type-parameter"),
+  ".cm-sem-scala-implicit-parameter": inheritedStyle("scala-implicit-parameter", "param"),
   ".cm-sem-self": semanticStyle("self", "keyword"),
   ".cm-sem-keyword": semanticStyle("keyword", "keyword"),
   // Before the builtin rule: library globals (`print`, `string`) keep the predefined colour.
@@ -713,10 +743,39 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-builtin:where(:not(.cm-sem-function))": semanticStyle("builtin", "variable"),
   ".cm-sem-builtin:where(.cm-sem-type)": inheritedStyle("builtin-type", "builtin"),
   ".cm-sem-builtin.cm-sem-python-builtin": semanticStyle("python-builtin", "builtin"),
+  ".cm-sem-php-named-argument": inheritedStyle("php-named-argument", "param"),
+  ".cm-sem-php-this": inheritedStyle("php-this", "param"),
+  ".cm-sem-php-promoted-property": inheritedStyle("php-promoted-property", "param"),
+  ".cm-sem-php-class-reference": inheritedStyle("php-class-reference", "type"),
+  ".cm-sem-php-attribute-bracket": inheritedStyle("php-attribute-bracket", "decorator"),
+  ".cm-sem-php-cast": fallbackStyle("php-cast", ["builtin-type", "builtin"]),
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
   ".cm-sem-go-type": semanticStyle("go-type", "type"),
   ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
+  ".cm-sem-rust-macro": inheritedStyle("rust-macro", "decorator"),
+  ".cm-sem-rust-self": inheritedStyle("rust-self", "keyword"),
+  ".cm-sem-rust-enum": inheritedStyle("rust-enum", "type"),
+  ".cm-sem-rust-enum-variant": inheritedStyle("rust-enum-variant", "constant"),
+  ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
+  ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
+  ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-format-specifier": inheritedStyle("rust-format-specifier", "escape"),
+  ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
+  // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
+  ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  '&:where([data-language="Java"]) .cm-sem-function:where(.cm-sem-static:not(.cm-sem-declaration))': {
+    ...inheritedStyle("java-static-method-call", "function-call"),
+    fontStyle: "var(--syn-java-static-method-call-italic, var(--syn-static-italic, italic))",
+  },
+  ".cm-sem-php-class-constant": {
+    ...inheritedStyle("php-class-constant", "constant"),
+    fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",
+  },
+  ".cm-sem-php-enum-case": {
+    ...inheritedStyle("php-enum-case", "constant"),
+    fontStyle: "var(--syn-php-enum-case-italic, var(--syn-constant-italic, italic))",
+  },
   ".cm-sem-property.cm-sem-static, .cm-sem-property.cm-sem-static *": {
     color: "var(--syn-static-property, var(--syn-property))",
     fontStyle: "var(--syn-static-property-italic, var(--syn-static-italic, italic))",
@@ -724,6 +783,7 @@ export const lspTheme = EditorView.theme({
     "--openidea-token-bg": "var(--syn-static-property-bg, initial)",
     textDecoration: "var(--syn-static-property-effect, none)",
     WebkitTextDecoration: "var(--syn-static-property-effect, none)",
+    textDecorationThickness: "var(--syn-static-property-effect-thickness, auto)",
   },
   // IntelliJ's Java › Class Fields: unset, a final field keeps its field's style, and a field keeps
   // the Language Defaults instance / static field style.

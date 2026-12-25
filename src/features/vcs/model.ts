@@ -123,6 +123,23 @@ export function repoLabel(root: string, projectRoot: string | null): string {
   return baseName(root) || root;
 }
 
+/**
+ * The revisions a Subversion commit made, for its success balloon: `revision r12` for one
+ * working copy, `revisions r12 (app), r40 (lib)` when the commit spanned several.
+ */
+export function committedRevisions(
+  revisions: readonly { root: string; id: string }[],
+  projectRoot: string | null,
+): string | null {
+  if (!revisions.length) return null;
+  if (revisions.length === 1) {
+    const revision = `r${revisions[0]!.id}`;
+    return tx`revision ${revision}`;
+  }
+  const list = revisions.map(({ root, id }) => `r${id} (${repoLabel(root, projectRoot)})`).join(", ");
+  return tx`revisions ${list}`;
+}
+
 export function baseName(path: string): string {
   const p = stripSlash(path);
   const i = p.lastIndexOf("/");
@@ -211,24 +228,34 @@ const WEB_HOST_ALIASES: Record<string, string> = {
   "altssh.gitlab.com": "gitlab.com",
 };
 
+/** Hosts that serve `git@host:/o/r.git` as the repository `o/r`; elsewhere it is a folder of the server. */
+const SERVICE_HOST = /(?:^|\.)(?:github|gitlab|gitee|gitcode|bitbucket)\./i;
+
 /**
  * Web page of a git remote URL (`git@github.com:o/r.git`, `ssh://git@host:22/o/r`,
- * `https://user@host/o/r.git`), or null for local paths.
+ * `https://user@host:8443/o/r.git`), or null for folders (`C:\git\r.git` too). An http(s) remote keeps its
+ * scheme and port; an ssh or git one opens on https without its port.
  */
 export function remoteWebUrl(url: string): string | null {
   const u = url
     .trim()
     .replace(/\/+$/, "")
     .replace(/\.git$/, "");
+  let scheme = "https";
   let host: string;
+  let port = "";
   let path: string;
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(u);
-  const full = /^(?:ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(u);
-  if (full) [, host, path] = full as unknown as [string, string, string];
-  else if (scp) [, host, path] = scp as unknown as [string, string, string];
-  else return null;
+  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/\/)(.+)$/.exec(u);
+  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(:\d+)?\/(.+)$/.exec(u);
+  if (full) {
+    [, , host, , path] = full as unknown as [string, string, string, string, string];
+    if (full[1]!.startsWith("http")) [scheme, port] = [full[1]!, full[3] ?? ""];
+  } else if (scp) {
+    [, host, path] = scp as unknown as [string, string, string];
+    if (/^[\\/]/.test(path) && !SERVICE_HOST.test(host)) return null;
+  } else return null;
   host = WEB_HOST_ALIASES[host.toLowerCase()] ?? host;
-  return `https://${host}/${path.replace(/^\/+/, "")}`;
+  return `${scheme}://${host}${port}/${path.replace(/^\/+/, "")}`;
 }
 
 /** Commit page on the remote's web UI (Bitbucket uses `/commits/`). */

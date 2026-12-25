@@ -33,14 +33,15 @@ fn get_workspace_roots() -> Tool {
         "get_workspace_roots",
         "Returns the root directories of the IDE workspace: this project and the trusted projects attached to it
 in the same window, as absolute paths. A task works in one directory, but its workspace can hold several projects.
-Call this before the first project-related operation in a session, and when asked about the workspace, project or
-working directories. `projectRoot` is the project this connection serves, the default base for paths; `roots` is
-every project in the workspace, the scope to search and read, not a list of projects to change. It doesn't change the
-working directory or permissions. Other tools reach an attached project by its root as `projectPath`.",
+Call this when working in a multi-root workspace with attached projects, when asked about the workspace, project or
+working directories, or after the user switches or attaches a project. `projectRoot` is the project this connection
+serves, the default base for paths; `roots` is every project in the workspace, the scope to search and read, not a
+list of projects to change. It doesn't change the working directory or permissions. Other tools reach an attached
+project by its root as `projectPath`.",
         |call| async move {
             let root = call.root().to_path_buf();
             let mut roots = vec![root.clone()];
-            roots.extend(crate::mcp::tool::trusted_attachments(&call.host.trust, &root));
+            roots.extend(crate::mcp::tool::trusted_neighbours(&call.host.trust, call.window_root(), &root));
             Output::json(json!({ "projectRoot": root, "roots": roots }))
         },
     )
@@ -119,12 +120,13 @@ fn render_slice(text: &str, start: usize, max_lines: usize, window: bool) -> Ide
     }
     if window {
         let end = start + max_lines - 1;
-        return Ok(format!(
-            "{}\n\u{2026}{} more lines; read on with offset={}\u{2026}",
-            range(start, end),
-            count - end,
-            end + 1
-        ));
+        let mut out = range(start, end);
+        // The empty line after a trailing line break is nothing to read on for.
+        let more = count - end - usize::from(text.ends_with('\n'));
+        if more > 0 {
+            out.push_str(&format!("\n\u{2026}{more} more lines; read on with offset={}\u{2026}", end + 1));
+        }
+        return Ok(out);
     }
     let head = max_lines / 2;
     let tail = max_lines - head;
@@ -197,10 +199,10 @@ marked directory are not marked again.",
             let timeout = call.opt_i64("timeout")?.unwrap_or(util::MEDIUM_TIMEOUT.as_millis() as i64);
             let dir = call.resolve_readable(&directory).await?;
             if !dir.exists() {
-                return Err(IdeError::not_found(format!("No such directory: {}", dir.display())));
+                return Err(IdeError::not_found(format!("No such directory: {}", call.display(&dir))));
             }
             if !dir.is_dir() {
-                return Err(IdeError::invalid(format!("Not a directory: {}", dir.display())));
+                return Err(IdeError::invalid(format!("Not a directory: {}", call.display(&dir))));
             }
             let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
             let cancel = call.cancel.clone();
@@ -265,7 +267,7 @@ marked directory are not marked again.",
     }))
 }
 
-/// The `tree`-like listing: the directory's absolute path, then every entry (hidden and
+/// The `tree`-like listing: the directory's absolute path (with `/`), then every entry (hidden and
 /// ignored ones too) by lower-cased name, directories marked with `/`; entries outside the
 /// page are counted, not listed. An entry left out of the project is marked, the entries
 /// inside it are not.
@@ -336,7 +338,7 @@ impl TreeRender {
             (false, false) => "├── ",
         };
         let name = if is_root {
-            path.display().to_string()
+            path.to_string_lossy().replace('\\', "/")
         } else {
             path.file_name().unwrap_or_default().to_string_lossy().into_owned()
         };
@@ -355,7 +357,8 @@ impl TreeRender {
         let mut children: Vec<(PathBuf, bool)> = match ide_vfs::read_dir(path, &[]) {
             Ok(entries) => entries.into_iter().map(|e| (e.path.0, e.ignored)).collect(),
             Err(e) => {
-                self.errors.push(format!("Failed to read {}: {}", path.display(), e.message));
+                let path = path.to_string_lossy().replace('\\', "/");
+                self.errors.push(format!("Failed to read {path}: {}", e.message));
                 return;
             }
         };
@@ -443,6 +446,20 @@ mod tests {
     }
 
     #[test]
+    fn the_empty_line_after_a_trailing_line_break_is_not_left_to_read() {
+        for eol in ["\n", "\r\n"] {
+            let window = |lines: &[&str], start, max| render_slice(&lines.join(eol), start, max, true).unwrap();
+            let five = ["a", "b", "c", "d", "e", ""];
+            assert_eq!(window(&five, 1, 2), "L1: a\nL2: b\n…3 more lines; read on with offset=3…");
+            assert_eq!(window(&five, 4, 2), "L4: d\nL5: e", "only the empty last line is left");
+            assert_eq!(window(&five, 4, 3), "L4: d\nL5: e\nL6: ", "a range that reaches it has it");
+            assert_eq!(window(&five, 6, 1), "L6: ");
+            // A blank line of the file still counts.
+            assert_eq!(window(&["a", "b", "", ""], 1, 2), "L1: a\nL2: b\n…1 more lines; read on with offset=3…");
+        }
+    }
+
+    #[test]
     fn cuts_long_lines_at_utf16_units() {
         let long = "x".repeat(2100);
         assert_eq!(format_line(&long).len(), MAX_LINE_LENGTH);
@@ -475,7 +492,7 @@ mod tests {
                 marks: Marks { root: tmp.path().to_path_buf(), excludes: None },
             };
             tree.render(tmp.path(), "", true, 5, true, "", false);
-            let root = format!("{}/\n", tmp.path().display());
+            let root = format!("{}/\n", tmp.path().to_string_lossy().replace('\\', "/"));
             (tree.out.strip_prefix(&root).unwrap().to_owned(), tree.seen)
         };
         assert_eq!(render(0, 2), ("    ├── a/\n    │   ├── x.txt\n".to_owned(), 4));
@@ -508,7 +525,7 @@ mod tests {
                 marks: Marks { root: tmp.path().to_path_buf(), excludes: None },
             };
             tree.render(tmp.path(), "", true, max_depth, true, "", false);
-            let root = format!("{}/\n", tmp.path().display());
+            let root = format!("{}/\n", tmp.path().to_string_lossy().replace('\\', "/"));
             (tree.out.strip_prefix(&root).unwrap().to_owned(), tree.seen)
         };
         assert_eq!(render(0), (String::new(), 0), "0 lists the directory alone");
@@ -522,7 +539,7 @@ mod tests {
     #[test]
     fn what_the_project_leaves_out_is_marked_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for file in ["ign/deep/a.txt", "out/b.txt", "both/c.txt", "src/d.txt", "src/e.log"] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -542,7 +559,8 @@ mod tests {
             marks: Marks { root: root.clone(), excludes: FileMask::new(&[], &excludes).ok() },
         };
         tree.render(&root, "", true, 5, true, "", false);
-        let listing = tree.out.strip_prefix(&format!("{}/\n", root.display())).unwrap().to_owned();
+        let first_line = format!("{}/\n", root.to_string_lossy().replace('\\', "/"));
+        let listing = tree.out.strip_prefix(&first_line).unwrap().to_owned();
         assert_eq!(
             listing,
             [

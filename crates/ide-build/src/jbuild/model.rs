@@ -2,6 +2,7 @@
 //! recorded by the prepare run (`java/java-build` `BuildModel`, `gradle-build.init.gradle`), and when that run is due.
 use super::*;
 use std::fs;
+use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -95,6 +96,13 @@ pub struct CompilerConfig {
     pub processor_path_error: Option<String>,
 }
 
+impl ReactorModel {
+    /// The output folders of every project's classes and test classes.
+    pub fn outputs(&self) -> impl Iterator<Item = &Path> {
+        self.projects.iter().flat_map(|p| [p.main.output.as_path(), p.test.output.as_path()])
+    }
+}
+
 impl ProjectModel {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
@@ -149,14 +157,21 @@ impl ProjectModel {
     }
 }
 
-/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs.
+/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs: always inside
+/// `cache`, also for a project linked from outside the root, whose `top_dir` is absolute.
 pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("java-build");
-    if top_dir.is_empty() { base.join("_root") } else { base.join(top_dir) }
+    if top_dir.is_empty() {
+        base.join("_root")
+    } else if Path::new(top_dir).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(top_dir)
+    } else {
+        base.join("_linked").join(crate::gradle::dir_key(top_dir))
+    }
 }
 
-/// The outputs of every project, `<out>/<groupId>.<artifactId>/classes`, as the extension
-/// redirects them (`-Dopenidea.build.output=<out>`).
+/// The outputs of the projects that don't compile into the build tool's own folders,
+/// `<out>/<groupId>.<artifactId>/classes` (`-Dopenidea.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")
 }
@@ -171,22 +186,30 @@ pub(super) struct PrepareRecord {
 const MODEL_VERSION: u32 = 1;
 
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
-/// and generator inputs (any `src/<set>/<dir>` that isn't Java sources or resources:
-/// `proto`, `antlr4`, `avro`…), but not the Java sources and resources themselves.
+/// linked projects' effective POMs and generator inputs (`proto`, `antlr4`, `avro`…),
+/// excluding Java sources and resources.
 pub(super) fn prepare_fingerprint(
     root: &Path,
     reactor: &[&maven::MavenProject],
     step: &BuildStep,
     local_repo: Option<PathBuf>,
     jar_version: &str,
+    linked: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
+    inputs.extend(linked);
     for project in reactor {
+        // Decides whether the project compiles into Maven's own output folders.
+        inputs.push(subdir(root, &project.dir).join(".project"));
         let src = subdir(root, &project.dir).join("src");
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
             for dir in fs::read_dir(set.path()).into_iter().flatten().flatten() {
                 let name = dir.file_name();
+                // Tomcat publishes the WAR's web root separately. Its edits need no Maven prepare run.
+                if project.packaging == "war" && set.file_name() == "main" && name == "webapp" {
+                    continue;
+                }
                 if dir.path().is_dir() && !matches!(name.to_str(), Some("java" | "resources")) {
                     inputs.push(dir.path());
                 }
@@ -226,9 +249,17 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> IdeResult<()> {
     let parent = path.parent().ok_or_else(|| IdeError::internal("no parent folder"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(file.as_file_mut(), value).map_err(|e| IdeError::internal(e.to_string()))?;
-    file.persist(path).map_err(|e| IdeError::from(e.error))?;
-    Ok(())
+    {
+        use std::io::Write as _;
+        let mut writer = std::io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut writer, value).map_err(|e| IdeError::internal(e.to_string()))?;
+        writer.flush()?;
+    }
+    ide_core::replace::persist(file, path).map_err(|e| {
+        let mut error = IdeError::from(e);
+        error.message = format!("Cannot save the build state {}: {}", path.display(), error.message);
+        error
+    })
 }
 
 /// Whether the generated source roots the model lists still exist: `mvn clean` removes them.
@@ -261,6 +292,7 @@ pub(super) fn maven_step(
         &["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG],
         &subdir(root, &top.dir),
     );
+    step.args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
     step.args.extend(top.options.iter().cloned());
     step.args.push(format!("-Dmaven.ext.class.path={}", jar.display()));
     step.args.push(format!("-Dopenidea.build.output={}", output_root.display()));
@@ -294,10 +326,11 @@ pub(super) fn gradle_step(
     model_file: Option<&Path>,
     tasks: &[String],
 ) -> BuildStep {
+    let [no_cache, no_unsafe_cache] = crate::gradle::NO_CONFIGURATION_CACHE;
     let mut step = gradle_build_step(
         &g.command,
         // The init script configures the evaluated projects, which a configuration cache skips.
-        &["--console=plain", "--no-configuration-cache"],
+        &["--console=plain", no_cache, no_unsafe_cache],
         &subdir(root, &g.dir),
     );
     step.args.extend(crate::gradle::no_isolated_projects(&step.cwd, &g.env));

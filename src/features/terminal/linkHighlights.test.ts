@@ -2,6 +2,7 @@
 import { Terminal, type IDecoration, type IDecorationOptions } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLinkHighlights, xtermLinksAt } from "./linkHighlights";
+import type { TerminalLink } from "./links";
 import { buildLinkColor } from "./theme";
 
 const mock = vi.hoisted(() => ({ highlightHyperlinks: true }));
@@ -169,6 +170,54 @@ describe("terminal link highlights", () => {
     expect(activated).toEqual(["https://github.com/settings/tokens/new"]);
   });
 
+  it("opens the line of a traceback the terminal wrapped after the path", async () => {
+    const term = createTerm(20, 4);
+    await write(term, '  File "/w/my dir/mod.py", line 12, in f');
+    const activated: unknown[] = [];
+    for (const y of [1, 2]) xtermLinksAt(term, y, (l) => activated.push(l))![0]!.activate(new MouseEvent("click"), "");
+    const link = expect.objectContaining({ kind: "file", path: "/w/my dir/mod.py", line: 12 });
+    expect(activated).toEqual([link, link]);
+  });
+
+  it("opens a row of results grouped under their file, which the terminal wrapped", async () => {
+    const term = createTerm(20, 12);
+    await write(
+      term,
+      "/w/src/components/app.js\r\n   1:7  error  'a' is never used\r\n  12:1  error  see b.ts:4\r\n\r\nb.js\r\n4:b.ts:9\r\n5",
+    );
+    const at = (y: number) => {
+      const activated: TerminalLink[] = [];
+      for (const l of xtermLinksAt(term, y, (link) => activated.push(link)) ?? [])
+        l.activate(new MouseEvent("click"), "");
+      return activated.map((l) => l.kind === "file" && [l.path, l.line, l.col]);
+    };
+    expect(at(3)).toEqual([["/w/src/components/app.js", 1, 7]]);
+    expect(at(4)).toEqual([]);
+    // `b.ts:4` runs over both rows.
+    expect(at(5)).toEqual([
+      ["/w/src/components/app.js", 12, 1],
+      ["b.ts", 4, undefined],
+    ]);
+    expect(at(6)).toEqual([["b.ts", 4, undefined]]);
+    expect(at(9)).toEqual([
+      ["b.js", 4, undefined],
+      ["b.ts", 9, undefined],
+    ]);
+    expect(at(10)).toEqual([]);
+    expect(xtermLinksAt(term, 3, () => {})![0]!.range).toEqual({ start: { x: 4, y: 3 }, end: { x: 6, y: 3 } });
+  });
+
+  it("does not take the end of a path for the path once the scrollback has dropped its start", async () => {
+    const term = createTerm(20, 4);
+    term.options.scrollback = 1;
+    await write(term, "/w/src/components/app/a.js\r\n3:x\r\n4:x\r\n5:x");
+    expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe("/w/src/components/ap");
+    expect(xtermLinksAt(term, 3, () => {})![0]!.text).toBe("3");
+    await write(term, "\r\n6:x");
+    expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe("p/a.js");
+    expect(xtermLinksAt(term, 2, () => {})).toBeUndefined();
+  });
+
   it("does not join a URL with the text after a hard line break", async () => {
     const term = createTerm(20, 4);
     await write(term, "https://a.dev/x\r\nyz/more");
@@ -185,6 +234,23 @@ describe("terminal link highlights", () => {
       { line: 0, x: 19, width: 1, fg: "#112233" },
       { line: 1, x: 0, width: 20, fg: "#112233" },
       { line: 2, x: 0, width: 17, fg: "#112233" },
+    ]);
+  });
+
+  it("highlights only URLs on a long wrapped line and keeps file:// hover locations", async () => {
+    const term = createTerm(80, 4);
+    const links = installLinkHighlights(term, () => "#112233");
+    await write(term, `${"a".repeat(1200)} https://a.dev/x src/main.rs:10:5 file:///tmp/a.ts:2:3`);
+    links.update();
+    expect(live()).toEqual([{ line: 15, x: 1, width: 15, fg: "#112233" }]);
+    const activated: TerminalLink[] = [];
+    const found = xtermLinksAt(term, 16, (l) => activated.push(l))!;
+    expect(found.map((l) => l.text)).toEqual(["https://a.dev/x", "src/main.rs:10:5", "file:///tmp/a.ts:2:3"]);
+    found[1]!.activate(new MouseEvent("click"), found[1]!.text);
+    found[2]!.activate(new MouseEvent("click"), found[2]!.text);
+    expect(activated).toEqual([
+      expect.objectContaining({ kind: "file", path: "src/main.rs", line: 10, col: 5 }),
+      expect.objectContaining({ kind: "file", path: "/tmp/a.ts", line: 2, col: 3 }),
     ]);
   });
 

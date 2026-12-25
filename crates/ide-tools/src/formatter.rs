@@ -47,6 +47,43 @@ pub fn php_cs_fixer(file: &Path) -> Option<PhpCsFixer> {
     Some(PhpCsFixer { config, bin })
 }
 
+/// A project's Laravel Pint: `vendor/bin/pint`, the folder that holds `vendor` (Pint runs from it,
+/// as `vendor/bin/pint` does), and the configuration it formats with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pint {
+    pub bin: PathBuf,
+    pub root: PathBuf,
+    pub config: PathBuf,
+}
+
+/// Laravel Pint for `file`: the nearest `vendor/bin/pint` above it, with `configured` (Settings ›
+/// PHP › Laravel Pint), else the `pint.json` beside that `vendor`. `None` without the binary, or
+/// without a configured file and that `pint.json`: Reformat Code keeps the language server.
+pub fn pint(file: &Path, configured: Option<PathBuf>) -> Option<Pint> {
+    let bin = find_up(file, &Path::new("vendor").join("bin").join("pint"))?;
+    let root = bin.parent()?.parent()?.parent()?.to_path_buf();
+    let config = match configured {
+        Some(config) => config,
+        None => Some(root.join("pint.json")).filter(|p| p.is_file())?,
+    };
+    Some(Pint { bin, root, config })
+}
+
+impl Pint {
+    /// The configuration as Pint is given it: relative to [`Pint::root`] when it is inside it, so
+    /// Pint's messages name it briefly, else absolute. An error when the file does not exist:
+    /// Pint would quietly format with its default preset.
+    pub fn config_argument(&self) -> IdeResult<&Path> {
+        if !self.config.is_file() {
+            return Err(IdeError::invalid(format!(
+                "Laravel Pint: configuration file {} does not exist",
+                self.config.display()
+            )));
+        }
+        Ok(self.config.strip_prefix(&self.root).unwrap_or(&self.config))
+    }
+}
+
 fn package_bin(package: &Path, tool: &str) -> IdeResult<PathBuf> {
     let name = display_name(tool);
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(package.join("package.json"))?)
@@ -183,10 +220,19 @@ pub fn arguments(
         return vec!["format".into(), path];
     }
     if tool == "prettier" {
+        // Prettier infers the `angular` parser from a `*.component.html` stdin
+        // filename. Pinning `--parser html` overrides that inference and mangles
+        // Angular control-flow blocks (`@if`/`@for`) inside component templates,
+        // so only pin the parser when the filename cannot infer Angular.
+        let angular_template = config.parser == "html"
+            && file
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".component.html"));
+        if !angular_template {
+            args.extend(["--parser", config.parser.as_str()].map(OsString::from));
+        }
         args.extend(
             [
-                "--parser",
-                config.parser.as_str(),
                 "--config-precedence",
                 "file-override",
                 "--tab-width",
@@ -293,12 +339,126 @@ impl Tools {
         }
         Ok(cmd)
     }
+
+    /// `php vendor/bin/pint` of `target` with the project's configuration, from the folder that
+    /// holds `vendor`, keeping Pint's cache in `cache` (by default Pint leaves one in the system's
+    /// temporary folder per target path); `php` is the interpreter chosen in the settings, else
+    /// the one on `PATH`.
+    pub fn pint_command(&self, php: Option<&Path>, pint: &Pint, target: &Path, cache: &Path) -> IdeResult<Command> {
+        let config = pint.config_argument()?;
+        let php = match php {
+            Some(php) => php.to_path_buf(),
+            None => self.which("php").ok_or_else(|| IdeError::invalid("Laravel Pint: PHP is not installed"))?,
+        };
+        let mut config_file = OsString::from("--config=");
+        config_file.push(config);
+        let mut cache_file = OsString::from("--cache-file=");
+        cache_file.push(cache);
+        let mut cmd = self.command(php);
+        cmd.arg(&pint.bin)
+            .arg(config_file)
+            .arg("--no-interaction")
+            .arg(cache_file)
+            .arg(target)
+            .current_dir(&pint.root)
+            // In debug mode Xdebug would try to reach a debugger on every run.
+            .env("XDEBUG_MODE", "off");
+        Ok(cmd)
+    }
 }
 
 /// Runs a [`Tools::php_cs_fixer_command`], which rewrites its target file in place.
 pub fn run_php_cs_fixer(mut command: Command, cancel: &CancellationToken) -> IdeResult<String> {
     crate::process::run_input(&mut command, "", Duration::from_secs(30), cancel)
         .map_err(|e| IdeError::invalid(format!("PHP-CS-Fixer: {}", e.message.trim())))
+}
+
+/// Runs a [`Tools::pint_command`] (or its container form), which rewrites `copy` in place; `copy`
+/// is the target as Pint names it.
+pub fn run_pint(mut command: Command, copy: &str, cancel: &CancellationToken) -> IdeResult<()> {
+    let run = crate::process::collect_input(&mut command, "", Duration::from_secs(30), cancel).map_err(|mut e| {
+        e.message = format!("Laravel Pint: {}", e.message.trim());
+        e
+    })?;
+    if run.status.success() {
+        return Ok(());
+    }
+    let stdout = ide_core::output_encoding::decode_console_tool_output(&run.stdout);
+    let stderr = ide_core::output_encoding::decode_console_tool_output(&run.stderr);
+    let message = match pint_failure(&stdout, &stderr, copy) {
+        message if message.is_empty() => format!("Formatter exited with {}", run.status),
+        message => message,
+    };
+    Err(IdeError::invalid(format!("Laravel Pint: {message}")))
+}
+
+/// The lines of a failed Pint run's text that reach the user.
+const PINT_MESSAGE_LINES: usize = 5;
+
+/// What a failed Pint run reports. Pint prints its errors on stdout: a JSON line when it decides
+/// an automated tool runs it, else a summary whose `! <file> <message>` lines name the errors, or
+/// a framed message for a configuration it cannot use. The copy is named by its file name, the
+/// document's, whichever path Pint prints for it (on macOS `/var/…` is `/private/var/…` to it).
+fn pint_failure(stdout: &str, stderr: &str, copy: &str) -> String {
+    let name = copy.rsplit(['/', '\\']).next().unwrap_or(copy);
+    let report = stdout.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    let messages: Vec<String> = match serde_json::from_str::<serde_json::Value>(report.trim()) {
+        Ok(report) => report["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["message"].as_str())
+            .map(str::to_owned)
+            .collect(),
+        Err(_) => {
+            let lines: Vec<String> = stdout.lines().map(|line| named(line.trim(), name)).collect();
+            let issues: Vec<String> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("! "))
+                .map(|issue| issue.strip_prefix(name).unwrap_or(issue).trim_start().to_owned())
+                .collect();
+            if issues.is_empty() {
+                lines
+                    .into_iter()
+                    .filter(|line| line.chars().any(char::is_alphanumeric) && !line.contains('─'))
+                    .collect()
+            } else {
+                issues
+            }
+        }
+    };
+    let lines: Vec<String> = if messages.is_empty() {
+        stderr.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| named(line, name)).collect()
+    } else {
+        messages
+    };
+    lines.into_iter().take(PINT_MESSAGE_LINES).collect::<Vec<_>>().join("\n")
+}
+
+/// `text` with every path to a file called `name` written as `name` alone.
+fn named(text: &str, name: &str) -> String {
+    if name.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = rest.split_at(at);
+        let start = if before.ends_with(['/', '\\']) {
+            before
+                .char_indices()
+                .rev()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | '[' | '('))
+                .map_or(0, |(i, c)| i + c.len_utf8())
+        } else {
+            before.len()
+        };
+        out.push_str(&before[..start]);
+        out.push_str(name);
+        rest = &after[name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A CSharpier invocation that formats the text of `file` given on stdin.
@@ -429,10 +589,42 @@ mod tests {
     #[test]
     fn stderr_is_preserved_verbatim_even_when_longer_than_four_thousand_characters() {
         let mut command = Command::new("sh");
-        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf 'error\\n' >&2; i=$((i+1)); done; exit 1"]);
+        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf '错误\\n' >&2; i=$((i+1)); done; exit 1"]);
         let failure = run("prettier", command, "", &Default::default()).unwrap_err();
-        assert_eq!(failure.message, "error\n".repeat(1000));
+        assert_eq!(failure.message, "错误\n".repeat(1000));
         assert_eq!(failure.data, Some(ide_core::error::ErrorData::Tool { tool: "prettier".into(), missing: false }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn formatter_failure_decodes_windows_launcher_stderr() {
+        use ide_core::output_encoding::console_code_page;
+        use std::os::windows::process::CommandExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetACP() -> u32;
+        }
+        let Some(page @ (437 | 850)) = console_code_page() else {
+            return;
+        };
+        // SAFETY: GetACP reads the system ANSI code page and has no preconditions.
+        if page == unsafe { GetACP() } {
+            return;
+        }
+        // Give cmd its own console so chcp only changes this launcher's output.
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let mut command = Command::new("cmd.exe");
+        command
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .args(["/d", "/c"])
+            .raw_arg(format!("chcp {page} >nul && 1>&2 echo café& exit /b 1"));
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, b"caf\x82\r\n");
+
+        let failure = run("prettier", command, "", &Default::default()).unwrap_err();
+        assert_eq!(failure.message, "café\r\n");
     }
 
     #[test]
@@ -480,6 +672,26 @@ mod tests {
             assert!(args.windows(2).any(|a| a == ["--use-tabs", "true"]));
             assert_eq!(args.contains(&"--range-start".into()), supports_range);
             assert!(!args.contains(&"--write".into()));
+        }
+    }
+
+    #[test]
+    fn prettier_omits_the_html_parser_for_angular_component_templates() {
+        let config = FormatterConfig { tool: "prettier".into(), parser: "html".into(), range: false };
+        for file in ["/project/src/app/list.component.html", "/project/src/app/List.COMPONENT.HTML"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            // Prettier infers the `angular` parser from `*.component.html`; don't override it.
+            assert!(!args.contains(&"--parser".into()), "{file}: {args:?}");
+        }
+        for file in ["/project/src/index.html", "/project/src/page.shtml", "/project/src/page.html.tmpl"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}: {args:?}");
         }
     }
 
@@ -586,6 +798,190 @@ mod tests {
         assert!(!dprint_covers(r#"{"plugins":[]}"#, &file).unwrap());
         let invalid = dprint_covers("No config file found", &file).unwrap_err();
         assert_eq!(invalid.data, Some(ide_core::error::ErrorData::Tool { tool: "dprint".into(), missing: false }));
+    }
+
+    #[test]
+    fn pint_needs_its_configuration_and_the_project_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/Http")).unwrap();
+        let file = root.join("app/Http/Kernel.php");
+        assert_eq!(pint(&file, None), None);
+        std::fs::write(root.join("pint.json"), "{}").unwrap();
+        assert_eq!(pint(&file, None), None, "no vendor/bin/pint");
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("vendor/bin/pint"), "").unwrap();
+        let found = pint(&file, None).unwrap();
+        assert_eq!(found.bin, root.join("vendor/bin/pint"));
+        assert_eq!(found.root, root);
+        assert_eq!(found.config, root.join("pint.json"));
+        // A configured file wins, and needs no pint.json beside vendor.
+        std::fs::remove_file(root.join("pint.json")).unwrap();
+        assert_eq!(pint(&file, None), None, "no pint.json");
+        assert_eq!(pint(&file, Some(root.join("build/pint.json"))).unwrap().config, root.join("build/pint.json"));
+        // The nearest vendor/bin/pint above the file decides where pint.json is read.
+        std::fs::write(root.join("pint.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("packages/billing/vendor/bin")).unwrap();
+        std::fs::create_dir_all(root.join("packages/billing/src")).unwrap();
+        std::fs::write(root.join("packages/billing/vendor/bin/pint"), "").unwrap();
+        let nested = root.join("packages/billing/src/Invoice.php");
+        assert_eq!(pint(&nested, None), None, "no pint.json beside packages/billing/vendor");
+        std::fs::write(root.join("packages/billing/pint.json"), "{}").unwrap();
+        let found = pint(&nested, None).unwrap();
+        assert_eq!(found.root, root.join("packages/billing"));
+        assert_eq!(found.config, root.join("packages/billing/pint.json"));
+    }
+
+    #[test]
+    fn pint_fixes_its_target_with_the_configuration_from_the_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("pint.json"), "{}").unwrap();
+        let tools = Tools::with_paths(dir.path().join("tools"), OsString::new(), crate::platform::Platform::current());
+        let found = Pint { bin: root.join("vendor/bin/pint"), root: root.clone(), config: root.join("pint.json") };
+        let php = dir.path().join("php");
+        let target = dir.path().join("copy/Invoice.php");
+        let cache = dir.path().join("copy/pint.cache");
+        let command = tools.pint_command(Some(&php), &found, &target, &cache).unwrap();
+        assert_eq!(Path::new(command.get_program()), php);
+        let mut cache_arg = OsString::from("--cache-file=");
+        cache_arg.push(&cache);
+        // Inside the project the configuration is relative, so Pint's messages name it briefly.
+        // One argument with its value, so a name starting with `-` stays the value.
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                root.join("vendor/bin/pint").as_os_str(),
+                "--config=pint.json".as_ref(),
+                "--no-interaction".as_ref(),
+                &cache_arg,
+                target.as_os_str(),
+            ]
+        );
+        assert_eq!(command.get_current_dir(), Some(root.as_path()));
+        assert!(command.get_envs().any(|(k, v)| k == "XDEBUG_MODE" && v == Some("off".as_ref())));
+
+        let shared = dir.path().join("pint.json");
+        std::fs::write(&shared, "{}").unwrap();
+        let outside = Pint { config: shared.clone(), ..found.clone() };
+        let command = tools.pint_command(Some(&php), &outside, &target, &cache).unwrap();
+        let mut config_arg = OsString::from("--config=");
+        config_arg.push(&shared);
+        assert_eq!(command.get_args().nth(1), Some(config_arg.as_os_str()));
+        std::fs::write(root.join("-shop.json"), "{}").unwrap();
+        let dashed = Pint { config: root.join("-shop.json"), ..found.clone() };
+        let command = tools.pint_command(Some(&php), &dashed, &target, &cache).unwrap();
+        assert_eq!(command.get_args().nth(1), Some("--config=-shop.json".as_ref()));
+
+        let missing = tools.pint_command(None, &found, &target, &cache).unwrap_err();
+        assert_eq!(missing.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert_eq!(missing.message, "Laravel Pint: PHP is not installed");
+    }
+
+    #[test]
+    fn a_configured_pint_file_that_does_not_exist_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tools = Tools::with_paths(root.join("tools"), OsString::new(), crate::platform::Platform::current());
+        let config = root.join("build/pint.json");
+        let found = Pint { bin: root.join("vendor/bin/pint"), root: root.to_path_buf(), config: config.clone() };
+        let err = tools
+            .pint_command(
+                Some(&root.join("php")),
+                &found,
+                &root.join("copy/Invoice.php"),
+                &root.join("copy/pint.cache"),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert_eq!(err.message, format!("Laravel Pint: configuration file {} does not exist", config.display()));
+    }
+
+    /// What Pint 1.32 prints when it cannot fix a file, as people and as automated tools see it.
+    const PINT_PARSE_ERROR: &str = "\n  !\n\n  ────────────────────────── Laravel  \n    FAIL   ......... 1 file, 1 error  \n  ! /tmp/format-copy/Invoice.php Parse error: syntax error, unexpected token \"{\", expecting variable on line 2.  \n\n";
+    const PINT_PARSE_ERROR_JSON: &str = r#"{"tool":"pint","result":"fail","errors":[{"path":"\/tmp\/format-copy\/Invoice.php","message":"Parse error: syntax error, unexpected token \"{\", expecting variable on line 2."}]}"#;
+    const PINT_INVALID_CONFIG: &str = "\n                                                           \n  The configuration file [pint.json] is not valid JSON.  \n                                                           \n\n";
+
+    #[test]
+    fn pint_failures_name_the_error_in_each_output_shape() {
+        let copy = "/tmp/format-copy/Invoice.php";
+        let parse = "Parse error: syntax error, unexpected token \"{\", expecting variable on line 2.";
+        assert_eq!(pint_failure(PINT_PARSE_ERROR, "", copy), parse);
+        assert_eq!(pint_failure(PINT_PARSE_ERROR_JSON, "", copy), parse);
+        assert_eq!(
+            pint_failure(PINT_INVALID_CONFIG, "", copy),
+            "The configuration file [pint.json] is not valid JSON."
+        );
+        let unreadable = "\nIn ConfigurationResolver.php line 409:\n\n  The path \"/tmp/format-copy/Invoice.php\" is not readable.  \n\n";
+        assert_eq!(
+            pint_failure(unreadable, "", copy),
+            "In ConfigurationResolver.php line 409:\nThe path \"Invoice.php\" is not readable."
+        );
+        assert_eq!(
+            pint_failure("", "Could not open input file: vendor/bin/pint\n", copy),
+            "Could not open input file: vendor/bin/pint"
+        );
+        assert_eq!(pint_failure("\n  \n", " \n", copy), "");
+    }
+
+    #[test]
+    fn pint_failures_name_the_copy_by_its_file_name_whatever_path_pint_prints() {
+        // macOS: the temporary folder `/var/…` is `/private/var/…` to Pint.
+        let copy = "/var/folders/ab/T/.tmpQ1/Invoice.php";
+        let printed = PINT_PARSE_ERROR.replace("/tmp/format-copy/", "/private/var/folders/ab/T/.tmpQ1/");
+        let parse = "Parse error: syntax error, unexpected token \"{\", expecting variable on line 2.";
+        assert_eq!(pint_failure(&printed, "", copy), parse);
+        let unreadable = "\n  The path \"/private/var/folders/ab/T/.tmpQ1/Invoice.php\" is not readable.  \n";
+        assert_eq!(pint_failure(unreadable, "", copy), "The path \"Invoice.php\" is not readable.");
+        // A file name that is only part of another name stays as it is.
+        assert_eq!(
+            pint_failure("\n  ShopInvoice.php is not readable.\n", "", copy),
+            "ShopInvoice.php is not readable."
+        );
+    }
+
+    #[test]
+    fn pint_failures_read_the_report_line_and_keep_the_text_short() {
+        let copy = "/tmp/format-copy/Invoice.php";
+        // A PHP notice before the report line.
+        let noticed =
+            format!("PHP Deprecated:  Creation of dynamic property in Unknown on line 0\n{PINT_PARSE_ERROR_JSON}\n");
+        assert_eq!(
+            pint_failure(&noticed, "", copy),
+            "Parse error: syntax error, unexpected token \"{\", expecting variable on line 2."
+        );
+        let long: String = (1..=40).map(|n| format!("  Trace line {n}\n")).collect();
+        assert_eq!(pint_failure(&long, "", copy).lines().count(), 5);
+        assert_eq!(pint_failure("", &long, copy).lines().count(), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pint_reports_what_it_prints_on_stdout_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = "/tmp/format-copy/Invoice.php";
+        let run = |stdout: &str, code: u8| {
+            let out = dir.path().join("stdout");
+            std::fs::write(&out, stdout).unwrap();
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(format!("cat '{}'; exit {code}", out.display()));
+            run_pint(command, copy, &Default::default())
+        };
+        let err = run(PINT_PARSE_ERROR, 1).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert_eq!(
+            err.message,
+            "Laravel Pint: Parse error: syntax error, unexpected token \"{\", expecting variable on line 2."
+        );
+        let err = run(PINT_PARSE_ERROR_JSON, 1).unwrap_err();
+        assert!(err.message.starts_with("Laravel Pint: Parse error: "), "{}", err.message);
+        let err = run(PINT_INVALID_CONFIG, 1).unwrap_err();
+        assert_eq!(err.message, "Laravel Pint: The configuration file [pint.json] is not valid JSON.");
+        let err = run("", 1).unwrap_err();
+        assert!(err.message.starts_with("Laravel Pint: ") && err.message.contains("exit"), "{}", err.message);
+        // A fixed file: Pint's summary is not an error.
+        run("\n  ✓\n", 0).unwrap();
     }
 
     #[test]

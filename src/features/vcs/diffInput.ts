@@ -4,12 +4,14 @@ import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOn
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
 import { readWorkingText } from "./ops";
 import {
   changeFileNodes,
+  changeGroupPaths,
   groupFileNodes,
   renamedFromPath,
   stagingSide,
@@ -45,6 +47,8 @@ export type DiffSide =
       editable?: boolean;
       gitlinkSource?: GitDiffSide;
     }
+  /** The file at the start of an agent task, read when this diff is displayed. */
+  | { type: "agentBase"; task: string; label: string; beforeTask?: boolean }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -123,6 +127,8 @@ export function sideKey(s: DiffSide): string {
       return `file:${s.path}`;
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
+    case "agentBase":
+      return s.beforeTask ? `agentBefore:${s.task}` : `agentBase:${s.task}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -147,6 +153,7 @@ export function sideLabel(s: DiffSide): string {
     case "file":
       return s.label ?? s.path;
     case "text":
+    case "agentBase":
     case "history":
       return s.label;
   }
@@ -181,8 +188,36 @@ export function diffInputAtCaret(input: EditorInput): EditorInput {
   return { ...input, data: { ...data, line: caret.line, col: caret.col, lineSide: caret.side } };
 }
 
+// Review sessions are bound to the opening window and released on last close.
+export function isReviewDiff(data: DiffData) {
+  return data.context?.kind === DIFF_REVIEW_KIND;
+}
+
 export function diffInput(data: DiffData): EditorInput {
-  return { kind: DIFF_KIND, key: diffKey(data), path: data.path, data };
+  return {
+    kind: DIFF_KIND,
+    key: diffKey(data),
+    path: data.path,
+    data,
+    ...(isReviewDiff(data) && { skipReopen: true }),
+  };
+}
+
+const diffWindowListeners = new Set<(input: EditorInput) => void>();
+
+/**
+ * Calls `fn` with each diff this project window's diff windows show (on opening, and as F7 moves
+ * along the chain), so a changes tree follows a diff there as it follows the active editor tab.
+ */
+export function onDiffWindowInput(fn: (input: EditorInput) => void): () => void {
+  diffWindowListeners.add(fn);
+  return () => void diffWindowListeners.delete(fn);
+}
+
+/** A diff window of this project window now shows `data`. */
+export function diffWindowShows(data: DiffData) {
+  const input = diffInput(data);
+  for (const fn of diffWindowListeners) fn(input);
 }
 
 /** `items` as a chain: each entry knows its siblings. */
@@ -219,6 +254,8 @@ export function diffTitle(data: DiffData): string {
   if (data.middle)
     return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
+  if (data.left.type === "worktree" && data.right.type === "file")
+    return `${baseName(data.path)} ↔ ${baseName(data.right.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
@@ -299,7 +336,11 @@ export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
     stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
       ? node.group
       : stagingSide(node.group, file);
-  return workingDiffData(node.path!, line, side, file);
+  const data = workingDiffData(node.path!, line, side, file);
+  // The staged and the unstaged diff of a file keep the titles that tell them apart.
+  if (side || !workflowSettings().vcs.commit.nonModal) return data;
+  const name = baseName(data.path);
+  return { ...data, title: tx`Commit: ${name}` };
 }
 
 export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
@@ -324,6 +365,29 @@ export function changeNodeDiffData(roots: readonly ChangeNode[], node: ChangeNod
     nodes.map((n) => taggedDiff(roots, n)),
     Math.max(0, nodes.indexOf(node)),
   );
+}
+
+/** A changed file's working diff, with the other files of its group (in tree order) as the F7 chain. */
+export function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
+  const siblings = changeGroupPaths(tree, path);
+  return withChain(
+    siblings.map((p) => workingDiffData(p)),
+    Math.max(0, siblings.indexOf(path)),
+  );
+}
+
+/**
+ * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
+ * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
+ */
+export function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
+  const [first] = targets;
+  if (targets.length > 1)
+    return withChain(
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
+      0,
+    );
+  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
 }
 
 /**
@@ -429,6 +493,10 @@ export function revisionChangeDiffData(change: RevisionChange, root = currentRep
   return { path, left, right };
 }
 
+// The editor may mount twice, and F7 probes a file before displaying it. Share the
+// immutable snapshot only for the lifetime of this side of the diff.
+const agentBases = new WeakMap<DiffSide, { path: string; text: Promise<string | null> }>();
+
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
     case "rev":
@@ -447,6 +515,21 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
       return readWorkingText(side.path);
     case "text":
       return side.absent ? null : side.text;
+    case "agentBase": {
+      const cached = agentBases.get(side);
+      if (cached?.path === path) return cached.text;
+      const req = side.beforeTask
+        ? typeof commands.agentBeforeText === "function"
+          ? call(commands.agentBeforeText(side.task, path))
+          : Promise.resolve(null)
+        : call(commands.agentBaseText(side.task, path, null));
+      const text = req.catch(() => {
+        agentBases.delete(side);
+        return null;
+      });
+      agentBases.set(side, { path, text });
+      return text;
+    }
     case "history":
       return call(commands.historyContent(side.id));
   }

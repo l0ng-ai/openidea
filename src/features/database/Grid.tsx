@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -19,13 +20,15 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
-import { hasPrimaryModifier } from "@/platform/keymap";
+import { isImeKey } from "@/platform/ime";
+import { formatBinding, hasPrimaryModifier, hostBinding } from "@/platform/keymap";
 import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
@@ -35,14 +38,18 @@ import {
   NULL_INPUT,
   type BooleanLiterals,
 } from "./cellEditors";
-import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
+import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
+import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
+import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
+import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -58,10 +65,18 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
   if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));
 }
+
+/** The class of each Table Color Mapping wash; the cell sets its share of the wash in `--heat`. */
+const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
+  low: styles.cellHeatLow,
+  high: styles.cellHeatHigh,
+};
 
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
 export type CopyFormat = "tsv" | "csv" | "onerow";
@@ -71,6 +86,13 @@ export interface GridProps {
   rowCount: number;
   /** Displayed value (pending edits applied). */
   value: (row: number, col: number) => Cell;
+  /**
+   * The loaded rows, when `value` shows them filtered or sorted: Table Color Mapping takes its ranges from
+   * them, so a filter does not recolour the cells left. A function that changes only with the data, which
+   * keeps the ranges from being worked out again on every render. Without it: `value` over `rowCount`.
+   */
+  loadedValue?: (row: number, col: number) => Cell;
+  loadedRowCount?: number;
   /** The whole length (UTF-16 units) of a cell shown cut short (a page carries only the start of a large value); `null` when it is whole. */
   truncated?: (row: number, col: number) => number | null;
   /** Reads the whole values of cut cells (the resolved values follow `cells`); `null` when they could not be read. */
@@ -87,6 +109,10 @@ export interface GridProps {
   plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
+  /** Target table of Copy as SQL INSERT; a pasted single-row INSERT of it fills an added row by column name. */
+  pasteInsertTarget?: string;
+  /** Columns a pasted Copy as INSERT may fill (default every grid column). */
+  pasteInsertColumns?: readonly string[];
   /** Omit an inserted cell from the INSERT, so its database default applies. */
   onResetCell?: (row: number, col: number) => void;
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
@@ -96,10 +122,18 @@ export interface GridProps {
   rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
+  /** Copy Reference of the selected cell's column; absent on grids without table columns. */
+  columnReference?: (column: string) => string | null;
   /** Row number shown for row 0 (paging). */
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
   rowNumber?: (row: number) => number;
+  /**
+   * The caller's loaded row a displayed row shows (local sort / filter reorder them); the row itself
+   * otherwise. Row actions run from a shortcut or Find Action read the selection through it, so they
+   * act on the same rows as the row menu.
+   */
+  loadedRow?: (row: number) => number;
   /** The selected range changed (the Record / Value / Aggregates panel follows it). */
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
@@ -121,6 +155,8 @@ export interface GridProps {
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
   onHorizontalScroll?: (left: number) => void;
+  /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
+  onReachEnd?: () => void;
   "aria-label"?: string;
 }
 
@@ -142,6 +178,8 @@ interface Sel {
   c1: number;
   /** Whole rows added with ⌘/Ctrl-click on their numbers, besides the block above. */
   rows?: number[];
+  /** Whole rows selected by their numbers or Select All have no active cell column. */
+  wholeRows?: boolean;
 }
 
 const ROW_H = 24;
@@ -154,11 +192,22 @@ export function gridRowHeight(fontSize: number | undefined): number {
   return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
 }
 
-/** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
-function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
-  const header = c.name.length * 8 + 32 + decorations;
-  const longest = Math.max(...sample.map((v) => Math.min((v ?? "<null>").length, 60)), 0) * 7.5 + 20;
-  return Math.max(64, Math.min(360, Math.max(header, longest)));
+let measureContext: CanvasRenderingContext2D | null | undefined;
+/** The width of a text in the font `el` shows it in. */
+function textMeasurer(el: Element | null): (text: string) => number {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const context = measureContext;
+  if (!context || !el) return (text) => text.length * 8;
+  const { fontSize, fontFamily } = getComputedStyle(el);
+  context.font = `${fontSize} ${fontFamily}`;
+  return (text) => context.measureText(text).width;
+}
+
+/** Wide enough for the whole header (icon, name, filter, sort) and the widest sampled value. */
+function initialWidth(c: GridColumn, sample: Cell[], decorations: number, measure: (text: string) => number): number {
+  const header = measure(c.name) + 36 + decorations;
+  const widest = Math.max(...sample.map((v) => measure((v ?? "<null>").slice(0, 60))), 0) + 20;
+  return Math.max(64, Math.min(360, Math.ceil(Math.max(header, widest))));
 }
 
 /** SQLite renders whole REALs as `3108.0`; IDEA shows `3108`. */
@@ -191,17 +240,17 @@ export function rowNumberClick(
   last: number,
   mods: { shift: boolean; add: boolean },
 ): Sel | null {
-  if (mods.shift && sel) return { ...sel, r1: r, c1: last };
-  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last };
+  if (mods.shift && sel) return { ...sel, r1: r, c1: last, wholeRows: true };
+  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last, wholeRows: true };
   const n = norm(sel);
   const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
   const rows = [...new Set([...(sel.rows ?? []), ...block])];
-  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows };
+  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows, wholeRows: true };
   // ⌘-click on a selected row deselects it; the last remaining row leads.
   const rest = rows.filter((x) => x !== r);
   const lead = rest.at(-1);
   if (lead === undefined) return null;
-  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1) };
+  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1), wholeRows: true };
 }
 
 function norm(s: Sel) {
@@ -210,6 +259,95 @@ function norm(s: Sel) {
     bottom: Math.max(s.r0, s.r1),
     left: Math.min(s.c0, s.c1),
     right: Math.max(s.c0, s.c1),
+  };
+}
+
+/** Keeps a selection inside `rowCount × colCount`, dropping rows/columns that vanished. */
+function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Sel | null {
+  if (!sel || rowCount <= 0 || colCount <= 0) return null;
+  const lastRow = rowCount - 1;
+  const lastCol = colCount - 1;
+  const keptRows = sel.rows?.filter((r) => r >= 0 && r < rowCount);
+  const rowsChanged = sel.rows !== undefined && keptRows!.length !== sel.rows.length;
+  const n = norm(sel);
+  if (n.top < rowCount && n.bottom >= 0 && n.left < colCount && n.right >= 0) {
+    const r0 = Math.max(0, Math.min(sel.r0, lastRow));
+    const r1 = Math.max(0, Math.min(sel.r1, lastRow));
+    const c0 = Math.max(0, Math.min(sel.c0, lastCol));
+    const c1 = Math.max(0, Math.min(sel.c1, lastCol));
+    if (!rowsChanged && r0 === sel.r0 && r1 === sel.r1 && c0 === sel.c0 && c1 === sel.c1) return sel;
+    return {
+      r0,
+      c0,
+      r1,
+      c1,
+      ...(sel.wholeRows ? { wholeRows: true } : {}),
+      ...(keptRows?.length ? { rows: keptRows } : {}),
+    };
+  }
+  if (!keptRows?.length) return null;
+  const lead = keptRows.at(-1)!;
+  const rest = keptRows.slice(0, -1);
+  return {
+    r0: lead,
+    c0: 0,
+    r1: lead,
+    c1: lastCol,
+    wholeRows: true,
+    ...(rest.length ? { rows: rest } : {}),
+  };
+}
+
+/** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
+export function rangeRows(range: Pick<GridRange, "top" | "bottom" | "rows">): number[] {
+  const block = Array.from({ length: range.bottom - range.top + 1 }, (_, i) => range.top + i);
+  if (!range.rows?.length) return block;
+  return [...new Set([...range.rows, ...block])].sort((a, b) => a - b);
+}
+
+/** Keeps a reported `GridRange` inside `rowCount × colCount` before `Grid`'s effect syncs it. */
+export function boundRange(range: GridRange | null, rowCount: number, colCount: number): GridRange | null {
+  if (!range || rowCount <= 0 || colCount <= 0) return null;
+  const lastRow = rowCount - 1;
+  const lastCol = colCount - 1;
+  const keptRows = range.rows?.filter((r) => r >= 0 && r < rowCount);
+  const rowsChanged = range.rows !== undefined && keptRows!.length !== range.rows.length;
+  if (range.top < rowCount && range.bottom >= 0 && range.left < colCount && range.right >= 0) {
+    const top = Math.max(0, range.top);
+    const bottom = Math.min(range.bottom, lastRow);
+    const left = Math.max(0, range.left);
+    const right = Math.min(range.right, lastCol);
+    const leadRow = Math.max(top, Math.min(range.lead.row, bottom));
+    const leadCol = Math.max(left, Math.min(range.lead.col, right));
+    if (
+      !rowsChanged &&
+      top === range.top &&
+      bottom === range.bottom &&
+      left === range.left &&
+      right === range.right &&
+      leadRow === range.lead.row &&
+      leadCol === range.lead.col
+    )
+      return range;
+    return {
+      top,
+      bottom,
+      left,
+      right,
+      lead: { row: leadRow, col: leadCol },
+      ...(keptRows?.length ? { rows: keptRows } : {}),
+    };
+  }
+  if (!keptRows?.length) return null;
+  const lead = keptRows.at(-1)!;
+  const rest = keptRows.slice(0, -1);
+  return {
+    top: lead,
+    bottom: lead,
+    left: 0,
+    right: lastCol,
+    lead: { row: lead, col: lastCol },
+    ...(rest.length ? { rows: rest } : {}),
   };
 }
 
@@ -227,9 +365,14 @@ export function Grid(props: GridProps) {
     copyFormat = "tsv",
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
+  const rowH = gridRowHeight(useEditorFontSize());
+  const striped = useProject((s) => alternateRowColors(s.settings));
+  const colorMapping = useProject((s) => tableColorMapping(s.settings));
+  const colorMappingScope = useProject((s) => tableColorMappingScope(s.settings));
+  const booleansColored = useProject((s) => colorBooleanColumns(s.settings));
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
-  const [sel, setSel] = useState<Sel | null>(null);
+  const [rawSel, setSel] = useState<Sel | null>(null);
+  const sel = useMemo(() => boundSelection(rawSel, rowCount, columns.length), [rawSel, rowCount, columns.length]);
   /** A drag that started on a cell extends the block; one on a row number extends whole rows. */
   const dragging = useRef<"cells" | "rows" | false>(false);
   useEffect(() => {
@@ -239,13 +382,34 @@ export function Grid(props: GridProps) {
     window.addEventListener("mouseup", stop);
     return () => window.removeEventListener("mouseup", stop);
   }, []);
-  const [editing, setEditing] = useState<{
+  const [rawEditing, setEditing] = useState<{
     row: number;
     col: number;
     text: string;
     json: boolean;
     dialog: boolean;
+    readOnly: boolean;
   } | null>(null);
+  const liveEditRef = useRef({ rowCount, columns, editable, rowState: props.rowState });
+  useLayoutEffect(() => {
+    liveEditRef.current = { rowCount, columns, editable, rowState: props.rowState };
+  });
+  const editLoadSeq = useRef(0);
+  const editLoad = useRef<{ token: number; row: number } | null>(null);
+  useEffect(
+    () => () => {
+      editLoad.current = null;
+    },
+    [],
+  );
+  const editing =
+    rawEditing &&
+    rawEditing.row >= 0 &&
+    rawEditing.row < rowCount &&
+    rawEditing.col >= 0 &&
+    rawEditing.col < columns.length
+      ? rawEditing
+      : null;
   /** The inline editor is being replaced or closed: its blur must not commit again. */
   const skipBlurCommit = useRef(false);
   useEffect(() => {
@@ -263,28 +427,59 @@ export function Grid(props: GridProps) {
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
   const bools = columns.map((c) => isBooleanType(c.type, props.driver));
   const enums = columns.map((c) => c.enumValues ?? enumValuesOfType(c.type));
+  /** Table Color Mapping: the ranges of the loaded rows (null: off). A boolean column is no numeric one, whatever its driver stores. */
+  const heatValue = props.loadedValue ?? value;
+  const heatRowCount = props.loadedRowCount ?? rowCount;
+  const heatRange = useMemo(
+    () =>
+      colorMapping === "off"
+        ? null
+        : heatRanges(
+            numeric.map((isNumeric, c) => isNumeric && !isBooleanType(columns[c]?.type ?? "", props.driver)),
+            heatRowCount,
+            heatValue,
+          ),
+    [colorMapping, numeric, columns, props.driver, heatRowCount, heatValue],
+  );
+  const booleanText = booleanLiterals(props.driver);
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
     const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
     const decorations = (props.onFilter ? 20 : 0) + (onSort ? 20 : 0);
-    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations)));
+    const measure = textMeasurer(scrollRef.current);
+    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations, measure)));
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
+    editLoad.current = null;
     setHeldCol(null);
     setDropCol(null);
     // Re-measure only when the column set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnKey]);
 
+  useEffect(() => {
+    if (editLoad.current && editLoad.current.row >= rowCount) editLoad.current = null;
+  }, [rowCount]);
+
+  useEffect(() => {
+    if (sel !== rawSel) setSel((s) => (s === rawSel ? sel : boundSelection(s, rowCount, columns.length)));
+  }, [sel, rawSel, rowCount, columns.length]);
+  useEffect(() => {
+    if (editing !== rawEditing)
+      setEditing((e) =>
+        e === rawEditing
+          ? editing
+          : e && e.row >= 0 && e.row < rowCount && e.col >= 0 && e.col < columns.length
+            ? e
+            : null,
+      );
+  }, [editing, rawEditing, rowCount, columns.length]);
+
   const { onSelectionChange } = props;
   useEffect(() => {
-    onSelectionChange?.(
-      sel && rowCount
-        ? { ...norm(sel), lead: { row: Math.min(sel.r1, rowCount - 1), col: sel.c1 }, rows: sel.rows }
-        : null,
-    );
-  }, [sel, rowCount, onSelectionChange]);
+    onSelectionChange?.(sel ? { ...norm(sel), lead: { row: sel.r1, col: sel.c1 }, rows: sel.rows } : null);
+  }, [sel, onSelectionChange]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -311,29 +506,42 @@ export function Grid(props: GridProps) {
   useEffect(() => {
     if (!currentMatch) return;
     const { row, col } = currentMatch;
+    if (row < 0 || row >= rowCount || col < 0 || col >= columns.length) return;
     setSel({ r0: row, c0: col, r1: row, c1: col });
     virtualizer.scrollToIndex(row, { align: "auto" });
     scrollColumnIntoView(col);
     // Follows the match only, not the virtualizer's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentMatch?.row, currentMatch?.col]);
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
   const { revealColumn } = props;
+  // A grid that just mounted measures its columns first: the request waits for the widths.
+  const measured = widths.length === columns.length;
+  const revealedColumn = useRef<typeof revealColumn>(null);
   useEffect(() => {
-    if (!revealColumn || !rowCount) return;
+    if (!revealColumn || revealedColumn.current === revealColumn || !rowCount || !measured) return;
+    revealedColumn.current = revealColumn;
     const { col } = revealColumn;
-    const row = sel ? Math.min(sel.r1, rowCount - 1) : 0;
+    if (col < 0 || col >= columns.length) return;
+    const row = sel ? sel.r1 : 0;
     setSel({ r0: row, c0: col, r1: row, c1: col });
     virtualizer.scrollToIndex(row, { align: "auto" });
     scrollColumnIntoView(col);
-    scrollRef.current?.focus({ preventScroll: true });
+    focusRevealed.current = true;
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealColumn]);
+  }, [revealColumn, measured]);
   const { revealCell } = props;
-  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
-  const focusRevealed = useRef(false);
   useEffect(() => {
-    if (!revealCell || revealCell.row >= rowCount) return;
+    if (
+      !revealCell ||
+      revealCell.row < 0 ||
+      revealCell.row >= rowCount ||
+      revealCell.col < 0 ||
+      revealCell.col >= columns.length
+    )
+      return;
     const { row, col } = revealCell;
     setSel({ r0: row, c0: col, r1: row, c1: col });
     focusRevealed.current = true;
@@ -365,13 +573,26 @@ export function Grid(props: GridProps) {
     return (r >= n.top && r <= n.bottom && c >= n.left && c <= n.right) || !!sel.rows?.includes(r);
   };
 
-  const selectedRows = (): number[] => {
-    if (!sel) return [];
-    const n = norm(sel);
-    const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
-    if (!sel.rows?.length) return block;
-    return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
+  /**
+   * The wash of a plain cell under Table Color Mapping. The cell loop asks for none for a selected, matched
+   * or edited cell, which keep their own colours.
+   */
+  const heatOfCell = (c: number, val: Cell): Heat | null => {
+    if (colorMapping === "off" || !heatRange) return null;
+    if (bools[c]) {
+      const isTrue = val === booleanText.t;
+      return booleansColored && (isTrue || val === booleanText.f)
+        ? heatAt(booleanPosition(isTrue), colorMapping)
+        : null;
+    }
+    // As in IDEA, a column without a range of its own stays plain under the whole table's range too.
+    const own = heatRange.columns[c];
+    if (!own) return null;
+    const position = heatPosition(val, colorMappingScope === "column" ? own : heatRange.table);
+    return position === null ? null : heatAt(position, colorMapping);
   };
+
+  const selectedRows = (): number[] => (sel ? rangeRows({ ...norm(sel), rows: sel.rows }) : []);
   const selectedCols = (): number[] => {
     if (!sel) return [];
     const n = norm(sel);
@@ -418,8 +639,17 @@ export function Grid(props: GridProps) {
     void writeClipboardText(text);
   };
 
+  const closeDialog = () => {
+    setEditing(null);
+    scrollRef.current?.focus();
+  };
+
   const commit = () => {
     if (!editing) return;
+    if (editing.readOnly) {
+      closeDialog();
+      return;
+    }
     skipBlurCommit.current = true;
     const prev = value(editing.row, editing.col);
     // A textarea turns CRLF into LF; a value that used CRLF throughout keeps it.
@@ -442,22 +672,48 @@ export function Grid(props: GridProps) {
     scrollRef.current?.focus();
   };
 
-  /** `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use. */
+  /** A read-only grid opens non-null and cut values in a viewer dialog. */
+  const opensReadOnly = (row: number, col: number) => props.truncated?.(row, col) != null || value(row, col) !== null;
+
   const startEdit = (row: number, col: number, maximized = false) => {
-    if (!editable || props.rowState?.(row) === "deleted") return;
+    editLoad.current = null;
+    if (row < 0 || row >= rowCount || col < 0 || col >= columns.length) return;
+    if (props.rowState?.(row) === "deleted") return;
+    if (!editable && !opensReadOnly(row, col)) return;
     // A cut value is read whole first: editing its start would write that back.
-    if (props.truncated?.(row, col) != null) {
-      void props.loadFull?.([{ row, col }]).then((full) => full && openEditor(row, col, full[0]!, maximized));
+    if (props.truncated?.(row, col) != null && props.loadFull) {
+      const token = ++editLoadSeq.current;
+      editLoad.current = { token, row };
+      void props.loadFull([{ row, col }]).then((full) => {
+        if (!full || editLoad.current?.token !== token) return;
+        editLoad.current = null;
+        openEditor(row, col, full[0]!, maximized);
+      });
       return;
     }
     openEditor(row, col, value(row, col), maximized);
   };
 
   const openEditor = (row: number, col: number, cell: Cell, maximized: boolean) => {
+    const {
+      rowCount: liveRows,
+      columns: liveCols,
+      editable: liveEditable,
+      rowState: liveRowState,
+    } = liveEditRef.current;
+    if (row < 0 || row >= liveRows || col < 0 || col >= liveCols.length || liveRowState?.(row) === "deleted") return;
+    if (!liveEditable && cell === null) return;
     const text = cell ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
-    const json = isJsonValue(columns[col]?.type ?? "", cell);
-    setEditing({ row, col, text, json, dialog: maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text) });
+    const json = isJsonValue(liveCols[col]?.type ?? "", cell);
+    setEditing({
+      row,
+      col,
+      text,
+      json,
+      dialog: !liveEditable || maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text),
+      readOnly: !liveEditable,
+    });
   };
 
   /** The select editor's pick: values are final, so it commits at once (Escape still cancels). */
@@ -473,39 +729,46 @@ export function Grid(props: GridProps) {
     onEdit(r, c, value(r, c) === lit.t ? lit.f : lit.t);
   };
 
-  /** Set NULL over a range, unless a column is known to reject it. */
-  const nullOk = (n: { left: number; right: number }) =>
-    Array.from({ length: n.right - n.left + 1 }, (_, i) => columns[n.left + i]!).every((c) => c.nullable !== false);
+  /** Ctrl/⌘-selected rows stay whole even if Shift narrows the lead block. */
+  function* editableRows() {
+    if (!sel) return;
+    const block = norm(sel);
+    const wholeRows = new Set(sel.rows);
+    for (const r of selectedRows()) {
+      const state = props.rowState?.(r);
+      if (state === "deleted") continue;
+      const { left, right } = wholeRows.has(r) ? { left: 0, right: columns.length - 1 } : block;
+      yield { r, left, right, inserted: state === "inserted" };
+    }
+  }
 
-  /** Set DEFAULT over a range: added rows drop the cell's value (the DB default applies); */
-  /** otherwise the column's default is used, when introspected as a plain literal. */
-  const defaultable = (n: { top: number; bottom: number; left: number; right: number }): boolean => {
-    let usable = false;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      usable = true;
-      if (props.rowState?.(r) === "inserted") {
+  const nullOk = () => {
+    for (const { left, right } of editableRows())
+      for (let c = left; c <= right; c++) if (columns[c]!.nullable === false) return false;
+    return true;
+  };
+  const defaultable = () => {
+    for (const { left, right, inserted } of editableRows()) {
+      if (inserted) {
         if (!props.onResetCell) return false;
         continue;
       }
-      for (let c = n.left; c <= n.right; c++) {
+      for (let c = left; c <= right; c++) {
         const d = columns[c]!.default;
         if (d == null || defaultLiteralOf(d) === null) return false;
       }
     }
-    return usable;
+    return true;
   };
-  const setNulls = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !nullOk(n)) return;
-    for (let r = n.top; r <= n.bottom; r++)
-      for (let c = n.left; c <= n.right; c++) if (props.rowState?.(r) !== "deleted") onEdit(r, c, null);
+  const setNulls = () => {
+    if (!onEdit) return;
+    for (const { r, left, right } of editableRows()) for (let c = left; c <= right; c++) onEdit(r, c, null);
   };
-  const setDefaults = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !defaultable(n)) return;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      for (let c = n.left; c <= n.right; c++) {
-        if (props.rowState?.(r) === "inserted") {
+  const setDefaults = () => {
+    if (!onEdit) return;
+    for (const { r, left, right, inserted } of editableRows()) {
+      for (let c = left; c <= right; c++) {
+        if (inserted) {
           // An added row's untouched cells are omitted from the INSERT: the DB default applies.
           props.onResetCell?.(r, c);
           continue;
@@ -533,17 +796,17 @@ export function Grid(props: GridProps) {
       !!editable && !!onEdit && !!sel && !editing && selectedRows().some((r) => props.rowState?.(r) !== "deleted");
     const actions: CellActions = {
       canToggle: () => canEdit() && !!bools[sel!.c1] && props.rowState?.(sel!.r1) !== "deleted",
-      canSetNull: () => canEdit() && nullOk(norm(sel!)),
-      canSetDefault: () => canEdit() && defaultable(norm(sel!)),
+      canSetNull: () => canEdit() && nullOk(),
+      canSetDefault: () => canEdit() && defaultable(),
       canFilter: () => !!props.onFilter && !!sel && !editing,
       toggle: () => {
         if (actions.canToggle()) toggleBoolean(sel!.r1, sel!.c1, booleanLiterals(props.driver));
       },
       setNull: () => {
-        if (actions.canSetNull()) setNulls(norm(sel!));
+        if (actions.canSetNull()) setNulls();
       },
       setDefault: () => {
-        if (actions.canSetDefault()) setDefaults(norm(sel!));
+        if (actions.canSetDefault()) setDefaults();
       },
       filter: () => {
         if (!actions.canFilter()) return;
@@ -567,20 +830,39 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
-      selectedRows,
+      canCopyReference: (column) => {
+        if (!props.columnReference || !sel || editing) return false;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        return col !== null && col >= 0 && col < columns.length;
+      },
+      copyReference: (column) => {
+        if (!actions.canCopyReference(column) || !props.columnReference || !sel) return;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        if (col === null) return;
+        const info = columns[col];
+        if (!info) return;
+        const text = props.columnReference(info.name);
+        if (text) void writeClipboardText(text);
+      },
+      selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
     Object.assign((cellActions.current ??= {} as CellActions), actions);
   });
   useEffect(() => registerCellGrid(scrollRef.current!, cellActions.current), []);
 
+  const copySelection = () => {
+    if (!sel) return;
+    if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
+    else void copy(copyFormat, false);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "c") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
-      else copy(copyFormat, false);
+      copySelection();
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {
@@ -590,11 +872,12 @@ export function Grid(props: GridProps) {
     }
     if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+      if (rowCount && columns.length)
+        setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (!sel) return;
-    if ((e.key === "Enter" || e.key === "F2") && editable) {
+    if ((e.key === "Enter" || e.key === "F2") && (editable || opensReadOnly(sel.r1, sel.c1))) {
       e.preventDefault();
       startEdit(sel.r1, sel.c1, e.key === "Enter" && e.shiftKey);
       return;
@@ -630,7 +913,7 @@ export function Grid(props: GridProps) {
   };
 
   const moveTo = (r: number, c: number, extend: boolean) => {
-    setSel(extend && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(extend && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
     virtualizer.scrollToIndex(r, { align: "auto" });
     scrollColumnIntoView(c);
   };
@@ -651,7 +934,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     scrollRef.current?.focus();
     dragging.current = "cells";
-    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
   };
 
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -659,8 +942,27 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
+    if (
+      props.pasteInsertTarget &&
+      top === selectionBottom &&
+      !sel.rows?.some((row) => row !== top) &&
+      props.rowState?.(top) === "inserted"
+    ) {
+      const insert = parseInsertPaste(
+        text,
+        props.driver ?? "sqlite",
+        props.pasteInsertTarget,
+        props.pasteInsertColumns ?? columns.map((c) => c.name),
+      );
+      if (insert.kind === "row") {
+        columns.forEach((column, col) => {
+          if (insert.values.has(column.name)) onEdit(top, col, insert.values.get(column.name)!);
+        });
+        return;
+      }
+    }
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
@@ -678,7 +980,7 @@ export function Grid(props: GridProps) {
 
   const onRowNumberMouseDown = (e: MouseEvent, r: number) => {
     if (e.button !== 0) {
-      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1 });
+      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (editing) commit();
@@ -688,11 +990,19 @@ export function Grid(props: GridProps) {
     setSel(rowNumberClick(sel, r, columns.length - 1, { shift: e.shiftKey, add: hasPrimaryModifier(e) }));
   };
 
+  const referenceTarget = (column: number): CopyReferenceTarget => ({
+    canCopyReference: () => cellActions.current.canCopyReference(column),
+    copyReference: () => cellActions.current.copyReference(column),
+  });
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     if (!sel) return;
+    const cell = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-cell-col]") : null;
+    const hitCol = cell ? Number(cell.dataset.cellCol) : NaN;
+    const target = Number.isInteger(hitCol) ? referenceTarget(hitCol) : cellActions.current;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: () => copy(copyFormat, false) },
+      { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
       {
         label: "Copy as",
         submenu: [
@@ -705,6 +1015,7 @@ export function Grid(props: GridProps) {
           })(),
         ],
       },
+      ...(props.columnReference ? [{ kind: "action" as const, action: "db.copyReference", arg: target }] : []),
       { kind: "action", action: "db.copyWithHeader", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsTsv", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsCsv", arg: cellActions.current },
@@ -779,10 +1090,16 @@ export function Grid(props: GridProps) {
     window.addEventListener("mouseup", up);
   };
 
+  const dialogTitle = editing?.dialog
+    ? editing.readOnly
+      ? tx`Value of ${columns[editing.col]!.name}`
+      : tx`Edit ${columns[editing.col]!.name}`
+    : "";
+
   return (
     <div
       ref={scrollRef}
-      className={styles.grid}
+      className={clsx(styles.grid, striped && styles.gridStriped)}
       tabIndex={0}
       role="grid"
       data-db-cell-grid=""
@@ -794,21 +1111,25 @@ export function Grid(props: GridProps) {
         pointerFocus.current = true;
         setTimeout(() => (pointerFocus.current = false));
       }}
-      onScroll={(e) => props.onHorizontalScroll?.(e.currentTarget.scrollLeft)}
+      onScroll={(e) => {
+        props.onHorizontalScroll?.(e.currentTarget.scrollLeft);
+        if (props.onReachEnd) {
+          const { scrollTop, clientHeight, scrollHeight } = e.currentTarget;
+          if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 160) props.onReachEnd();
+        }
+      }}
       onPaste={onPaste}
       onContextMenu={onContextMenu}
     >
       {editing?.dialog && editing.json && (
         <JsonValueWindow
-          title={tx`Edit ${columns[editing.col]!.name}`}
+          title={dialogTitle}
+          readOnly={editing.readOnly}
           initial={jsonWindowChanged ? editing.text : initialJsonText(editing.text)}
           baseline={jsonWindowChanged ? (value(editing.row, editing.col) ?? "") : undefined}
           validate={isJsonColumn(columns[editing.col]!.type)}
           emptyIsNull={value(editing.row, editing.col) === null}
-          onClose={() => {
-            setEditing(null);
-            scrollRef.current?.focus();
-          }}
+          onClose={closeDialog}
           onApply={(text) => commitJsonWindow(text)}
           onSetNull={() => commitJsonWindow(null)}
         />
@@ -816,25 +1137,39 @@ export function Grid(props: GridProps) {
       {editing?.dialog && !editing.json && (
         <Dialog
           open
-          title={tx`Edit ${columns[editing.col]!.name}`}
+          title={dialogTitle}
           width={720}
-          onClose={() => setEditing(null)}
-          buttons={[
-            { label: "Cancel", role: "cancel", onClick: () => setEditing(null) },
-            { label: "Apply", role: "default", onClick: commit },
-          ]}
+          onClose={closeDialog}
+          buttons={
+            editing.readOnly
+              ? [
+                  { label: "Copy", onClick: () => void writeClipboardText(editing.text) },
+                  { label: "Close", role: "cancel", onClick: closeDialog },
+                ]
+              : [
+                  { label: "Cancel", role: "cancel", onClick: closeDialog },
+                  { label: "Apply", role: "default", onClick: commit },
+                ]
+          }
         >
           <textarea
             className={styles.largeCellEditor}
-            aria-label={`Edit ${columns[editing.col]!.name}`}
+            aria-label={dialogTitle}
             value={editing.text}
+            readOnly={editing.readOnly}
             spellCheck={false}
             wrap="soft"
             onContextMenu={(e) => e.stopPropagation()}
-            onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+            onChange={editing.readOnly ? undefined : (e) => setEditing({ ...editing, text: e.target.value })}
             onKeyDown={(e) => {
+              // Keys stay out of the grid around the dialog, so Escape (the dialog's Cancel) is handled here.
               e.stopPropagation();
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              if (e.key === "Escape" && !isImeKey(e.nativeEvent)) {
+                e.preventDefault();
+                closeDialog();
+                return;
+              }
+              if (!editing.readOnly && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 commit();
               }
@@ -848,7 +1183,18 @@ export function Grid(props: GridProps) {
           style={{ gridTemplateColumns: template, height: rowH }}
           role="row"
         >
-          <div className={styles.rowNumber} />
+          <div
+            className={styles.rowNumber}
+            title={tx("Select All")}
+            onMouseDown={(e) => {
+              // The corner selects the whole grid, like ⌘/Ctrl+A (#11362).
+              if (e.button !== 0) return;
+              e.preventDefault();
+              scrollRef.current?.focus();
+              if (rowCount && columns.length)
+                setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
+            }}
+          />
           {columns.map((c, ci) => {
             const s = sort?.find((k) => k.column === c.name);
             return (
@@ -872,7 +1218,8 @@ export function Grid(props: GridProps) {
                 )}
                 title={
                   `${c.name}: ${c.type}` +
-                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
+                  (onSort ? `\nClick to sort, ${formatBinding("Shift")}-click to add to the sort` : "") +
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }
               >
@@ -924,6 +1271,8 @@ export function Grid(props: GridProps) {
               role="row"
               className={clsx(
                 styles.gridRow,
+                striped && r % 2 === 1 && styles.rowStripe,
+                rowSelected(r) && styles.rowCurrent,
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
@@ -933,7 +1282,11 @@ export function Grid(props: GridProps) {
                 className={clsx(styles.rowNumber, rowSelected(r) && styles.rowNumberSelected)}
                 onMouseDown={(e) => onRowNumberMouseDown(e, r)}
                 onMouseEnter={() => {
-                  if (dragging.current === "rows") setSel((s) => (s ? { ...s, r1: r } : s));
+                  if (dragging.current === "rows")
+                    setSel((s) => {
+                      const b = boundSelection(s, rowCount, columns.length);
+                      return b ? { ...b, r1: r } : null;
+                    });
                 }}
               >
                 {state === "inserted" ? "+" : (props.rowNumber?.(r) ?? firstRowNumber + r)}
@@ -1007,6 +1360,10 @@ export function Grid(props: GridProps) {
                   );
                 }
                 const val = value(r, c);
+                const isSelected = selected(r, c);
+                const isMatch = !!props.isMatch?.(r, c);
+                const isModified = !!props.isModified?.(r, c);
+                const heat = isSelected || isMatch || isModified || state !== null ? null : heatOfCell(c, val);
                 const cut = props.truncated?.(r, c) ?? null;
                 const [shown, total] = [val?.length ?? 0, cut ?? 0];
                 // Boolean cells show a checkbox while the grid is editable (DataGrip); Space toggles too.
@@ -1017,19 +1374,32 @@ export function Grid(props: GridProps) {
                     // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                     key={c}
                     role="gridcell"
-                    aria-selected={selected(r, c)}
+                    data-cell-col={c}
+                    aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
                       numeric[c] && styles.cellNumber,
-                      props.isMatch?.(r, c) && styles.cellMatch,
+                      heat && HEAT_CLASS[heat.end],
+                      isMatch && styles.cellMatch,
                       currentMatch?.row === r && currentMatch.col === c && styles.cellMatchCurrent,
-                      selected(r, c) && styles.cellSelected,
-                      props.isModified?.(r, c) && styles.cellModified,
+                      isSelected && styles.cellSelected,
+                      isModified && styles.cellModified,
                     )}
+                    style={
+                      heat ? ({ "--heat": `${Math.round(heat.intensity * 100) / 100}` } as CSSProperties) : undefined
+                    }
                     onMouseDown={(e) => onCellMouseDown(e, r, c)}
                     onMouseEnter={() => {
-                      if (dragging.current === "cells") setSel((s) => (s ? { ...s, r1: r, c1: c } : s));
-                      else if (dragging.current === "rows") setSel((s) => (s ? { ...s, r1: r } : s));
+                      if (dragging.current === "cells")
+                        setSel((s) => {
+                          const b = boundSelection(s, rowCount, columns.length);
+                          return b ? { ...b, r1: r, c1: c } : null;
+                        });
+                      else if (dragging.current === "rows")
+                        setSel((s) => {
+                          const b = boundSelection(s, rowCount, columns.length);
+                          return b ? { ...b, r1: r } : null;
+                        });
                     }}
                     onDoubleClick={() => startEdit(r, c)}
                     title={

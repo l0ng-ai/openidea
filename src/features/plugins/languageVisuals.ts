@@ -36,8 +36,12 @@ import { gutterIconMarkup } from "@/ui/icons";
 import { resolveMarkerIcon, onMarkerIconsChanged } from "./markerIcons";
 import { markerIcon } from "./lineMarkerGutter";
 import { runEditorAction } from "./runEditorAction";
+import { withGutterButton } from "./gutterAnchor";
 import { hoverActionLayer, type HoverActionLayer, type PlacedHoverAction } from "./hoverActions";
 import styles from "@/editor/navigation/LineMarkers.module.css";
+
+/** Text of the embedded language without a colour of its own, instead of the host string's colour. */
+const plain = Decoration.mark({ class: "cm-injected-text" });
 
 export async function injectedHighlights(state: EditorState, injections: readonly Injection[]): Promise<DecorationSet> {
   const ranges = await Promise.all(
@@ -48,11 +52,20 @@ export async function injectedHighlights(state: EditorState, injections: readonl
       const support = desc ? await loadSupport(desc) : null;
       if (!support) return [];
       const marks = [] as ReturnType<Decoration["range"]>[];
+      let end = from;
+      const plainTo = (pos: number) => {
+        if (end < pos) marks.push(plain.range(end, pos));
+      };
       highlightTree(
         support.language.parser.parse(state.sliceDoc(from, to)),
         { style: (tags) => highlightingFor(state, tags) },
-        (a, b, cls) => marks.push(Decoration.mark({ class: cls }).range(from + a, from + b)),
+        (a, b, cls) => {
+          plainTo(from + a);
+          marks.push(Decoration.mark({ class: cls }).range(from + a, from + b));
+          end = from + b;
+        },
       );
+      plainTo(to);
       return marks;
     }),
   );
@@ -65,7 +78,11 @@ const highlights = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setHighlight)) return e.value;
     return tr.docChanged ? Decoration.none : value;
   },
-  provide: (f) => Prec.high(EditorView.decorations.from(f)),
+  // Above the host language's own highlighting (`Prec.high`), which colours the whole string.
+  provide: (f) => [
+    Prec.highest(EditorView.decorations.from(f)),
+    EditorView.baseTheme({ ".cm-injected-text": { color: "var(--fg-editor, var(--fg))" } }),
+  ],
 });
 class ActionMarker extends GutterMarker {
   constructor(
@@ -95,14 +112,20 @@ class ActionMarker extends GutterMarker {
     el.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      void runEditorAction(view, this.ctx, {
-        plugin: this.plugin,
-        command: this.action.command,
-        argument: this.action.argument,
-        title: this.action.tooltip,
-        pos: view.posAtDOM(el),
-        // Edited since the plugin placed it: the action may no longer mean this line.
-        current: actionsCurrent(view.state),
+      const current = actionsCurrent(view.state);
+      const pos = view.posAtDOM(el);
+      void withGutterButton(view, el, this.action.line, () =>
+        runEditorAction(view, this.ctx, {
+          plugin: this.plugin,
+          command: this.action.command,
+          argument: this.action.argument,
+          title: this.action.tooltip,
+          pos,
+          // Edited since the plugin placed it: the action may no longer mean this line.
+          current,
+        }),
+      ).then(() => {
+        if (current && view.dom.isConnected) view.dispatch({ effects: refreshActions.of(null) });
       });
     };
     return el;
@@ -110,6 +133,7 @@ class ActionMarker extends GutterMarker {
 }
 type PlacedAction = { pos: number; marker: ActionMarker };
 const setActions = StateEffect.define<PlacedAction[]>();
+const refreshActions = StateEffect.define<null>();
 /**
  * The plugins' actions and the text they were placed for. After an edit they stay where the
  * edit moved them (no flicker while typing) but are inert until the providers answer for the
@@ -184,6 +208,7 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
            * request cache (or still late) shows it again instead of dropping it. */
           answered = { text: null as Text | null, epoch: -1, plugins: new Set<string>(), placed: [] as PlacedAction[] };
           closed = false;
+          fresh = false;
           off: () => void;
           hover: HoverActionLayer;
           refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 300);
@@ -198,13 +223,18 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
             this.refresh.schedule();
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
+            const asked = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshActions)));
+            if (asked) this.fresh = true;
+            if (u.docChanged || (this.skipped && shownAgain(u)) || asked) this.refresh.schedule();
           }
           async run(ticket: number) {
             const text = view.state.doc;
+            const fresh = this.fresh;
+            this.fresh = false;
+            if (fresh) this.answered = { text: null, epoch: -1, plugins: new Set(), placed: [] };
             this.fulls++;
             try {
-              const result = await pluginVisuals(view, ctx);
+              const result = await pluginVisuals(view, ctx, fresh);
               const deco = await injectedHighlights(view.state, result.injections);
               const hover = await Promise.all(
                 (result.hoverActions ?? []).map(async ([plugin, a]) => ({

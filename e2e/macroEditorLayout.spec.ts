@@ -23,16 +23,19 @@ test("Edit Macros keeps a balanced, resizable split for names and recorded steps
 
   const editor = page.getByRole("dialog", { name: "Edit Macros", exact: true });
   const macros = editor.getByRole("listbox", { name: "Macros" });
-  const steps = editor.getByRole("list", { name: "Recorded steps" });
+  const steps = editor.getByRole("listbox", { name: "Recorded steps" });
   const options = editor.getByRole("toolbar", { name: "Macros" });
   const divider = editor.getByRole("separator", { name: "Macros" });
   const [initial, stepsWidth] = await editor.evaluate((dialog) => [
-    dialog.querySelector('[role="listbox"]')!.getBoundingClientRect().width,
-    dialog.querySelector("ol")!.getBoundingClientRect().width,
+    dialog.querySelector('[role="listbox"][aria-label="Macros"]')!.getBoundingClientRect().width,
+    dialog.querySelector('[role="listbox"][aria-label="Recorded steps"]')!.getBoundingClientRect().width,
   ]);
   expect(Math.abs(initial - stepsWidth)).toBeLessThanOrEqual(1);
   await expect(macros).toBeFocused();
-  expect((await steps.boundingBox())!.height).toBeGreaterThan(260);
+  // Both panes have a toolbar above their list, so the lists share one height.
+  const stepsHeight = (await steps.boundingBox())!.height;
+  expect(stepsHeight).toBeGreaterThan(230);
+  expect(Math.abs(stepsHeight - (await macros.boundingBox())!.height)).toBeLessThanOrEqual(1);
   expect((await options.boundingBox())!.y).toBeLessThan((await macros.boundingBox())!.y);
 
   await macros.getByRole("option", { name: "Wrap selection" }).click();

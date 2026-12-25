@@ -74,7 +74,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           : { branch, destination: mocks.destination(repo) ?? null };
         return ok({ destinations: [], ...target });
       },
-      vcsInspectPush: (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
+      vcsInspectPush: async (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
         ok(mocks.inspect(selection, live)),
       vcsRemote: (repo: string | null, _request: number, op: RemoteOp) => {
         mocks.remote(op);
@@ -113,7 +113,7 @@ beforeEach(() => {
   });
   mocks.failure.mockReset();
   mocks.ask.mockReset();
-  useProject.setState({ settings: null });
+  useProject.setState({ project: null, settings: null });
   provideNotificationService({ notify: () => {}, expire: () => {} });
   useVcs.setState({
     root: "/p",
@@ -142,6 +142,15 @@ it("lists only the commits no remote branch has for a branch without upstream", 
     ),
   );
   expect(mocks.log).not.toHaveBeenCalledWith("/p", expect.objectContaining({ range: null, limit: 50 }));
+});
+
+it("focuses Push once its destination resolves, not the first footer checkbox", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: "Push" });
+  await waitFor(() => expect(push).toBeEnabled());
+  expect(document.activeElement).toBe(push);
 });
 
 it("reviews a named source by its local branch ref even when it is checked out", async () => {
@@ -381,6 +390,81 @@ it("fetches a rejected destination and reopens the exact Git Log commit and cust
   }
 });
 
+it("uses a newly typed Gerrit destination when the rejected branch has the same name", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/for/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject(selection));
+  fireEvent.change(target, { target: { value: "refs/for/maste" } });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ ...selection, specialRef: true }));
+});
+
+it("reopens the exact reviewed branch when its short name starts with refs/heads/", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/heads/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]?.target).toBeDefined());
+  expect(mocks.inspect.mock.lastCall?.[0]?.target).toBe(selection.target);
+  expect(target).toHaveValue(selection.target);
+});
+
+it("pushes a typed Gerrit review ref as that ref, not as a branch of that name", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+  expect(screen.queryByRole("checkbox", { name: "Set upstream" })).toBeNull();
+  expect(screen.queryByText("New")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() =>
+    expect(mocks.remote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "pushSelected",
+        selection: expect.objectContaining({ remote: "origin", target: "refs/for/master", specialRef: true }),
+      }),
+    ),
+  );
+});
+
+it("keeps a Gerrit ref and a similarly named remote branch distinct", async () => {
+  const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
+  useVcs.setState({
+    branches: [{ ...branch, name: "origin/refs/for/master", remote: true }],
+    branchesLoaded: true,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+
+  fireEvent.keyDown(target, { key: "ArrowDown" });
+  fireEvent.keyDown(target, { key: "Enter" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).not.toHaveProperty("specialRef"));
+  expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master" });
+});
+
+it("checks a typed ref's name and sends non-branch refs literally", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/ma ster" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Branch name contains invalid characters");
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  fireEvent.change(target, { target: { value: "refs/notes/review" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/notes/review", specialRef: true }),
+  );
+});
+
 it("switches a Git Log push to the chosen remote's refspec and keeps a manually entered branch", async () => {
   mocks.remotes.mockReturnValue([{ name: "origin" }, { name: "fork" }]);
   const source = { branch: "topic", revision: "c1" };
@@ -604,6 +688,36 @@ it("checks a configured destination and fetches its history before falling back 
 
   expect(await screen.findByRole("dialog", { name: "Push Commits to origin/review/feature" })).toBeInTheDocument();
   expect(mocks.remote.mock.calls).toEqual([[{ op: "fetchPushTarget", selection }]]);
+});
+
+it.each(["destination", "remote"])("does nothing in the project opened during the %s check", async (step) => {
+  useProject.setState({
+    project: { root: "/p" } as never,
+    settings: { vcs: { git: { showPushDialog: false } } } as Settings,
+  });
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "review/feature" };
+  const openOther = () => {
+    useProject.setState({ project: { root: "/q" } as never });
+    useVcs.setState({ root: "/q", repo: null, roots: [], kinds: {} });
+  };
+  mocks.destination.mockReturnValue({ selection, setUpstream: false });
+  if (step === "destination")
+    mocks.destination.mockImplementationOnce(() => {
+      openOther();
+      return null;
+    });
+  else
+    mocks.inspect.mockImplementationOnce(() => {
+      openOther();
+      // Closing a project cancels its remote check.
+      throw new Error("Cancelled");
+    });
+  render(<VcsDialogHost />);
+  await act(() => pushAfterCommit([{ repo: "/p", id: "c2" }]));
+
+  expect(useProject.getState().project?.root).toBe("/q");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.remote).not.toHaveBeenCalled();
 });
 
 it("pushes the checked source and destination directly when the committed tip can be pushed", async () => {

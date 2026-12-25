@@ -47,11 +47,6 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
     for (const el of inputs) for (const type of USER_SCROLLS) el.removeEventListener(type, stop);
   };
   const { doc, selection } = view.state;
-  // Where the position is in the document; null once it is no longer drawn.
-  const at = () => {
-    const caret = view.coordsAtPos(pos);
-    return caret && caret.top - view.documentTop;
-  };
   const settle = () => {
     if (stopped) return;
     view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
@@ -67,9 +62,20 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
     if (stopped) return;
     // A changed document may no longer hold `pos`.
     if (view.state.doc !== doc || view.state.selection !== selection) return stop();
-    const now = at();
-    if (now === null) return stop();
-    if (top === undefined) top = now;
+    const caret = view.coordsAtPos(pos);
+    if (!caret) return stop();
+    const now = caret.top - view.documentTop;
+    if (top === undefined) {
+      // Measuring a wrapped line can adjust scrollTop and leave the drawn caret off center.
+      const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
+      const offset = (caret.top + caret.bottom) / 2 - middle;
+      if (Math.abs(offset) > 1) {
+        scroller.scrollTop += offset;
+        step();
+      }
+      top = now;
+      scrollTop = scroller.scrollTop;
+    }
     if (Math.abs(now - top) > 0.5) return settle();
     if (scroller.scrollTop !== scrollTop || quiet >= RESTING_FRAMES) return stop();
     frame = requestAnimationFrame(() => rest(top, scrollTop, quiet + 1));

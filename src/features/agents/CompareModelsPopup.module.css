@@ -1,0 +1,203 @@
+.popup {
+  width: min(416px, calc(100vw - 24px));
+  max-height: min(400px, calc(100vh - 140px));
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) 0 var(--space-1-5);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+/* The catalog scrolls; what is selected and the Judge stay in view below it. */
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.catalogList {
+  flex: 1 1 auto;
+  min-height: calc(var(--h-list-row) * 3);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) var(--space-1-5);
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-0-5);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.modelRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: var(--h-list-row);
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-row);
+}
+
+.modelRow:hover {
+  background: var(--bg-hover);
+}
+
+.modelRowSelected {
+  background: color-mix(in srgb, var(--bg-selected) 45%, transparent);
+}
+
+.modelCheckbox {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--h-list-row);
+}
+
+.modelLabelWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.modelLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.countPill {
+  flex: none;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+
+.selectedSection {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: var(--space-1-5) 0 var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-3) var(--space-0-5);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.attemptRows {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--h-list-row) * 4);
+  overflow-y: auto;
+  padding: 0 var(--space-1-5);
+}
+
+.attemptRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--h-list-row);
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-row);
+}
+
+.attemptRow:hover {
+  background: var(--bg-hover);
+}
+
+.attemptIndex {
+  flex: none;
+  min-width: 16px;
+  font-size: var(--fs-tiny);
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.attemptName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+}
+
+.judgeSection {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.judgeLabel {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-secondary);
+  margin-right: auto;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-3) var(--space-0-5);
+  border-top: 1px solid var(--border);
+}
+
+.footerStatus {
+  margin-right: auto;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyCatalog {
+  flex: 1 1 auto;
+  margin: 0;
+  padding: var(--space-3);
+  text-align: center;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}

@@ -1,6 +1,7 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
   menuGroupItems,
@@ -12,13 +13,15 @@ import {
 import { AgentsView } from "./AgentsView";
 import { AgentsStatus } from "./AgentsStatus";
 import { activate } from "./index";
+import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
 import feedbackStyles from "@/ui/Feedback.module.css";
 import agentsStyles from "./Agents.module.css";
-import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
+import { CHANGES_KIND, changesKey, compareKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
 import {
   HOME,
   connect,
@@ -29,8 +32,11 @@ import {
   openHome,
   openTask,
   refreshChanges,
+  refreshProviders,
+  runQuietly,
   setSessionLocation,
   undockTask,
+  updateComposer,
   useAgents,
 } from "./store";
 
@@ -52,6 +58,9 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
     onmessage = () => {};
   },
 }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
+}));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
@@ -67,6 +76,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       status: "ok",
       data: view === "lastTurn" ? `before the last turn: ${path}` : `base of ${path}`,
     }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: await backend.entries }),
   },
 }));
@@ -137,6 +149,99 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("keeps a prompt rewrite off the task list and status bar while awaiting the reply", () => {
+  const release = runQuietly("one");
+  try {
+    emit({ type: "task", task: { ...task("one"), title: "Rewrite the prompt" } });
+    render(
+      <>
+        <AgentsView />
+        <AgentsStatus />
+      </>,
+    );
+    expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
+    expect(screen.getByText("two")).toBeVisible();
+    expect(screen.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "1 running" })).not.toBeInTheDocument();
+  } finally {
+    act(release);
+  }
+});
+
+it.each(["before", "after"])("ignores late replies when a cancelled rewrite is released %s removal", (when) => {
+  const release = runQuietly("one");
+  if (when === "before") release();
+  emit({ type: "removed", id: "one" });
+  if (when === "after") release();
+  finished();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
+  expect(useAgents.getState().tasks.has("two")).toBe(true);
+  expect(useAgents.getState().unread.size).toBe(0);
+  expect(backend.notify).not.toHaveBeenCalled();
+});
+
+it("drops a comparison's composer draft once its last attempt is deleted", () => {
+  const batch = (index: number) => ({ id: "b1", role: "attempt" as const, index, count: 2 });
+  emit({ type: "task", task: { ...task("a1", "ready"), batch: batch(0) } });
+  emit({ type: "task", task: { ...task("a2", "ready"), batch: batch(1) } });
+  act(() => updateComposer(compareKey("b1"), { text: "compare this" }));
+  emit({ type: "removed", id: "a1" });
+  expect(useAgents.getState().composers.has(compareKey("b1"))).toBe(true);
+  emit({ type: "removed", id: "a2" });
+  expect(useAgents.getState().composers.has(compareKey("b1"))).toBe(false);
+});
+
+it("keeps the window awake while a composer holds unsent images, also after switching projects", () => {
+  const image = { inlineNumber: 1, name: null, mimeType: "image/png", data: "png" };
+  const dispose = activate();
+  try {
+    expect(getContext().unsentAgentImages).toBe(false);
+    act(() => updateComposer("one", { text: "look [Image #1]", images: [image] }));
+    expect(getContext().unsentAgentImages).toBe(true);
+    // Another project in this window: the draft stays in memory, so it still counts.
+    act(() => disconnect());
+    expect(getContext().unsentAgentImages).toBe(true);
+    act(() => updateComposer("one", { text: "look " }));
+    expect(getContext().unsentAgentImages).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it("drops a deleted task's draft that another project's window still holds", () => {
+  const image = { inlineNumber: 1, name: null, mimeType: "image/png", data: "png" };
+  const dispose = activate();
+  try {
+    act(() => updateComposer("one", { text: "look [Image #1]", images: [image] }));
+    act(() => updateComposer("edit:one:2", { text: "[Image #1]", images: [image] }));
+    act(() => updateComposer("two", { text: "keep [Image #1]", images: [image] }));
+    act(() => disconnect());
+    const removedElsewhere = (newValue: string) =>
+      act(() => window.dispatchEvent(new StorageEvent("storage", { key: "openidea.agents.removed.v1", newValue })));
+    removedElsewhere(JSON.stringify({ keys: ["unrelated"], at: 1 }));
+    expect(useAgents.getState().composers.has("one")).toBe(true);
+    removedElsewhere(JSON.stringify({ keys: ["one"], at: 2 }));
+    expect(useAgents.getState().composers.has("one")).toBe(false);
+    expect(useAgents.getState().composers.has("edit:one:2")).toBe(false);
+    expect(getContext().unsentAgentImages).toBe(true);
+    removedElsewhere(JSON.stringify({ keys: ["two"], at: 3 }));
+    expect(getContext().unsentAgentImages).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it("tells the other windows which drafts a deletion leaves unreachable", () => {
+  const batch = (index: number) => ({ id: "b1", role: "attempt" as const, index, count: 2 });
+  emit({ type: "task", task: { ...task("a1", "ready"), batch: batch(0) } });
+  emit({ type: "task", task: { ...task("a2", "ready"), batch: batch(1) } });
+  const sent = () => JSON.parse(localStorage.getItem("openidea.agents.removed.v1") ?? "{}").keys;
+  emit({ type: "removed", id: "a1" });
+  expect(sent()).toEqual(["a1"]);
+  emit({ type: "removed", id: "a2" });
+  expect(sent()).toEqual(["a2", compareKey("b1")]);
+});
+
 describe("agent tab titles", () => {
   it("refreshes restored tab titles when tasks finish loading", async () => {
     disconnect();
@@ -145,6 +250,22 @@ describe("agent tab titles", () => {
     await connect();
     expect(useAgents.getState().tasks.get("one")?.title).toBe("Saved rename");
     expect(useEditorTabTitles.getState().revision).toBe(revision + 1);
+  });
+
+  it("refreshes tabs when the agent list changes their logo, and only then", async () => {
+    useAgents.setState({ tasks: new Map([["one", { ...task("one"), provider: "mine" }]]), providers: [] });
+    const list = vi.spyOn(commands, "agentProviders");
+    const provide = async (url: string | null) => {
+      const icon = { file: "/mine.svg", fileDark: null, url, urlDark: null, registryUrl: null };
+      list.mockResolvedValueOnce({ status: "ok", data: [{ id: "mine", icon } as AgentProvider_Serialize] });
+      const revision = useEditorTabTitles.getState().revision;
+      await refreshProviders();
+      return useEditorTabTitles.getState().revision - revision;
+    };
+    expect(await provide("data:image/png;base64,AAAA")).toBe(1);
+    expect(await provide("data:image/png;base64,AAAA")).toBe(0);
+    expect(await provide(null)).toBe(1);
+    list.mockRestore();
   });
 
   it("refreshes titles for user and provider renames, but not unchanged task updates", () => {
@@ -230,6 +351,101 @@ describe("agent unread activity", () => {
     expect(backend.notify).toHaveBeenCalledTimes(1);
   });
 
+  it("passes the task's agent icon on attention notifications", () => {
+    useAgents.setState({
+      providers: [
+        {
+          id: "copilot-work",
+          name: "Copilot Work",
+          base: "copilot",
+          command: "copilot",
+          program: "copilot",
+          args: [],
+          defaultProgram: null,
+          defaultArgs: [],
+          loginHint: null,
+          commandOverridden: false,
+          commandEditable: true,
+          commandReadOnlyReason: null,
+          installed: true,
+          env: {},
+          commands: [],
+          config: [],
+          source: { kind: "custom" },
+        },
+      ],
+    });
+    const cases: Array<{
+      id: string;
+      patch: Partial<AgentTask>;
+      reason: "finished" | "input" | "failed";
+      level: "info" | "error";
+      icon: string;
+    }> = [
+      {
+        id: "n-copilot",
+        patch: { provider: "copilot", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-claude",
+        patch: { provider: "claude", status: "needsInput" },
+        reason: "input",
+        level: "info",
+        icon: "agent-claude",
+      },
+      {
+        id: "n-codex",
+        patch: { provider: "codex", status: "failed", error: "Rate limit" },
+        reason: "failed",
+        level: "error",
+        icon: "agent-codex",
+      },
+      {
+        id: "n-copy",
+        patch: { provider: "copilot-work", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-swarm",
+        patch: { provider: "claude", status: "ready", swarm: { swarmId: "s1", member: "coordinator" } },
+        reason: "finished",
+        level: "info",
+        icon: "swarm",
+      },
+      {
+        id: "n-custom",
+        patch: { provider: "unknown-agent", status: "failed" },
+        reason: "failed",
+        level: "error",
+        icon: "toolwindow-agents",
+      },
+    ];
+    for (const c of cases) {
+      backend.notify.mockClear();
+      emit({ type: "task", task: { ...task(c.id), ...c.patch } });
+      emit({ type: "attention", task: c.id, eventId: `${c.id}:${c.reason}:1`, reason: c.reason });
+      expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ level: c.level, icon: c.icon }));
+    }
+  });
+
+  it("leaves a swarm member's finished turn to its coordinator, but asks and failures still notify", () => {
+    const member = { ...task("member", "ready"), swarm: { swarmId: "s1", member: "reviewer" } };
+    emit({ type: "task", task: member });
+    emit({ type: "attention", task: "member", eventId: "member:finished:1", reason: "finished" });
+    expect(backend.notify).not.toHaveBeenCalled();
+    expect(useAgents.getState().unread.has("member")).toBe(true);
+    for (const reason of ["input", "failed"] as const) {
+      emit({ type: "attention", task: "member", eventId: `member:${reason}:1`, reason });
+      expect(backend.notify).toHaveBeenCalled();
+      backend.notify.mockClear();
+    }
+  });
+
   it("does not notify from status alone once Attention exists", () => {
     emit({ type: "task", task: task("one", "ready") });
     expect(backend.notify).not.toHaveBeenCalled();
@@ -239,10 +455,17 @@ describe("agent unread activity", () => {
   it("keeps the latest usage limits per provider without marking anything unread", () => {
     const fiveHour = (usedPercent: number) => [{ window: "five_hour", usedPercent, resetsMs: null }];
     emit({ type: "limits", provider: "claude", limits: fiveHour(10) });
-    emit({ type: "limits", provider: "codex", limits: fiveHour(50) });
+    emit({ type: "limits", provider: "codex", limits: fiveHour(50), plan: "pro" });
     emit({ type: "limits", provider: "claude", limits: fiveHour(12) });
     expect(useAgents.getState().limits.get("claude")).toEqual(fiveHour(12));
     expect(useAgents.getState().limits.get("codex")).toEqual(fiveHour(50));
+    expect(useAgents.getState().limitInfo.get("codex")?.plan).toBe("pro");
+    emit({ type: "limits", provider: "codex", task: "a", model: "m", limits: fiveHour(60) });
+    expect(useAgents.getState().limits.get("codex")).toEqual(fiveHour(50));
+    emit({ type: "limits", provider: "codex", limits: [] });
+    expect([...useAgents.getState().limits.keys()]).toEqual(["claude"]);
+    expect(useAgents.getState().limits.has("codex")).toBe(false);
+    expect(useAgents.getState().limitInfo.has("codex")).toBe(false);
     expect(useAgents.getState().unread.size).toBe(0);
   });
 
@@ -678,14 +901,41 @@ describe("the diff of an agent change", () => {
     repo: null,
   });
 
+  it("shares the base read between a navigation probe and the editor", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      await openChangeDiff(task("one"), "/project/a.ts");
+      const { path, left } = backend.openInput.mock.lastCall![0].data;
+      const texts = await Promise.all([loadSide(path, left), loadSide(path, left)]);
+      expect(texts).toEqual(["base of /project/a.ts", "base of /project/a.ts"]);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("opens an added file without reading sibling bases", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      const files = Array.from({ length: 7 }, (_, i) => change(`/project/${i}.ts`));
+      useAgents.setState({ changes: new Map([["one", [...files, { ...change("/project/new.ts"), kind: "added" }]]]) });
+      await openChangeDiff(task("one"), "/project/new.ts");
+      expect(read).not.toHaveBeenCalled();
+      expect(backend.openInput.mock.lastCall![0].data.left.absent).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("lists the task's other changed files, so F7 moves on to the next one", async () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts"), change("/project/b.ts")]]]) });
     await openChangeDiff(task("one"), "/project/b.ts");
     const input = backend.openInput.mock.lastCall![0];
     expect(input.data.path).toBe("/project/b.ts");
-    expect(input.data.left).toEqual({ type: "text", text: "base of /project/b.ts", label: "Base" });
+    expect(await loadSide(input.data.path, input.data.left)).toBe("base of /project/b.ts");
     expect(input.data.chain.map((d: { path: string }) => d.path)).toEqual(["/project/a.ts", "/project/b.ts"]);
-    expect(input.data.chain[0].left.text).toBe("base of /project/a.ts");
+    const previous = chainNeighbour(input.data, -1)!;
+    expect(await loadSide(previous.path, previous.left)).toBe("base of /project/a.ts");
   });
 
   it("in the last turn, lists that turn's files against how they were as it started", async () => {
@@ -721,8 +971,52 @@ describe("Send to Agent menus", () => {
       expect(send("editor")).toMatchObject({ arg: undefined });
       expect(send("editorTab")).toMatchObject({ arg: ["/p/a.ts"] });
       expect(send("projectView", [false, true])).toMatchObject({ arg: ["/p/a.ts", "/p/src/"] });
+      // The editor and the Project view show it near the top, not among the other groups.
+      const actions = (part: "top" | "rest") =>
+        menuGroupItems("editor", { paths: ["/p/a.ts"] }, part).flatMap((i) => ("action" in i ? [i.action] : []));
+      expect(actions("top")).toEqual(["agents.sendToAgent"]);
+      expect(actions("rest")).not.toContain("agents.sendToAgent");
     } finally {
       dispose();
     }
+  });
+});
+
+describe("Agent session notices", () => {
+  it("surfaces live notice events as verbatim notifications without altering entries", async () => {
+    backend.tasks = [task("one", "running")];
+    await connect();
+    backend.notify.mockClear();
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "warning",
+      title: "Rate limit near",
+      description: "80% used",
+    });
+    expect(backend.notify).toHaveBeenCalledWith({
+      level: "warning",
+      title: "Rate limit near",
+      body: "80% used",
+      group: "tools",
+      verbatim: true,
+    });
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "unknown",
+      title: "Heads up",
+      description: null,
+    });
+    expect(backend.notify).toHaveBeenLastCalledWith({
+      level: "info",
+      title: "Heads up",
+      body: undefined,
+      group: "tools",
+      verbatim: true,
+    });
+    expect(useAgents.getState().entries.get("one")).toBeUndefined();
   });
 });

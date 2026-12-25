@@ -16,8 +16,10 @@ import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { useStore } from "zustand";
 import { IconButton, Menu, selectableText } from "@/ui";
+import { useDocumentationSettings, updateDocumentationSettings } from "@/platform/documentationSettings";
 import { useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { writeClipboardText } from "@/platform/clipboard";
 import { shortcutLabel, registerKeyClaim } from "@/platform/keymap";
 import {
   docLinkHandler,
@@ -25,11 +27,15 @@ import {
   editDocSource,
   linkSignatureTypes,
   moveDocPopupToWindow,
+  prepareDocSignature,
+  setDocWindowPinned,
+  useDocWindowOptions,
   type DocHistory,
   type DocHost,
   type HoverDoc,
 } from "./docs";
 import { DocFindBar } from "./DocFindBar";
+import type { DocEntry } from "./popupStore";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
 import { renderMarkup } from "./markdown";
 import { useDocumentationFontZoomSurface } from "./fontZoom";
@@ -50,10 +56,12 @@ export function DomContent({
   build,
   className,
   contentRef,
+  entry,
 }: {
   build: () => HTMLElement;
   className?: string;
   contentRef?: RefObject<HTMLDivElement | null>;
+  entry?: DocEntry;
 }) {
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = contentRef ?? ownRef;
@@ -64,16 +72,46 @@ export function DomContent({
     if (!el) return;
     const node = build();
     el.replaceChildren(node);
+    el.scrollTop = 0;
+    el.scrollLeft = 0;
     return () => el.replaceChildren();
-    // Built once per popup.
+    // Moving a popup to the window can replace the entry without changing its history position.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [entry]);
   return <div ref={ref} className={className} />;
 }
 
-export function DocView({ host, history, themeClasses }: { host: DocHost; history: DocHistory; themeClasses: string }) {
+/** The entry's import statement once it is known. */
+function useImportStatement(entry: DocEntry | undefined): string | null {
+  const [found, setFound] = useState<{ entry: DocEntry; statement: string | null } | null>(null);
+  useEffect(() => {
+    if (!entry?.importStatement) return;
+    let live = true;
+    void entry.importStatement().then((statement) => live && setFound({ entry, statement }));
+    return () => {
+      live = false;
+    };
+  }, [entry]);
+  return found && found.entry === entry ? found.statement : null;
+}
+
+export function DocView({
+  host,
+  history,
+  themeClasses,
+  onResize,
+}: {
+  host: DocHost;
+  history: DocHistory;
+  themeClasses: string;
+  /** The view grew or shrank after it was first shown. */
+  onResize?: () => void;
+}) {
   const entry = history.entries[history.index];
   const tx = useTx();
+  const openInPopup = useDocumentationSettings((s) => s.openInPopup);
+  const autoUpdate = useDocumentationSettings((s) => s.autoUpdate);
+  const pinned = useDocWindowOptions((s) => s.pinned);
   const moreButton = useRef<HTMLButtonElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -86,10 +124,15 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   const [query, setQuery] = useState("");
   const [matchCount, setMatchCount] = useState(0);
   const [activeMatch, setActiveMatch] = useState(-1);
-  const pageKey = `${history.index}:${history.entries.length}`;
+
   const atStart = history.index === 0;
   const atEnd = history.index >= history.entries.length - 1;
   const externalUrl = externalDocumentationUrl(entry?.externalUrl);
+  const importStatement = useImportStatement(entry);
+  useLayoutEffect(() => {
+    if (importStatement) onResize?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importStatement]);
   const openExternal = () => {
     if (externalUrl) void openExternalUrl(externalUrl).catch(() => {});
   };
@@ -132,8 +175,21 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     }
     if ((e.target as Element | null)?.closest?.("input, textarea, [contenteditable='true'], [data-doc-find]")) return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // F1 focuses the frame, but the scrollable body is its child, not an ancestor.
+    const body = contentRef.current;
+    if (host === "popup" && e.target === e.currentTarget && body) {
+      const page = e.key === "PageUp" || e.key === "PageDown";
+      if (page || e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const step = page ? body.clientHeight : Number.parseFloat(getComputedStyle(body).lineHeight) || 16;
+        body.scrollTop += e.key === "PageUp" || e.key === "ArrowUp" ? -step : step;
+        return;
+      }
+    }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
+      // The focused button may be missing on the next page.
+      frameRef.current?.focus({ preventScroll: true });
       docStep(host, e.key === "ArrowLeft" ? -1 : 1);
     } else if (e.key === "F4" && entry?.source) {
       e.preventDefault();
@@ -197,7 +253,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
       );
       if (searchRef.current === matches) searchRef.current = null;
     };
-  }, [findOpen, query, pageKey]);
+  }, [findOpen, query, entry]);
 
   return (
     <div
@@ -210,11 +266,11 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     >
       {entry && (
         <DomContent
-          key={pageKey}
+          entry={entry}
           contentRef={contentRef}
           className={clsx(styles.docBody, selectableText)}
           build={() => {
-            const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host));
+            const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host), prepareDocSignature);
             linkSignatureTypes(dom, host, entry);
             return dom;
           }}
@@ -251,8 +307,21 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
               disabled={atEnd}
               onClick={() => docStep(host, 1)}
             />
-            <span className={styles.spacer} />
+            {!importStatement && <span className={styles.spacer} />}
           </>
+        )}
+        {importStatement && (
+          <span className={styles.docImport}>
+            <code className={selectableText} title={importStatement}>
+              {importStatement}
+            </code>
+            <IconButton
+              icon="copy"
+              size="small"
+              title="Copy Import Statement"
+              onClick={() => void writeClipboardText(importStatement)}
+            />
+          </span>
         )}
         {entry?.source && (
           <IconButton
@@ -267,13 +336,29 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
           <IconButton icon="external-link" size="small" title="External Documentation" onClick={openExternal} />
         )}
         {host === "window" && (
-          <IconButton
-            icon="search"
-            size="small"
-            title={tx("Find in Documentation")}
-            shortcut={shortcutLabel("find.inFile") || undefined}
-            onClick={openFind}
-          />
+          <>
+            <IconButton
+              icon="search"
+              size="small"
+              title={tx("Find in Documentation")}
+              shortcut={shortcutLabel("find.inFile") || undefined}
+              onClick={openFind}
+            />
+            <IconButton
+              icon="pin"
+              size="small"
+              title="Keep This Documentation"
+              pressed={pinned}
+              onClick={() => setDocWindowPinned(!pinned)}
+            />
+            <IconButton
+              icon="rerun-automatically"
+              size="small"
+              title="Auto-Update"
+              pressed={autoUpdate}
+              onClick={() => updateDocumentationSettings({ autoUpdate: !autoUpdate })}
+            />
+          </>
         )}
         {host === "popup" ? (
           <>
@@ -300,6 +385,12 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
                   run: () => moveDocPopupToWindow(host),
                 },
                 ...(externalUrl ? [{ label: "External Documentation", icon: "external-link", run: openExternal }] : []),
+                {
+                  label: "Open quick documentation in popup",
+                  checked: openInPopup,
+                  keepOpen: true,
+                  run: () => updateDocumentationSettings({ openInPopup: !openInPopup }),
+                },
                 { kind: "separator" },
                 {
                   label: "Back",
@@ -331,15 +422,15 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   );
 }
 
-function HoverDocView({ doc }: { doc: HoverDoc }) {
-  return <DocView host={doc} history={useStore(doc)} themeClasses="" />;
+function HoverDocView({ doc, onResize }: { doc: HoverDoc; onResize?: () => void }) {
+  return <DocView host={doc} history={useStore(doc)} themeClasses="" onResize={onResize} />;
 }
 
 /** Mounts a hover's documentation into its CodeMirror tooltip; returns its unmount. */
-export function mountHoverDoc(el: HTMLElement, doc: HoverDoc): () => void {
+export function mountHoverDoc(el: HTMLElement, doc: HoverDoc, onResize?: () => void): () => void {
   const root = createRoot(el);
   // Render before returning: CodeMirror measures the tooltip right after `create()`, so a popup
   // that is still empty at that point is placed a second time when the text arrives.
-  flushSync(() => root.render(<HoverDocView doc={doc} />));
+  flushSync(() => root.render(<HoverDocView doc={doc} onResize={onResize} />));
   return () => queueMicrotask(() => root.unmount());
 }

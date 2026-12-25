@@ -1,11 +1,14 @@
 /** Context menu and "New" popup of the project view. */
 import { openCopyPathChooser } from "@/editor/api";
-import { executeAction, getAction } from "@/platform/actions";
+import { argKeys, executeAction, getAction } from "@/platform/actions";
 import type { PathKind } from "@/platform/copyPath";
+import { useBuildModel } from "@/platform/buildModel";
 import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
+import { isAbsolutePath } from "@/platform/paths";
+import { relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -18,8 +21,9 @@ import {
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectoryMenu } from "./markDirectory";
+import { directoryRole, markDirectoryMenu, markFileMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
+import { mavenExternalRoots } from "./mavenRoots";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
 import {
@@ -35,6 +39,7 @@ import {
   deleteSelection,
   findFileUsages,
   folderOf,
+  jumpFile,
   openCopyDialog,
   openFile,
   openMoveDialog,
@@ -48,6 +53,7 @@ import {
 } from "./operations";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
+import { ensureMenuProjectType, menuProjectTypes } from "./projectTypes";
 import { isUnavailablePath, useProjectTree } from "./store";
 import { gitEnabled } from "@/platform/gitEnabled";
 
@@ -61,7 +67,6 @@ export const LOCAL_KEYS: Record<string, string> = {
   "project.cut": "Meta+X",
   "project.paste": "Meta+V",
   "project.copyAbsolutePath": "Meta+Shift+C",
-  "project.open": "F4",
 };
 
 export const keyLabel = (id: string) =>
@@ -69,12 +74,12 @@ export const keyLabel = (id: string) =>
 
 /**
  * The comparison for a selection, shared by the context menu and Compare With… (⌘D): two folders,
- * two files or one node. Mixed file/folder selections cannot apply.
+ * two or three files (the middle one is the base) or one node. Mixed file/folder selections cannot apply.
  */
 export function compareTarget(nodes: ProjectNode[]): { action: string; arg: unknown; label: string } | null {
   if (nodes.length === 2 && nodes.every((n) => n.dir && !n.placeholder))
     return { action: "diff.compareDirectories", arg: nodes.map((n) => n.path), label: "Compare Directories" };
-  if (nodes.length === 2 && nodes.every((n) => !n.dir))
+  if ((nodes.length === 2 || nodes.length === 3) && nodes.every((n) => !n.dir))
     return { action: "diff.compareFiles", arg: nodes.map((n) => n.path), label: "Compare Files" };
   const single = nodes.length === 1 ? nodes[0]! : null;
   if (!single || single.placeholder) return null;
@@ -138,13 +143,21 @@ function showProjectView() {
 
 /** File kinds contributed to the `new` menu group (templates, HTTP Request, Scratch File…). */
 function contributedNewItems(parent: string | null): MenuItem[] {
-  const owner = parent ? projectFolder(useProject.getState().project, parent) : null;
-  const projectType =
-    parent && owner && isSameOrInside(parent, owner.root)
-      ? useProjectTree.getState().projectTypes.get(owner.root)
-      : undefined;
-  const items = menuGroupItems("new", parent ? { paths: [parent], dirs: [true], projectType } : { paths: [] });
+  const items = menuGroupItems(
+    "new",
+    parent ? { paths: [parent], dirs: [true], projectTypes: menuProjectTypes(parent) } : { paths: [] },
+  );
   return items.length ? [{ kind: "separator" }, ...items] : [];
+}
+
+/**
+ * The project view menu's prepare: detects the nearest project-marker ancestor of the New
+ * menu's folder within the menu's bounded wait. A slower detection still warms the next menu.
+ */
+export function prepareNewMenu(nodes: ProjectNode[]): Promise<unknown> {
+  const folder = folderOf(nodes[0] ?? null);
+  if (!folder) return Promise.resolve();
+  return Promise.race([ensureMenuProjectType(folder), new Promise((resolve) => setTimeout(resolve, 200))]);
 }
 
 /** An item bound to another feature's action (resolved by the menu: hidden when missing, disabled when off). */
@@ -157,7 +170,7 @@ function delegated(
   id: string,
   arg: unknown,
   label: string,
-  extra: { icon?: string; shortcut?: string } = {},
+  extra: { icon?: string; shortcut?: string; shortcutAction?: string } = {},
 ): MenuItem | null {
   if (!getAction(id)) return null;
   return { id, label, ...extra, shortcut: extra.shortcut ?? shortcutLabel(id), run: () => void delegate(id, arg) };
@@ -208,14 +221,28 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
   ];
 }
 
+/** Folders of Project Structure content roots and of Maven / Gradle modules outside the project folder. */
+function externalModuleFolders(root: string): string[] {
+  const { root: buildRoot, model } = useBuildModel.getState();
+  const build = buildRoot === root ? model : null;
+  return [
+    ...effectiveContentRoots(validateProjectStructure(useProject.getState().settings?.projectStructure)),
+    ...mavenExternalRoots(build?.maven?.projects ?? [], root).map((r) => r.path),
+    // The build model keeps the folders of modules outside the project absolute.
+    ...(build?.gradle ?? []).flatMap((g) => g.projects.map((p) => p.dir)).filter(isAbsolutePath),
+  ];
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 /** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
 export function contextMenuItems(
   nodes: ProjectNode[],
   at: MenuPoint = "center",
-  { outsideTree = false } = {},
+  {
+    outsideTree = false,
+    contributionContext = projectViewMenuGroupContext(nodes),
+  }: { outsideTree?: boolean; contributionContext?: MenuGroupContext } = {},
 ): MenuItem[] {
-  const contributionContext = projectViewMenuGroupContext(nodes);
   const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
   if (hasVirtualFolder) {
     nodes = nodes.filter((n) => !n.virtualFolder);
@@ -250,13 +277,21 @@ export function contextMenuItems(
   const nonRoot = nodes.filter((n) => !n.root);
   const folder = folderOf(lead);
   const files = nodes.filter((n) => !n.dir);
+  // Files Jump to Source opens: selected files, and the project / solution file of a generated
+  // project or solution node (or of a project reference).
+  const jump = nodes.map(jumpFile).filter((p): p is string => !!p);
   const singleFile = single && !single.dir ? single : null;
   const project = useProject.getState().project;
   // Scratches and other contributed roots live outside the project: no VCS, roots or LSP usages.
   const inProject = !!project && nodes.every((n) => isSameOrInside(n.path, project.root));
-  // Workspace members may live outside the workspace folder; they have VCS and usages too.
+  // Workspace members and imported modules may live outside the project folder; they have VCS and usages too.
   const memberRoots = project ? [project.root, ...(project.workspace?.projects ?? [])] : [];
-  const inWorkspace = nodes.every((n) => memberRoots.some((root) => isSameOrInside(n.path, root)));
+  const inside = (roots: string[]) => nodes.every((n) => roots.some((root) => isSameOrInside(n.path, root)));
+  const inMembers = inside(memberRoots);
+  const inWorkspace = inMembers || (!!project && inside([...memberRoots, ...externalModuleFolders(project.root)]));
+  // A module outside them needs a repository of its own: repository-wide rows (Cleanup, Push…)
+  // would otherwise act on the project's.
+  const versioned = inMembers || (inWorkspace && argKeys(nodes.map((n) => n.path)).vcsKind !== undefined);
   const items: MenuItem[] = [];
   const push = (...list: Entry[]) => list.forEach((i) => i && items.push(i));
 
@@ -267,6 +302,7 @@ export function contextMenuItems(
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
+    ...menuGroupItems("projectView", contributionContext, "top"),
   );
 
   // Clipboard and opening files.
@@ -296,12 +332,12 @@ export function contextMenuItems(
       disabled: !canPaste(),
       run: () => void paste(folder),
     },
-    files.length > 0 && {
+    jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",
       icon: "edit",
-      shortcut: keyLabel("project.open"),
-      run: () => files.forEach((f) => void openFile(f.path)),
+      shortcut: shortcutLabel("project.open", "F4"),
+      run: () => jump.forEach((f) => void openFile(f)),
     },
     { kind: "separator" },
   );
@@ -379,7 +415,7 @@ export function contextMenuItems(
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", contributionContext));
+  push(...menuGroupItems("projectView", contributionContext, "rest"));
 
   // Open in Right Split / Open In ›
   push(
@@ -424,7 +460,7 @@ export function contextMenuItems(
   );
 
   // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
+  if (versioned && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
     const dirs = nodes.map((n) => n.dir);
     push(
       submenu(
@@ -460,7 +496,7 @@ export function contextMenuItems(
     push(
       delegated(compare.action, compare.arg, compare.label, {
         icon: "diff",
-        shortcut: keyLabel("project.compareWith"),
+        shortcutAction: "project.compareWith",
       }),
     );
   const editorPath = getContext().editorPath;
@@ -481,7 +517,7 @@ export function contextMenuItems(
     push(
       delegated("project.openModuleSettings", single.path, "Open Module Settings", {
         icon: "project-structure",
-        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
+        shortcut: isModuleNode(single) ? shortcutLabel("project.open", "F4") : undefined,
       }),
     );
   if (inProject && single && isLibraryNode(single))
@@ -495,6 +531,8 @@ export function contextMenuItems(
     nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
   )
     push(markDirectoryMenu(nodes.map((n) => n.path)));
+  else if (!hasVirtualFolder && nodes.every((n) => !n.dir && !n.root && !n.placeholder && !n.group))
+    push(markFileMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",

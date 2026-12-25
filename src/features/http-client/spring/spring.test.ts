@@ -133,6 +133,18 @@ describe("Spring mappings (Java)", () => {
     });
   });
 
+  it("encodes literal query parameters without escaping request variables", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping(path = "/search", params = "tag=R&D")
+    String search(@RequestParam(name = "lang+id", defaultValue = "C++ #1") String lang,
+                  @RequestParam("q") String q) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
+    );
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
@@ -199,6 +211,74 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("keeps literal exclamation marks in required values and skips negated conditions", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"tag=go!", "!debug", "type!=test"})
+class ItemController {
+    @GetMapping(path = "/items", headers = {"X-Mode=!live", "!X-Skip", "X-Id!=bad"})
+    String list() { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?tag=go!\nX-Mode: !live\n",
+    );
+  });
+
+  it("includes headers required by name while keeping bound defaults", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = "X-Tenant")
+class ItemController {
+    @GetMapping(path = "/items",
+        headers = {"X-Scope", "X-Trace", "!X-Deprecated", "X-Mode!=test", "Accept", "Content-Type"})
+    String list(@RequestHeader(name = "x-trace", defaultValue = "brief") String trace) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\nx-trace: brief\nX-Tenant: {{X-Tenant}}\nX-Scope: {{X-Scope}}\n",
+    );
+  });
+
+  it("uses required mapping values for bound request parameters and headers", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"mode=preview", "page"}, headers = "X-Format=short")
+class ReportController {
+    @GetMapping(path = "/report", params = "type=csv")
+    String report(@RequestParam(defaultValue = "all") String mode, @RequestParam("type") String kind,
+                  @RequestParam(defaultValue = "1") int page, @RequestHeader("x-format") String format) {
+        return "";
+    }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### ReportController.report\nGET http://localhost:8080/report?mode=preview&type=csv&page=1\nx-format: short\n",
+    );
+  });
+
+  it("uses a mapped Content-Type for the body instead of appending a JSON default", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", headers = "content-type=application/x-www-form-urlencoded")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost", body: { name: "" } })).toBe(
+      "### FormController.submit\nPOST http://localhost/form\ncontent-type: application/x-www-form-urlencoded\n\nname=\n",
+    );
+  });
+
+  it("emits consumes and produces once when the method also binds those headers", () => {
+    const [controller] = springControllers(`
+@RestController
+class ReportController {
+    @PostMapping(path = "/report", consumes = "text/plain", produces = "application/json")
+    String report(@RequestHeader("accept") String accept, @RequestHeader("CONTENT-TYPE") String type,
+                  @RequestHeader("X-Trace") String trace, @RequestBody String report) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.report\nPOST http://localhost/report\nAccept: application/json\nX-Trace: {{X-Trace}}\nContent-Type: text/plain\n\n{}\n",
+    );
+  });
+
   it("keeps a value that has its own '='", () => {
     const [controller] = springControllers(`package demo;
 import org.springframework.web.bind.annotation.*;
@@ -230,7 +310,9 @@ describe("non-controllers", () => {
     expect(springControllers("class A {}")).toEqual([]);
     expect(
       springControllers('@FeignClient interface C { @GetMapping("/x") String a(); }\n@Controller class B {}'),
-    ).toEqual([{ name: "B", offset: expect.any(Number), range: expect.any(Object), endpoints: [] }]);
+    ).toEqual([
+      { name: "B", offset: expect.any(Number), range: expect.any(Object), endpoints: [], paths: [], urls: [] },
+    ]);
   });
 
   it("uses GET for a RequestMapping without method and the class-level method otherwise", () => {
@@ -267,6 +349,18 @@ describe("server address", () => {
       "https://localhost:8443",
     );
     expect(hostFromConfig([parseYaml("spring:\n  webflux:\n    base-path: /rx\n")])).toBe("http://localhost:8080/rx");
+  });
+
+  it("takes the default of nested placeholders", () => {
+    const host = (port: string, path = "") =>
+      hostFromConfig([parseProperties(`server.port=${port}\nserver.servlet.context-path=${path}\n`)]);
+    expect(host("${PORT:${SERVER_PORT:8181}}")).toBe("http://localhost:8181");
+    expect(host("${A:${B:${C:8181}}}", "${BASE:/${NAME:shop}/v1}")).toBe("http://localhost:8181/shop/v1");
+    expect(host("${PORT_${ENV:dev}:8181}")).toBe("http://localhost:8181");
+    expect(host("8181", "${BASE:/{tenant}}/${VERSION:v1}")).toBe("http://localhost:8181/{tenant}/v1");
+    expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
+    // The innermost placeholder has no default.
+    expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {
@@ -455,5 +549,41 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
   it("finds nothing extra without the interface", () => {
     const [ctrl] = controllersOf(controller('@RequestMapping("/api")'));
     expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
+  });
+});
+
+describe("generic return types", () => {
+  it("marks mappings whose return types have comma-separated type arguments", () => {
+    const [controller] = springControllers(`package demo;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/demo")
+public class DriverConnectionController {
+    @PostMapping("/driver/connect")
+    public ResponseEntity<String> connect() {
+        return ResponseEntity.ok("");
+    }
+
+    @PostMapping("/driver/connect2")
+    public Map<String, Object> connect2() {
+        return ResponseEntity.ok(new HashMap<>());
+    }
+
+    @PostMapping("/driver/connect3")
+    public List<String> list() {
+        return ResponseEntity.ok(Collections.emptyList());
+    }
+}
+`);
+    expect(controller!.endpoints.map((e) => [e.httpMethod, e.paths[0], e.methodName])).toEqual([
+      ["POST", "/demo/driver/connect", "connect"],
+      ["POST", "/demo/driver/connect2", "connect2"],
+      ["POST", "/demo/driver/connect3", "list"],
+    ]);
   });
 });

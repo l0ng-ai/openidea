@@ -21,10 +21,133 @@ use ide_jsonrpc::{Framing, Handler, Peer};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+/// A `--version` that hangs (a wrapper waiting on a lock or a prompt) must not stall agent loading.
+/// Generous: Node-based CLIs and a binary's first run after install (macOS assesses it) can take
+/// over a second.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct TextVersionCacheKey {
+    remote: bool,
+    program: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl TextVersionCacheKey {
+    pub(crate) fn new(
+        remote: bool,
+        program: String,
+        args: Vec<String>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self { remote, program, args, cwd, env }
+    }
+}
+
+struct CachedTextVersion {
+    version: Option<String>,
+    checked_at: Instant,
+}
+
+type TextVersionSlot = Arc<Mutex<Option<CachedTextVersion>>>;
+
+fn text_version_cache() -> &'static Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>> {
+    static CACHE: OnceLock<Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// A `--version` whose full text is cached across connections (local vs remote are kept apart).
+pub(crate) fn cached_text_version<F>(key: TextVersionCacheKey, probe: F) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let slot = {
+        let mut cache = text_version_cache().lock();
+        if cache.len() > 64 {
+            cache.retain(|_, slot| {
+                slot.try_lock()
+                    .is_none_or(|guard| guard.as_ref().is_some_and(|c| c.checked_at.elapsed() < VERSION_CACHE_TTL))
+            });
+        }
+        cache.entry(key).or_default().clone()
+    };
+    let mut guard = slot.lock();
+    if let Some(cached) = guard.as_ref()
+        && cached.checked_at.elapsed() < VERSION_CACHE_TTL
+    {
+        return cached.version.clone();
+    }
+    let version = probe();
+    *guard = Some(CachedTextVersion { version: version.clone(), checked_at: Instant::now() });
+    version
+}
+
+/// Runs `cmd`, killing the child and its process tree when the deadline is reached. Covers waiting
+/// for exit and reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
+/// The kill happens while this thread still owns the [`std::process::Child`], before wait reaps it.
+pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let mut child = cmd.spawn().ok()?;
+    let stdout = read_child_pipe(child.stdout.take());
+    let stderr = read_child_pipe(child.stderr.take());
+    loop {
+        if stdout.is_finished() && stderr.is_finished() {
+            let stdout = join_pipe(stdout);
+            let stderr = join_pipe(stderr);
+            if Instant::now() > deadline {
+                ide_core::process::kill_tree(&mut child);
+                return None;
+            }
+            return wait_for_probe_exit(&mut child, deadline).map(|status| std::process::Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if Instant::now() >= deadline {
+            ide_core::process::kill_tree(&mut child);
+            let _ = join_pipe(stdout);
+            let _ = join_pipe(stderr);
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read_child_pipe(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn join_pipe(handle: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    handle.join().unwrap_or_default()
+}
+
+fn wait_for_probe_exit(child: &mut std::process::Child, deadline: Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) | Err(_) => {
+                ide_core::process::kill_tree(child);
+                return None;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
@@ -68,48 +191,79 @@ fn version_cache() -> &'static Mutex<HashMap<VersionCacheKey, VersionSlot>> {
 /// A path, or a name not found on `PATH`, is used as it is; a single match returns its
 /// resolved path so Windows `PATHEXT` shims (`claude.cmd`, `codex.cmd`) start.
 pub(crate) fn newest_install(command: &str) -> String {
-    newest_install_in(command, &ide_core::tool_path::search_path())
+    newest_install_in(command, std::env::split_paths(&ide_core::tool_path::search_path()))
 }
 
-fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
+pub(crate) fn newest_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> String {
     if Path::new(command).components().count() > 1 || Path::new(command).is_absolute() {
         return command.to_owned();
     }
-    let pathext = ide_core::process::host_var_os("PATHEXT");
-    let names =
-        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
-    let mut seen = Vec::new();
-    let candidates: Vec<(PathBuf, PathBuf)> = std::env::split_paths(search)
-        .filter(|d| !d.as_os_str().is_empty())
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .filter(|p| p.is_file())
-        .filter_map(|p| {
-            let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
-            if seen.contains(&real) {
-                return None;
-            }
-            seen.push(real.clone());
-            Some((p, real))
-        })
-        .collect();
+    let candidates = path_installs(command, dirs);
     if candidates.len() < 2 {
         return candidates
             .into_iter()
             .next()
             .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
     }
-    // Probe distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
-    // `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
-    let versions: Vec<Option<Vec<u64>>> = std::thread::scope(|s| {
-        let handles: Vec<_> = candidates.iter().map(|(p, real)| s.spawn(|| cached_version_of(p, real))).collect();
-        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
-    });
+    let versions = probe_versions(&candidates);
     candidates
         .into_iter()
         .zip(versions)
         .filter_map(|((p, _), v)| v.map(|v| (v, p)))
         .max_by(|a, b| a.0.cmp(&b.0))
         .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+}
+
+/// Every install of `command` in directory order with its `--version`. Links to the same
+/// file count once.
+pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, Option<Vec<u64>>)> {
+    let candidates = path_installs(command, dirs);
+    let versions = probe_versions(&candidates);
+    candidates.into_iter().map(|(p, _)| p).zip(versions).collect()
+}
+
+/// `--version` of `program`, from the cache while it is fresh.
+pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
+    let real = ide_core::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    cached_version_of(program, &real)
+}
+
+/// The distinct installations of `command`, each with its resolved path.
+fn path_installs(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, PathBuf)> {
+    let mut seen = Vec::new();
+    install_candidates(command, dirs)
+        .filter_map(|p| {
+            let real = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if seen.contains(&real) {
+                return None;
+            }
+            seen.push(real.clone());
+            Some((p, real))
+        })
+        .collect()
+}
+
+pub(crate) fn first_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    install_candidates(command, dirs).next()
+}
+
+fn install_candidates(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let pathext = ide_core::process::host_var_os("PATHEXT");
+    let names =
+        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
+    dirs.into_iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| dir.join(name)))
+        .filter(|p| p.is_file())
+}
+
+/// Probes distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
+/// `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
+fn probe_versions(candidates: &[(PathBuf, PathBuf)]) -> Vec<Option<Vec<u64>>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = candidates.iter().map(|(p, real)| s.spawn(|| cached_version_of(p, real))).collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    })
 }
 
 fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
@@ -145,8 +299,15 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 /// `x.y.z` from `<program> --version` ("codex-cli 0.164.0", "2.1.312 (Claude Code)").
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
-    ide_core::process::prepare(&mut cmd);
-    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    cmd.envs(ide_core::process::shell_env());
+    ide_core::process::prepare_tool(&mut cmd, None);
+    let out = bounded_command_output(
+        ide_core::process::own_group(&mut cmd)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
@@ -168,12 +329,17 @@ pub(crate) trait Shim: Handler {
 /// shim's connection closes (`Peer::closed`); a shim closes the client's by killing its
 /// own side (`Peer::kill`) when its process exits.
 pub(crate) fn serve<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>) -> Peer {
+    serve_with_pid(shim, client, Arc::new(AtomicU32::new(0)))
+}
+
+/// [`serve`] while exposing the shim's live local child PID via [`Peer::pid`].
+pub(crate) fn serve_with_pid<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>, pid: Arc<AtomicU32>) -> Peer {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (or, ow) = tokio::io::split(ours);
     let (tr, tw) = tokio::io::split(theirs);
     let to_client = Peer::connect_framed(tr, tw, shim.clone(), Framing::Lines);
     shim.attach(to_client);
-    Peer::connect_framed(or, ow, client, Framing::Lines)
+    Peer::connect_framed_with_pid(or, ow, client, Framing::Lines, pid)
 }
 
 #[cfg(test)]
@@ -198,14 +364,14 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(a.join("claude"), "#!/bin/sh\n").unwrap();
         std::fs::write(b.join("claude.cmd"), "@echo off\n").unwrap();
-        let search = std::env::join_paths([&a, &b]).unwrap();
+        let dirs = [a.clone(), b.clone()];
         if cfg!(windows) {
-            assert_eq!(newest_install_in("claude", &search), b.join("claude.cmd").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), b.join("claude.cmd").to_string_lossy());
         } else {
-            assert_eq!(newest_install_in("claude", &search), a.join("claude").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), a.join("claude").to_string_lossy());
         }
-        assert_eq!(newest_install_in("nope", &search), "nope");
-        assert_eq!(newest_install_in("bin/claude", &search), "bin/claude");
+        assert_eq!(newest_install_in("nope", dirs.iter().cloned()), "nope");
+        assert_eq!(newest_install_in("bin/claude", dirs.iter().cloned()), "bin/claude");
     }
 
     #[cfg(unix)]
@@ -222,10 +388,33 @@ mod tests {
             std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        for paths in [[&old, &new], [&new, &old]] {
-            let search = std::env::join_paths(paths).unwrap();
-            assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        for dirs in [[&old, &new], [&new, &old]] {
+            assert_eq!(newest_install_in("agent", dirs.into_iter().cloned()), new.join("agent").to_string_lossy());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_lists_each_file_once_in_path_order_with_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, link) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("link"));
+        for (path, version) in [(&a, "2.10.0"), (&b, "garbled")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(a.join("agent"), link.join("agent")).unwrap();
+        let dirs = [b.clone(), link.clone(), a.clone()];
+        assert_eq!(
+            installs_in("agent", dirs.iter().cloned()),
+            [(b.join("agent"), None), (link.join("agent"), Some(vec![2, 10, 0]))],
+            "the link and its target are one install"
+        );
+        assert_eq!(installs_in("nope", dirs.iter().cloned()), []);
     }
 
     #[cfg(unix)]
@@ -245,9 +434,9 @@ mod tests {
                 .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        let dirs = [old.clone(), new.clone()];
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
 
@@ -256,7 +445,7 @@ mod tests {
         std::fs::write(&upgraded, format!("#!/bin/sh\nprintf 'x\\n' >> '{}'\necho 2.11.0\n", old_log.display()))
             .unwrap();
         std::fs::set_permissions(&upgraded, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(newest_install_in("agent", &search), upgraded.to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), upgraded.to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 2);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
     }
@@ -281,7 +470,7 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
+        let dirs = [old.clone(), new.clone()];
         let expected = new.join("agent").to_string_lossy().into_owned();
         let barrier = std::sync::Barrier::new(4);
         std::thread::scope(|s| {
@@ -289,7 +478,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         barrier.wait();
-                        newest_install_in("agent", &search)
+                        newest_install_in("agent", dirs.iter().cloned())
                     })
                 })
                 .collect();
@@ -299,5 +488,40 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_ignores_a_version_probe_that_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        let fast = dir.path().join("fast");
+        for path in [&slow, &fast] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let slow_agent = slow.join("agent");
+        let pid_file = dir.path().join("slow.pid");
+        std::fs::write(&slow_agent, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fast_agent = fast.join("agent");
+        std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
+        std::fs::set_permissions(&fast_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dirs = [slow, fast];
+        let start = Instant::now();
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), fast_agent.to_string_lossy());
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone = (0..50).any(|_| {
+            if ide_core::process::process_alive(pid) {
+                std::thread::sleep(Duration::from_millis(20));
+                false
+            } else {
+                true
+            }
+        });
+        assert!(gone, "timed-out version probe {pid} still running");
     }
 }

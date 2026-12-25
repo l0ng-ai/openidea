@@ -4,8 +4,10 @@
  * in `editor/lsp`; the two talk only through actions.
  */
 import { alsoInDiff } from "@/editor/lsp/lsp";
+import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { isSwitchingTransport, projectLocation, useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
   registerMenuGroup,
@@ -22,6 +24,7 @@ import { installProblemDecorations } from "./decorations";
 import { ProblemsTabs, ProblemsView, useProblemsHeaderMenu } from "./ProblemsView";
 import { UsagesTabs, UsagesView, canExportUsages, exportUsagesToTextFile, useUsagesHeaderMenu } from "./UsagesView";
 import { UsagesPopup } from "./UsagesPopup";
+import { FindUsagesSettingsOverlay, openFindUsagesSettings } from "./FindUsagesDialog";
 import {
   findUsages,
   recentUsageSearches,
@@ -31,15 +34,17 @@ import {
   showUsageResults,
   showUsagesPopup,
 } from "./usages";
-import { viewContext } from "./ipc";
+import { viewContext, type CaretContext } from "./ipc";
 import { HierarchyTabs, HierarchyView } from "./HierarchyView";
+import { showBytecode } from "./bytecode";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
+import { showTargetFiles } from "./targetFiles";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** Recent Find Usages: IDEA's list of the last searches; the chosen one runs again in the tool window. */
 function showRecentUsages() {
@@ -57,18 +62,27 @@ function useErrorBadge(): number | null {
 }
 
 export function activate(): () => void {
-  let root = useProject.getState().project?.root ?? null;
-  const unsubProject = useProject.subscribe((s) => {
-    const r = s.project?.root ?? null;
-    if (r !== root) {
-      root = r;
-      clearProblems();
-      resetUsages();
-      resetHierarchy();
-    }
+  let location = projectLocation(useProject.getState().project?.root);
+  const resetProject = () => {
+    forgetInheritanceGraph();
+    clearProblems();
+    resetUsages();
+    resetHierarchy();
+  };
+  const unsubProject = useProject.subscribe((s, prev) => {
+    const from = location;
+    location = projectLocation(s.project?.root);
+    // Another host can have a project at the same path.
+    if (s.project?.root === prev.project?.root && (location === from || isSwitchingTransport())) return;
+    resetProject();
+  });
+  const unsubRemote = useRemote.subscribe((s, prev) => {
+    if (!prev.session) return;
+    if (s.session !== prev.session || (s.lost !== null && prev.lost === null)) resetProject();
   });
   const disposers = [
     unsubProject,
+    unsubRemote,
     installProblemsEvents(),
     registerAgentContextSource({
       id: "problems",
@@ -143,9 +157,16 @@ export function activate(): () => void {
       title: "Language Services",
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
+    registerOverlay({ id: "code-insight.findUsagesSettings", component: FindUsagesSettingsOverlay }),
     registerActions([
       alsoInDiff(
-        { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
+        {
+          id: "find.usages",
+          title: "Find Usages",
+          category: "Find",
+          when: EDITOR_WHEN,
+          run: ({ arg }: { arg?: unknown }) => findUsages(arg as CaretContext | undefined),
+        },
         (view) => findUsages(viewContext(view)),
       ),
       alsoInDiff(
@@ -166,6 +187,18 @@ export function activate(): () => void {
         enabled: () => recentUsageSearches().length > 0,
         run: showRecentUsages,
       },
+      alsoInDiff(
+        {
+          id: "find.usagesSettings",
+          title: "Find Usages Settings…",
+          category: "Find",
+          icon: "settings",
+          keywords: ["find usages", "options", "skip one usage", "scope", "text occurrences"],
+          when: EDITOR_WHEN,
+          run: () => openFindUsagesSettings(),
+        },
+        (view) => openFindUsagesSettings(viewContext(view)),
+      ),
       {
         // ⌘R in the Find Usages tool window, as in IDEA.
         id: "usages.rerun",
@@ -197,6 +230,14 @@ export function activate(): () => void {
         run: ({ arg }) => showUsageResults(arg),
       },
       {
+        id: "navigate.chooseTargetFile",
+        title: "Choose Target File",
+        category: "Navigate",
+        hidden: true,
+        description: "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).",
+        run: ({ arg }) => showTargetFiles(arg as Parameters<typeof showTargetFiles>[0]),
+      },
+      {
         id: "navigate.callHierarchy",
         title: "Call Hierarchy",
         category: "Navigate",
@@ -209,6 +250,22 @@ export function activate(): () => void {
         category: "Navigate",
         when: EDITOR_WHEN,
         run: () => showHierarchy("type"),
+      },
+      {
+        id: "navigate.methodHierarchy",
+        title: "Method Hierarchy",
+        category: "Navigate",
+        when: EDITOR_WHEN,
+        run: () => showHierarchy("method"),
+      },
+      {
+        id: "view.showBytecode",
+        title: "Show Bytecode",
+        description: "Shows the javap output of the compiled class at the caret",
+        category: "View",
+        when: `${EDITOR_WHEN} && editorLangId == java`,
+        keywords: ["javap", "class file", "disassemble"],
+        run: () => showBytecode(),
       },
     ]),
   ];

@@ -119,8 +119,28 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
   border-radius: var(--island-radius);
+}
+/* Over the content, so the outline is continuous and takes no space. */
+.island::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-panel) + 1);
+  border: 1px solid var(--border-island);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.anchor {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-island);
+}
+/* The editor island is its own glass layer; panels docked beside it keep theirs. */
+:global(:root[data-glass]) .editorIsland {
+  background-color: var(--glass-ui-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
 }
 
 /*
@@ -481,6 +501,9 @@
   border-radius: var(--radius-small);
   transition: background var(--dur-fast) var(--ease);
 }
+:global(:root[data-form-factor="phone"]) .titleButton {
+  height: var(--h-list-row);
+}
 .titleButton:hover,
 .titleButton[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
@@ -500,6 +523,7 @@
   margin-left: 0;
 }
 .headerActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
@@ -589,7 +613,8 @@
 
 /* Settings › Appearance › "Different tool window background". */
 :global(:root[data-tool-window-bg="different"]) .anchor {
-  background: var(--bg-elev);
+  --background-image-surface: var(--bg-elev);
+  background-color: var(--background-image-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -602,8 +627,11 @@
   display: contents;
 }
 .detached {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --workbench-background-image: var(--background-image);
+  --background-image-surface: var(--bg-island);
   display: flex;
   height: 100vh;
   min-width: 0;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
 }

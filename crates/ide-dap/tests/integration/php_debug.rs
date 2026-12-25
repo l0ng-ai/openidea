@@ -88,6 +88,7 @@ async fn listens_for_xdebug_until_stopped_with_path_mappings() {
                 condition: None,
                 hit_condition: None,
                 log_message: None,
+                suspend_thread: false,
                 enabled: true,
             }],
         )

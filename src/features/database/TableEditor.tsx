@@ -3,7 +3,7 @@
  * a WHERE filter, and pending cell edits / added / deleted rows submitted
  * together in one transaction. Tables without a primary key are read-only.
  */
-import { canModifyTable } from "./objects";
+import { canModifyTable, columnReference } from "./objects";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import {
@@ -11,6 +11,7 @@ import {
   commands,
   isCancelled,
   nextRequestId,
+  type DbQueryResult,
   type DbSortKey,
   type DbTablePage,
   type RequestId,
@@ -18,8 +19,18 @@ import {
 import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
+import { FilterHistoryMenu } from "./FilterHistoryMenu";
+import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
-import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
+import {
+  TableColoringMenu,
+  DataView,
+  ExtractorSelect,
+  PanelToggle,
+  copyFormatOf,
+  exportMenu,
+  type DataPanel,
+} from "./DataView";
 import { tableTarget, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
@@ -28,20 +39,22 @@ import {
   formatOrderBy,
   hasEdits,
   parseOrderBy,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   type Cell,
   type PendingEdits,
 } from "./model";
 import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
-import { tableInput, type TableRef } from "./tableInput";
+import { tableInput, takePendingColumn, usePendingColumns, type TableRef } from "./tableInput";
 import { relatedRows, type RelatedRows } from "./relatedRows";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
-import { pageWindow } from "./resultView";
+import { ALL_ROWS, ALL_ROWS_CHUNK, pageWindow, supportsAllRows } from "./resultView";
 import { discardingEdits } from "./unsubmittedEdits";
+import { hasMysqlExecutableComment } from "./sql/readOnly";
 
 const PAGE_SIZES = ["100", "500", "1000", "5000"];
 
@@ -131,12 +144,44 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [extractor, setExtractor] = useState<ExportFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
+  const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
+  const [orderHistory, setOrderHistory] = useState<string[]>(() => historyEntries(ref, "order"));
+  const [historyOpen, setHistoryOpen] = useState<FilterHistoryKind | null>(null);
+  const whereField = useRef<HTMLLabelElement>(null);
+  const orderField = useRef<HTMLLabelElement>(null);
+  const focusField = (kind: FilterHistoryKind) =>
+    (kind === "where" ? whereField : orderField).current?.querySelector<HTMLInputElement>("input")?.focus();
+  const pickHistory = (kind: FilterHistoryKind, entry: string) => {
+    if (kind === "where") setFilterText(entry);
+    else setOrderDraft(entry);
+    setHistoryOpen(null);
+    focusField(kind);
+  };
   // The page for the current parameters (`key`); stale while loading.
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
     null,
   );
+  const [allLoading, setAllLoading] = useState(false);
+  const allCancel = useRef<(() => void) | null>(null);
+  // The last page state that actually reached `loadedPage`, restored when All cancels before a chunk.
+  const lastLoaded = useRef<{
+    identity: string;
+    offset: number;
+    limit: number;
+    sort: DbSortKey[];
+    filterText: string;
+    filter: string;
+    nonce: number;
+  } | null>(null);
+  const filterTextRef = useRef(filterText);
+  filterTextRef.current = filterText;
+  const identity = JSON.stringify([ref.id, ref.catalog, ref.schema, ref.table]);
   const key = JSON.stringify([ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce]);
+  const loadedPageRef = useRef(loadedPage);
+  loadedPageRef.current = loadedPage;
   const loading = loadedPage?.key !== key;
+  const all = limit === ALL_ROWS;
+  const busy = loading || allLoading;
   const page = loadedPage?.page ?? null;
   const error = loadedPage?.error ?? null;
   const reload = () => setNonce((n) => n + 1);
@@ -144,51 +189,190 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     const id: RequestId = nextRequestId();
     let done = false;
+    let stopped = false;
+    let currentRequest: RequestId = id;
+    const pageRequest = (request: RequestId, pageOffset: number, pageLimit: number, cursorLoad: string | null) =>
+      withConnection(ref.id, () =>
+        call(
+          ref.catalog === undefined
+            ? commands.dbTablePage(
+                request,
+                ref.id,
+                ref.schema,
+                ref.table,
+                filter || null,
+                sort,
+                pageOffset,
+                pageLimit,
+                cursorLoad,
+              )
+            : commands.dbCatalogTablePage(
+                request,
+                ref.id,
+                ref.catalog,
+                ref.schema,
+                ref.table,
+                filter || null,
+                sort,
+                pageOffset,
+                pageLimit,
+              ),
+        ),
+      );
+    if (loadedPageRef.current?.key === key) {
+      // A cancelled/errored load restored the view that is already in `loadedPage`: do not
+      // restart it (especially a restored All view), and keep the old rows under their own key.
+      setAllLoading(false);
+      allCancel.current = null;
+      return () => {
+        stopped = true;
+      };
+    }
     prefetchDdl(ref.id, ref.schema, ref.table, ref.catalog);
+    let cancelThis: (() => void) | undefined;
+    let loadedAny = false;
+    const driver = sourceById(ref.id)?.driver ?? "sqlite";
+    const pageFilterText = filterTextRef.current;
+    const loadId = all ? String(id) : null;
+    let released = false;
+    const releaseCursor = () => {
+      if (loadId === null || released) return;
+      released = true;
+      void call(commands.dbReleaseCursor(loadId)).catch(() => {});
+    };
+    const restorePreviousPage = () => {
+      const previous = lastLoaded.current;
+      if (previous && previous.identity === identity) {
+        // Restore the whole showing page state (filter/sort included), never old rows under a new key.
+        setOffset(previous.offset);
+        setLimit(previous.limit);
+        setSort(previous.sort);
+        setFilterText(previous.filterText);
+        setFilter(previous.filter);
+        setNonce(previous.nonce);
+      } else {
+        // No previous page on this table (cold open): leave All for a usable finite page.
+        setOffset(0);
+        setLimit(500);
+      }
+    };
+    if (
+      all &&
+      (ref.catalog !== undefined ||
+        !supportsAllRows(driver) ||
+        (driver === "mysql" && hasMysqlExecutableComment(filter)))
+    ) {
+      // All rows needs a cursor-backed driver and a plain read-only filter; a persisted All view
+      // falls back to a finite page.
+      setAllLoading(false);
+      setOffset(0);
+      setLimit(500);
+      return () => {
+        stopped = true;
+      };
+    }
+    if (all) {
+      setAllLoading(true);
+      cancelThis = () => {
+        if (stopped) return;
+        stopped = true;
+        setAllLoading(false);
+        releaseCursor();
+        void commands.cancelRequest(currentRequest);
+        if (!loadedAny) restorePreviousPage();
+      };
+      allCancel.current = cancelThis;
+    } else {
+      setAllLoading(false);
+      allCancel.current = null;
+    }
     void (async () => {
       try {
-        const p = await withConnection(ref.id, () =>
-          call(
-            ref.catalog === undefined
-              ? commands.dbTablePage(id, ref.id, ref.schema, ref.table, filter || null, sort, offset, limit)
-              : commands.dbCatalogTablePage(
-                  id,
-                  ref.id,
-                  ref.catalog,
-                  ref.schema,
-                  ref.table,
-                  filter || null,
-                  sort,
-                  offset,
-                  limit,
-                ),
-          ),
-        );
-        setLoadedPage({ key, page: p, error: null });
-        setEdits(emptyEdits());
+        if (!all) {
+          const p = await pageRequest(id, offset, limit, null);
+          if (!stopped) {
+            lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+            setLoadedPage({ key, page: p, error: null });
+            setEdits(emptyEdits());
+          }
+          return;
+        }
+        // All rows arrive in chunks appended to one virtualized table page.
+        let loaded: DbTablePage | null = null;
+        let nextOffset = 0;
+        while (!stopped) {
+          const request = nextOffset === 0 ? id : nextRequestId();
+          currentRequest = request;
+          // oxlint-disable-next-line no-await-in-loop -- chunks are read in order from one cursor snapshot
+          const p = await pageRequest(request, nextOffset, ALL_ROWS_CHUNK, loadId);
+          if (stopped) return;
+          if (!loaded) {
+            loaded = {
+              ...p,
+              offset: 0,
+              result: { ...p.result, rows: [], truncated: [], hasMore: p.result.hasMore },
+            };
+            setEdits(emptyEdits());
+          }
+          const rows: DbQueryResult["rows"] = loaded.result.rows;
+          const truncated: DbQueryResult["truncated"] = loaded.result.truncated ?? (loaded.result.truncated = []);
+          const rowOffset = rows.length;
+          for (const cut of p.result.truncated ?? []) truncated.push({ ...cut, row: cut.row + rowOffset });
+          rows.push(...p.result.rows);
+          loaded = {
+            ...loaded,
+            result: {
+              ...loaded.result,
+              rows,
+              truncated,
+              hasMore: p.result.hasMore,
+              elapsedMs: Math.max(loaded.result.elapsedMs ?? 0, p.result.elapsedMs ?? 0),
+            },
+          };
+          loadedAny = true;
+          lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+          setLoadedPage({ key, page: loaded, error: null });
+          nextOffset += p.result.rows.length;
+          if (!p.result.hasMore || p.result.rows.length === 0) break;
+        }
       } catch (e) {
-        if (!isCancelled(e))
-          setLoadedPage((prev) => ({
-            key,
-            page: prev?.page ?? null,
-            error: e instanceof Error ? e.message : String(e),
-          }));
+        if (!stopped && !isCancelled(e)) {
+          if (all) releaseCursor();
+          if (all && !loadedAny) {
+            restorePreviousPage();
+            setAllLoading(false);
+          } else {
+            setLoadedPage((prev) => ({
+              key,
+              page: prev?.page ?? null,
+              error: e instanceof Error ? e.message : String(e),
+            }));
+          }
+        }
       } finally {
         done = true;
+        if (all) {
+          if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
+          if (!stopped) setAllLoading(false);
+        }
       }
     })();
     return () => {
-      if (!done) void commands.cancelRequest(id);
+      stopped = true;
+      if (!done) void commands.cancelRequest(currentRequest);
+      releaseCursor();
+      if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
     };
-  }, [key, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit]);
+  }, [key, identity, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce, all]);
 
   const columns = page?.result.columns ?? [];
   const names = columns.map((c) => c.name);
   const pk = page?.details.columns.filter((c) => c.primaryKey).map((c) => c.name) ?? [];
   const fkColumns = new Set(page?.details.foreignKeys.flatMap((k) => k.columns) ?? []);
   const source = sourceById(ref.id);
-  const editable =
-    ref.catalog === undefined && pk.length > 0 && !source?.readOnly && canModifyTable(source?.driver ?? "sqlite");
+  const driver = source?.driver ?? "sqlite";
+  const target = tableTarget(driver, ref.schema, ref.table, ref.catalog);
+  const editable = ref.catalog === undefined && pk.length > 0 && !source?.readOnly && canModifyTable(driver);
   const loaded = page?.result.rows.length ?? 0;
   const rowCount = loaded + edits.inserts.length;
   const gridColumns = useMemo(
@@ -198,6 +382,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         return {
           name: c.name,
           type: d?.dataType ?? c.typeName,
+          comment: d?.comment,
           primaryKey: pk.includes(c.name),
           foreignKey: fkColumns.has(c.name),
           nullable: d?.nullable,
@@ -254,16 +439,28 @@ export function TableEditor({ input }: { input: EditorInput }) {
     });
   };
 
-  const deleteRows = (rows: number[]) =>
+  const deleteRows = (rows: number[]) => {
+    if (!editable || busy) return;
     setEdits((e) => {
       const deletes = new Set(e.deletes);
       const insertsGone = new Set(rows.filter((r) => r >= loaded).map((r) => r - loaded));
       for (const r of rows) if (r < loaded) deletes.add(r);
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
+  };
+
+  // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
+  const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
+  const duplicateSelected = (rows: number[]) => {
+    if (!editable || busy) return;
+    const copy = names.flatMap((name, index) => (pk.includes(name) ? [] : [{ name, index }]));
+    if (!rows.length) return;
+    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
 
   const submit = async () => {
-    if (!page || !editable) return;
+    if (!page || !editable || busy) return;
     try {
       const n = await call(
         commands.dbApplyEdits(ref.id, ref.schema, ref.table, buildRowEdits(names, page.result.rows, pk, edits)),
@@ -306,7 +503,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
   }, [hasPage, ref.id, ref.catalog]);
-  const relatedMenu = (rows: number[]): MenuItem[] => {
+  const relatedEntries = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
     const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
@@ -330,20 +527,33 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const referenced = found.filter((r) => r.direction === "referenced");
     const referencing = found.filter((r) => r.direction === "referencing");
     return [
-      {
-        label: "Go to Related Rows",
-        submenu: [
-          ...(referenced.length
-            ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)]
-            : []),
-          ...(referencing.length
-            ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
-            : []),
-        ],
-      },
+      ...(referenced.length ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)] : []),
+      ...(referencing.length
+        ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
+        : []),
     ];
   };
+  const relatedMenu = (rows: number[]): MenuItem[] => {
+    const submenu = relatedEntries(rows);
+    if (!submenu.length) return [];
+    return [{ label: "Go to Related Rows", shortcut: shortcutLabel("db.goToRelatedRows"), submenu }];
+  };
+  // A selected row can have scrolled out of the virtualized grid.
+  const relatedPopup = (rows: number[]) => {
+    if (rows.length !== 1) return null;
+    const cell = viewRef.current?.querySelector('[role="gridcell"][aria-selected="true"]');
+    if (!cell) return null;
+    const items = relatedEntries(rows);
+    return items.some((item) => "run" in item && !item.disabled) ? { cell, items } : null;
+  };
+  const showRelated = (rows: number[]) => {
+    const popup = relatedPopup(rows);
+    if (!popup) return;
+    const { left, bottom } = popup.cell.getBoundingClientRect();
+    showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
+  };
   const reloadPage = () => discardingEdits(edits, reload);
+  const cancelLoading = () => allCancel.current?.();
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
   const nextPage = () => showRows({ offset: offset + limit });
 
@@ -356,7 +566,24 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   // The rows being loaded drop the edits: none can be added meanwhile.
-  const rowsEditable = editable && !loading;
+  const rowsEditable = editable && !busy;
+  // As in IDEA, rows already marked for deletion cannot be deleted again.
+  const canDeleteRows = useCallback(
+    (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
+    [rowsEditable, edits.deletes],
+  );
+  // The grid's selected rows, read by the Delete Rows button. Only whether they can be deleted is state, so moving the
+  // selection re-renders the editor only when the button turns on or off. The grid reports the rows again when this
+  // callback changes, which is when the rule does.
+  const selectedRows = useRef<number[]>([]);
+  const [canDeleteSelected, setCanDeleteSelected] = useState(false);
+  const onSelectedRowsChange = useCallback(
+    (rows: number[]) => {
+      selectedRows.current = rows;
+      setCanDeleteSelected(canDeleteRows(rows));
+    },
+    [canDeleteRows],
+  );
   const dirty = hasEdits(edits);
   // Submit / Revert actions (⌘↩ / ⌥⌘Z) reach the latest state through the handle.
   const viewRef = useRef<HTMLDivElement>(null);
@@ -366,18 +593,38 @@ export function TableEditor({ input }: { input: EditorInput }) {
     revert: () => {},
     showColumns: () => {},
   }).current;
-  handle.dirty = editable && dirty;
+  handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
-    if (editable && dirty) void submit();
+    if (editable && dirty && !busy) void submit();
   };
-  handle.revert = () => setEdits(emptyEdits());
+  handle.revert = () => {
+    if (editable && !busy) setEdits(emptyEdits());
+  };
   const [columnsAt, setColumnsAt] = useState<{ x: number; y: number } | null>(null);
   const [revealColumn, setRevealColumn] = useState<{ col: number } | null>(null);
+  // A column the Database view opened this table at (double-click or Edit Data on a column).
+  const pendingColumn = usePendingColumns((s) => s[input.key]);
+  useEffect(() => {
+    if (pendingColumn === undefined || !page) return;
+    takePendingColumn(input.key);
+    const col = gridColumns.findIndex((c) => c.name === pendingColumn);
+    if (col >= 0) setRevealColumn({ col });
+  }, [pendingColumn, page, gridColumns, input.key]);
   handle.showColumns = () => {
     const r = viewRef.current?.getBoundingClientRect();
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });
   };
-  const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  const focusGrid = () => viewRef.current?.querySelector<HTMLElement>("[data-db-cell-grid]")?.focus();
+  handle.editFilter = (kind) => {
+    const input = viewRef.current?.querySelector<HTMLInputElement>(`[data-sql-filter="${kind}"] input`);
+    input?.focus();
+    input?.select();
+  };
+  // The new row goes to the end of the page: it is selected and scrolled to.
+  const addRow = () => {
+    setRevealCell({ row: loaded + edits.inserts.length, col: 0 });
+    setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  };
   const showDdl = async () => {
     setDdlBusy(true);
     try {
@@ -388,21 +635,25 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
-  const exportSource = (p: DbTablePage): ExportData => {
-    const driver = sourceById(ref.id)?.driver ?? "sqlite";
-    const target = tableTarget(driver, ref.schema, ref.table, ref.catalog);
-    return { columns: gridColumns, rows: p.result.rows, table: ref.table, target, driver };
-  };
+  const exportSource = (p: DbTablePage): ExportData => ({
+    columns: gridColumns,
+    rows: p.result.rows,
+    table: ref.table,
+    target,
+    driver,
+  });
   const showExport = (at: { x: number; y: number }) =>
     page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
-  const canPrevious = offset > 0 && !loading;
-  const canNext = !!page?.result.hasMore && !loading;
+  const canPrevious = offset > 0 && !busy && !all;
+  const canNext = !!page?.result.hasMore && !busy && !all;
   handle.commands = {
-    reload: { enabled: () => !loading, run: reloadPage },
+    reload: { enabled: () => !busy, run: reloadPage },
     firstPage: { enabled: () => canPrevious, run: () => showRows({ offset: 0 }) },
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
+    duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
+    relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
       run: () => {
@@ -410,10 +661,10 @@ export function TableEditor({ input }: { input: EditorInput }) {
         if (r) showExport({ x: r.left, y: r.bottom });
       },
     },
-    deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
-    restoreRows: { enabled: (rows) => editable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
+    deleteRows: { enabled: canDeleteRows, run: deleteRows },
+    restoreRows: { enabled: (rows) => rowsEditable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
     revertRows: {
-      enabled: (rows) => editable && rowsHaveEdits(edits, rows, loaded),
+      enabled: (rows) => rowsEditable && rowsHaveEdits(edits, rows, loaded),
       run: (rows) => setEdits((e) => revertRows(e, rows, loaded)),
     },
   };
@@ -422,13 +673,13 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const orderInvalid = orderDraft !== null && !parseOrderBy(orderDraft, names);
   const hasMore = page?.result.hasMore ?? false;
   const { first, last, total } = pageWindow({
-    page: offset / limit,
+    page: all ? 0 : offset / limit,
     pageSize: limit,
     rows: loaded,
     hasMore,
     total: null,
   });
-  const singlePage = offset === 0 && !hasMore;
+  const singlePage = !all && offset === 0 && !hasMore;
   const tint = colorVar(source?.color);
   return (
     <div
@@ -443,7 +694,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           title="Reload Page"
           shortcut={shortcutLabel("db.reloadPage")}
           onClick={reloadPage}
-          disabled={loading}
+          disabled={busy}
         />
         <IconButton
           icon="search"
@@ -468,26 +719,35 @@ export function TableEditor({ input }: { input: EditorInput }) {
               icon="plus"
               title="Add Row"
               shortcut={shortcutLabel("db.addRow")}
-              disabled={loading}
+              disabled={busy}
               onClick={addRow}
+            />
+            {/* After Add Row, as in IDEA's data editor toolbar. */}
+            <IconButton
+              icon="minus"
+              title="Delete Rows"
+              shortcut={shortcutLabel("db.deleteRows")}
+              disabled={!canDeleteSelected || busy}
+              onClick={() => deleteRows(selectedRows.current)}
             />
             <IconButton
               icon="revert"
               title="Revert"
               shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty}
+              disabled={!dirty || busy}
               onClick={() => setEdits(emptyEdits())}
             />
             <IconButton
               icon="arrow-up"
               title="Submit"
               shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty}
+              disabled={!dirty || busy}
               onClick={() => void submit()}
             />
           </>
         )}
-        {loading && <Spinner size={12} />}
+        {busy && <Spinner size={12} />}
+        {allLoading && <IconButton icon="stop" title="Cancel Loading" onClick={cancelLoading} />}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
         <IconButton
@@ -501,13 +761,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <IconButton
           icon="import"
           title="Import Data from File…"
-          disabled={!editable}
+          disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
         />
         <PanelToggle panel={panel} onChange={setPanel} />
+        <TableColoringMenu />
       </Toolbar>
       <div className={styles.filterBar}>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={whereField}>
           <Icon name="filter" size={14} />
           <span aria-hidden="true">WHERE</span>
           <SqlFilterInput
@@ -519,11 +780,36 @@ export function TableEditor({ input }: { input: EditorInput }) {
             value={filterText}
             onChange={setFilterText}
             onKeyDown={(e) => {
-              if (e.key === "Enter") showRows({ offset: 0, filter: filterText.trim() });
+              if (e.key === "Escape") {
+                if (historyOpen) setHistoryOpen(null);
+                else focusGrid();
+                return;
+              }
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (whereHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("where");
+                }
+                return;
+              }
+              if (e.key === "Enter") {
+                const query = filterText.trim();
+                if (query) setWhereHistory(recordHistory(ref, "where", query));
+                setHistoryOpen(null);
+                showRows({ offset: 0, filter: query });
+              }
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Filter History"
+            pressed={historyOpen === "where"}
+            disabled={!whereHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
+          />
         </label>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={orderField}>
           <Icon name="db-sort" size={14} />
           <span aria-hidden="true">ORDER BY</span>
           <SqlFilterInput
@@ -537,16 +823,69 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onChange={setOrderDraft}
             onBlur={() => !orderInvalid && setOrderDraft(null)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setOrderDraft(null);
+              if (e.key === "Escape") {
+                if (historyOpen) setHistoryOpen(null);
+                else {
+                  setOrderDraft(null);
+                  focusGrid();
+                }
+                return;
+              }
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (orderHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("order");
+                }
+                return;
+              }
               if (e.key !== "Enter" || orderDraft === null) return;
               const next = parseOrderBy(orderDraft, names);
               if (!next) return;
+              const text = orderDraft.trim();
+              if (text) setOrderHistory(recordHistory(ref, "order", text));
+              setHistoryOpen(null);
               showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Order by History"
+            pressed={historyOpen === "order"}
+            disabled={!orderHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
+          />
         </label>
       </div>
+      {historyOpen === "where" && (
+        <FilterHistoryMenu
+          anchor={whereField}
+          label="Filter History"
+          entries={whereHistory}
+          onPick={(entry) => pickHistory("where", entry)}
+          onRemove={(entry) => setWhereHistory(removeHistory(ref, "where", entry))}
+          onClear={() => {
+            setWhereHistory(clearHistory(ref, "where"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
+      {historyOpen === "order" && (
+        <FilterHistoryMenu
+          anchor={orderField}
+          label="Order by History"
+          entries={orderHistory}
+          onPick={(entry) => pickHistory("order", entry)}
+          onRemove={(entry) => setOrderHistory(removeHistory(ref, "order", entry))}
+          onClear={() => {
+            setOrderHistory(clearHistory(ref, "order"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
       {page && !editable && (
         <div className={styles.notice}>
           {source?.driver === "jdbc"
@@ -570,10 +909,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowCount={rowCount}
             fixedRows={loaded}
             revealColumn={revealColumn}
+            revealCell={revealCell}
             value={value}
             panel={panel}
             onPanelChange={setPanel}
+            onSelectedRowsChange={onSelectedRowsChange}
             copyFormat={copyFormatOf(extractor)}
+            columnReference={(column) =>
+              columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
+            }
             extractor={{
               value: extractor,
               onChange: setExtractor,
@@ -588,6 +932,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onEdit={onEdit}
             onResetCell={onResetCell}
             driver={source?.driver}
+            pasteInsertTarget={target}
             sort={sort}
             onSort={onSort}
             initialScrollLeft={scrollLeft.current}
@@ -605,7 +950,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
                       onClick={previousPage}
                     />
                     <span className={styles.resultPagerRange}>
-                      {loaded ? tx`${first}-${last} of ${total ?? `${last + 1}+`}` : tx`${loaded} rows`}
+                      {all && hasMore
+                        ? tx`1-${last} loaded`
+                        : loaded
+                          ? tx`${first}-${last} of ${total ?? `${last + 1}+`}`
+                          : tx`${loaded} rows`}
                     </span>
                     <IconButton
                       size="small"
@@ -621,7 +970,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   variant="ghost"
                   aria-label="Page size"
                   value={String(limit)}
-                  options={PAGE_SIZES.map((v) => ({ value: v, label: v }))}
+                  options={[
+                    ...PAGE_SIZES.map((v) => ({ value: v, label: v })),
+                    {
+                      value: String(ALL_ROWS),
+                      label: tx`All`,
+                      disabled: ref.catalog !== undefined || !supportsAllRows(driver),
+                    },
+                  ]}
                   renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
                   onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />
@@ -631,7 +987,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
               ...relatedMenu(rows),
               ...(editable
                 ? ([
-                    { kind: "action", action: "db.deleteRows", icon: "trash", arg: { rows, editor: handle } },
+                    { kind: "action", action: "db.duplicateRows", arg: { rows, editor: handle } },
+                    { kind: "action", action: "db.deleteRows", icon: "minus", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.restoreRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.revertSelected", icon: "revert", arg: { rows, editor: handle } },
                   ] as MenuItem[])

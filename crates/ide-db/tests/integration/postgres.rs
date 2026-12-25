@@ -2,7 +2,7 @@
 //! `OPENIDEA_TEST_POSTGRES=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{DataSource, DbDriver, DbManager, DbPersistence};
+use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, QueryResult};
 
 fn server() -> Option<(String, u16, String, String)> {
     endpoint("OPENIDEA_TEST_POSTGRES")
@@ -191,6 +191,38 @@ async fn manager(tmp: &tempfile::TempDir) -> Option<DbManager> {
     .unwrap();
     db.set_password("p", Some(password), false).await.unwrap();
     Some(db)
+}
+
+#[tokio::test]
+async fn table_sizes_report_postgres_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}'pg", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("p", &schema).await.is_err());
+    for sql in [
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.orders (id integer PRIMARY KEY, note text)"),
+        format!("INSERT INTO {qualified}.orders SELECT i, repeat('note', 64) FROM generate_series(1, 100) AS i"),
+        format!("CREATE INDEX ON {qualified}.orders (note)"),
+        format!("CREATE VIEW {qualified}.orders_view AS SELECT * FROM {qualified}.orders"),
+        format!("CREATE TABLE {qualified}.partitioned (id integer) PARTITION BY RANGE (id)"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("p", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    let index_bytes = size.index_bytes.expect("orders has a known index size");
+    assert!(size.data_bytes > 0 && index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + index_bytes);
+    let relation = format!("{qualified}.orders").replace('\'', "''");
+    let expected = db.execute("p", &format!("SELECT pg_total_relation_size('{relation}')"), 1, &c).await?;
+    assert_eq!(expected.rows[0][0].as_deref(), Some(size.total_bytes.to_string().as_str()));
+    db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
 }
 
 async fn create_schemas(db: &DbManager) {
@@ -719,6 +751,117 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
 }
 
 #[tokio::test]
+async fn all_rows_cursor_smoke_reads_chunks_limit_release_and_rejects_writes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let path = format!("all-rows-pg-{}.sql", uuid::Uuid::new_v4().simple());
+    let console = ConsoleId::new("test", &path);
+    let ids = |r: &QueryResult| r.rows.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>();
+
+    // A read-only query continues one cursor across chunks.
+    let query = "SELECT g AS id, repeat('x', 8) AS pad FROM generate_series(1, 12) AS g ORDER BY g";
+    let load = format!("all-{}", uuid::Uuid::new_v4().simple());
+    let first = db.execute_in_console_cursor("p", query, 0, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4", "5"]);
+    assert!(first.has_more);
+    assert_eq!(first.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "pad"]);
+    let second = db.execute_in_console_cursor("p", query, 5, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&second), vec!["6", "7", "8", "9", "10"]);
+    assert!(second.has_more);
+    let third = db.execute_in_console_cursor("p", query, 10, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&third), vec!["11", "12"]);
+    assert!(!third.has_more);
+
+    // The query's LIMIT is preserved across chunks.
+    let limited = "SELECT g AS id FROM generate_series(1, 20) AS g ORDER BY g LIMIT 7";
+    let load_limit = format!("limit-{}", uuid::Uuid::new_v4().simple());
+    let first =
+        db.execute_in_console_cursor("p", limited, 0, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3"]);
+    assert!(first.has_more);
+    let second =
+        db.execute_in_console_cursor("p", limited, 3, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&second), vec!["4", "5", "6"]);
+    assert!(second.has_more);
+    let third =
+        db.execute_in_console_cursor("p", limited, 6, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&third), vec!["7"]);
+    assert!(!third.has_more);
+
+    // Releasing the load closes its cursor; a later chunk fails instead of re-running.
+    let release_query = "SELECT g AS id FROM generate_series(1, 12) AS g ORDER BY g";
+    let load_release = format!("release-{}", uuid::Uuid::new_v4().simple());
+    let first = db
+        .execute_in_console_cursor("p", release_query, 0, 4, &c, None, Some(console), true, Some(&load_release))
+        .await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4"]);
+    assert!(first.has_more);
+    db.release_console_result("p", release_query, None, Some(console), Some(&load_release));
+    let error = db
+        .execute_in_console_cursor("p", release_query, 4, 4, &c, None, Some(console), true, Some(&load_release))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer open"), "{}", error.message);
+
+    // Writes and data-modifying CTEs are rejected before they reach the server.
+    for write in [
+        "INSERT INTO oi_all_rows_write_guard VALUES (1)",
+        "DELETE FROM oi_all_rows_write_guard WHERE 1 = 0",
+        "UPDATE oi_all_rows_write_guard SET id = 2",
+        "WITH gone AS (DELETE FROM oi_all_rows_write_guard RETURNING *) SELECT * FROM gone",
+    ] {
+        let error = db
+            .execute_in_console_cursor("p", write, 0, 4, &c, None, Some(console), true, Some("all-write"))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("only available for read-only queries"), "{write}: {}", error.message);
+    }
+    Ok(())
+}
+
+/// With every pool slot checked out, cancel must not wait for another slot (see `Pool::cancel_query`).
+#[tokio::test]
+async fn cancelling_with_every_pool_slot_held_returns_promptly() -> IdeResult<()> {
+    use ide_core::error::ErrorKind;
+    use ide_db::{Held, Pool};
+    use std::time::{Duration, Instant};
+
+    let Some((host, port, user, password)) = server() else { return Ok(()) };
+    let source = DataSource { driver: DbDriver::Postgres, host, port: Some(port), user, ..Default::default() };
+    let pool = Pool::connect(&source, Some(&password), None).await?;
+    let monitor = Pool::connect(&source, Some(&password), None).await?;
+    let _blockers = [Held::acquire(&pool).await?, Held::acquire(&pool).await?, Held::acquire(&pool).await?];
+    let mut runner = Held::acquire(&pool).await?;
+    let stop = CancellationToken::new();
+    let marker = "oi_full_pool_cancel";
+    let slow = format!("SELECT pg_sleep(60) AS {marker}");
+    let activity = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%{marker}%' \
+         AND query NOT LIKE '%pg_stat_activity%'"
+    );
+    let (outcome, cancel_at) = tokio::join!(runner.execute(&pool, &slow, 1, &stop), async {
+        for _ in 0..40 {
+            let live = monitor.rows(&activity, 1).await.unwrap();
+            if live[0][0].as_deref() == Some("1") {
+                let at = Instant::now();
+                stop.cancel();
+                return Some(at);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop.cancel();
+        None
+    });
+    let cancel_at = cancel_at.expect("the slow statement reached PostgreSQL before cancellation");
+    assert!(cancel_at.elapsed() < Duration::from_secs(4), "cancel waited {:?} for a pool slot", cancel_at.elapsed());
+    assert_eq!(outcome.unwrap_err().kind, ErrorKind::Cancelled);
+    let active = monitor.rows(&activity, 1).await?;
+    assert_eq!(active, [[Some("0".into())]]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelling_a_later_page_stops_its_statement_on_the_server() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp).await else { return Ok(()) };
@@ -1046,4 +1189,97 @@ async fn completion_reads_every_column_of_a_wide_default_schema() -> IdeResult<(
     .await;
     db.execute("p", &format!("DROP SCHEMA {schema} CASCADE"), 1, &c).await?;
     result
+}
+
+/// Modify Table reads a foreign key's name and actions, and the statements it generates drop the
+/// key by that name and add one with its actions.
+#[tokio::test]
+async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_fk CASCADE",
+        "CREATE SCHEMA oi_fk",
+        "CREATE TABLE oi_fk.customers (id INT PRIMARY KEY, region INT, UNIQUE (region, id))",
+        "CREATE TABLE oi_fk.orders (id INT PRIMARY KEY, customer_id INT, region INT, \
+         CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES oi_fk.customers (id) \
+         ON DELETE CASCADE ON UPDATE SET NULL)",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let key = |k: &ide_db::ForeignKey| {
+        (k.name.clone(), k.columns.join(","), k.ref_table.clone(), k.ref_columns.join(","), k.on_delete, k.on_update)
+    };
+    let details = db.table_details("p", "oi_fk", "orders").await?;
+    assert_eq!(
+        details.foreign_keys.iter().map(key).collect::<Vec<_>>(),
+        [(
+            Some("orders_customer_fk".into()),
+            "customer_id".into(),
+            "customers".into(),
+            "id".into(),
+            Some(DbReferentialAction::Cascade),
+            Some(DbReferentialAction::SetNull)
+        )]
+    );
+    for stmt in [
+        "alter table oi_fk.orders drop constraint orders_customer_fk;",
+        "alter table oi_fk.orders add constraint orders_customers_fk foreign key (region, customer_id) \
+         references oi_fk.customers (region, id) on delete restrict;",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let details = db.table_details("p", "oi_fk", "orders").await?;
+    assert_eq!(
+        details.foreign_keys.iter().map(key).collect::<Vec<_>>(),
+        [(
+            Some("orders_customers_fk".into()),
+            "region,customer_id".into(),
+            "customers".into(),
+            "region,id".into(),
+            Some(DbReferentialAction::Restrict),
+            Some(DbReferentialAction::NoAction)
+        )]
+    );
+    db.execute("p", "DROP SCHEMA oi_fk CASCADE", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table lists a table's own check constraints, and the statements it generates drop one
+/// by its name and add another.
+#[tokio::test]
+async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_check CASCADE",
+        "CREATE SCHEMA oi_check",
+        "CREATE TABLE oi_check.lines (id INT PRIMARY KEY, qty INT NOT NULL, state VARCHAR(10), \
+         CONSTRAINT lines_qty_check CHECK (qty > 0), CONSTRAINT lines_state_check CHECK (state IN ('new', 'paid')))",
+        "CREATE TABLE oi_check.other (id INT PRIMARY KEY, CONSTRAINT other_check CHECK (id > 5))",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let checks = |d: ide_db::TableDetails| d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>();
+    let listed = checks(db.table_details("p", "oi_check", "lines").await?);
+    let expected = [
+        ("lines_qty_check".to_owned(), "(qty > 0)".to_owned()),
+        (
+            "lines_state_check".to_owned(),
+            "((state)::text = ANY ((ARRAY['new'::character varying, 'paid'::character varying])::text[]))".to_owned(),
+        ),
+    ];
+    assert_eq!(listed, expected);
+    for stmt in [
+        "alter table oi_check.lines drop constraint lines_qty_check;",
+        "alter table oi_check.lines add constraint lines_check check (qty < id);",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let listed = checks(db.table_details("p", "oi_check", "lines").await?);
+    assert_eq!(listed, [("lines_check".to_owned(), "(qty < id)".to_owned()), expected[1].clone()]);
+    db.execute("p", "DROP SCHEMA oi_check CASCADE", 10, &c).await?;
+    Ok(())
 }

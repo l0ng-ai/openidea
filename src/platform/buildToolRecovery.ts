@@ -1,6 +1,31 @@
 import { executeAction } from "./actions";
-import { tx } from "./i18n";
+import { tx, txTemplate } from "./i18n";
+import { IpcError } from "./ipc";
 import { downloadJdkActions } from "./jdk";
+
+/**
+ * A Gradle sync whose build needs a newer JVM than the Gradle JVM: the backend's summary leads
+ * with "Gradle runs on Java 17, but this build needs JDK 25 or newer." (`ide-build` `gradle_jvm_hint`).
+ */
+export function gradleJvmTooOld(message: string): boolean {
+  return /^Gradle runs on .+, but this build needs JDK \d+ or newer\./m.test(message);
+}
+
+/** Opens Settings › Gradle, where the Gradle JVM is chosen. */
+export function chooseGradleJvmAction(): { label: string; run: () => void } {
+  return { label: tx("Choose Gradle JVM"), run: () => void executeAction("file.settings", "build.gradle") };
+}
+
+export function goSettingsAction() {
+  return { label: tx("Go Settings…"), run: () => void executeAction("file.settings", "languages.go") };
+}
+
+export function goSdkRecovery(error: unknown) {
+  if (!(error instanceof IpcError) || error.kind !== "invalidInput") return;
+  const data = error.data;
+  if (data?.type === "tool" && data.tool === "go" && !data.missing)
+    return { body: txTemplate(error.message), actions: [goSettingsAction()] };
+}
 
 /** Recovery shared by build sync, run configurations and language-server import errors. */
 export function buildToolRecovery(message: string) {
@@ -8,6 +33,14 @@ export function buildToolRecovery(message: string) {
     const settings = {
       label: tx("Language Servers…"),
       run: () => void executeAction("file.settings", "languages.servers"),
+    };
+    return { body: message, actions: [settings] };
+  }
+  // After a Gradle sync (`ide-host` `android_env`): the SDK, its platform-tools or a compile platform is missing.
+  if (message.startsWith("The Android SDK")) {
+    const settings = {
+      label: tx("Android SDK Settings…"),
+      run: () => void executeAction("file.settings", "languages.android"),
     };
     return { body: message, actions: [settings] };
   }
@@ -25,6 +58,8 @@ export function buildToolRecovery(message: string) {
     );
     return { body: `${hint}\n\n${message}`, actions };
   }
+  // The message names both JVMs already; an installed JDK is usually enough, so choosing it comes first.
+  if (gradleJvmTooOld(message)) return { body: message, actions: [chooseGradleJvmAction(), ...actions] };
   const incompatible = /Can't use Java .* and Gradle .* to import Gradle project/i.test(message);
   const missing = /command not found: ([^\r\n]+)|cannot start ([^\r\n]+?): [^\r\n]*\(os error [23]\)/i.exec(message);
   const command = (missing?.[1] ?? missing?.[2] ?? "").trim().replace(/^["'`]|["'`]$/g, "");

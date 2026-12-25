@@ -17,6 +17,28 @@ async function openFile(page: Page, path: string, text: string) {
 
 const PEOPLE = "name,city\nZhang Wei,Beijing\nLi Na,Shanghai\nWang Fang,Shenzhen\n";
 
+test("editing a single-column CSV preserves empty records", async ({ workbench: page }) => {
+  await openFile(page, "/dev/acme-api/people.csv", 'name\nAlice\n""\nBob\n');
+  const data = page.getByRole("tab", { name: "Data", exact: true });
+  const text = page.getByRole("tab", { name: "Text", exact: true });
+  const table = page.getByRole("grid", { name: "Table view of the file" });
+  const cellEditor = table.getByRole("textbox", { name: "Edit name" });
+  const lines = page.locator(".cm-content .cm-line");
+  await data.click();
+  await table.getByRole("gridcell", { name: "Bob", exact: true }).dblclick();
+  await cellEditor.fill("Bobby");
+  await cellEditor.press("Enter");
+  await text.click();
+  await expect(lines).toHaveText(["name", "Alice", '""', "Bobby", ""]);
+
+  await data.click();
+  await table.getByRole("gridcell", { name: "Bobby", exact: true }).dblclick();
+  await cellEditor.fill("");
+  await cellEditor.press("Enter");
+  await text.click();
+  await expect(lines).toHaveText(["name", "Alice", '""', '""', ""]);
+});
+
 test("⌘F in a CSV file's Data tab searches the table, not the hidden text", async ({ workbench: page }) => {
   await openFile(page, "/dev/acme-api/people.csv", PEOPLE);
   await page.getByRole("tab", { name: "Data", exact: true }).click();
@@ -143,7 +165,10 @@ test("⌘F in the Value panel still searches the value", async ({ workbench: pag
   const panel = page.getByRole("complementary", { name: "Value panel" });
   await panel.locator(".cm-content").click();
   await page.keyboard.press("Meta+f");
-  await expect(panel.locator(".cm-search")).toBeVisible();
+  await expect(panel.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Find", exact: true })).toBeFocused();
+  await page.keyboard.type("Ada");
+  await expect(panel.locator(".cm-openidea-findMatch")).toHaveCount(1);
   await expect(page.getByRole("search", { name: "Search in results" })).toHaveCount(0);
 });
 

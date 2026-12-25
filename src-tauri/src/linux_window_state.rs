@@ -1,5 +1,7 @@
 //! Restore GTK geometry after mapping, using the scale of the window's actual output.
 
+#[cfg(target_os = "linux")]
+mod decoration;
 mod geometry;
 #[cfg(target_os = "linux")]
 use geometry::*;
@@ -74,8 +76,7 @@ mod runtime {
 
     static DECORATION_LAYOUT: OnceLock<Option<String>> = OnceLock::new();
 
-    /// GTK's `gtk-decoration-layout` as the desktop sets it (settings.ini, XSETTINGS, or GNOME's
-    /// `button-layout` on Wayland), read when the plugin is set up.
+    /// The desktop's caption layout, read when the plugin is set up.
     pub fn decoration_layout() -> Option<String> {
         DECORATION_LAYOUT.get().cloned().flatten()
     }
@@ -133,32 +134,29 @@ mod runtime {
 
     pub fn prepare(app: &AppHandle, config: &mut WindowConfig) -> bool {
         let cache = app.state::<Mutex<Cache>>();
-        let mut cache = cache.lock();
-        let saved = cache.saved.get(key(&config.label)).cloned().unwrap_or_else(|| Geometry {
+        let saved = cache.lock().saved.get(key(&config.label)).cloned().unwrap_or_else(|| Geometry {
             maximized: config.maximized,
             fullscreen: config.fullscreen,
             ..Default::default()
         });
+        let limits = Limits {
+            min: (config.min_width.unwrap_or(1.0), config.min_height.unwrap_or(1.0)),
+            max: (config.max_width, config.max_height),
+        };
+        let normal = Size(saved.width, saved.height);
+        // The main thread answers the monitor query, and its window events wait for this lock:
+        // holding it here from another thread would block both.
+        let hint = (saved.width > 0 && saved.height > 0).then(|| first_map_hint(app, limits, normal)).flatten();
+        // This only reduces the first-frame jump; mapped geometry is authoritative.
+        if let Some((hint, scale)) = hint {
+            config.width = f64::from(hint.0) / scale;
+            config.height = f64::from(hint.1) / scale;
+        }
+        let mut cache = cache.lock();
         cache.next_request += 1;
         let presentation_request = cache.next_request;
-        let pending = Pending {
-            presentation_request,
-            limits: Limits {
-                min: (config.min_width.unwrap_or(1.0), config.min_height.unwrap_or(1.0)),
-                max: (config.max_width, config.max_height),
-            },
-            normal: Size(saved.width, saved.height),
-            saved,
-            restore_position: true,
-            ..Default::default()
-        };
-        if pending.saved.width > 0 && pending.saved.height > 0 {
-            // This only reduces the first-frame jump; mapped geometry is authoritative.
-            if let Some((hint, scale)) = first_map_hint(app, pending.limits, pending.normal) {
-                config.width = f64::from(hint.0) / scale;
-                config.height = f64::from(hint.1) / scale;
-            }
-        }
+        let pending =
+            Pending { presentation_request, limits, normal, saved, restore_position: true, ..Default::default() };
         cache.windows.insert(config.label.clone(), pending);
         // Establish a normal window before asking GTK to maximize or fullscreen it.
         config.maximized = false;
@@ -448,8 +446,8 @@ mod runtime {
                 use gtk::gdk::prelude::DisplayExtManual;
                 let _ = WAYLAND.set(gtk::gdk::Display::default().is_some_and(|d| d.backend().is_wayland()));
                 use gtk::prelude::GtkSettingsExt;
-                let _ = DECORATION_LAYOUT
-                    .set(gtk::Settings::default().and_then(|s| s.gtk_decoration_layout()).map(|l| l.to_string()));
+                let layout = gtk::Settings::default().and_then(|s| s.gtk_decoration_layout()).map(|l| l.to_string());
+                let _ = DECORATION_LAYOUT.set(super::decoration::read(layout, is_wayland()));
                 let saved = ide_host::data_dirs::config_dir(&app.config().identifier)
                     .ok()
                     .and_then(|dir| std::fs::read(dir.join(FILE)).ok())

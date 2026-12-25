@@ -1,4 +1,5 @@
 /** Built-in live templates (IDEA-style sets for the major languages). */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export const TS_LANGS = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue", "svelte"];
@@ -15,6 +16,22 @@ const v = (name: string, expression?: string, defaultValue?: string, skipIfDefin
 function group(name: string, key: string, contexts: string[], defs: Def[]): LiveTemplate[] {
   return defs.map((d) => ({ ...d, id: `${key}.${d.id ?? d.abbrev}`, group: name, contexts }));
 }
+
+const unityJson = Object.entries({ asmdef: ASMDEF_BODY, asmref: ASMREF_BODY }).flatMap(([abbrev, body]) =>
+  group(
+    "Unity JSON",
+    "unity.json",
+    [`unity-${abbrev}`],
+    [
+      {
+        abbrev,
+        description: `.${abbrev}`,
+        body: body.trimEnd(),
+        variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+      },
+    ],
+  ),
+);
 
 const rust = group(
   "Rust",
@@ -157,6 +174,117 @@ function reactComponents(tsx: boolean): LiveTemplate[] {
   );
 }
 
+const django = group(
+  "Django",
+  "django",
+  ["django-html", "jinja-html"],
+  [
+    {
+      abbrev: "autoescape",
+      description: "Django autoescape block",
+      body: "{% autoescape $MODE$ %}\n\t$END$\n{% endautoescape %}",
+      variables: [v("MODE", undefined, '"on"')],
+    },
+    {
+      abbrev: "block",
+      description: "Django block tag",
+      body: "{% block $NAME$ %}\n\t$END$\n{% endblock %}",
+      variables: [v("NAME", undefined, '"content"')],
+    },
+    { abbrev: "comment", description: "Django comment block", body: "{% comment %}\n\t$END$\n{% endcomment %}" },
+    { abbrev: "csrf_token", description: "Django CSRF token tag", body: "{% csrf_token %}$END$" },
+    {
+      abbrev: "cycle",
+      description: "Django cycle tag",
+      body: "{% cycle '$A$' '$B$' %}$END$",
+      variables: [v("A", undefined, '"odd"'), v("B", undefined, '"even"')],
+    },
+    {
+      abbrev: "extends",
+      description: "Django extends tag",
+      body: '{% extends "$NAME$" %}$END$',
+      variables: [v("NAME", undefined, '"base.html"')],
+    },
+    {
+      abbrev: "filter",
+      description: "Django filter block",
+      body: "{% filter $NAME$ %}\n\t$END$\n{% endfilter %}",
+      variables: [v("NAME", undefined, '"lower"')],
+    },
+    {
+      abbrev: "firstof",
+      description: "Django firstof tag",
+      body: "{% firstof $FIRST$ $SECOND$ %}$END$",
+      variables: [v("FIRST", undefined, '"var1"'), v("SECOND", undefined, '"var2"')],
+    },
+    {
+      abbrev: "for",
+      description: "Django for loop tag",
+      body: "{% for $ITEM$ in $ITEMS$ %}\n\t$END$\n{% endfor %}",
+      variables: [v("ITEM", undefined, '"item"'), v("ITEMS", undefined, '"items"')],
+    },
+    {
+      abbrev: "if",
+      description: "Django if block",
+      body: "{% if $COND$ %}\n\t$END$\n{% endif %}",
+      variables: [v("COND", undefined, '"condition"')],
+    },
+    {
+      abbrev: "ifchanged",
+      description: "Django ifchanged block",
+      body: "{% ifchanged %}\n\t$END$\n{% endifchanged %}",
+    },
+    {
+      abbrev: "include",
+      description: "Django include tag",
+      body: '{% include "$NAME$" %}$END$',
+      variables: [v("NAME", undefined, '"partial.html"')],
+    },
+    {
+      abbrev: "load",
+      description: "Django load tag",
+      body: "{% load $NAME$ %}$END$",
+      variables: [v("NAME", undefined, '"static"')],
+    },
+    {
+      abbrev: "now",
+      description: "Django now tag",
+      body: '{% now "$FORMAT$" %}$END$',
+      variables: [v("FORMAT", undefined, '"Y-m-d"')],
+    },
+    {
+      abbrev: "spaceless",
+      description: "Django spaceless block",
+      body: "{% spaceless %}\n\t$END$\n{% endspaceless %}",
+    },
+    {
+      abbrev: "static",
+      description: "Django static tag",
+      body: "{% static '$PATH$' %}$END$",
+      variables: [v("PATH", undefined, '"path/to/file"')],
+    },
+    {
+      abbrev: "templatetag",
+      description: "Django templatetag tag",
+      body: "{% templatetag $NAME$ %}$END$",
+      variables: [v("NAME", undefined, '"openblock"')],
+    },
+    {
+      abbrev: "url",
+      description: "Django url tag",
+      body: "{% url '$NAME$' %}$END$",
+      variables: [v("NAME", undefined, '"home"')],
+    },
+    { abbrev: "verbatim", description: "Django verbatim block", body: "{% verbatim %}\n\t$END$\n{% endverbatim %}" },
+    {
+      abbrev: "with",
+      description: "Django with block",
+      body: "{% with $NAME$=$VALUE$ %}\n\t$END$\n{% endwith %}",
+      variables: [v("NAME", undefined, '"total"'), v("VALUE", undefined, '"value"')],
+    },
+  ],
+);
+
 const python = group(
   "Python",
   "py",
@@ -283,8 +411,8 @@ const zig = group(
  * C / C++ (CLion's set plus common C++ idioms). The C group also applies to
  * C++ and Objective-C(++), since they accept the same statements.
  */
-const C_LANGS = ["c", "cpp", "objective-c", "objective-cpp"];
-const CPP_LANGS = ["cpp", "objective-cpp"];
+export const C_LANGS = ["c", "cpp", "objective-c", "objective-cpp"];
+export const CPP_LANGS = ["cpp", "objective-cpp"];
 const guard = v("GUARD", "capitalizeAndUnderscore(fileName())", '"HEADER_H"', true);
 const cFamily = group("C / C++", "c", C_LANGS, [
   { abbrev: "main", description: "main function", body: "int main(int argc, char *argv[]) {\n\t$END$\n\treturn 0;\n}" },
@@ -390,8 +518,10 @@ const java = group(
     { abbrev: "psvm", description: "main() method", body: "public static void main(String[] args) {\n\t$END$\n}" },
     { abbrev: "main", description: "main() method", body: "public static void main(String[] args) {\n\t$END$\n}" },
     { abbrev: "sout", description: "System.out.println", body: "System.out.println($END$);" },
+    { abbrev: "soutc", description: "System.out::println", body: "System.out::println" },
     { abbrev: "souf", description: "System.out.printf", body: 'System.out.printf("$END$");' },
     { abbrev: "serr", description: "System.err.println", body: "System.err.println($END$);" },
+    { abbrev: "serrc", description: "System.err::println", body: "System.err::println" },
     {
       abbrev: "soutm",
       description: "Print class and method name",
@@ -410,9 +540,12 @@ const java = group(
       body: "for ($TYPE$ $ITEM$ : $ITER$) {\n\t$END$\n}",
       variables: [v("ITER"), v("TYPE", undefined, '"var"'), v("ITEM", "suggestVariableName()", '"item"')],
     },
+    { abbrev: "St", description: "String", body: "String $END$" },
     { abbrev: "psf", description: "public static final", body: "public static final $END$" },
+    { abbrev: "psfi", description: "public static final int", body: "public static final int $END$" },
     { abbrev: "psfs", description: "public static final String", body: "public static final String $END$" },
     { abbrev: "prsf", description: "private static final", body: "private static final $END$" },
+    { abbrev: "else-if", description: "Add else-if branch", body: "else if ($CONDITION$) {\n\t$END$\n}" },
     { abbrev: "ifn", description: "if (x == null)", body: "if ($VAR$ == null) {\n\t$END$\n}" },
     { abbrev: "inn", description: "if (x != null)", body: "if ($VAR$ != null) {\n\t$END$\n}" },
     { abbrev: "thr", description: "throw new", body: "throw new $END$" },
@@ -432,8 +565,68 @@ const kotlin = group(
   [
     { abbrev: "main", description: "main() function", body: "fun main() {\n\t$END$\n}" },
     { abbrev: "maina", description: "main(args) function", body: "fun main(args: Array<String>) {\n\t$END$\n}" },
+    { abbrev: "psvma", description: "main(args) function", body: "fun main(args: Array<String>) {\n\t$END$\n}" },
+    {
+      abbrev: "maino",
+      description: "main(args) function",
+      body: "@JvmStatic\nfun main(args: Array<String>) {\n\t$END$\n}",
+    },
+    {
+      abbrev: "psvmo",
+      description: "main(args) function",
+      body: "@JvmStatic\nfun main(args: Array<String>) {\n\t$END$\n}",
+    },
     { abbrev: "fun", description: "Function", body: "fun $NAME$($PARAMS$) {\n\t$END$\n}" },
+    { abbrev: "void", description: "Function returning nothing", body: "fun $NAME$($PARAMS$) {\n\t$END$\n}" },
+    {
+      abbrev: "fun0",
+      description: "Function with no parameters",
+      body: "fun $NAME$(): $RETURN$ {\n\t$END$\n}",
+      variables: [v("NAME"), v("RETURN", undefined, '"Unit"')],
+    },
     { abbrev: "fun1", description: "Function with return type", body: "fun $NAME$($PARAMS$): $RET$ {\n\t$END$\n}" },
+    {
+      abbrev: "fun2",
+      description: "Function with two parameters",
+      body: "fun $NAME$($PARAM1$: $PARAM1TYPE$, $PARAM2$: $PARAM2TYPE$): $RETURN$ {\n\t$END$\n}",
+      variables: [
+        v("NAME"),
+        v("PARAM1", undefined, '"x"'),
+        v("PARAM1TYPE", undefined, '"Any"'),
+        v("PARAM2", undefined, '"y"'),
+        v("PARAM2TYPE", undefined, '"Any"'),
+        v("RETURN", undefined, '"Unit"'),
+      ],
+    },
+    {
+      abbrev: "closure",
+      description: "Closure (function without name)",
+      body: "{ $PARAM$ -> $PARAM_COPY$ }",
+      variables: [v("PARAM", undefined, '"x"'), v("PARAM_COPY", "PARAM")],
+    },
+    {
+      abbrev: "exfun",
+      description: "Extension function",
+      body: "fun $RECEIVER$.$NAME$($PARAMS$): $RETURN$ {\n\t$END$\n}",
+      variables: [
+        v("RECEIVER", undefined, '"Any"'),
+        v("NAME", undefined, '"f"'),
+        v("PARAMS"),
+        v("RETURN", undefined, '"Unit"'),
+      ],
+    },
+    {
+      abbrev: "exval",
+      description: "Extension read-only property",
+      body: "val $RECEIVER$.$NAME$: $TYPE$\n\tget() {\n\t\t$END$\n\t}",
+      variables: [v("RECEIVER", undefined, '"Any"'), v("NAME", undefined, '"v"'), v("TYPE", undefined, '"Any"')],
+    },
+    {
+      abbrev: "exvar",
+      description: "Extension read-write property",
+      body: "var $RECEIVER$.$NAME$: $TYPE$\n\tget() {\n\t\t$END$\n\t}\n\tset(value) {\n\t\t\n\t}",
+      variables: [v("RECEIVER", undefined, '"Any"'), v("NAME", undefined, '"v"'), v("TYPE", undefined, '"Any"')],
+    },
     { abbrev: "val", description: "val declaration", body: "val $NAME$ = $END$" },
     { abbrev: "var", description: "var declaration", body: "var $NAME$ = $END$" },
     { abbrev: "sout", description: "println", body: "println($END$)" },
@@ -453,10 +646,116 @@ const kotlin = group(
     { abbrev: "ifn", description: "if (x == null)", body: "if ($VAR$ == null) {\n\t$END$\n}" },
     { abbrev: "inn", description: "if (x != null)", body: "if ($VAR$ != null) {\n\t$END$\n}" },
     { abbrev: "cls", description: "Class", body: "class $NAME$ {\n\t$END$\n}" },
+    { abbrev: "interface", description: "Interface", body: "interface $NAME$ {\n\t$END$\n}" },
+    { abbrev: "singleton", description: "Singleton", body: "object $NAME$ {\n\t$END$\n}" },
     { abbrev: "dcls", description: "Data class", body: "data class $NAME$($PARAMS$)$END$" },
     { abbrev: "obj", description: "Object", body: "object $NAME$ {\n\t$END$\n}" },
     { abbrev: "comp", description: "Companion object", body: "companion object {\n\t$END$\n}" },
     { abbrev: "test", description: "JUnit test", body: "@Test\nfun $NAME$() {\n\t$END$\n}" },
+  ],
+);
+
+/** Unity messages and common idioms, for C# scripts. */
+const unityMessage = (name: string): Def => ({
+  abbrev: name.toLowerCase(),
+  description: `void ${name}()`,
+  body: `void ${name}()\n{\n\t$END$\n}`,
+});
+
+const unity = group(
+  "Unity C#",
+  "unity",
+  ["unity-csharp"],
+  [
+    unityMessage("Awake"),
+    unityMessage("Start"),
+    unityMessage("Update"),
+    unityMessage("FixedUpdate"),
+    unityMessage("LateUpdate"),
+    unityMessage("OnEnable"),
+    unityMessage("OnDisable"),
+    unityMessage("OnDestroy"),
+    unityMessage("OnValidate"),
+    unityMessage("Reset"),
+    {
+      abbrev: "oncollisionenter",
+      description: "void OnCollisionEnter(Collision)",
+      body: "void OnCollisionEnter(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionexit",
+      description: "void OnCollisionExit(Collision)",
+      body: "void OnCollisionExit(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionstay",
+      description: "void OnCollisionStay(Collision)",
+      body: "void OnCollisionStay(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "ontriggerenter",
+      description: "void OnTriggerEnter(Collider)",
+      body: "void OnTriggerEnter(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerexit",
+      description: "void OnTriggerExit(Collider)",
+      body: "void OnTriggerExit(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerstay",
+      description: "void OnTriggerStay(Collider)",
+      body: "void OnTriggerStay(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    unityMessage("OnMouseDown"),
+    unityMessage("OnMouseUp"),
+    unityMessage("OnMouseUpAsButton"),
+    unityMessage("OnMouseEnter"),
+    unityMessage("OnMouseExit"),
+    unityMessage("OnMouseOver"),
+    unityMessage("OnMouseDrag"),
+    {
+      abbrev: "onapplicationfocus",
+      description: "void OnApplicationFocus(bool)",
+      body: "void OnApplicationFocus(bool $HAS_FOCUS$)\n{\n\t$END$\n}",
+      variables: [v("HAS_FOCUS", undefined, '"hasFocus"')],
+    },
+    {
+      abbrev: "onapplicationpause",
+      description: "void OnApplicationPause(bool)",
+      body: "void OnApplicationPause(bool $PAUSE_STATUS$)\n{\n\t$END$\n}",
+      variables: [v("PAUSE_STATUS", undefined, '"pauseStatus"')],
+    },
+    unityMessage("OnApplicationQuit"),
+    unityMessage("OnBecameVisible"),
+    unityMessage("OnBecameInvisible"),
+    unityMessage("OnDrawGizmos"),
+    unityMessage("OnDrawGizmosSelected"),
+    unityMessage("OnGUI"),
+    {
+      abbrev: "serializefield",
+      description: "[SerializeField] private …",
+      body: "[SerializeField] private $TYPE$ $NAME$;$END$",
+      variables: [v("TYPE", undefined, '"float"'), v("NAME", undefined, '"value"')],
+    },
+    {
+      abbrev: "debuglog",
+      description: "Debug.Log(…)",
+      body: 'Debug.Log("$MESSAGE$");$END$',
+      variables: [v("MESSAGE", undefined, '"message"')],
+    },
+    {
+      abbrev: "ifnull",
+      description: "if (… == null)",
+      body: "if ($VALUE$ == null)\n{\n\t$END$\n}",
+      variables: [v("VALUE", undefined, '"target"')],
+    },
   ],
 );
 
@@ -543,7 +842,7 @@ const surround = [
   ...group(
     "Surround",
     "surround.html",
-    ["html", "jinja-html", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
+    ["html", "jinja-html", "gohtml", "xml", "axaml", "vue", "svelte", "markdown", "mdx", "jsx"],
     [
       {
         abbrev: "T",
@@ -686,11 +985,68 @@ const sqlCode = group(
   ],
 );
 
+/**
+ * HTTP Client requests, as IDEA writes them: each ends with a separator, so the next one can follow.
+ * `http-request` is reported by the HTTP client where a request line may start.
+ */
+const httpRequest = (method: string, rest: string, end = "$END$") =>
+  `${method} http://$HOST$/$PATH$${rest}\n\n###\n${end}`;
+const httpAddress = [v("HOST", undefined, '"localhost:80"'), v("PATH", undefined, '"api/item"')];
+const http = group(
+  "HTTP Request",
+  "http",
+  ["http-request"],
+  [
+    {
+      abbrev: "gtr",
+      description: "GET request",
+      body: httpRequest("GET", "\nAccept: application/json"),
+      variables: httpAddress,
+    },
+    {
+      abbrev: "gtrp",
+      description: "GET request with query parameters",
+      body: httpRequest("GET", "?$NAME$=$VALUE$\nAccept: application/json"),
+      variables: [...httpAddress, v("NAME", undefined, '"id"'), v("VALUE", undefined, '"99"')],
+    },
+    {
+      abbrev: "ptr",
+      description: "POST request with a JSON body",
+      // Not a field: Enter in the body starts a new line.
+      body: httpRequest("POST", "\nContent-Type: application/json\n\n{$END$}", ""),
+      variables: httpAddress,
+    },
+    {
+      abbrev: "ptrp",
+      description: "POST request with form parameters",
+      body: httpRequest("POST", "\nContent-Type: application/x-www-form-urlencoded\n\n$NAME$=$VALUE$"),
+      variables: [...httpAddress, v("NAME", undefined, '"id"'), v("VALUE", undefined, '"99"')],
+    },
+    {
+      abbrev: "fptr",
+      description: "POST request with the body from a file",
+      body: httpRequest("POST", "\nContent-Type: application/json\n\n< $FILE$"),
+      variables: [...httpAddress, v("FILE", undefined, '"./input.json"')],
+    },
+    {
+      abbrev: "mptr",
+      description: "POST request with a multipart/form-data body",
+      body: httpRequest(
+        "POST",
+        '\nContent-Type: multipart/form-data; boundary=WebAppBoundary\n\n--WebAppBoundary\nContent-Disposition: form-data; name="$NAME$"\n\n$VALUE$\n--WebAppBoundary--',
+      ),
+      variables: [...httpAddress, v("NAME", undefined, '"field-name"'), v("VALUE", undefined, '"field-value"')],
+    },
+  ],
+);
+
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
+  ...unityJson,
   ...rust,
   ...ts,
   ...reactComponents(false),
   ...reactComponents(true),
+  ...django,
   ...python,
   ...go,
   ...zig,
@@ -698,10 +1054,12 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...cpp,
   ...java,
   ...kotlin,
+  ...unity,
   ...php,
   ...sqlQuery,
   ...sqlStatement,
   ...sqlCode,
+  ...http,
   ...general,
   ...surround,
 ];

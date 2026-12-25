@@ -2,7 +2,7 @@
  * Endpoints tool window: Module / Type / Framework filters, search, endpoints
  * grouped by module, and details with the generated HTTP Client request.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
@@ -10,6 +10,7 @@ import { basename, useProject } from "@/platform/project";
 import { editorService, notifications, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   Button,
+  Chip,
   EmptyState,
   Icon,
   IconButton,
@@ -27,12 +28,13 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { endpointRequest, renderEndpoint } from "../endpoints";
-import { appendGeneratedRequests } from "../generatedRequests";
+import { appendGeneratedRequests, generatedRequestsPath } from "../generatedRequests";
 import { runRequest } from "../store";
 import {
   distinct,
   filterEndpoints,
   groupBy,
+  moduleDir,
   navigationTarget,
   relativeTo,
   type EndpointGroup,
@@ -83,6 +85,8 @@ interface ViewState {
   collapsed: Set<string>;
   tab: DetailsTab;
   currentId: string | null;
+  /** Show All Endpoints of Module: only the endpoints of this module folder. */
+  scope: string | null;
 }
 
 export const useEndpointsView = create<ViewState>(() => ({
@@ -93,6 +97,7 @@ export const useEndpointsView = create<ViewState>(() => ({
   collapsed: new Set(),
   tab: "http",
   currentId: null,
+  scope: null,
 }));
 
 export function resetEndpointsView(): void {
@@ -103,7 +108,14 @@ export function resetEndpointsView(): void {
     hiddenFrameworks: new Set(),
     collapsed: new Set(),
     currentId: null,
+    scope: null,
   });
+}
+
+/** Only the endpoints of the module at `dir`, whatever was filtered or searched before. */
+export function showModuleEndpoints(dir: string): void {
+  resetEndpointsView();
+  useEndpointsView.setState({ scope: dir });
 }
 
 export function useEndpointsHeaderMenu(): MenuItem[] {
@@ -132,28 +144,64 @@ export function useVisibleEndpoints(): EndpointRow[] {
   const hiddenModules = useEndpointsView((s) => s.hiddenModules);
   const hiddenTypes = useEndpointsView((s) => s.hiddenTypes);
   const hiddenFrameworks = useEndpointsView((s) => s.hiddenFrameworks);
+  const scope = useEndpointsView((s) => s.scope);
+  const project = useProject((s) => s.project);
   return useMemo(
     () =>
       filterEndpoints(
         endpoints.filter(
-          (e) => !hiddenModules.has(e.module) && !hiddenTypes.has(e.type) && !hiddenFrameworks.has(e.framework),
+          (e) =>
+            !hiddenModules.has(e.module) &&
+            !hiddenTypes.has(e.type) &&
+            !hiddenFrameworks.has(e.framework) &&
+            (scope === null || moduleDir(e.file, project) === scope),
         ),
         query,
       ),
-    [endpoints, query, hiddenModules, hiddenTypes, hiddenFrameworks],
+    [endpoints, query, hiddenModules, hiddenTypes, hiddenFrameworks, scope, project],
   );
+}
+
+const moduleKey = (module: string) => `module:${module}`;
+const fileKey = (module: string, file: string) => `file:${module}:${file}`;
+
+/** Collapses every module and file node of the endpoints read so far; nodes that appear later start expanded. */
+function collapseAllEndpoints(): void {
+  const keys = new Set<string>();
+  for (const e of useEndpoints.getState().endpoints) {
+    keys.add(moduleKey(e.module));
+    keys.add(fileKey(e.module, e.file));
+  }
+  useEndpointsView.setState({ collapsed: keys });
 }
 
 export function EndpointsHeaderActions() {
   const loading = useEndpoints((s) => s.loading);
+  const empty = useVisibleEndpoints().length === 0;
   return (
-    <IconButton
-      icon="refresh"
-      size="small"
-      title="Refresh"
-      disabled={loading}
-      onClick={() => void refreshEndpoints()}
-    />
+    <>
+      <IconButton
+        icon="refresh"
+        size="small"
+        title="Refresh"
+        disabled={loading}
+        onClick={() => void refreshEndpoints()}
+      />
+      <IconButton
+        icon="expand-all"
+        size="small"
+        title="Expand All"
+        disabled={empty}
+        onClick={() => useEndpointsView.setState({ collapsed: new Set() })}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        title="Collapse All"
+        disabled={empty}
+        onClick={collapseAllEndpoints}
+      />
+    </>
   );
 }
 
@@ -206,6 +254,7 @@ function FilterBar() {
   const project = useProject((s) => s.project?.name ?? "");
   const { hiddenModules, hiddenTypes, hiddenFrameworks } = useEndpointsView();
   const details = useEndpointsViewOptions((o) => o.details);
+  const scope = useEndpointsView((s) => s.scope);
   const modules = distinct([project, ...endpoints.map((e) => e.module)].filter(Boolean));
   const types = distinct(endpoints.map((e) => e.type));
   const frameworks = distinct(endpoints.map((e) => e.framework));
@@ -227,6 +276,14 @@ function FilterBar() {
       {filter("Module", modules, hiddenModules, "hiddenModules")}
       {filter("Type", types, hiddenTypes, "hiddenTypes")}
       {filter("Framework", frameworks, hiddenFrameworks, "hiddenFrameworks")}
+      {scope !== null && (
+        <Chip icon="module" title={tx("Show all modules")} onClick={() => useEndpointsView.setState({ scope: null })}>
+          <span className={styles.scope}>
+            {basename(scope)}
+            <Icon name="close" size={14} />
+          </span>
+        </Chip>
+      )}
       <span className={styles.spacer} />
       <IconButton
         icon="eye"
@@ -275,10 +332,9 @@ function methodClass(method: string): string | undefined {
 function EndpointRowView({ endpoint: e }: { endpoint: EndpointRow }) {
   return (
     <span className={styles.endpoint} title={`${e.method} ${e.path} → ${e.target}`}>
-      <Icon name="file-http" size={16} className={styles.endpointIcon} />
+      <Icon name="toolwindow-endpoints" size={16} className={styles.endpointIcon} />
       <span className={styles.path}>{e.path}</span>
       <span className={clsx(styles.verb, methodClass(e.method))}>[{e.method}]</span>
-      <span className={styles.spacer} />
       <span className={styles.controller}>{e.targetClass}</span>
     </span>
   );
@@ -309,7 +365,11 @@ function HttpClientTab({ endpoint: e }: { endpoint: EndpointRow }) {
       });
   }, [block]);
   const submit = () => {
-    if (block) void runRequest(null, block, 0);
+    // As the scratch file, so the same environment resolves the host variable.
+    if (block)
+      void generatedRequestsPath()
+        .catch(() => null)
+        .then((path) => runRequest(path, block, 0));
   };
   const openInEditor = () => {
     if (!block) return;
@@ -425,6 +485,10 @@ export function EndpointsView() {
   const { endpoints: all, loading, loaded, error } = useEndpoints();
   const root = useProject((s) => s.project?.root ?? null);
   const endpoints = useVisibleEndpoints();
+  const methodWidth = useMemo(
+    () => endpoints.reduce((width, e) => Math.max(width, e.method.length + 2), 0),
+    [endpoints],
+  );
   const { groupByFile: grouped, details } = useEndpointsViewOptions();
   const collapsed = useEndpointsView((s) => s.collapsed);
   const currentId = useEndpointsView((s) => s.currentId);
@@ -447,7 +511,7 @@ export function EndpointsView() {
     () =>
       groupBy(endpoints, (e) => e.module).map((g) => ({
         kind: "module",
-        key: `module:${g.key}`,
+        key: moduleKey(g.key),
         name: g.key,
         endpoints: g.endpoints,
       })),
@@ -458,7 +522,7 @@ export function EndpointsView() {
       const leaf = (e: EndpointRow): Node => ({ kind: "endpoint", key: e.id, endpoint: e });
       if (n.kind === "module")
         return grouped
-          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: `file:${n.name}:${g.key}`, group: g }))
+          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: fileKey(n.name, g.key), group: g }))
           : n.endpoints.map(leaf);
       if (n.kind === "file") return n.group.endpoints.map(leaf);
       return undefined;
@@ -472,7 +536,7 @@ export function EndpointsView() {
       keys.add(m.key);
       if (grouped)
         for (const g of groupBy(m.endpoints, (e) => e.file)) {
-          const key = `file:${m.name}:${g.key}`;
+          const key = fileKey(m.name, g.key);
           if (!collapsed.has(key)) keys.add(key);
         }
     }
@@ -514,7 +578,7 @@ export function EndpointsView() {
   );
 
   return (
-    <div className={styles.view}>
+    <div className={styles.view} style={{ "--endpoint-method-width": `${methodWidth}ch` } as CSSProperties}>
       <FilterBar />
       <SearchBar />
       <div className={styles.body}>

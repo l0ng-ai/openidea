@@ -8,9 +8,11 @@ import type { RunConfig } from "@/platform/ipc";
 import { formatArgs, parseArgs } from "../configs";
 import { isJunitRunner } from "../application";
 import { JUNIT_RUNNER_MAIN } from "@/platform/javaLaunch";
+import { lastGradleTestTask } from "@/platform/buildModel";
 import { appendScriptArgs } from "../scriptArgs";
 import { djangoTestsOf } from "../djangoTypes";
 import { goTestParts, withoutGoSelection } from "../goArguments";
+import { instrumentationClass } from "../gradleModuleTests";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { cargoRerunArgs, cargoRunOf, isCargoDoctest } from "./cargoRerun";
@@ -19,13 +21,14 @@ import { runnerOf } from "./watch";
 import { jvmMethodName } from "./jvm";
 import { dotnetFilter } from "./dotnet";
 import { xcodeOnlyTesting } from "./xcode";
-import { pytestNodeId } from "./pytest";
+import { pytestNodeId, pytestSelection } from "./pytest";
 import { cypressSelection } from "./cypress";
-import { playwrightProject, playwrightTitles } from "./playwright";
+import { playwrightProject, playwrightTitles, splitPlaywrightTags } from "./playwright";
 import { withNodeTestNamePattern } from "./nodeTest";
 import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
+import { unityTestFilterForPaths } from "./unity";
 
 /** Paths of failed tests: failed leaves, plus failed suites without any failed children reported. */
 export function failedTestPaths(results: Pick<TestResults, "roots">): string[][] {
@@ -110,6 +113,17 @@ function jsArgs(config: RunConfig, paths: string[][]): string[] | null {
 }
 
 /**
+ * Matches a test in Playwright's grep text, where tags follow the title of the describe block or test
+ * that declares them; the results have them all after the last title.
+ */
+function playwrightTitlePattern(titles: string[]): string {
+  if (!titles.length) return "";
+  const { title, tags } = splitPlaywrightTags(titles.at(-1)!);
+  const tagged = tags.map((tag) => `(?=.* ${escapeRegExp(tag)}(?: |$))`).join("");
+  return tagged + [...titles.slice(0, -1), title].map(escapeRegExp).join("(?: @\\S+)* ");
+}
+
+/**
  * Playwright: the files, `--grep` on the describe chain and title (its grep text is the project,
  * the file relative to the test directory, the titles and the tags, space separated), and the
  * project when the run named one (`testsConfigs` splits a selection by project).
@@ -117,9 +131,9 @@ function jsArgs(config: RunConfig, paths: string[][]): string[] | null {
 function playwrightArgs(config: RunConfig, paths: string[][]): string[] | null {
   const files = unique(paths.map((p) => p[0]!).filter(Boolean));
   if (!files.length) return null;
-  const titles = unique(paths.map((p) => playwrightTitles(p).join(" ")).filter(Boolean));
+  const titles = unique(paths.map((p) => playwrightTitlePattern(playwrightTitles(p))).filter(Boolean));
   const project = playwrightProject(paths[0]!);
-  const grep = titles.length ? ["--grep", `(?:^| )(?:${titles.map(escapeRegExp).join("|")})(?: @\\S+)*$`] : [];
+  const grep = titles.length ? ["--grep", `(?:^| )(?:${titles.join("|")})(?: @\\S+)*$`] : [];
   const { before, after } = splitDashDash(config.args);
   const flags = ["-g", "--grep", ...(project === null ? [] : ["--project"])];
   const args = after === null ? dropFlag(before, flags) : [...before, "--", ...dropFlag(after, flags)];
@@ -128,14 +142,6 @@ function playwrightArgs(config: RunConfig, paths: string[][]): string[] | null {
     ...grep,
     ...(project === null ? [] : ["--project", project]),
   ]);
-}
-
-function pytestArgs(base: string[], paths: string[][]): string[] | null {
-  const ids = unique(paths.map(pytestNodeId));
-  if (!ids.length) return null;
-  // Drop explicit test paths / -k expressions of the original run; keep options and `-m pytest` prefixes.
-  const kept = dropFlag(base, ["-k"]).filter((a) => !/\.py(::|$)/.test(a) && !/^tests?\/?$/.test(a));
-  return [...kept, ...ids];
 }
 
 function goArgs(base: string[], paths: string[][], file?: string): string[] | null {
@@ -184,8 +190,19 @@ function jvmArgs(config: RunConfig, paths: string[][]): string[] | null {
     ];
     return withMavenTests(config.args, specs.join(","));
   }
-  const filters = [...unique(tests.map((t) => `${t.cls}.${t.method}`)), ...classes];
-  return [...dropFlag(config.args, ["--tests"]), ...filters.flatMap((f) => ["--tests", f])];
+  if (config.kind === "gradle" && config.args.some((a) => a.startsWith(instrumentationClass))) {
+    const filters = unique([...tests.map((t) => `${t.cls}#${t.method}`), ...classes]);
+    return [
+      ...config.args.filter((a) => !a.startsWith(instrumentationClass)),
+      instrumentationClass + filters.join(","),
+    ];
+  }
+  const filters = [...unique(tests.map((t) => `${t.cls}.${t.method}`)), ...classes].flatMap((f) => ["--tests", f]);
+  const args = dropFlag(config.args, ["--tests"]);
+  // `--tests` applies to the task just before it: the run's last test task (`checkstyleMain
+  // :api:unitTests jar`), else `test` (a `build` or `check` run).
+  const at = lastGradleTestTask(args);
+  return at < 0 ? [...args, "test", ...filters] : [...args.slice(0, at + 1), ...filters, ...args.slice(at + 1)];
 }
 
 /** Leaf test paths under the given nodes (a node without reported children stands for itself). */
@@ -335,9 +352,11 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = appendScriptArgs(config.command, dropFlag(config.args, ["--filter"]), [...files, ...filter]);
       break;
     }
-    case "pytest":
-      args = pytestArgs(config.args, paths);
-      break;
+    case "pytest": {
+      const ids = unique(paths.map(pytestNodeId));
+      if (!ids.length) return null;
+      return { ...config, ...pytestSelection(config, ids, true), name, detected: true, env: { ...config.env } };
+    }
     case "unittest": {
       // Django: dotted labels (`polls.tests.QuestionTests.test_x`) in place of the run's own target.
       const tests = djangoTestsOf(config, unique(paths.map((p) => p.join("."))));
@@ -351,7 +370,7 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = doctestRerunArgs(config.args, paths);
       break;
     case "phpunit":
-      args = phpunitArgs(config.args, { filter: phpunitFilter(paths) });
+      args = phpunitArgs(config.command, config.args, { filter: phpunitFilter(paths, "leaf") });
       break;
     case "go":
       args = goArgs(config.args, paths, config.params?.scope === "file" ? config.params.target : undefined);
@@ -385,6 +404,11 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
     case "xcode":
       args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
+    case "unity": {
+      const filter = unityTestFilterForPaths(paths);
+      if (!filter) return null;
+      return { ...config, params: { ...config.params, filter }, name, detected: true, env: { ...config.env } };
+    }
     default:
       args = null;
   }

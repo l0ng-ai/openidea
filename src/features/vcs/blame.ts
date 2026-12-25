@@ -550,7 +550,6 @@ class BlameRefresher implements PluginValue {
 
 const blameTheme = EditorView.baseTheme({
   ".cm-vcs-blame": {
-    cursor: "pointer",
     borderRight: "1px solid var(--border)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-ui)",
@@ -610,8 +609,8 @@ class BlameInteraction implements PluginValue {
     closeBlamePopup(this.view);
   };
   private readonly onLeave = (e: MouseEvent) => {
-    const gutterEl = this.view.dom.querySelector(".cm-vcs-blame");
-    if (gutterEl && e.relatedTarget instanceof Node && gutterEl.contains(e.relatedTarget)) return;
+    const gutterEl = e.target instanceof Element && e.target.closest(".cm-vcs-blame");
+    if (!gutterEl || (e.relatedTarget instanceof Node && gutterEl.contains(e.relatedTarget))) return;
     highlightSameCommit(this.view, null);
     scheduleCloseBlamePopup();
   };

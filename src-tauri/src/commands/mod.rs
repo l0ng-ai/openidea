@@ -7,20 +7,19 @@
 //! * streaming results use a `Channel<T>` argument; cancellable requests take a
 //!   UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
+pub mod account;
 pub mod android;
 pub mod app;
 pub mod caches;
 pub mod clipboard;
 pub mod db;
-pub mod debug;
 pub mod doc;
 pub mod file_dialog;
 pub mod fonts;
 pub mod fs;
 pub mod hotkeys;
 pub mod http;
-pub mod lsp;
-pub mod nav;
+pub mod input_method;
 pub mod notification;
 pub mod perf;
 pub mod plugin;
@@ -36,6 +35,7 @@ pub mod wsl;
 
 use crate::mobile;
 use crate::remote_dev;
+use crate::remote_iroh;
 use ide_host::catalogue::{Command, Placement, TrustClass};
 use std::sync::LazyLock;
 
@@ -190,25 +190,25 @@ pub(crate) use command_paths;
 /// Every command, sorted by name: the commands in the bindings, and each command's declaration.
 fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
     let (commands, declarations) = command_paths!(@go []
+        desktop account;
         desktop android;
         desktop app;
         desktop caches;
         desktop clipboard;
         desktop db;
-        desktop debug;
         desktop file_dialog;
         desktop fonts;
         desktop fs;
         desktop hotkeys;
         desktop http;
-        desktop lsp;
+        desktop input_method;
         desktop mobile;
-        desktop nav;
         desktop notification;
         desktop perf;
         desktop plugin;
         desktop profiler;
         desktop remote_dev;
+        desktop remote_iroh;
         desktop ssh;
         desktop vcs;
         desktop web;
@@ -272,6 +272,23 @@ mod tests {
         for name in ["plugin_secrets", "plugin_set_secret"] {
             assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
         }
+    }
+
+    /// What a window editing loose files gets beyond Restricted Mode's without trusting a file: a
+    /// plugin's page comes from its package and the tools are the IDE's own, never from the folder of
+    /// the file; language servers run there only for a trusted one.
+    #[test]
+    fn loose_files_allow_nothing_from_their_folder() {
+        let mut allowed: Vec<_> = super::declarations()
+            .iter()
+            .filter(|c| c.trust == super::TrustClass::OutsideProject)
+            .map(|c| c.name)
+            .collect();
+        allowed.sort_unstable();
+        assert_eq!(
+            allowed,
+            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+        );
     }
 
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the

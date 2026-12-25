@@ -16,7 +16,8 @@ import { hideSplash } from "./platform/splash";
 import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
 import { installMacCmdInputGuard } from "./platform/webkitCmdInput";
-import { prefetchLazyComponents } from "./ui";
+import { prefetchLazyComponents } from "./ui/lazy";
+import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 
 export type Activate = () => void | (() => void);
@@ -79,33 +80,39 @@ export async function installCommonWindowBoot(): Promise<void> {
   installLongPressContextMenu();
   installPointerFocus();
   installLinkClicks();
-  installImeKeyGuard();
+  installImeKeyGuard(window, { windowsEditorCommits: os === "windows" });
+  // Every window can enter full screen. After the IME guard, before any feature's key handlers: it
+  // wraps the Escape they see, while an IME's Escape stays the input method's.
+  installFullscreenEscapeGuard();
   installErrorLogging();
   installPageSwipeTracking(window);
 }
 
+export function useWindowWarmup(prefetchLazy: boolean) {
+  useEffect(() => {
+    hideSplash();
+    if (!prefetchLazy) return;
+    // The first file opened would otherwise also build the editor setup cold.
+    const warm = () => {
+      if (!document.querySelector(".cm-editor")) void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
+    };
+    const idle =
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(warm, { timeout: 2000 })
+        : window.setTimeout(warm, 500);
+    // Views split out of the start-up bundle load in the background once the UI is up.
+    const stopPrefetch = prefetchLazyComponents();
+    return () => {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+      else window.clearTimeout(idle);
+      stopPrefetch();
+    };
+  }, [prefetchLazy]);
+}
+
 export function mountWindowRoot(View: ComponentType, { prefetchLazy = false }: { prefetchLazy?: boolean } = {}): void {
   function App() {
-    useEffect(() => {
-      hideSplash();
-      if (!prefetchLazy) return;
-      // The first file opened would otherwise also build the editor setup cold.
-      const warm = () => {
-        if (!document.querySelector(".cm-editor"))
-          void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
-      };
-      const idle =
-        typeof requestIdleCallback === "function"
-          ? requestIdleCallback(warm, { timeout: 2000 })
-          : window.setTimeout(warm, 500);
-      // Views split out of the start-up bundle load in the background once the UI is up.
-      const stopPrefetch = prefetchLazyComponents();
-      return () => {
-        if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
-        else window.clearTimeout(idle);
-        stopPrefetch();
-      };
-    }, []);
+    useWindowWarmup(prefetchLazy);
     return <View />;
   }
 

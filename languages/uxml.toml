@@ -1,0 +1,9 @@
+id = "uxml"
+name = "UXML"
+# Unity UI Toolkit markup. XML with Unity's elements; the XML grammar gives the
+# element outline and folding while the editor's XML mode colours it.
+extensions = ["uxml"]
+block-comment = ["<!--", "-->"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "XML"
+tree-sitter = "xml"

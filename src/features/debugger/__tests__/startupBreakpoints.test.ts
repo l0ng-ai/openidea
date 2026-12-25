@@ -311,6 +311,27 @@ it("replaces finished tabs as soon as a prepared start begins", async () => {
   expect(Object.keys(useDebug.getState().sessions)).toEqual(["43"]);
 });
 
+it("keeps one tab when the prepared session is announced before its start returns", async () => {
+  let returnId!: (id: number) => void;
+  ipc.debugStart.mockImplementationOnce(
+    () => new Promise((resolve) => (returnId = (data) => resolve({ status: "ok", data }))) as never,
+  );
+  const started = startPreparedSession({ id: "java", name: "Java" } as never, async () => config("launch"));
+  await vi.waitFor(() => expect(ipc.debugStart).toHaveBeenCalled());
+  const [preparing] = Object.values(useDebug.getState().sessions);
+  pinSession(preparing!.id, true);
+  handleDebugEvent(44, { kind: "started", name: "Java", adapter: "java-debug", parent: null });
+  const live = () => Object.values(useDebug.getState().sessions).filter((s) => s.status !== "terminated");
+  expect(live().map((s) => s.id)).toEqual([44]);
+  expect(useDebug.getState().sessions[44]).toMatchObject({ pinned: true, startedAt: preparing!.startedAt });
+  expect(useDebug.getState().console[44]?.[0]?.text).toContain("Starting debugger for Java");
+  expect(useDebug.getState().active).toBe(44);
+  returnId(44);
+  await expect(started).resolves.toBe(44);
+  expect(Object.keys(useDebug.getState().sessions)).toEqual(["44"]);
+  expect(useDebug.getState().sessions[44]).toMatchObject({ pinned: true, startedAt: preparing!.startedAt });
+});
+
 it("replaces only the finished tab of the same name; other finished tabs stay", async () => {
   ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 1 }).mockResolvedValueOnce({ status: "ok", data: 2 });
   await startSession({ ...config("launch"), name: "Server" });

@@ -4,7 +4,7 @@
 //! MySQL's text protocol), so every value arrives as text and is shown as is,
 //! whatever its type.
 
-use crate::source::{DataSource, DbDriver, DbSslMode};
+use crate::source::{DataSource, DbAuth, DbDriver, DbSslMode};
 use bb8::ManageConnection;
 use bb8::Pool as Bb8Pool;
 use futures::StreamExt;
@@ -584,10 +584,13 @@ fn tiberius_cell(cell: &tiberius::ColumnData<'_>, ty: tiberius::ColumnType) -> O
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
+    // A table rather than `format!`: a page of blobs would allocate a string per byte.
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut s = String::with_capacity(2 + bytes.len() * 2);
     s.push_str("0x");
-    for b in bytes {
-        s.push_str(&format!("{b:02X}"));
+    for &b in bytes {
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 0x0F)] as char);
     }
     s
 }
@@ -803,6 +806,9 @@ macro_rules! backend_id {
 }
 
 mod cursor;
+mod mysql_edits;
+#[cfg(test)]
+mod mysql_table_tests;
 mod pg_read_only;
 pub(crate) use cursor::{Cursors, Key as CursorKey};
 pub(crate) use pg_read_only::{leading_word, validate as validate_pg_read_only};
@@ -811,6 +817,318 @@ pub(crate) use pg_read_only::{leading_word, validate as validate_pg_read_only};
 /// leaves the session as it was.
 pub(crate) fn cursor_statement(sql: &str) -> bool {
     looks_like_query(sql) && !context_may_change(sql)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadOnly {
+    Query,
+    SqlitePragma,
+}
+
+/// Whether re-running `sql` only reads, using the same lexical rules as the client's
+/// `isReadOnlyQuery` (comments, literals and quoted identifiers are skipped).
+pub(crate) fn read_only_query(sql: &str, driver: DbDriver) -> bool {
+    read_only_kind(sql, driver).is_some()
+}
+
+/// Whether `sql` is a SQLite metadata PRAGMA from the read-only whitelist.
+pub(crate) fn sqlite_read_only_pragma(sql: &str) -> bool {
+    read_only_kind(sql, DbDriver::Sqlite) == Some(ReadOnly::SqlitePragma)
+}
+
+fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
+    if driver == DbDriver::Mysql && crate::split::mysql_guard(sql).is_err() {
+        return None;
+    }
+    let statements = crate::split::split(sql, driver);
+    if statements.len() != 1 {
+        return None;
+    }
+    let chars: Vec<char> = statements[0].text.chars().collect();
+    let mut i = 0;
+    let mut first: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut has_equals = false;
+    let mut dots: Vec<usize> = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let next = chars.get(i + 1).copied();
+        if c == '-' && next == Some('-') && (driver != DbDriver::Mysql || mysql_dash_comment(chars.get(i + 2).copied()))
+        {
+            i = skip_line_comment(&chars, i + 2);
+            continue;
+        }
+        if c == '#' && driver == DbDriver::Mysql {
+            i = skip_line_comment(&chars, i + 1);
+            continue;
+        }
+        if c == '/' && next == Some('/') && driver == DbDriver::Snowflake {
+            i = skip_line_comment(&chars, i + 2);
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            i = skip_block_comment(&chars, i + 2, matches!(driver, DbDriver::Postgres | DbDriver::SqlServer));
+            continue;
+        }
+        if c == '$'
+            && driver == DbDriver::Postgres
+            && let Some(end) = dollar_quote_end(&chars, i)
+        {
+            first.as_ref()?;
+            i = end;
+            continue;
+        }
+        if c == '$' && driver == DbDriver::Snowflake && next == Some('$') {
+            first.as_ref()?;
+            i = find_pair(&chars, i + 2, '$', '$').unwrap_or(chars.len());
+            continue;
+        }
+        if (c == 'E' || c == 'e') && driver == DbDriver::Postgres && next == Some('\'') {
+            first.as_ref()?;
+            i = skip_quoted(&chars, i + 1, '\'', true);
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            first.as_ref()?;
+            let backslash = matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse)
+                || (c == '\'' && driver == DbDriver::Snowflake);
+            i = skip_quoted(&chars, i, c, backslash);
+            continue;
+        }
+        if c == '`' && matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse | DbDriver::Sqlite) {
+            first.as_ref()?;
+            i = skip_quoted(&chars, i, '`', driver == DbDriver::Clickhouse);
+            continue;
+        }
+        if c == '[' && matches!(driver, DbDriver::Sqlite | DbDriver::SqlServer) {
+            first.as_ref()?;
+            i = skip_bracket(&chars, i, driver == DbDriver::SqlServer);
+            continue;
+        }
+        if c == '@' && driver == DbDriver::Snowflake && next.is_some_and(is_stage_start) {
+            first.as_ref()?;
+            i = skip_stage(&chars, i);
+            continue;
+        }
+        if c == '(' {
+            i += 1;
+            continue;
+        }
+        if matches!(c, '?' | ':' | '@')
+            && next.is_some_and(|n| n.is_alphabetic() || n == '_')
+            && !(c == ':' && i.checked_sub(1).and_then(|p| chars.get(p)) == Some(&':'))
+        {
+            // A bound parameter's name is not a SQL word (the client lexer reads it as one token).
+            first.as_ref()?;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            if driver == DbDriver::Snowflake && location_follows(&chars, i) {
+                i = skip_stage(&chars, i);
+                first.as_ref()?;
+                continue;
+            }
+            let word: String = chars[start..i].iter().collect::<String>().to_ascii_uppercase();
+            if first.is_none() {
+                first = Some(word.clone());
+            }
+            words.push(word);
+            continue;
+        }
+        first.as_ref()?;
+        if c == '=' {
+            has_equals = true;
+        } else if c == '.' {
+            dots.push(words.len());
+        }
+        i += 1;
+    }
+    let first = first?;
+    let forbidden = words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "INSERT"
+                | "UPDATE"
+                | "DELETE"
+                | "MERGE"
+                | "INTO"
+                | "NEXTVAL"
+                | "SETVAL"
+                | "SET_CONFIG"
+                | "CALL"
+                | "EXEC"
+                | "EXECUTE"
+        ) || (driver == DbDriver::Snowflake
+            && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
+    });
+    if first == "PRAGMA" {
+        if driver != DbDriver::Sqlite || has_equals || forbidden {
+            return None;
+        }
+        let name = if dots.contains(&2) { words.get(2) } else { words.get(1) };
+        return name.filter(|name| sqlite_pragma_is_read_only(name)).map(|_| ReadOnly::SqlitePragma);
+    }
+    let allowed =
+        matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN")
+            || (driver == DbDriver::Snowflake && matches!(first.as_str(), "LIST" | "LS"));
+    (allowed && !forbidden).then_some(ReadOnly::Query)
+}
+
+/// SQLite pragmas that only inspect the database, never change settings or write.
+fn sqlite_pragma_is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "TABLE_INFO"
+            | "TABLE_XINFO"
+            | "TABLE_LIST"
+            | "INDEX_LIST"
+            | "INDEX_INFO"
+            | "INDEX_XINFO"
+            | "FOREIGN_KEY_LIST"
+            | "FOREIGN_KEY_CHECK"
+            | "DATABASE_LIST"
+            | "COLLATION_LIST"
+            | "FUNCTION_LIST"
+            | "MODULE_LIST"
+            | "PRAGMA_LIST"
+            | "COMPILE_OPTIONS"
+            | "INTEGRITY_CHECK"
+            | "QUICK_CHECK"
+            | "STATS"
+            | "PAGE_COUNT"
+            | "FREELIST_COUNT"
+    )
+}
+
+fn mysql_dash_comment(next: Option<char>) -> bool {
+    next.is_none_or(|c| c == ' ' || c.is_ascii_control())
+}
+
+fn is_stage_start(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '_' | '~' | '%' | '"')
+}
+
+fn skip_line_comment(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && chars[i] != '\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(chars: &[char], mut i: usize, nested: bool) -> usize {
+    let mut depth = 1usize;
+    while i < chars.len() {
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        } else if nested && chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            depth += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_quoted(chars: &[char], start: usize, close: char, backslash: bool) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if backslash && chars[i] == '\\' {
+            i += 2;
+        } else if chars[i] == close {
+            if chars.get(i + 1) == Some(&close) {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    chars.len()
+}
+
+fn skip_bracket(chars: &[char], start: usize, doubled: bool) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if chars[i] == ']' {
+            if doubled && chars.get(i + 1) == Some(&']') {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    chars.len()
+}
+
+fn dollar_quote_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'$') {
+        return find_pair(chars, i + 1, '$', '$');
+    }
+    let first = *chars.get(i)?;
+    if !(first.is_alphabetic() || first == '_') {
+        return None;
+    }
+    i += 1;
+    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'$') {
+        return None;
+    }
+    let tag_len = i + 1 - start;
+    let tag: Vec<char> = chars[start..start + tag_len].to_vec();
+    let mut j = i + 1;
+    while j + tag_len <= chars.len() {
+        if chars[j..j + tag_len].iter().copied().eq(tag.iter().copied()) {
+            return Some(j + tag_len);
+        }
+        j += 1;
+    }
+    Some(chars.len())
+}
+
+fn find_pair(chars: &[char], start: usize, first: char, second: char) -> Option<usize> {
+    let mut i = start;
+    while i + 1 < chars.len() {
+        if chars[i] == first && chars[i + 1] == second {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn location_follows(chars: &[char], i: usize) -> bool {
+    chars.get(i) == Some(&':') && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/')
+}
+
+fn skip_stage(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && !(chars[i].is_whitespace() || matches!(chars[i], '(' | ')' | ',' | ';' | '\'')) {
+        i += 1;
+    }
+    i
 }
 
 /// A [`QueryResult`] of what `fetched` read of `sql`, run since `started`.
@@ -865,13 +1183,6 @@ fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-}
-
-/// sqlx's handshake flags for `sql_mode`: with either enabled it sends
-/// `SET sql_mode=(SELECT CONCAT(...))`, a non-constant subquery that MySQL-protocol
-/// servers like StarRocks reject (#2452), so the StarRocks preset turns both off.
-fn mysql_mode_flags(vendor: &str) -> (bool, bool) {
-    if vendor == "starrocks" { (false, false) } else { (true, true) }
 }
 
 /// A MySQL `SET` value: numbers and keywords as they are, anything else quoted.
@@ -1198,8 +1509,12 @@ impl Pool {
                 if let Some(c) = &setup.collation {
                     opts = opts.collation(c);
                 }
-                let (pipes_as_concat, no_engine_substitution) = mysql_mode_flags(&source.vendor);
-                opts = opts.pipes_as_concat(pipes_as_concat).no_engine_substitution(no_engine_substitution);
+                // The session keeps the server's `sql_mode`, as the MySQL JDBC driver leaves it. With
+                // either flag on, sqlx's handshake sends `SET sql_mode=(SELECT CONCAT(...))`, a
+                // subquery that MySQL-protocol servers such as StarRocks (#2452) and OceanBase (#9326)
+                // reject whichever preset reaches them, and PIPES_AS_CONCAT would turn `||` into
+                // concatenation in the user's own queries.
+                opts = opts.pipes_as_concat(false).no_engine_substitution(false);
                 if let Some(n) = setup.statement_cache {
                     opts = opts.statement_cache_capacity(n);
                 }
@@ -1235,7 +1550,12 @@ impl Pool {
                 let mut config = Config::new();
                 config.host(&source.host);
                 config.port(source.port.unwrap_or(1433));
-                if !source.user.is_empty() {
+                if source.auth == DbAuth::Windows {
+                    #[cfg(windows)]
+                    config.authentication(tiberius::AuthMethod::Integrated);
+                    #[cfg(not(windows))]
+                    return Err(IdeError::invalid("Windows credentials can only be used on Windows"));
+                } else if !source.user.is_empty() {
                     config.authentication(tiberius::AuthMethod::sql_server(
                         source.user.clone(),
                         password.unwrap_or_default().to_owned(),
@@ -1294,25 +1614,41 @@ impl Pool {
     }
 
     async fn cancel_query(&self, sql: String) {
-        if let Pool::Postgres(p) = self
-            && p.transaction_read_only
-        {
-            // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
-            let control = async {
-                let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
-                c.start_read_only().await?;
-                Ok::<_, IdeError>(c)
-            };
-            // Never queue a late cancel after giving up the backend whose PID it names.
-            if let Ok(Ok(mut conn)) = tokio::time::timeout(Duration::from_secs(2), control).await {
-                let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{sql}; ROLLBACK"))).execute(&mut *conn).await;
-            } else {
-                tracing::debug!(
-                    "No PostgreSQL backend available to signal cancellation; discarding the client connection"
-                );
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
+        match self {
+            Pool::Postgres(p) => {
+                let transaction_read_only = p.transaction_read_only;
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    if transaction_read_only {
+                        c.start_read_only().await?;
+                    }
+                    let stmt = if transaction_read_only { format!("{sql}; ROLLBACK") } else { sql };
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No PostgreSQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
             }
-        } else {
-            let _ = self.rows(&sql, 1).await;
+            Pool::Mysql(p) => {
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No MySQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
+            }
+            _ => {
+                let _ = self.rows(&sql, 1).await;
+            }
         }
     }
 
@@ -1335,7 +1671,12 @@ impl Pool {
             conn.fetch_rows(sql, max).await
         }
         .await;
-        Ok(conn.finish_read_only(owned, result).await?.1)
+        let fetched = conn.finish_read_only(owned, result).await?;
+        if fetched.3 && discards_undrained(self.driver()) {
+            // Unread rows stay on the wire; the next borrower must not inherit them.
+            conn.discard().await;
+        }
+        Ok(fetched.1)
     }
 
     pub(crate) async fn read_workspace_postgres(
@@ -1436,7 +1777,7 @@ impl Pool {
             conn.discard().await;
             return Err(IdeError::cancelled());
         }
-        conn.release_after(sql, self.driver()).await;
+        conn.release_after(sql, self.driver(), r.as_ref().is_ok_and(|result| result.has_more)).await;
         r
     }
 
@@ -1580,8 +1921,6 @@ impl Pool {
                                     break;
                                 }
                             };
-                            // MySQL counts the rows a statement matched (sqlx asks for CLIENT_FOUND_ROWS),
-                            // so a row left as it was counts and a key that matches none is 0.
                             if *expect_one && n != 1 {
                                 failed = Some(IdeError::invalid(format!(
                                     "{sql}: expected to change 1 row, changed {n}; nothing was saved"
@@ -1601,7 +1940,7 @@ impl Pool {
                 let (result, clean) = match &mut conn {
                     Held::Sqlite(c) => transaction!(c),
                     Held::Postgres(c) => transaction!(&mut ***c),
-                    Held::Mysql(c) => transaction!(&mut ***c),
+                    Held::Mysql(c) => return mysql_edits::submit(c, statements).await,
                     _ => unreachable!(),
                 };
                 if !clean {
@@ -1616,6 +1955,12 @@ impl Pool {
 
 fn driver_name(driver: DbDriver) -> &'static str {
     driver.display_name()
+}
+
+/// PostgreSQL, MySQL and SQL Server keep unread result bytes on the connection. Returning that
+/// connection to the pool makes the next borrower drain or flush the previous stream.
+fn discards_undrained(driver: DbDriver) -> bool {
+    matches!(driver, DbDriver::Postgres | DbDriver::Mysql | DbDriver::SqlServer)
 }
 
 pub(crate) fn read_only_unsupported(driver: DbDriver) -> IdeError {
@@ -1867,9 +2212,10 @@ impl Held {
         tokio::time::timeout(Duration::from_secs(5), ping).await.unwrap_or(false)
     }
 
-    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open on it.
-    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver) {
-        if crate::console_session::opens_transaction(sql, driver) {
+    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open
+    /// on it or `undrained` left unread rows of the result on the wire.
+    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver, undrained: bool) {
+        if (undrained && discards_undrained(driver)) || crate::console_session::opens_transaction(sql, driver) {
             self.discard().await;
         }
     }
@@ -2209,9 +2555,65 @@ fn statement_columns<S: sqlx::Statement>(s: &S) -> Vec<ResultColumn> {
 mod tests {
     use super::*;
     use crate::source::{DbOptions, DbProperty};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn rows(cells: Vec<Vec<Option<String>>>) -> QueryResult {
         query_result("select", (Vec::new(), cells, None, false, None), Instant::now())
+    }
+    #[test]
+    fn read_only_query_accepts_comments_ctes_and_pragmas_but_rejects_writes() {
+        for (driver, text) in [
+            (DbDriver::Postgres, "-- lead\nWITH x AS (SELECT 1) SELECT * FROM x"),
+            (DbDriver::Postgres, "/* lead set_config */ SELECT 1"),
+            (DbDriver::Postgres, "(SELECT 1) UNION (SELECT 2)"),
+            (DbDriver::Postgres, "SELECT :delete"),
+            (DbDriver::Sqlite, "PRAGMA table_info(items)"),
+            (DbDriver::Sqlite, "PRAGMA /* c */ main.table_xinfo(items)"),
+            (DbDriver::Sqlite, "PRAGMA index_list(items)"),
+            (DbDriver::Sqlite, "PRAGMA foreign_key_list(items)"),
+            (DbDriver::Sqlite, "PRAGMA database_list"),
+            (DbDriver::Sqlite, "PRAGMA compile_options"),
+            (DbDriver::Mysql, "# lead\nSELECT 1"),
+            (DbDriver::Mysql, "WITH x AS (SELECT 1) SELECT * FROM x"),
+            (DbDriver::Mysql, "SELECT '/*! DELETE FROM t */'"),
+            (DbDriver::Mysql, "SELECT \"/*M! DELETE FROM t */\""),
+            (DbDriver::Snowflake, "LIST @my_stage/delete"),
+            (DbDriver::Snowflake, "SELECT src:a::string FROM t // delete"),
+            (DbDriver::Snowflake, "SELECT 'DELETE' FROM t"),
+        ] {
+            assert!(read_only_query(text, driver), "{driver:?}: {text}");
+        }
+        for (driver, text) in [
+            (DbDriver::Postgres, "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"),
+            (DbDriver::Postgres, "SELECT set_config('x', 'y', true)"),
+            (DbDriver::Postgres, "SELECT nextval('s')"),
+            (DbDriver::Postgres, "SELECT * INTO t2 FROM t"),
+            (DbDriver::Postgres, "UPDATE t SET a = 1"),
+            (DbDriver::Postgres, "SELECT 1; SELECT 2"),
+            (DbDriver::Postgres, "PRAGMA table_info(items)"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode = WAL"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode(WAL)"),
+            (DbDriver::Sqlite, "PRAGMA foreign_keys = ON"),
+            (DbDriver::Sqlite, "PRAGMA user_version = 5"),
+            (DbDriver::Sqlite, "PRAGMA query_only = ON"),
+            (DbDriver::Sqlite, "PRAGMA writable_schema = ON"),
+            (DbDriver::Sqlite, "PRAGMA optimize"),
+            (DbDriver::Sqlite, "PRAGMA wal_checkpoint(TRUNCATE)"),
+            (DbDriver::Sqlite, "PRAGMA main.journal_mode = WAL"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode = WAL; DELETE FROM t"),
+            (DbDriver::Mysql, "SELECT 1 /*! ; DELETE FROM t */"),
+            (DbDriver::Mysql, "SELECT 1 /*M! DELETE FROM t */"),
+            (DbDriver::Mysql, "SELECT /* comment /*! x */ 1 */"),
+            (DbDriver::Mysql, "SELECT * FROM t FOR UPDATE"),
+            (DbDriver::Snowflake, "select system$cancel_query('x')"),
+            (DbDriver::Snowflake, "select * from table(result_scan(last_query_id()))"),
+        ] {
+            assert!(!read_only_query(text, driver), "{driver:?}: {text}");
+        }
+        // The legacy cursor path stays as it was for finite paging.
+        assert!(cursor_statement("SELECT * FROM t"));
+        assert!(!cursor_statement("-- lead\nWITH x AS (SELECT 1) SELECT * FROM x"));
     }
 
     #[test]
@@ -2485,15 +2887,6 @@ mod tests {
     }
 
     #[test]
-    fn starrocks_disables_the_non_constant_sql_mode_handshake() {
-        // MySQL and its other wire-compatible presets keep sqlx's defaults.
-        for vendor in ["", "mysql", "mariadb", "tidb"] {
-            assert_eq!(mysql_mode_flags(vendor), (true, true), "{vendor}");
-        }
-        assert_eq!(mysql_mode_flags("starrocks"), (false, false));
-    }
-
-    #[test]
     fn sqlite_properties_become_pragmas() {
         let s = DataSource { properties: vec![prop("cache_size", "-2000")], ..Default::default() };
         assert_eq!(Setup::of(&s).unwrap().params, [("cache_size".to_owned(), "-2000".to_owned())]);
@@ -2599,5 +2992,393 @@ mod tests {
             assert!(error.message.contains(driver_name(driver)), "{}", error.message);
             assert!(error.message.contains("no read-only session"), "{}", error.message);
         }
+    }
+
+    fn hex_by_format(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(2 + bytes.len() * 2);
+        s.push_str("0x");
+        for b in bytes {
+            s.push_str(&format!("{b:02X}"));
+        }
+        s
+    }
+
+    #[test]
+    fn hex_writes_two_upper_case_digits_per_byte() {
+        assert_eq!(hex(&[]), "0x");
+        assert_eq!(hex(&[0x00, 0x0A, 0xFF]), "0x000AFF");
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(hex(&every), hex_by_format(&every));
+    }
+
+    #[tokio::test]
+    #[ignore = "run for before/after measurements"]
+    async fn hex_benchmark() {
+        use std::hint::black_box;
+
+        fn median(mut times: Vec<std::time::Duration>) -> f64 {
+            times.sort();
+            let mid = times.len() / 2;
+            (times[(times.len() - 1) / 2] + times[mid]).as_secs_f64() * 500.0
+        }
+
+        let data: Vec<u8> = (0..=255).cycle().take(1 << 20).collect();
+        for (name, encode) in [("hex_by_format", hex_by_format as fn(&[u8]) -> String), ("hex", hex)] {
+            let times = (0..20)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(encode(black_box(&data)));
+                    start.elapsed()
+                })
+                .collect();
+            println!("1 MiB {name}: {:.2} ms", median(times));
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("blobs.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (b BLOB)", 1, &cancel).await.unwrap();
+        pool.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+             INSERT INTO t SELECT randomblob(100000) FROM n",
+            1,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let page = pool.execute("SELECT b FROM t", 500, &cancel).await.unwrap();
+            times.push(start.elapsed());
+            assert_eq!(page.rows.len(), 500);
+            assert_eq!(page.rows[0][0].as_ref().map(String::len), Some(200_002));
+        }
+        println!("page 500 x 100 KB: {:.2} ms", median(times));
+    }
+
+    /// Speaks enough of the PostgreSQL wire protocol for a checkout (`SHOW search_path`, ping) and
+    /// for the cancel statement. No real server: the point is pool slots, not query results.
+    async fn fake_postgres(
+        mut socket: tokio::net::TcpStream,
+        cancel_statements: Arc<AtomicUsize>,
+    ) -> std::io::Result<()> {
+        socket.set_nodelay(true)?;
+        let mut len_buf = [0u8; 4];
+        socket.read_exact(&mut len_buf).await?;
+        let startup_len = u32::from_be_bytes(len_buf) as usize;
+        if !(8..=4096).contains(&startup_len) {
+            return Ok(());
+        }
+        let mut startup = vec![0u8; startup_len - 4];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(&pg_startup_ok()).await?;
+        socket.flush().await?;
+        loop {
+            let mut header = [0u8; 5];
+            if socket.read_exact(&mut header).await.is_err() {
+                return Ok(());
+            }
+            let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if len < 4 {
+                return Ok(());
+            }
+            let mut body = vec![0u8; len - 4];
+            if socket.read_exact(&mut body).await.is_err() {
+                return Ok(());
+            }
+            match header[0] {
+                b'Q' => {
+                    let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
+                    if sql.contains("pg_cancel_backend") {
+                        cancel_statements.fetch_add(1, Ordering::SeqCst);
+                    }
+                    socket.write_all(&pg_text_row("public")).await?;
+                    socket.flush().await?;
+                }
+                b'S' => {
+                    socket.write_all(&pg_msg(b'Z', b"I")).await?;
+                    socket.flush().await?;
+                }
+                b'X' => return Ok(()),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn pg_msg(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + body.len());
+        out.push(tag);
+        out.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn pg_startup_ok() -> Vec<u8> {
+        let mut key = [0u8; 8];
+        key[..4].copy_from_slice(&1u32.to_be_bytes());
+        key[4..].copy_from_slice(&1u32.to_be_bytes());
+        let mut out = pg_msg(b'R', &0i32.to_be_bytes());
+        out.extend(pg_msg(b'K', &key));
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    fn pg_text_row(value: &str) -> Vec<u8> {
+        pg_text_rows(&[value])
+    }
+
+    fn pg_text_rows(values: &[&str]) -> Vec<u8> {
+        let mut desc = Vec::new();
+        desc.extend_from_slice(&1u16.to_be_bytes());
+        desc.extend_from_slice(b"result\0");
+        desc.extend_from_slice(&0u32.to_be_bytes());
+        desc.extend_from_slice(&0i16.to_be_bytes());
+        desc.extend_from_slice(&25u32.to_be_bytes());
+        desc.extend_from_slice(&(-1i16).to_be_bytes());
+        desc.extend_from_slice(&(-1i32).to_be_bytes());
+        desc.extend_from_slice(&0i16.to_be_bytes());
+        let mut out = pg_msg(b'T', &desc);
+        for value in values {
+            let mut row = Vec::new();
+            row.extend_from_slice(&1u16.to_be_bytes());
+            row.extend_from_slice(&(value.len() as i32).to_be_bytes());
+            row.extend_from_slice(value.as_bytes());
+            out.extend(pg_msg(b'D', &row));
+        }
+        out.extend(pg_msg(b'C', b"SELECT 1\0"));
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    fn pg_command_ok() -> Vec<u8> {
+        let mut out = pg_msg(b'C', b"SET\0");
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    /// Every pool slot is checked out. Cancel must open its own connection (`dedicated_connection`)
+    /// and return without waiting out `connection_timeout` on `Pool::get` / `Held::acquire`.
+    #[tokio::test]
+    async fn cancel_query_does_not_take_a_pool_slot_when_every_slot_is_held() {
+        use tokio::net::TcpListener;
+
+        const SLOTS: u32 = 2;
+        // Long enough that a checkout blocked on a full pool fails the bound below.
+        let blocked_for = Duration::from_secs(3);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let cancel_statements = Arc::new(AtomicUsize::new(0));
+        let opened_task = Arc::clone(&opened);
+        let cancel_task = Arc::clone(&cancel_statements);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                opened_task.fetch_add(1, Ordering::SeqCst);
+                let cancel_statements = Arc::clone(&cancel_task);
+                tokio::spawn(async move {
+                    let _ = fake_postgres(socket, cancel_statements).await;
+                });
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let manager = PgManager {
+            options: PostgresOptions {
+                connection: PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("postgres")
+                    .database("postgres")
+                    .ssl_mode(PgSslMode::Disable),
+                read_only: PgReadOnly::Off,
+                local_settings: Arc::<[String]>::from([]),
+            },
+            init: Arc::new(Vec::new()),
+            timeout: blocked_for,
+        };
+        let inner = Bb8Pool::builder()
+            .max_size(SLOTS)
+            .connection_timeout(blocked_for)
+            .retry_connection(false)
+            .build_unchecked(manager);
+        let pool = Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) });
+        let mut held = Vec::with_capacity(SLOTS as usize);
+        for _ in 0..SLOTS {
+            held.push(Held::acquire(&pool).await.unwrap_or_else(|e| panic!("checkout: {e}")));
+        }
+        assert_eq!(opened.load(Ordering::SeqCst), SLOTS as usize, "filling the pool opened one connection per slot");
+
+        let started = Instant::now();
+        pool.cancel_query("SELECT pg_cancel_backend(1)".into()).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "cancel waited {elapsed:?}; checking out a pooled connection blocks until the {blocked_for:?} timeout"
+        );
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            SLOTS as usize + 1,
+            "cancel must open a dedicated connection and not a pooled one"
+        );
+        assert_eq!(
+            cancel_statements.load(Ordering::SeqCst),
+            1,
+            "the cancel statement never reached a connection outside the pool"
+        );
+        let Pool::Postgres(server) = &pool else { unreachable!("postgres pool") };
+        let state = server.inner.state();
+        assert_eq!(state.connections, SLOTS, "the dedicated connection took a pool slot");
+        assert_eq!(state.idle_connections, 0, "a held slot was returned while cancel ran");
+        drop(held);
+    }
+
+    /// Fake PostgreSQL that can leave a first page unread: a query tagged `undrained_page`
+    /// returns more rows than the page, and every accepted socket is counted.
+    async fn fake_postgres_pages(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+        socket.set_nodelay(true)?;
+        let mut len_buf = [0u8; 4];
+        socket.read_exact(&mut len_buf).await?;
+        let startup_len = u32::from_be_bytes(len_buf) as usize;
+        if !(8..=4096).contains(&startup_len) {
+            return Ok(());
+        }
+        let mut startup = vec![0u8; startup_len - 4];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(&pg_startup_ok()).await?;
+        socket.flush().await?;
+        loop {
+            let mut header = [0u8; 5];
+            if socket.read_exact(&mut header).await.is_err() {
+                return Ok(());
+            }
+            let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if len < 4 {
+                return Ok(());
+            }
+            let mut body = vec![0u8; len - 4];
+            if socket.read_exact(&mut body).await.is_err() {
+                return Ok(());
+            }
+            match header[0] {
+                b'Q' => {
+                    let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
+                    let reply = if sql.contains("undrained_page") {
+                        pg_text_rows(&["keep", "leftover-a", "leftover-b", "leftover-c"])
+                    } else if sql.to_ascii_uppercase().contains("SHOW SEARCH_PATH") {
+                        pg_text_row("public")
+                    } else if sql.to_ascii_uppercase().starts_with("SET ") {
+                        pg_command_ok()
+                    } else {
+                        pg_text_row("1")
+                    };
+                    socket.write_all(&reply).await?;
+                    socket.flush().await?;
+                }
+                b'S' => {
+                    socket.write_all(&pg_msg(b'Z', b"I")).await?;
+                    socket.flush().await?;
+                }
+                b'X' => return Ok(()),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    async fn postgres_page_pool() -> (Pool, Arc<AtomicUsize>, u16) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let opened_task = Arc::clone(&opened);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                opened_task.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = fake_postgres_pages(socket).await;
+                });
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let manager = PgManager {
+            options: PostgresOptions {
+                connection: PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("postgres")
+                    .database("postgres")
+                    .ssl_mode(PgSslMode::Disable),
+                read_only: PgReadOnly::Off,
+                local_settings: Arc::<[String]>::from([]),
+            },
+            init: Arc::new(Vec::new()),
+            timeout: Duration::from_secs(5),
+        };
+        let inner = Bb8Pool::builder().max_size(1).connection_timeout(Duration::from_secs(5)).build_unchecked(manager);
+        (
+            Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) }),
+            opened,
+            port,
+        )
+    }
+
+    /// After a first page is left unread, the ordinary pool must not hand that connection
+    /// to the next borrower (leftover rows or a protocol error from the previous stream).
+    #[tokio::test]
+    async fn undrained_first_page_is_not_reused_by_the_ordinary_pool() {
+        let (pool, opened, port) = postgres_page_pool().await;
+        let cancel = CancellationToken::new();
+        let first = pool.execute_from("SELECT 'undrained_page'", 0, 1, &cancel).await.expect("first page");
+        assert_eq!(first.rows, vec![vec![Some("keep".into())]]);
+        assert!(first.has_more);
+        assert_eq!(opened.load(Ordering::SeqCst), 1, "the first page opened one connection");
+
+        let next = pool.execute("SELECT 1", 1, &cancel).await.expect("next query");
+        assert_eq!(next.rows, vec![vec![Some("1".into())]], "next query saw leftover rows: {:?}", next.rows);
+        assert_eq!(opened.load(Ordering::SeqCst), 2, "the undrained connection was returned to the pool and reused");
+
+        // Selected-schema path in `DbManager::run_paged`: schema applied, then the same pool release.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
+        let db = crate::DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+        db.save_sources(vec![DataSource {
+            id: "p".into(),
+            name: "postgres".into(),
+            driver: DbDriver::Postgres,
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "postgres".into(),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+        db.set_password("p", Some(String::new()), false).await.unwrap();
+        let page =
+            db.execute_from("p", "SELECT 'undrained_page'", 0, 1, &cancel, Some("app")).await.expect("schema page");
+        assert_eq!(page.rows, vec![vec![Some("keep".into())]]);
+        assert!(page.has_more);
+        let opened_after_page = opened.load(Ordering::SeqCst);
+        let after_schema = db.execute("p", "SELECT 1", 1, &cancel).await.expect("query after schema page");
+        assert_eq!(
+            after_schema.rows,
+            vec![vec![Some("1".into())]],
+            "schema path saw leftover rows: {:?}",
+            after_schema.rows
+        );
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            opened_after_page + 1,
+            "the selected-schema path returned an undrained connection to the pool"
+        );
     }
 }

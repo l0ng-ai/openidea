@@ -1,31 +1,68 @@
-/** The phone app: pairing and the project list first, then the workbench of the chosen project. */
-import ReactDOM from "react-dom/client";
-import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState, type ComponentType } from "react";
+import { mountWindowRoot } from "../windowBoot";
 import { useProject } from "@/platform/project";
-import { hideSplash } from "@/platform/splash";
 import type { ProjectInfo } from "@/platform/ipc";
+import { registerWorkbenchBanner } from "@/workbench/contributions";
+import { applyThemeAttributes, prefersLight, STARTUP_THEME_KEY, subscribeScheme } from "@/workbench/theme";
+import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { applyPhoneZoom, loadPhoneZoom } from "@/platform/zoom";
+
+function hasSavedStartupTheme(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STARTUP_THEME_KEY) ?? "null");
+    if (saved?.theme === "light" || saved?.theme === "dark") return true;
+    const plugin = JSON.parse(localStorage.getItem("openidea.pluginTheme") ?? "null");
+    return typeof plugin?.id === "string";
+  } catch {
+    return false;
+  }
+}
 
 export function bootPhone(): void {
   installPhoneViewport();
+  document.documentElement.style.setProperty("--phone-hit", navigator.userAgent.includes("Android") ? "48px" : "44px");
+  if (!useProject.getState().project && !hasSavedStartupTheme())
+    applyThemeAttributes(prefersLight() ? "light" : "dark");
   installAndroidSystemBars();
-  // File choosers browse the desktop's files, where every command runs.
   setCommandsRunElsewhere(true);
+  applyPhoneZoom(loadPhoneZoom());
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
-  const container = document.getElementById("root") as HTMLElement;
-  const gate = ReactDOM.createRoot(container);
+  registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
+  mountWindowRoot(PhoneApp);
+}
+
+function PhoneApp() {
+  const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
+  const hasProject = useProject((s) => s.project !== null);
+  const startup = useRef<Promise<ComponentType> | null>(null);
+  useEffect(() => {
+    if (hasProject || hasSavedStartupTheme()) return;
+    const apply = () => applyThemeAttributes(prefersLight() ? "light" : "dark");
+    apply();
+    return subscribeScheme(apply);
+  }, [hasProject]);
+  useEffect(() => {
+    void import("../workbenchBoot").catch((e: unknown) => console.warn("Cannot preload workbench", e));
+  }, []);
+
   const opened = async (project: ProjectInfo) => {
-    gate.unmount();
     useProject.setState({ project, settings: project.settings, lightEdit: false });
-    const { bootWorkbenchWindow } = await import("../workbenchBoot");
-    await bootWorkbenchWindow();
-    // A dropped link closes this phone's windows on the desktop: start over, which connects
-    // again and goes back into the project (or says the computer can't be reached).
-    void listen("phone://disconnected", () => location.reload());
+    startup.current ??= import("../workbenchBoot")
+      .then((m) => m.initializeWorkbenchWindow({ phone: true }))
+      .catch((error) => {
+        startup.current = null;
+        throw error;
+      });
+    const view = await startup.current;
+    setWorkbench(() => view);
   };
-  gate.render(<PhoneGate onOpened={(p) => void opened(p)} />);
-  hideSplash();
+  return (
+    <PhoneGate visible={!hasProject || !Workbench} onOpened={opened}>
+      {Workbench && hasProject && <Workbench />}
+    </PhoneGate>
+  );
 }

@@ -1,0 +1,21 @@
+[package]
+name = "cargo-targets"
+version = "0.1.0"
+edition = "2021"
+autoexamples = false
+autotests = false
+
+[[example]]
+name = "bb"
+path = "examples/aa/bb.rs"
+
+[[test]]
+name = "declared-test"
+path = "tests/declared/case.rs"
+
+[[bench]]
+name = "declared-bench"
+path = "benches/custom/run.rs"
+harness = false
+
+[workspace]

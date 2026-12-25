@@ -18,3 +18,9 @@ encoding_rs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "transport"
+harness = false

@@ -22,6 +22,8 @@ pub mod scope;
 pub mod simulator;
 pub mod tomcat;
 mod utf8;
+#[cfg(windows)]
+mod windows_console;
 pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
@@ -32,7 +34,10 @@ pub use detect::cmake::cache as cmake_cache;
 pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
-pub use process::{DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
+pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
+pub use utf8::OutputDecoder;
+#[cfg(windows)]
+pub use windows_console::run_interrupt_helper;
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -299,10 +304,19 @@ pub struct RunAttach {
 
 pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_external_detection};
 
+/// What a Python run gets unless its configuration sets it: unbuffered output, and the variable
+/// loguru, colorama and others read to print colours although the console is a pipe.
+pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_HOSTED", "1")];
+
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
-/// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
+/// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+}
+
+/// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
+pub fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    detect::hides_detected_kind(root, kind)
 }
 
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),
@@ -348,9 +362,10 @@ pub fn detect_cmake(
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -398,9 +413,9 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
     }
 }
 
-/// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
-pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
-    detect::detect_builds(root, dirs)
+/// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
+pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
+    detect::detect_builds(root, maven, gradle)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.
@@ -456,6 +471,12 @@ fn strings(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>)
 /// Complete environment for a preparatory tool belonging to this run configuration.
 pub fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
     process::resolved_env(root, config)
+}
+
+/// What `config` sets for its process: its `.env` files, its own variables and the search path
+/// its program is found on. Unlike [`resolved_env`], without the inherited variables.
+pub fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    process::configured_env(root, config)
 }
 
 /// Run configurations from another IDE's project file (`.vscode/launch.json`), not yet saved:

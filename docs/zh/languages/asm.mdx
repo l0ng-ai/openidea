@@ -1,0 +1,26 @@
+---
+title: "Assembly"
+description: "通过 asm-lsp 语言服务器支持 NASM、GAS 和 Go 方言的汇编。"
+---
+
+OpenIDEA 识别汇编文件（`.asm` 对应 NASM，`.s` 对应 GAS，大小写不敏感，`.S` 也被覆盖），并通过 [asm-lsp](https://github.com/bergercookie/asm-lsp) 提供代码智能：指令和寄存器的悬停文档、补全、转到定义、引用和诊断，覆盖 NASM、GAS 和 Go 三种风格。没有内置的 tree-sitter 语法，文件使用类 C 的高亮模式。其他语言见[支持矩阵](/zh/languages/index)。
+
+## 语言服务器
+
+| 服务器    | 启用条件                                       |
+| --------- | ---------------------------------------------- |
+| `asm-lsp` | 默认。无根标记：IDE 以项目根目录作为工作区根。 |
+
+IDE 不负责安装 asm-lsp。当它不在 `PATH` 上时，通知会给出安装提示：`cargo install asm-lsp`。也可以在 **设置 › 语言和框架 › 语言服务器** 中指向自己的可执行文件。
+
+## 环境配置
+
+asm-lsp 会从项目中读取它自己的可选 `.asm-lsp.toml` 和 `compile_flags.txt`，用于选择它服务的指令集和方言。这些文件属于服务器而非 OpenIDEA，格式见 asm-lsp 的 README。
+
+服务器还要求项目是一个 git 仓库，没有 git 仓库的临时文件夹得不到任何回答。
+
+## 限制
+
+- 没有大纲和代码折叠：没有内置的汇编 tree-sitter 语法。
+- 对 NASM `equ` 标签的悬停回答 "no information available"，这是 asm-lsp 的限制。
+- 没有行注释开关：`;` 在 NASM 中是注释，但在 x86 GAS 中用于分隔语句，`#` 在 AArch64 上是立即数前缀。

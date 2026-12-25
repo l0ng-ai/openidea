@@ -62,7 +62,7 @@ beforeEach(() => {
   mocks.launch.mockResolvedValue(null);
   mocks.dirty.mockReturnValue(false);
   mocks.save.mockResolvedValue(undefined);
-  mocks.handOff.mockImplementation(async (_parent: string, save: () => Promise<void>) => save());
+  mocks.handOff.mockResolvedValue(undefined);
   mocks.dispose.mockResolvedValue(undefined);
   mocks.ask.mockResolvedValue({ button: "cancel" });
   useProject.setState({ project: null, settings: { files: { autoSave: false } } as never });
@@ -92,7 +92,7 @@ it("keeps the window and unsaved local edits when closing is cancelled or saving
   const event = { preventDefault: vi.fn() };
   await mocks.closeRequested!(event);
   expect(event.preventDefault).toHaveBeenCalled();
-  expect(mocks.save).not.toHaveBeenCalled();
+  expect(mocks.handOff).not.toHaveBeenCalled();
   expect(mocks.destroy).not.toHaveBeenCalled();
   // The project window waiting to close stops.
   expect(mocks.emit).toHaveBeenCalledWith(
@@ -101,7 +101,7 @@ it("keeps the window and unsaved local edits when closing is cancelled or saving
     expect.objectContaining({ label: "deployment-project-2", closed: false }),
   );
   mocks.ask.mockResolvedValue({ button: "save" });
-  mocks.save.mockRejectedValueOnce(new Error("Disk full"));
+  mocks.handOff.mockRejectedValueOnce(new Error("Disk full"));
   await mocks.closeRequested!(event);
   expect(mocks.error).toHaveBeenCalledWith("Cannot close deployment comparison", "Disk full");
   expect(mocks.dispose).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ it("keeps the window and unsaved local edits when closing is cancelled or saving
   expect(mocks.cancel).toHaveBeenCalledOnce();
   expect(mocks.dispose).toHaveBeenCalledOnce();
   expect(mocks.destroy).toHaveBeenCalledOnce();
-  expect(mocks.save.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.destroy.mock.invocationCallOrder[0]!);
+  expect(mocks.handOff.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.destroy.mock.invocationCallOrder[0]!);
 });
 
 it("hands unsaved read-only documents to the project window before releasing them, and stays open when it cannot", async () => {
@@ -118,14 +118,23 @@ it("hands unsaved read-only documents to the project window before releasing the
   const event = { preventDefault: vi.fn() };
   mocks.handOff.mockRejectedValueOnce(new Error("File is read-only: /p/a.php"));
   await mocks.closeRequested!(event);
-  expect(mocks.handOff).toHaveBeenCalledWith("project-2", mocks.save);
+  expect(mocks.handOff).toHaveBeenCalledWith("project-2", false);
   expect(mocks.error).toHaveBeenCalledWith("Cannot close deployment comparison", "File is read-only: /p/a.php");
   expect(mocks.cancel).not.toHaveBeenCalled();
   expect(mocks.dispose).not.toHaveBeenCalled();
   expect(mocks.destroy).not.toHaveBeenCalled();
   await mocks.closeRequested!(event);
-  // The closing save goes through the handoff, which saves with the window's own save.
-  expect(mocks.save).toHaveBeenCalled();
   expect(mocks.handOff.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.dispose.mock.invocationCallOrder[0]!);
   expect(mocks.destroy).toHaveBeenCalledOnce();
+});
+
+it("saves as the prompt asked, though autosave turns on while the prompt is open", async () => {
+  mocks.dirty.mockReturnValue(true);
+  mocks.ask.mockImplementationOnce(async () => {
+    useProject.setState({ settings: { files: { autoSave: true } } as never });
+    return { button: "save" };
+  });
+  stop = activateDeploymentWindow("project-2");
+  await mocks.closeRequested!({ preventDefault: vi.fn() });
+  expect(mocks.handOff).toHaveBeenCalledWith("project-2", false);
 });

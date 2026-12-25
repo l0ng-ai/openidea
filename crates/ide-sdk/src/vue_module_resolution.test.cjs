@@ -11,6 +11,7 @@
 // resolves; SKIP (exit 0) without TypeScript; anything else fails.
 
 const fs = require("node:fs");
+const assert = require("node:assert/strict");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -108,9 +109,14 @@ const host = {
 };
 
 // Load the plugin the way tsserver does: require the factory, call `create`.
-plugin({ typescript: ts }).create({ languageService: {}, languageServiceHost: host });
+plugin({ typescript: ts }).create({
+  languageService: {},
+  languageServiceHost: host,
+});
 
-const options = { paths: { "@/*": [`${root.split(path.sep).join("/")}/src/*`] } };
+const options = {
+  paths: { "@/*": [`${root.split(path.sep).join("/")}/src/*`] },
+};
 // Module literals are real StringLiteral AST nodes in tsserver (`getModeForUsageLocation`
 // walks their parents); build one per specifier.
 const literal = (specifier) => {
@@ -160,6 +166,102 @@ if (detail && detail.extension !== ".ts") {
   console.error(`FAIL script extension: got ${JSON.stringify(detail.extension)}, expected ".ts" (lang="ts")`);
 }
 
+// Non-Vue assets, Vite queries, and virtual schemes must not trigger `.vue` probing, and
+// per-projectVersion caching must serve repeated lookups and invalidate when the version bumps.
+{
+  let projectVersion = "1";
+  let vueProbes = 0;
+  let readCalls = 0;
+  const trackedHost = {
+    ...sysHost,
+    getProjectVersion: () => projectVersion,
+    fileExists(fileName) {
+      if (fileName.endsWith(".vue")) {
+        vueProbes++;
+      }
+      return sysHost.fileExists(fileName);
+    },
+    readFile(fileName) {
+      if (fileName.endsWith(".vue")) {
+        readCalls++;
+      }
+      return sysHost.readFile(fileName);
+    },
+    resolveModuleNameLiterals(moduleLiterals) {
+      return moduleLiterals.map(() => ({ resolvedModule: undefined }));
+    },
+  };
+  plugin({ typescript: ts }).create({
+    languageService: {},
+    languageServiceHost: trackedHost,
+  });
+  const resolveTracked = (specifier) =>
+    trackedHost.resolveModuleNameLiterals([literal(specifier)], importer, undefined, options, importerSourceFile)[0]
+      .resolvedModule;
+
+  for (const skipped of ["./styles.scss", "./logo.svg", "./bg.png", "@/components/Button?raw", "virtual:uno.css"]) {
+    assert.equal(resolveTracked(skipped), undefined, `skipped ${skipped}`);
+  }
+  assert.equal(vueProbes, 0, "non-Vue assets/queries/schemes should not probe .vue files");
+
+  const first = resolveTracked("@/components/DetailLayout");
+  assert.equal(first?.resolvedFileName, slash(indexVue));
+  assert.equal(first?.extension, ".ts");
+  assert.equal(readCalls, 1);
+
+  // Repeated lookup in the same project version hits both module-resolution and script-ext caches.
+  const probesAfterFirst = vueProbes;
+  const second = resolveTracked("@/components/DetailLayout");
+  assert.equal(second?.resolvedFileName, slash(indexVue));
+  assert.equal(second?.extension, ".ts");
+  assert.equal(vueProbes, probesAfterFirst, "cached resolution should not re-probe disk");
+  assert.equal(readCalls, 1, "cached scriptExtension should not re-read .vue file");
+
+  // Negative lookup turns positive once a new .vue file is created and projectVersion increments.
+  assert.equal(resolveTracked("@/components/Late"), undefined);
+  const lateVue = writeVue("components/Late.vue", "<script setup>defineExpose({ late: true });</script>\n");
+  projectVersion = "2";
+  const late = resolveTracked("@/components/Late");
+  assert.equal(late?.resolvedFileName, slash(lateVue));
+  assert.equal(late?.extension, ".js");
+}
+
+// The resolved package owns the declaration, including in a workspace with multiple Vue versions.
+const declaration = [
+  "  extend<Data, Methods, Computed, PropNames extends string = never>(options?: A): X;",
+  "  extend<Data, Methods, Computed, Props>(options?: B): Y;",
+  "  extend<Props>(definition: C): Z;",
+].join("\n");
+const original = ts.ScriptSnapshot.fromString(declaration);
+const snapshots = { ...sysHost, getScriptSnapshot: () => original };
+plugin({ typescript: ts }).create({
+  languageService: {},
+  languageServiceHost: snapshots,
+});
+for (const [name, version] of [
+  ["vue", "2.6.10"],
+  ["vue", "2.7.16"],
+  ["vue", "3.5.0"],
+  ["other", "2.6.10"],
+]) {
+  const dir = path.join(root, version, "node_modules", name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version }));
+  const snapshot = snapshots.getScriptSnapshot(path.join(dir, "types/vue.d.ts"));
+  if (name === "vue" && version === "2.6.10") {
+    assert.equal(
+      snapshot.getText(0, snapshot.getLength()),
+      [
+        "  extend<Data = unknown, Methods = unknown, Computed = unknown, PropNames extends string = never>(options?: A): X;",
+        "  extend<Data = unknown, Methods = unknown, Computed = unknown, Props = unknown>(options?: B): Y;",
+        "  extend<Props>(definition: C): Z;",
+      ].join("\n"),
+    );
+  } else {
+    assert.equal(snapshot, original);
+  }
+  assert.equal(snapshots.getScriptSnapshot(path.join(dir, "types/options.d.ts")), original);
+}
 fs.rmSync(root, { recursive: true, force: true });
 if (failures > 0 || mixed === undefined) {
   console.error(`${failures} failure(s)`);

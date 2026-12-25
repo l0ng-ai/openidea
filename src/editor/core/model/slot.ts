@@ -33,11 +33,19 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { showContextMenu } from "@/ui";
+import { usePlatform } from "@/platform/platformInfo";
+import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
-import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import {
+  effectiveAppearance,
+  fontZoomVersion,
+  localAppearanceField,
+  setLocalAppearance,
+  showSharedFontZoom,
+  type LocalAppearanceKey,
+} from "../cm/prefs";
 import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
-import { openideaHighlightStyle } from "../cm/highlight";
-import { syntaxHighlighting } from "@codemirror/language";
+import { boundedSyntaxHighlighting } from "../cm/boundedHighlighting";
 import { markdownImageFolds } from "../cm/folding";
 import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
@@ -47,6 +55,7 @@ import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
 export interface SlotHost {
+  locateTab?(tabId: string): { tab: { input: { path?: string } } } | null;
   onFocus(slot: EditorSlot): void;
   onBlur(slot: EditorSlot): void;
   /** `navigatedFrom`: the caret before a navigation transaction (mouse click, find, jump…). */
@@ -101,6 +110,11 @@ function tooltipHostElement(): HTMLElement {
   return tooltipHost;
 }
 
+/** Destroys all detached background views, keeping their EditorState. */
+export function releaseKeptViews(): number {
+  return EditorSlot.releaseKeptViews();
+}
+
 export class EditorSlot {
   private stored: EditorState;
   private historyTarget: WorkspaceHistoryTarget;
@@ -121,6 +135,8 @@ export class EditorSlot {
   private pendingReveal: Reveal | null = null;
   /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
   private restoredScroll = false;
+  /** `fontZoomVersion` when the view was last shown. */
+  private zoomVersion = fontZoomVersion();
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -228,7 +244,7 @@ export class EditorSlot {
   setHighlightingLevel(level: HighlightingLevel): void {
     this.reconfigure([
       setHighlightingLevel.of(level),
-      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+      compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
     ]);
   }
 
@@ -248,6 +264,7 @@ export class EditorSlot {
 
   private slotExtensions() {
     return [
+      usePlatform.getState().os === "linux" ? alignScrollOnWayland : [],
       this.model.manager.workspaceHistory.extension(this.historyTarget),
       documentSynced.of(() => this.model.sync.whenIdle()),
       EditorView.updateListener.of((u) => {
@@ -280,10 +297,19 @@ export class EditorSlot {
         // Gutters sit outside the content DOM. Gutter extensions with their own menu (breakpoints,
         // annotations) handle the event first and prevent its default.
         const onContextMenu = (e: MouseEvent) => {
-          if (e.defaultPrevented || !inGutterMenuArea(e.target)) return;
-          e.preventDefault();
-          const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
-          showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+          if (e.defaultPrevented) return;
+          if (inGutterMenuArea(e.target)) {
+            e.preventDefault();
+            const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
+            showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+            return;
+          }
+          // The content DOM's own handler opens the menu over text. Widgets that ignore events
+          // (Code Vision rows, inlay hints) and blank space beside or below the text leave it
+          // unhandled; they still belong to the editor menu, not the generic text-field menu.
+          const target = e.target instanceof Element ? e.target : null;
+          if (!target || !view.scrollDOM.contains(target) || target.closest("input, textarea")) return;
+          this.host.onContextMenu(this, e);
         };
         view.dom.addEventListener("contextmenu", onContextMenu);
         return { destroy: () => view.dom.removeEventListener("contextmenu", onContextMenu) };
@@ -302,9 +328,10 @@ export class EditorSlot {
       this.kept = null;
       keptSlots.splice(keptSlots.indexOf(this), 1);
       parent.appendChild(kept.dom);
-      // Detached, it lost its scroll offset.
-      kept.scrollDOM.scrollTop = this.scrollPos.top;
-      kept.scrollDOM.scrollLeft = this.scrollPos.left;
+      // Detached, it lost its scroll offset. A zero offset needs no restore: writing scrollTop
+      // forces a layout of the reattached editor even when it stays at the top.
+      if (this.scrollPos.top) kept.scrollDOM.scrollTop = this.scrollPos.top;
+      if (this.scrollPos.left) kept.scrollDOM.scrollLeft = this.scrollPos.left;
       view = this.view = kept;
       this.syncContributions();
       // Plugins that skipped work while it was hidden catch up.
@@ -319,7 +346,14 @@ export class EditorSlot {
       if (this.scroll) view.dispatch({ effects: this.scroll });
     }
     this.scroll = null;
-    this.handle = { view, ctx: this.model.ctx(), tabId: this.tabId };
+    showSharedFontZoom(view, this.zoomVersion);
+    const path = this.host.locateTab?.(this.tabId)?.tab.input.path;
+    this.handle = {
+      view,
+      ctx: this.model.ctx(),
+      tabId: this.tabId,
+      tabPath: path && path !== this.model.path && this.model.paths.has(path) ? path : undefined,
+    };
     _addEditor(this.handle);
     if (this.pendingReveal) {
       const r = this.pendingReveal;
@@ -336,12 +370,20 @@ export class EditorSlot {
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
     this.view = null;
+    this.zoomVersion = fontZoomVersion();
     this.kept = view;
     if (!keep) return this.release();
     view.dom.remove();
     this.tooltipLayer?.remove();
     keptSlots.push(this);
     if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+  }
+
+  /** Destroys every hidden tab's detached view while preserving its EditorState. */
+  static releaseKeptViews(): number {
+    const count = keptSlots.length;
+    while (keptSlots.length) keptSlots[0]!.release();
+    return count;
   }
 
   /** Destroys the kept view, keeping its state. */

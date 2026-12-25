@@ -1,5 +1,6 @@
 /** Coverage data as the views need it: which configurations can run with coverage, the directory tree, percentages. */
 import type { CoverageSuite, FileCoverage, RunConfig } from "@/platform/ipc";
+import { isJvmApplication } from "@/platform/javaLaunch";
 
 /** File name of a command without a Windows executable extension. */
 export function programName(command: string): string {
@@ -13,22 +14,36 @@ const runsJvmTests = (args: readonly string[]) =>
     return ["test", "verify", "check", "integrationTest"].includes(task) || a.startsWith("-Dtest=") || a === "--tests";
   });
 
+/** An Application or Spring Boot configuration: its coverage is planned once the classpath is resolved. */
+export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">): boolean {
+  return isJvmApplication(config) && !config.isTest;
+}
+
 /**
  * Whether a coverage runner is known for `config` (cheap; the backend decides for real):
- * cargo test / run / nextest, go test, Maven / Gradle tests, package.json test scripts,
- * Node.js programs, Python and Ruby (scripts, rspec, test rake tasks).
+ * cargo test / run / nextest, go test / run, Go Build that runs the program, Maven / Gradle tests, package.json test scripts,
+ * Node.js programs, Deno tests, programs and tasks, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
  */
-export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
+export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest" | "params">): boolean {
+  if (coversJavaApplication(config)) return true;
   if (config.kind === "xcode-test") return true;
   const program = programName(config.command);
   const args = config.args;
+  if (config.kind === "phpunit") {
+    const runner = /(^|[/\\])php(\.exe)?$/.test(config.command) ? args[0] : config.command;
+    if (runner && /(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$/.test(runner)) return true;
+  }
   switch (program) {
     case "cargo": {
       const sub = args.find((a) => !a.startsWith("+"));
       return sub === "test" || sub === "run" || sub === "nextest";
     }
     case "go":
-      return args[0] === "test";
+      return (
+        args[0] === "test" ||
+        args[0] === "run" ||
+        (args[0] === "build" && config.params?.goKind === "build" && config.params.runAfterBuild === "true")
+      );
     case "dotnet":
       return config.kind === "dotnet-test" || args[0] === "test";
     case "mvn":
@@ -46,6 +61,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
     case "tsx":
     case "ts-node":
       return true;
+    case "deno":
+      return ["test", "run", "task"].includes(args[0] ?? "");
     case "ruby":
     case "rspec":
       return true;
@@ -93,9 +110,18 @@ const join = (a: string, b: string) => (a ? `${a.replace(/\/$/, "")}/${b}` : b);
 /**
  * The files of `suite` as a directory tree relative to `root` (files elsewhere
  * under their absolute directories); single-child directory chains are compacted
- * (`src/main/java/com/x`) and every directory sums its files.
+ * (`src/main/java/com/x`) and every directory sums its files. `hideFullyCovered` (IDEA's Hide Fully Covered
+ * Classes) leaves out files whose lines and branches are all covered or that have nothing to cover, `onlyFiles`
+ * (IDEA's Show Only Modified) the files not in it, and both the directories left empty; directories still sum
+ * all their files.
  */
-export function coverageTree(suite: CoverageSuite, root: string, compactDirs = true): CoverageNode[] {
+export function coverageTree(
+  suite: CoverageSuite,
+  root: string,
+  compactDirs = true,
+  hideFullyCovered = false,
+  onlyFiles: ReadonlySet<string> | null = null,
+): CoverageNode[] {
   const top: CoverageNode = {
     path: root,
     name: "",
@@ -158,8 +184,71 @@ export function coverageTree(suite: CoverageSuite, root: string, compactDirs = t
     }
     return { ...cur, children: cur.children.map(compact) };
   };
+  const keep = (n: CoverageNode) =>
+    (!hideFullyCovered || n.linesCovered < n.linesTotal || n.branchesCovered < n.branchesTotal) &&
+    (!onlyFiles || onlyFiles.has(n.path));
+  const filter = (nodes: CoverageNode[]): CoverageNode[] =>
+    nodes.flatMap((n) => {
+      if (!n.dir) return keep(n) ? [n] : [];
+      const children = filter(n.children);
+      return children.length ? [{ ...n, children }] : [];
+    });
   sum(top);
-  return compactDirs ? top.children.map(compact) : top.children;
+  const shown = hideFullyCovered || onlyFiles ? filter(top.children) : top.children;
+  return compactDirs ? shown.map(compact) : shown;
+}
+
+/**
+ * Lines of the same file in two suites: hits add up, a line only one of them has is kept. With `blocks`
+ * (neither suite has branches) counts are of a line's blocks, left out when all of them ran.
+ */
+function mergeFile(a: FileCoverage, b: FileCoverage, blocks: boolean): FileCoverage {
+  const complete = (l: FileCoverage["lines"][number]) => blocks && l.hits > 0 && l.branchesTotal === 0;
+  const byLine = new Map(a.lines.map((l) => [l.line, l]));
+  for (const l of b.lines) {
+    const other = byLine.get(l.line);
+    if (!other) {
+      byLine.set(l.line, l);
+      continue;
+    }
+    const all = complete(other) || complete(l);
+    byLine.set(l.line, {
+      line: l.line,
+      // The backend counts hits in 32 bits.
+      hits: Math.min(other.hits + l.hits, 0xffffffff),
+      branchesTotal: all ? 0 : Math.max(other.branchesTotal, l.branchesTotal),
+      // Suites only count branches, so which ones each run took is unknown: at least the larger count.
+      branchesCovered: all ? 0 : Math.max(other.branchesCovered, l.branchesCovered),
+    });
+  }
+  const lines = [...byLine.values()].sort((x, y) => x.line - y.line);
+  return {
+    path: a.path,
+    lines,
+    linesTotal: lines.length,
+    linesCovered: lines.filter((l) => l.hits > 0).length,
+    branchesTotal: lines.reduce((n, l) => n + l.branchesTotal, 0),
+    branchesCovered: lines.reduce((n, l) => n + l.branchesCovered, 0),
+  };
+}
+
+/** Several suites as one (IDEA's merged results): a line is covered if any of them executed it. */
+export function mergeSuites(suites: readonly CoverageSuite[]): CoverageSuite {
+  const files = new Map<string, { file: FileCoverage; hasBranches: boolean }>();
+  // Suites that count blocks first, among themselves, so the order of the suites doesn't matter.
+  const ordered = [...suites].sort((a, b) => Number(a.hasBranches) - Number(b.hasBranches));
+  for (const { files: own, hasBranches } of ordered) {
+    for (const file of own) {
+      const other = files.get(file.path);
+      const branches = hasBranches || !!other?.hasBranches;
+      files.set(file.path, { file: other ? mergeFile(other.file, file, !branches) : file, hasBranches: branches });
+    }
+  }
+  return {
+    runner: [...new Set(suites.map((s) => s.runner))].join(", "),
+    hasBranches: suites.some((s) => s.hasBranches),
+    files: [...files.values()].map((f) => f.file),
+  };
 }
 
 export type SortKey = "name" | "lines" | "branches";

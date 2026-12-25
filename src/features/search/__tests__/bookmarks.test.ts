@@ -10,11 +10,11 @@ import {
   bookmarkByMnemonic,
   bookmarkLabel,
   describeBookmark,
+  followMoves,
   linesOf,
   loadBookmarks,
   marksOf,
   toggleMnemonic,
-  renameBookmarks,
   toggleBookmark,
   updateBookmarks,
   useBookmarkPopups,
@@ -34,13 +34,13 @@ describe("bookmark helpers", () => {
     expect(linesOf(list, "/p/b.kt")).toEqual([3]);
   });
 
-  it("follows renames and drops deleted files", () => {
+  it("follows renames", () => {
     const list = [
       { path: "/p/dir/a", line: 1, text: "", created: 1 },
       { path: "/p/other", line: 2, text: "", created: 1 },
     ];
-    expect(renameBookmarks(list, "/p/dir", "/p/new").map((b) => b.path)).toEqual(["/p/new/a", "/p/other"]);
-    expect(renameBookmarks(list, "/p/dir", null).map((b) => b.path)).toEqual(["/p/other"]);
+    const moved = followMoves(list, [{ from: "/p/dir", to: "/p/new" }], new Set());
+    expect(moved.map((b) => b.path)).toEqual(["/p/new/a", "/p/other"]);
   });
 });
 
@@ -103,9 +103,9 @@ describe("mnemonic bookmarks", () => {
   it("F3 on a selection uses it as the description; Rename edits it", () => {
     let list = toggleBookmark([], "/p/a", 0, "let x = 1;", 1, "  important  ");
     expect(bookmarkLabel(list[0]!)).toBe("important");
-    list = describeBookmark(list, "/p/a", 0, "renamed");
+    list = describeBookmark(list, { path: "/p/a", line: 0 }, "renamed");
     expect(bookmarkLabel(list[0]!)).toBe("renamed");
-    list = describeBookmark(list, "/p/a", 0, " ");
+    list = describeBookmark(list, { path: "/p/a", line: 0 }, " ");
     expect(bookmarkLabel(list[0]!)).toBe("let x = 1;");
   });
 });

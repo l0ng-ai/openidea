@@ -5,11 +5,19 @@
  */
 import { intellijWindows } from "./intellij-windows";
 
+const jumpToSource = ["F12", "Shift+Ctrl+E"];
+
 export const eclipseWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],
   // $Undo / $Redo stay unbound as in the parent keymap: the focused editor or view handles them.
+  // Their keys are Build Project and Auto-Indent Lines here.
+  "markdown.toggleBold": [],
+  "markdown.toggleItalic": [],
   "code.autoIndentLines": ["Ctrl+I"],
   "navigate.back": ["Alt+Left", "Button4"],
   "refactor.changeSignature": ["Shift+Alt+C"],
@@ -30,10 +38,11 @@ export const eclipseWindows: Record<string, string[]> = {
   "project.copyElement": [],
   "project.delete": ["Delete"],
   "run.debug": ["Shift+Alt+D", "Shift+F9"],
-  "project.open": ["F12", "Shift+Ctrl+E"],
-  "debug.jumpToSource": ["F12", "Shift+Ctrl+E"],
-  "diff.jumpToSource": ["F12", "Shift+Ctrl+E"],
-  "find.popup.openResult": ["F12", "Shift+Ctrl+E"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
+  "debug.jumpToSource": jumpToSource,
+  "diff.jumpToSource": jumpToSource,
+  "find.popup.openResult": jumpToSource,
   "agents.archiveTasks": [],
   "editor.codeBlockEnd": ["Ctrl+]"],
   "code.deleteLine": ["Ctrl+D"],
@@ -79,6 +88,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "code.addCaretNextOccurrence": ["Alt+Y"],
   "code.unselectOccurrence": ["Alt+Shift+Y"],
   "find.usages": ["Ctrl+G"],
+  "find.usagesInFile": [],
   "project.findUsages": ["Ctrl+G"],
   "navigate.forward": ["Alt+Right", "Button5"],
   "navigate.gotoTest": [],
@@ -125,8 +135,10 @@ export const eclipseWindows: Record<string, string[]> = {
   "editor.moveToPageTop": [],
   "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["Shift+Ctrl+Space", "F2"],
+  "code.externalDocumentation": ["Shift+F2"],
   "db.quickDoc": ["Shift+Ctrl+Space", "F2"],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "db.reformatValue": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "db.findInValue": [],
   "code.reformat": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
@@ -164,6 +176,10 @@ export const eclipseWindows: Record<string, string[]> = {
   "navigate.navigationBar": ["Alt+Home"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
+  "debug.jumpToTypeSource": [],
+  "debug.markObject": ["Shift+Ctrl+F11"],
   "editor.matchBrace": ["Shift+Ctrl+P"],
   "run.rerunFailed": ["Alt+Shift+G"],
   "vcs.shelf.rename": ["Alt+Shift+R"],
@@ -172,6 +188,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "toolwindow.services": ["Shift+Alt+H"],
   "vcs.changelist.move": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "vcs.unshelveSilently": [],
   "navigate.gotoBookmark1": [],
   "toolwindow.resizeLeft": [],

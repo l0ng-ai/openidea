@@ -4,9 +4,10 @@
  * per-language colours apply inside it as in a file of that language.
  */
 import { syntaxTree, type Language, type LanguageDescription, LanguageSupport } from "@codemirror/language";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { styleTags, tags as t } from "@lezer/highlight";
 
 export interface FencedCodeMode {
   /** `LanguageDescription.name` of the mode, as an editor's `data-language`. */
@@ -74,6 +75,11 @@ function fencedCodeScopePlugin(resolve: FencedCodeResolver) {
 }
 
 export function markdownSupport(resolve: FencedCodeResolver): LanguageSupport {
-  const base = markdown({ codeLanguages: (info) => resolve(info)?.language ?? null });
+  const base = markdown({
+    base: markdownLanguage,
+    codeLanguages: (info) => resolve(info)?.language ?? null,
+    // Autolinks are their own link text. Explicit links and images have a separate destination.
+    extensions: { props: [styleTags({ URL: t.special(t.link), "Link/URL Image/URL LinkReference/URL": t.url })] },
+  });
   return new LanguageSupport(base.language, [base.support, fencedCodeScopePlugin(resolve)]);
 }

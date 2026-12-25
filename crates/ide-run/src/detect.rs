@@ -30,7 +30,7 @@ pub(crate) fn detect_with_profiles(
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
-    detect_with_cmake_settings(root, excluded_poms, profiles, None, &|_| false)
+    detect_with_cmake_settings(root, Some(excluded_poms), profiles, None, &|_| false)
 }
 
 /// The root CMake project uses the settings' profiles and its presets; nested CMake projects
@@ -41,12 +41,12 @@ pub(crate) fn detect_with_cmake(
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
-    detect_with_cmake_skipping(root, excluded_poms, settings, toolchains, &|_| false)
+    detect_with_cmake_skipping(root, Some(excluded_poms), settings, toolchains, &|_| false)
 }
 
 pub(crate) fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -57,7 +57,7 @@ pub(crate) fn detect_with_cmake_skipping(
 
 fn detect_with_cmake_settings(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
     cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -67,7 +67,9 @@ fn detect_with_cmake_settings(
     detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, skip_dir, &mut out);
     detect_projects(root, &["Cargo.toml"], detect_cargo, skip_dir, &mut out);
     detect_gradle(root, skip_dir, &mut out);
-    detect_maven(root, excluded_poms, skip_dir, &mut out);
+    if let Some(excluded) = excluded_poms {
+        detect_maven(root, excluded, skip_dir, &mut out);
+    }
     detect_go(root, skip_dir, &mut out);
     detect_projects_matching(
         root,
@@ -93,6 +95,7 @@ fn detect_with_cmake_settings(
     detect_projects_matching(root, ruby_project, detect_ruby, skip_dir, &mut out);
     detect_projects(root, &["rebar.config"], detect_rebar, skip_dir, &mut out);
     detect_projects(root, &["mix.exs"], detect_mix, skip_dir, &mut out);
+    detect_projects(root, &["gleam.toml"], detect_gleam, skip_dir, &mut out);
     // A project's own `build.sbt` belongs to the build above it.
     detect_projects_matching(
         root,
@@ -400,6 +403,10 @@ fn push_scripts(
         let runner = scripts[script].as_str().and_then(script_test_runner);
         if is_test_script(script) || runner.is_some() {
             c = c.test();
+        } else {
+            // npm scripts prompt and read keys like a shell command: run them on a PTY (TERM set), so an
+            // interactive script asks instead of erroring on a pipe stdin. Test scripts keep pipes for reporting.
+            c.extras.emulate_terminal = true;
         }
         if let Some(runner) = runner {
             c.extras.test_runner = Some(runner.to_owned());
@@ -641,7 +648,7 @@ fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
 
 // ---------------------------------------------------------------- gradle / maven
 
-fn wrapper(root: &Path, unix: &str, windows: &str, fallback: &str) -> String {
+pub(crate) fn wrapper(root: &Path, unix: &str, windows: &str, fallback: &str) -> String {
     if cfg!(windows) {
         if root.join(windows).is_file() {
             return windows.to_owned();
@@ -711,7 +718,7 @@ const GRADLE_BUILDS: &[&str] = &["build.gradle.kts", "build.gradle"];
 
 fn detect_gradle(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let markers: Vec<&str> = GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).copied().collect();
-    for dir in ide_core::project_roots::discover_skipping(root, &markers, skip_dir) {
+    for dir in ide_core::project_roots::discover_jvm(root, &markers, skip_dir) {
         detect_gradle_build(root, &dir, out);
     }
 }
@@ -753,7 +760,7 @@ fn collect_texts_from_subdirs(root: &Path, names: &[&str]) -> String {
 }
 
 fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
-    for dir in ide_core::project_roots::discover_skipping(root, &["pom.xml"], skip_dir) {
+    for dir in ide_core::project_roots::discover_jvm(root, &["pom.xml"], skip_dir) {
         let pom = dir.join("pom.xml");
         let relative = pom.strip_prefix(root).unwrap_or(&pom);
         if !excluded_poms.iter().any(|excluded| excluded == relative) {
@@ -762,14 +769,14 @@ fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path)
     }
 }
 
-/// Configurations of the Maven / Gradle builds in `dirs`: the builds a user linked explicitly,
+/// Configurations of the Maven / Gradle builds a user linked explicitly,
 /// however deep below `root` or outside it (ids and working directory then absolute).
-pub(crate) fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
+pub(crate) fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
     let mut out = Vec::new();
-    for dir in dirs {
-        if dir.join("pom.xml").is_file() {
-            detect_maven_build(root, dir, &mut out);
-        }
+    for dir in maven {
+        detect_maven_build(root, dir, &mut out);
+    }
+    for dir in gradle {
         if GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).any(|name| dir.join(name).is_file()) {
             detect_gradle_build(root, dir, &mut out);
         }
@@ -1063,10 +1070,17 @@ fn spring_boot_class(src: &str, file: &Path, annotations: &mut BootAnnotations) 
         let jvm_name =
             code.lines().find_map(|l| l.trim().strip_prefix("@file:JvmName(")?.split('"').nth(1).map(str::to_owned));
         let facade = jvm_name.unwrap_or_else(|| {
-            let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            // Kotlin's package part name replaces non-letters/non-digits and prefixes a leading digit.
+            static INVALID: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"[^\p{L}0-9]").unwrap());
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            let stem = INVALID.replace_all(&stem, "_");
             let mut chars = stem.chars();
-            let upper: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-            format!("{upper}Kt")
+            match chars.next() {
+                Some(c) if c.is_ascii_digit() => format!("_{stem}Kt"),
+                Some(c) => format!("{}{}Kt", c.to_uppercase(), chars.as_str()),
+                None => "Kt".into(),
+            }
         });
         return Some(qualify(&facade));
     }
@@ -1102,30 +1116,23 @@ fn detect_go(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunCon
         let mut seen = HashSet::new();
         for member in ide_core::go::work_modules(&work) {
             let dir = root.join(member);
-            let dir = dunce::canonicalize(&dir).unwrap_or(dir);
+            let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
             if dir.join("go.mod").is_file() && seen.insert(dir.clone()) {
-                let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                 let rel = dir.strip_prefix(&canonical_root).unwrap_or(&dir).to_path_buf();
-                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), out);
+                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
             }
         }
         return;
     }
-    for dir in ide_core::project_roots::discover_matching_skipping(
-        root,
-        ide_core::project_roots::SEARCH_DEPTH,
-        false,
-        &ide_core::CancellationToken::new(),
-        skip_dir,
-        |dir| dir.join("go.mod").is_file(),
-    ) {
+    for dir in ide_core::go::discover_modules(root, skip_dir, &ide_core::CancellationToken::new()) {
         let rel = relative(root, &dir);
-        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), out);
+        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
     }
 }
 
 /// Configs for the module in `dir`; `rel` is its path from the project root when nested.
-fn detect_go_module(dir: &Path, rel: Option<PathBuf>, out: &mut Vec<RunConfig>) {
+fn detect_go_module(dir: &Path, rel: Option<PathBuf>, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let label = rel.as_ref().map(|r| r.to_string_lossy().replace('\\', "/"));
     let id = |base: &str| match &label {
         Some(l) => format!("{base}:{l}"),
@@ -1138,8 +1145,16 @@ fn detect_go_module(dir: &Path, rel: Option<PathBuf>, out: &mut Vec<RunConfig>) 
     if is_go_main_package(dir) {
         out.push(config(id("go:run"), name("go run ."), "go", "go", &["run", "."]).in_dir(rel.clone()).debug("delve"));
     }
-    for sub in ide_core::project_roots::children(&dir.join("cmd")) {
-        if is_go_main_package(&sub) {
+    // A nested module owns its own commands, even when it lives at cmd/<name>.
+    let commands = dir.join("cmd");
+    if commands.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && !skip_dir(&commands)
+        && !commands.join("go.mod").is_file()
+    {
+        for sub in ide_core::project_roots::children(&commands) {
+            if skip_dir(&sub) || sub.join("go.mod").is_file() || !is_go_main_package(&sub) {
+                continue;
+            }
             let cmd = sub.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let target = format!("./cmd/{cmd}");
             out.push(
@@ -1830,7 +1845,12 @@ fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
     let engine =
         ide_workspace::unreal::engine::EngineInstall { id: found.id.clone(), root: PathBuf::from(&found.root) };
     let Some(project) = ide_workspace::unreal::project_file(root) else { return };
-    let editor = engine.editor().to_string_lossy().into_owned();
+    let editor = engine.editor();
+    // The editor's path is the Windows one: an engine found elsewhere has no such file.
+    if !cfg!(windows) && !editor.is_file() {
+        return;
+    }
+    let editor = editor.to_string_lossy().into_owned();
     out.extend(unreal_configs(&project, &editor));
 }
 
@@ -1851,7 +1871,7 @@ fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
     .collect()
 }
 
-// ---------------------------------------------------------------- rebar3 / mix
+// ---------------------------------------------------------------- rebar3 / mix / gleam
 
 /// rebar3 (Erlang): the shell with the applications started, the EUnit tests and, with
 /// `*_SUITE.erl` suites, Common Test. A `rebar3` script in the project wins over the PATH.
@@ -1883,6 +1903,23 @@ fn detect_mix(root: &Path, out: &mut Vec<RunConfig>) {
         out.push(config("mix:iex", "iex -S mix", "mix", "iex", &["-S", "mix"]));
     }
     out.push(config("mix:test", "mix test", "mix", "mix", &["test"]).test());
+}
+
+/// Gleam: `gleam run` when the main module (`src/<name>.gleam`) defines `pub fn main`, and
+/// `gleam test`.
+fn detect_gleam(root: &Path, out: &mut Vec<RunConfig>) {
+    static MAIN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?m)^pub\s+fn\s+main\s*\(").unwrap());
+    let name = read_toml(&root.join("gleam.toml")).and_then(|t| t.get("name")?.as_str().map(str::to_owned));
+    if let Some(name) = name {
+        let source = format!("src/{name}.gleam");
+        if read(&root.join(&source)).is_some_and(|src| MAIN.is_match(&src)) {
+            let mut run = config("gleam:run", "gleam run", "gleam", "gleam", &["run"]);
+            run.extras.params.insert("source".into(), source);
+            out.push(run);
+        }
+    }
+    out.push(config("gleam:test", "gleam test", "gleam", "gleam", &["test"]).test());
 }
 
 /// sbt (Scala): `sbt run` and `sbt test` on the build's root project, with the build's
@@ -1917,10 +1954,22 @@ fn detect_godot(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<Run
 }
 
 /// A Flutter app: depends on the SDK and has the conventional entry point (packages have none).
-fn detect_flutter(root: &Path, out: &mut Vec<RunConfig>) {
-    if root.join("lib/main.dart").is_file()
+fn is_flutter_app(root: &Path) -> bool {
+    root.join("lib/main.dart").is_file()
         && read(&root.join("pubspec.yaml")).is_some_and(|pubspec| pubspec.contains("sdk: flutter"))
-    {
+}
+
+/// Whether the project at `root` lists no detected configuration of `kind`: like IDEA, a project
+/// shows the defaults of its type. A Flutter app has `android/` Gradle builds, CMake projects in
+/// `linux/` and `windows/`, Xcode projects in `ios/` and `macos/`, and often a `justfile` or
+/// `Makefile`, that are not its run configurations; they stay available to add.
+pub(crate) fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    (matches!(kind, "gradle" | "just" | "make" | "xcode") || kind == "cmake" || kind.starts_with("cmake-"))
+        && is_flutter_app(root)
+}
+
+fn detect_flutter(root: &Path, out: &mut Vec<RunConfig>) {
+    if is_flutter_app(root) {
         out.push(
             config("flutter:run", "flutter run", "flutter", "flutter", &["run", "-t", "lib/main.dart"]).debug("dart"),
         );
@@ -1986,5 +2035,44 @@ mod tests {
             ids,
             ["swiftpm:run:tool:Packages/Tool", "xcode:run:App.xcodeproj:App", "xcode:test:App.xcodeproj:App"]
         );
+    }
+
+    #[test]
+    fn a_flutter_app_hides_the_detected_gradle_just_and_make_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("pubspec.yaml", "dependencies:\n  flutter:\n    sdk: flutter\n");
+        write("lib/main.dart", "void main() {}\n");
+        write("android/settings.gradle", "include ':app'\n");
+        write("android/build.gradle", "// android\n");
+        write("justfile", "build:\n\ttrue\n");
+        write("Makefile", "all:\n\ttrue\n");
+        write(
+            "linux/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.10)\nproject(runner LANGUAGES CXX)\nadd_executable(app main.cc)\n",
+        );
+        let detected: Vec<_> = detect(root);
+        assert!(detected.iter().any(|c| c.kind.starts_with("cmake")));
+        assert!(detected.iter().any(|c| c.kind == "gradle"));
+        assert!(detected.iter().any(|c| c.kind == "just"));
+        assert!(detected.iter().any(|c| c.kind == "make"));
+        let listed: Vec<_> =
+            detected.iter().filter(|c| !hides_detected_kind(root, &c.kind)).map(|c| c.id.as_str()).collect();
+        assert_eq!(listed, ["flutter:run"]);
+    }
+
+    #[test]
+    fn other_projects_keep_their_gradle_just_and_make_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Makefile"), "all:\n\ttrue\n").unwrap();
+        assert!(!hides_detected_kind(dir.path(), "make"));
+        // A Dart package has no `lib/main.dart` entry point, so it is not a Flutter app.
+        fs::write(dir.path().join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
+        assert!(!hides_detected_kind(dir.path(), "make"));
     }
 }

@@ -385,11 +385,8 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
+    // The project watcher skips this writer's temporary file, which Git doesn't ignore.
+    ide_vfs::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 

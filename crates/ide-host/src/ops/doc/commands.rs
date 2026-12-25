@@ -15,18 +15,27 @@ use std::sync::Arc;
 #[command(trust = always)]
 pub async fn doc_open_virtual(host: &Host, window: &str, uri: String) -> IdeResult<DocumentInfo> {
     let project = host.project(window)?;
-    let vd = crate::ops::lsp::lsp_virtual_document(host, window, uri).await?;
-    blocking(move || {
-        project.documents.open_virtual(
+    let revisions = project.revision_documents.clone();
+    // A repository change published while a revision is read finds no document to refresh yet.
+    let changes = uri.starts_with("git-revision:").then(|| revisions.changes());
+    let content = crate::ops::lsp::virtual_document_content(host, window, &uri).await?;
+    let opened = blocking(move || {
+        let vd = content.document;
+        project.documents.open_virtual_from(
             &vd.uri,
             vd.language_id,
             &vd.text,
             &vd.encoding,
             vd.has_bom,
             vd.can_reload_encoding,
+            content.provider,
         )
     })
-    .await
+    .await?;
+    if let Some(changes) = changes {
+        revisions.refresh_if_changed_since(changes);
+    }
+    Ok(opened)
 }
 
 /// The language and CodeMirror mode `path` is shown with in an editor, without opening
@@ -59,12 +68,17 @@ pub async fn doc_set_encoding(
         && !project.documents.is_untitled(doc)?
         && let Some(uri) = project.documents.virtual_uri(doc)?
     {
-        let vd = if uri.starts_with("git-revision:") {
-            crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?
+        let (vd, provider) = if uri.starts_with("git-revision:") {
+            (crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?, None)
         } else {
-            project.lsp.reload_virtual(&uri, &encoding).await?
+            let content = project.lsp.reload_virtual_with_provider(&uri, &encoding, Some(doc)).await?;
+            (content.document, content.provider)
         };
-        return host.blocking(move || project.documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom)).await;
+        return host
+            .blocking(move || {
+                project.documents.reload_virtual_with_encoding(doc, &vd.text, &vd.encoding, vd.has_bom, provider)
+            })
+            .await;
     }
     host.blocking(move || project.documents.set_encoding(doc, &encoding, reload)).await
 }
@@ -161,6 +175,7 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                     let syntax = syntax();
                     ide_language::merge_visibility(&mut items, &syntax);
                     ide_language::merge_kinds(&mut items, &syntax);
+                    ide_language::merge_flavors(&mut items, &syntax);
                     ide_language::merge_impl_traits(&mut items, &syntax);
                 }
                 items
@@ -212,8 +227,23 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     .await
 }
 
-/// Tree-sitter highlighting for languages the UI has no CodeMirror mode for;
-/// empty when the grammar has no highlights query or the document is large.
+/// `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+/// language inside another (CFScript in a CFML page); empty for every other document.
+#[command(trust = always)]
+pub async fn doc_script_ranges(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<u32>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.text_snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        Ok(project.syntax.script_ranges(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
+/// Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
+/// mode for (or supplements); empty without a query/parser or on large documents.
 #[command(trust = always)]
 pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<SyntaxHighlights> {
     let project = host.project(window)?;
@@ -223,6 +253,23 @@ pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<
             return Ok(SyntaxHighlights::default());
         }
         Ok(project.syntax.highlights(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
+/// Highlighting of a text that is not an open document (a diff side, another revision), as
+/// an editor of `path` colours it: the language detected for `path` and the text's first
+/// line, then its grammar, a plugin's syntax provider or the built-in parser.
+#[command(trust = always)]
+pub async fn text_highlights(host: &Host, window: &str, path: PathBuf, text: String) -> IdeResult<SyntaxHighlights> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        if text.len() > ide_language::MAX_PARSE_BYTES {
+            return Ok(SyntaxHighlights::default());
+        }
+        let language = project.documents.language_of(&path, Some(text.lines().next().unwrap_or_default())).language;
+        Ok(syntax.highlights(&language, &text).unwrap_or_default())
     })
     .await
 }
@@ -311,10 +358,12 @@ ide_command::domain!(
     doc_python_facts,
     doc_rearrange,
     doc_remember_encoding,
+    doc_script_ranges,
     doc_selection_ranges,
     doc_set_bom,
     doc_set_encoding,
     doc_set_line_ending,
     history_content,
     history_list,
+    text_highlights,
 );

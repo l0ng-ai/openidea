@@ -60,7 +60,7 @@ fn pos(text: &str, needle: &str, offset: u32) -> Pos {
 async fn goto(host: &Host, doc: DocId, at: Pos, kind: GotoKind) -> Vec<Location> {
     let start = Instant::now();
     loop {
-        let found = ops::lsp::lsp_goto(host, WINDOW, doc, at, kind).await.unwrap();
+        let found = ops::lsp::lsp_goto(host, WINDOW, doc, at, kind, None).await.unwrap();
         if !found.is_empty() || start.elapsed() > Duration::from_secs(240) {
             return found;
         }
@@ -100,7 +100,7 @@ async fn roslyn_navigates_into_decompiled_libraries() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app");
     write(
         &root.join("Lib/Lib.csproj"),

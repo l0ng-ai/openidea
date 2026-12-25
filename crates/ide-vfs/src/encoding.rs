@@ -398,55 +398,50 @@ fn sync_error_is_tolerable(e: &std::io::Error) -> bool {
     false
 }
 
-/// On Windows a file can't be replaced while another process has it open without
-/// delete sharing: an antivirus or indexer scan, a sync client, a program reading
-/// its config. Those let go within moments, so the replacing rename is retried briefly.
-const RENAME_ATTEMPTS: u32 = 10;
-const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// Access denied (os error 5), sharing and lock violations (32, 33) on Windows.
-fn held_by_another_process(e: &std::io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
-}
-
-fn retrying(
-    attempts: u32,
-    pause: std::time::Duration,
-    transient: impl Fn(&std::io::Error) -> bool,
-    mut op: impl FnMut() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    for _ in 1..attempts {
-        match op() {
-            Err(e) if transient(&e) => std::thread::sleep(pause),
-            r => return r,
-        }
-    }
-    op()
-}
-
 /// Writes `bytes` to `path` atomically: temp file in the same directory, fsync,
 /// rename over the target. Preserves the permissions of an existing file and
 /// writes through symlinks. Falls back to an in-place write when the directory
 /// does not allow creating files. Returns the new mtime in ms.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false)
+    write_atomic_impl(path, bytes, true, false, true)
+}
+
+/// [`write_atomic`] without the fsync: the rename still makes the write atomic, but a
+/// crash can lose the new content or leave it short. For writes the caller remembers as
+/// unsynced and flushes before they become the only copy of something.
+pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
+    write_atomic_impl(path, bytes, true, false, false)
+}
+
+/// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
+pub fn sync_file(path: &Path) -> IdeResult<()> {
+    // Windows flushes a file (`FlushFileBuffers`) only through a handle with write access.
+    let file = fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
+    sync(&file, path)?;
+    Ok(())
 }
 
 /// Replaces a file atomically without falling back to truncating it in place.
 /// Preserves existing permissions and writes through symlinks; if a sibling
 /// temporary file cannot be created, leaves the existing file untouched.
 pub fn write_atomic_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, false)
+    write_atomic_impl(path, bytes, false, false, true)
 }
 
 /// Atomically creates/replaces a private file, owner-only from creation.
 /// The parent must be a private directory (including an inheritable owner ACL
 /// on Windows). Existing Unix permissions are restricted to the owner.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, true)
+    write_atomic_impl(path, bytes, false, true, true)
 }
 
-fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: bool) -> IdeResult<f64> {
+fn write_atomic_impl(
+    path: &Path,
+    bytes: &[u8],
+    allow_in_place: bool,
+    private: bool,
+    sync_data: bool,
+) -> IdeResult<f64> {
     #[cfg(not(unix))]
     let _ = private;
     let target = match fs::symlink_metadata(path) {
@@ -484,7 +479,9 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         file.write_all(bytes)?;
-        sync(&file, &target)?;
+        if sync_data {
+            sync(&file, &target)?;
+        }
         if let Some(meta) = &existing {
             #[allow(unused_mut)]
             let mut permissions = meta.permissions();
@@ -496,7 +493,7 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
             fs::set_permissions(&tmp, permissions)?;
         }
         drop(file);
-        retrying(RENAME_ATTEMPTS, RENAME_PAUSE, held_by_another_process, || fs::rename(&tmp, &target))
+        ide_core::replace::rename_over(&tmp, &target)
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
@@ -508,7 +505,7 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
 /// `file.sync_all()`, except that virtio-fs (macOS VMs) and similar filesystems have no
 /// fsync/F_FULLFSYNC (ENOTTY, EINVAL): the write itself already went through, so it is the best
 /// durability the filesystem offers. Degrade like SQLite instead of failing the write.
-fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
+pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if sync_error_is_tolerable(&e) => {
             tracing::debug!("fsync unsupported for {}: {e}; continuing", path.display());
@@ -540,14 +537,14 @@ fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
         _ => path.to_path_buf(),
     };
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        return write_atomic_impl(path, bytes, !strict, false);
+        return write_atomic_impl(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
         let message = format!("{} is read-only", target.display());
         return Err(IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message));
     }
     let mut opened = None;
-    retrying(RENAME_ATTEMPTS, RENAME_PAUSE, held_by_another_process, || {
+    ide_core::replace::retry_while_held(|| {
         opened = Some(fs::OpenOptions::new().write(true).open(&target)?);
         Ok(())
     })?;
@@ -702,35 +699,6 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"new notebook");
         assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
-    }
-
-    #[test]
-    fn replacing_is_retried_only_while_a_file_is_held() {
-        use std::io::{Error, ErrorKind};
-        let in_use = || Error::from_raw_os_error(32);
-        let transient = |e: &Error| e.raw_os_error() == Some(32);
-        let zero = std::time::Duration::ZERO;
-        for (fails, outcome) in [(0, true), (3, true), (RENAME_ATTEMPTS - 1, true), (RENAME_ATTEMPTS, false)] {
-            let mut calls = 0;
-            let r = retrying(RENAME_ATTEMPTS, zero, transient, || {
-                calls += 1;
-                if calls <= fails { Err(in_use()) } else { Ok(()) }
-            });
-            assert_eq!(r.is_ok(), outcome, "{fails} failures");
-            assert_eq!(calls, (fails + 1).min(RENAME_ATTEMPTS));
-        }
-        let mut calls = 0;
-        let r = retrying(RENAME_ATTEMPTS, zero, transient, || {
-            calls += 1;
-            Err(Error::from(ErrorKind::NotFound))
-        });
-        assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
-        assert_eq!(calls, 1, "other errors fail at once");
-
-        for code in [5, 32, 33] {
-            assert_eq!(held_by_another_process(&Error::from_raw_os_error(code)), cfg!(windows), "os error {code}");
-        }
-        assert!(!held_by_another_process(&Error::from(ErrorKind::NotFound)));
     }
 
     #[cfg(windows)]

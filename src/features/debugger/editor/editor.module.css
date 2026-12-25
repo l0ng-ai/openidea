@@ -172,6 +172,20 @@
   text-decoration: underline;
 }
 
+.inlineMark {
+  padding: 0 var(--space-0-5);
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-family: var(--font-ui);
+  font-weight: 500;
+}
+
+:global(:root[data-theme^="dark"]) .execLine .inlineMark {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+  color: var(--fg-strong);
+}
+
 .inlineShow {
   margin-left: 2px;
   padding: 0;
@@ -186,6 +200,28 @@
 .inlineShow:hover {
   color: var(--link-hover);
   text-decoration: underline;
+}
+
+.inlineWatchError {
+  color: var(--danger);
+  pointer-events: auto;
+}
+
+.inlineWatchRemove {
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  line-height: 0;
+  vertical-align: middle;
+  opacity: 0;
+  pointer-events: auto;
+}
+
+.inlineWatch:hover .inlineWatchRemove,
+.inlineWatchRemove:hover {
+  opacity: 1;
 }
 
 /* Data Views › Show value tooltip on mouse hover. */
@@ -215,9 +251,9 @@
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
-  width: min(460px, calc(var(--debug-value-editor-width, 100vw) - var(--space-2)));
+  width: min(560px, calc(var(--debug-value-editor-width, 100vw) - var(--space-2)));
   max-width: 100%;
-  height: min(260px, 50vh);
+  height: min(360px, 50vh);
   padding: 0;
   font-family: var(--font-ui);
   white-space: normal;
@@ -347,12 +383,19 @@
 .valueType {
   color: var(--fg-subtle);
 }
+.valueMark {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-weight: 500;
+}
 
 /* Smart Step Into: calls on the paused line framed, the selected one filled. */
 .stepTarget {
   border-radius: 2px;
   box-shadow: inset 0 0 0 1px var(--border-strong);
-  cursor: pointer;
+  cursor: default;
 }
 
 .stepTargetSelected {

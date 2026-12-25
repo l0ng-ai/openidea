@@ -43,8 +43,17 @@ html[data-os="windows"] {
   --ui-platform-fonts:
     "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI",
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
+  /* On Chinese Windows `monospace` is NSimSun, whose bitmap glyphs look ragged in italic comments.
+     Consolas first: the CJK faces have proportional Latin letters. */
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Variable", Consolas, "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei",
+    "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", monospace;
 }
 :root {
+  /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
+  --glass-ui-alpha: 0.48;
+  --glass-popup-alpha: 0.7;
+  --glass-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-saturation, 180%));
   /* Spacing scale on a 4px grid: --space-N = N * 4px. Used for gap. */
   --space-0-5: 2px;
   --space-1: 4px;
@@ -52,7 +61,23 @@ html[data-os="windows"] {
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  /* Conversation layout (agents): the column width, the gaps between messages and inside
+     them, and the line height of message text. Themes may override them (plugins/themes.md);
+     these are the built-in values. */
   --agent-conversation-width: 900px;
+  --agent-chat-line-height: 1.4;
+  --agent-chat-line-height-phone: 1.55;
+  --agent-chat-stream-padding: var(--space-3);
+  --agent-chat-row-gap: var(--space-3);
+  --agent-chat-process-gap: var(--space-2);
+  --agent-chat-block-gap: 8px;
+  --agent-chat-list-gap: 0px;
+  --agent-chat-head-gap: calc(var(--space-2) / 2);
+  --agent-chat-agent-gap: var(--space-1);
+  --agent-chat-bubble-padding-y: 6px;
+  --agent-chat-bubble-padding-x: 10px;
+  --agent-chat-code-padding-y: 8px;
+  --agent-chat-code-padding-x: 10px;
   --splash-logo-size: 56px;
   --splash-bar-width: 120px;
   --splash-bar-height: 2px;
@@ -69,6 +94,10 @@ html[data-os="windows"] {
   --bg-selected: #2a4371;
   --bg-selected-strong: #2e4d89;
   --bg-current-line: #1f2024;
+  /* The current rows of a striped data grid: IDEA's Table.hoverBackground (Darcula scheme 464A4D, Default
+     scheme EDF5FC). */
+  --bg-grid-row-hover: #464a4d;
+  --bg-injected-fragment: #332c29;
   --bg-debug-line: #2a5091;
   --bg-breakpoint-line: #3b2425;
   --bg-backdrop: #26282c;
@@ -79,6 +108,8 @@ html[data-os="windows"] {
   --border-popup: #33353b;
   --border-strong: #40434a;
   --border-window: #40434a;
+  /* Outline of the editor and tool window islands; the built-in themes draw none. */
+  --border-island: transparent;
   --control-off: #5f6269;
 
   /* text */
@@ -101,6 +132,12 @@ html[data-os="windows"] {
   --chart-series: #e07a7c;
   --chart-series-secondary: #d59637;
 
+  /* Table Color Mapping: the strongest wash of the lowest and of the highest value. The ends of IDEA's
+     gradients for dark themes (TableHeatmapColorLayer: 87,150,92 and 189,87,87), which IDEA paints
+     opaque, at the strength that keeps the cell's text at 4.5:1. */
+  --db-heatmap-low: #57965c70;
+  --db-heatmap-high: #bd575770;
+
   /* status */
   --danger: #f57e84;
   --warning: #d59637;
@@ -113,6 +150,7 @@ html[data-os="windows"] {
   /* vcs (FILESTATUS_* / gutter *_LINES_COLOR) */
   --vcs-modified: #70aeff;
   --vcs-added: #73bd79;
+  --vcs-log-ref-remote: #b78cf2;
   --vcs-deleted: #6f737a;
   --vcs-untracked: #e88f89;
   --vcs-ignored: #d69a6b;
@@ -120,10 +158,11 @@ html[data-os="windows"] {
   --gutter-modified: #375fad;
   --gutter-added: #549159;
   --gutter-deleted: #868a91;
-  /* diff viewer change types (IDEA DIFF_MODIFIED / INSERTED / DELETED) */
+  /* diff viewer change types (IDEA DIFF_MODIFIED / INSERTED / DELETED) and merge conflicts (DIFF_CONFLICT) */
   --diff-modified: #385570;
   --diff-inserted: #294436;
   --diff-deleted: #484a4a;
+  --diff-conflict: #45302b;
   /* their error stripe marks (ERROR_STRIPE_COLOR of the same keys and DIFF_CONFLICT) */
   --diff-modified-stripe: #43698d;
   --diff-inserted-stripe: #447152;
@@ -181,6 +220,20 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #16baac;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -283,10 +336,10 @@ html[data-os="windows"] {
   --git-annotations-last-commit: var(--fg-emphasis);
   --git-branch-changed: var(--accent);
   --git-head-tags: var(--accent);
-  --git-local-branch: var(--accent);
-  --git-master-with-remote: var(--accent);
-  --git-master-without-remote: var(--accent);
-  --git-tracking-branch: var(--accent);
+  --git-local-branch: var(--fg-muted);
+  --git-master-with-remote: var(--fg-muted);
+  --git-master-without-remote: var(--fg-muted);
+  --git-tracking-branch: var(--fg-muted);
 
   /* terminal / console ANSI palette */
   --ansi-black: #000000;
@@ -445,6 +498,21 @@ html[data-os="windows"] {
   --fg-on-accent: #ffffff;
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
+  /* Repository colours of multi-root VCS views, in IDEA's order (RepositoryColors.NEW_UI_REPOSITORY_COLORS, dark values; high contrast keeps them). */
+  --repo-color-1: #865762;
+  --repo-color-2: #436946;
+  --repo-color-3: #5b53af;
+  --repo-color-4: #825845;
+  --repo-color-5: #389895;
+  --repo-color-6: #826a41;
+  --repo-color-7: #88458a;
+  --repo-color-8: #947259;
+  --repo-color-9: #178e63;
+  --repo-color-10: #583d7a;
+  --repo-color-11: #227985;
+  --repo-color-12: #875887;
+  --repo-color-13: #8c7b58;
+  --repo-color-14: #5a5d6b;
   --accent-hover: color-mix(in srgb, var(--accent) 86%, var(--fg-strong));
   --match: var(--accent);
   --shadow-tooltip: 0 4px 12px rgba(0, 0, 0, 0.4);
@@ -518,6 +586,10 @@ html[data-os="windows"] {
   --bg-list-match: #ba9752;
   --fg-list-match: #191a1c;
   --bg-dialog: #191a1c;
+  /* AlertDialog.background uses the popup surface in Islands Dark. */
+  --bg-message-dialog: var(--bg-popup);
+  /* Button.default.startBackground and endBackground in Islands. */
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #26282c;
   --bg-popup-advertiser: #26282c;
   --bg-feedback-info: #233558;
@@ -611,6 +683,8 @@ html[data-os="windows"] {
   --bg-selected: #d0dffe;
   --bg-selected-strong: #bdd3ff;
   --bg-current-line: #f5f8fe;
+  --bg-grid-row-hover: #edf5fc;
+  --bg-injected-fragment: #edfced;
   --bg-debug-line: #d4e2ff;
   --bg-breakpoint-line: #faeae6;
   --bg-backdrop: #e9eaee;
@@ -621,6 +695,7 @@ html[data-os="windows"] {
   --border-popup: #d1d3d9;
   --border-strong: #d1d3d9;
   --border-window: #d1d3d9;
+  --border-island: transparent;
   --control-off: #c3c5cb;
 
   /* text */
@@ -643,6 +718,10 @@ html[data-os="windows"] {
   --chart-series: #d9686a;
   --chart-series-secondary: #b55e12;
 
+  /* table heatmap (the ends of IDEA's gradients for light themes: 54,150,80 and 228,108,120) */
+  --db-heatmap-low: #36965099;
+  --db-heatmap-high: #e46c7899;
+
   /* status */
   --danger: #c54e58;
   --warning: #a56906;
@@ -654,6 +733,7 @@ html[data-os="windows"] {
   /* vcs */
   --vcs-modified: #0033b3;
   --vcs-added: #067d17;
+  --vcs-log-ref-remote: #8250c4;
   --vcs-deleted: #6c707e;
   --vcs-untracked: #b23247;
   --vcs-ignored: #8c4f00;
@@ -664,12 +744,28 @@ html[data-os="windows"] {
   --diff-modified: #c2d8f2;
   --diff-inserted: #bee6be;
   --diff-deleted: #d6d6d6;
+  --diff-conflict: #ffd5cc;
   --diff-modified-stripe: #b6d2f2;
   --diff-inserted-stripe: #aadeaa;
   --diff-deleted-stripe: #c8c8c8;
   --diff-conflict-stripe: #ffc8bd;
   --diff-separator-wave: var(--fg-subtle);
   --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
+  /* Repository colours (RepositoryColors.NEW_UI_REPOSITORY_COLORS, light values). */
+  --repo-color-1: #ff6285;
+  --repo-color-2: #89c398;
+  --repo-color-3: #6d5ff3;
+  --repo-color-4: #f2b181;
+  --repo-color-5: #32e0d9;
+  --repo-color-6: #fed277;
+  --repo-color-7: #f95cff;
+  --repo-color-8: #be906d;
+  --repo-color-9: #4ff2b7;
+  --repo-color-10: #a177f4;
+  --repo-color-11: #3fb3b8;
+  --repo-color-12: #b979b9;
+  --repo-color-13: #ecca88;
+  --repo-color-14: #c9ccd6;
 
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
@@ -707,6 +803,20 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #007e8a;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -900,6 +1010,8 @@ html[data-os="windows"] {
   --bg-list-match: #fee6b1;
   --fg-list-match: #000000;
   --bg-dialog: #f7f8f9;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #f7f8f9;
   --bg-popup-advertiser: #f7f8f9;
   --bg-feedback-info: #f7f8ff;
@@ -933,6 +1045,10 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
+  /* Chosen for contrast, darker than Darcula's 464A4D: muted text (a NULL) keeps 7:1 on it, as on the other
+     surfaces of this theme, and it still differs from the plain row and from the current line. */
+  --bg-grid-row-hover: #26282c;
+  --bg-injected-fragment: #2b2420;
   --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
   --bg-backdrop: #1a1b1e;
@@ -942,6 +1058,7 @@ html[data-os="windows"] {
   --border-popup: #55585f;
   --border-strong: #6f737a;
   --border-window: #6f737a;
+  --border-island: transparent;
   --control-off: #8b8e94;
 
   --fg-strong: #ffffff;
@@ -961,6 +1078,9 @@ html[data-os="windows"] {
   --chart-series: #ff9b9f;
   --chart-series-secondary: #f2c55c;
 
+  --db-heatmap-low: #57965c99;
+  --db-heatmap-high: #bd575799;
+
   --danger: #ff9b9f;
   --warning: #f2c55c;
   --success: #8ec39d;
@@ -970,16 +1090,33 @@ html[data-os="windows"] {
 
   --vcs-modified: #92c3ff;
   --vcs-added: #8ed694;
+  --vcs-log-ref-remote: #cdaaff;
   --vcs-deleted: #a5a8ae;
   --vcs-untracked: #ffaaa5;
   --vcs-ignored: #e5b48c;
   --vcs-conflict: #ff8f8a;
+  /* Repository colours: IDEA's high contrast theme is dark, so it keeps the dark values. */
+  --repo-color-1: #865762;
+  --repo-color-2: #436946;
+  --repo-color-3: #5b53af;
+  --repo-color-4: #825845;
+  --repo-color-5: #389895;
+  --repo-color-6: #826a41;
+  --repo-color-7: #88458a;
+  --repo-color-8: #947259;
+  --repo-color-9: #178e63;
+  --repo-color-10: #583d7a;
+  --repo-color-11: #227985;
+  --repo-color-12: #875887;
+  --repo-color-13: #8c7b58;
+  --repo-color-14: #5a5d6b;
   --gutter-modified: #6e95e8;
   --gutter-added: #6fb875;
   --gutter-deleted: #a5a8ae;
   --diff-modified: #000099;
   --diff-inserted: #00400f;
   --diff-deleted: #4d2e08;
+  --diff-conflict: #661300;
   --diff-modified-stripe: #1aabff;
   --diff-inserted-stripe: #009924;
   --diff-deleted-stripe: #a66a32;
@@ -1020,6 +1157,20 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #37cccc;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1192,6 +1343,8 @@ html[data-os="windows"] {
   --bg-list-match: #e5bf5c;
   --fg-list-match: #000000;
   --bg-dialog: #0e0f11;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --traffic-close: #ff5f57;
   --traffic-close-border: #e0443e;
   --traffic-close-pressed: #bf4942;
@@ -1232,6 +1385,8 @@ html[data-os="windows"] {
   --bg-control: var(--palette-bg);
   --bg-button: var(--palette-bg);
   --bg-dialog: var(--palette-bg);
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-frame: var(--palette-panel);
   --bg-elev: var(--palette-panel);
   --bg-backdrop: var(--palette-panel);
@@ -1262,12 +1417,15 @@ html[data-os="windows"] {
   --bg-toolbar-selected-hover: var(--palette-selection);
   --bg-toolbar-pressed: var(--palette-selection);
   --bg-stripe-selected: var(--palette-selection);
+  /* Keep selected text distinct from the current line, including when the editor loses focus. */
   --bg-editor-selection: var(--palette-selection);
   --bg-editor-selection-inactive: var(--palette-selection);
   --bg-matched-brace: var(--palette-selection);
   --bg-matched-tag: var(--palette-selection);
   --bg-identifier-under-caret: var(--palette-selection);
   --bg-current-line: var(--palette-line);
+  --bg-grid-row-hover: var(--palette-hover);
+  --bg-injected-fragment: color-mix(in srgb, var(--palette-orange) 8%, var(--palette-bg));
   --border: var(--palette-border);
   --border-gutter: var(--palette-border);
   --border-indent-guide: var(--palette-border);
@@ -1277,6 +1435,7 @@ html[data-os="windows"] {
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);
   --border-window: var(--palette-border);
+  --border-island: transparent;
   --border-popup: var(--palette-border);
   --border-tooltip: var(--palette-border);
   --border-strong: var(--palette-muted);
@@ -1323,6 +1482,7 @@ html[data-os="windows"] {
   --diff-modified: color-mix(in srgb, var(--palette-blue) 30%, var(--palette-bg));
   --diff-inserted: color-mix(in srgb, var(--palette-green) 30%, var(--palette-bg));
   --diff-deleted: color-mix(in srgb, var(--palette-fg) 18%, var(--palette-bg));
+  --diff-conflict: color-mix(in srgb, var(--palette-red) 30%, var(--palette-bg));
   --diff-modified-stripe: color-mix(in srgb, var(--palette-blue) 50%, var(--palette-bg));
   --diff-inserted-stripe: color-mix(in srgb, var(--palette-green) 50%, var(--palette-bg));
   --diff-deleted-stripe: color-mix(in srgb, var(--palette-fg) 35%, var(--palette-bg));
@@ -1338,12 +1498,15 @@ html[data-os="windows"] {
   --syn-invalid: var(--palette-red);
   --chart-series: var(--palette-red);
   --chart-series-secondary: var(--palette-yellow);
+  --db-heatmap-low: color-mix(in srgb, var(--palette-green) 18%, transparent);
+  --db-heatmap-high: color-mix(in srgb, var(--palette-red) 18%, transparent);
   --warning: var(--palette-yellow);
   --wave-warning: var(--palette-yellow);
   --fg-bulb: var(--palette-yellow);
   --vcs-ignored: var(--palette-yellow);
   --success: var(--palette-green);
   --vcs-added: var(--palette-green);
+  --vcs-log-ref-remote: var(--palette-violet);
   --gutter-added: var(--palette-green);
   --db-connected: var(--palette-green);
   --bg-toggle-on: var(--palette-green);
@@ -1425,6 +1588,20 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: var(--syn-type);
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1499,8 +1676,10 @@ html[data-os="windows"] {
   --terminal-ansi-bright-white: var(--ansi-bright-white);
 }
 
-/* Plugin themes can opt into stripe colours; otherwise their base tooltip tokens win. */
+/* Plugin themes can opt into message and stripe colours; otherwise their base tokens win. */
 :root[data-plugin-theme] {
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-stripe-tooltip: var(--bg-tooltip);
   --fg-stripe-tooltip: var(--fg-tooltip);
   --border-stripe-tooltip: var(--border-tooltip);
@@ -1557,9 +1736,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #eee8d5;
-  --bg-editor-selection-inactive: #eee8d5;
 }
 
 :root[data-color-theme="solarized-dark"] {
@@ -1609,9 +1785,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #073642;
-  --bg-editor-selection-inactive: #073642;
 }
 
 /*
@@ -1667,20 +1840,20 @@ html[data-os="windows"] {
   --titlebar-tool-button: 40px;
   --h-toolbar-widget: 40px;
   --stripe-icon-button: 40px;
-  --h-header: 48px;
-  --h-tabbar: 48px;
-  --h-tab: 40px;
+  --h-header: 38px;
+  --h-tabbar: 38px;
+  --h-tab: 30px;
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;
-  --h-field: 40px;
-  --h-button: 40px;
+  --h-field: 34px;
+  --h-button: 34px;
   --h-floating-toolbar-button: 36px;
   --fs-chrome: var(--fs-ui);
   --island-gap: 6px;
   --island-radius: 10px;
   --tree-inset: 6px;
-  --radius-control: 4px;
+  --radius-control: 6px;
   --radius-toolbar-button: 6px;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
@@ -1703,6 +1876,8 @@ html[data-os="windows"] {
   --success: #6aa6f0;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
+  --db-heatmap-low: #366acf70;
 }
 :root[data-theme="light"][data-red-green] {
   --vcs-added: #0a5bd1;
@@ -1712,6 +1887,7 @@ html[data-os="windows"] {
   --success: #1f66cc;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  --db-heatmap-low: #588cf399;
 }
 /*
  * The bundled schemes' red-green variants (IDEA's deuteranopia / protanopia values): syntax

@@ -1,18 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot } from "@/bindings";
-import { commands, isTauri } from "@/platform/ipc";
+import { _emitEditorEvent } from "@/editor/api";
+import { commands, emitLocalIdeEvent, isTauri } from "@/platform/ipc";
 import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { getFileDecoration } from "@/workbench/contributions";
 import {
   applyStatus,
+  branchLines,
   discoverRoots,
+  freezeLocalChanges,
   installVcsStore,
+  loadBranches,
+  loadStashes,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  scheduleRefresh,
   selectRepo,
   useVcs,
   useVcsKind,
@@ -98,6 +104,136 @@ it("updates the notification as conflicts are resolved and reopened", () => {
 
   expect(appeared.mock.calls).toEqual([[[conflicted, sibling]], [[conflicted]], [[conflicted, sibling]]]);
   expect(cleared).toHaveBeenCalledOnce();
+});
+
+it("keeps listing the local changes while an update shelves them, then refreshes once", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  expect(useVcs.getState().status).toHaveLength(2);
+  const thaw = freezeLocalChanges();
+  // The update shelves the changes: git now reports none, and the watcher asks for a refresh.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+  const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+  scheduleRefresh(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+  expect(useVcs.getState().status).toHaveLength(2);
+  // Restored; the held refresh runs when the update ends.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+  thaw();
+  thaw();
+  await vi.waitFor(() => expect(useVcs.getState().status).toEqual([modified]));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+});
+
+const main: Branch = {
+  name: "main",
+  current: true,
+  remote: false,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  lastCommitMs: null,
+};
+const stash = { index: 0, id: "stash", message: "wip", base: null, timeMs: 0 };
+
+it("preserves lists first opened during a status scan and refreshes them on the next scan", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  const scan = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(scan.promise);
+  const branches = [main];
+  const stashes = [stash];
+  vi.spyOn(commands, "vcsBranches").mockResolvedValueOnce(ok(branches)).mockResolvedValue(ok([]));
+  vi.spyOn(commands, "vcsStashes").mockResolvedValueOnce(ok(stashes)).mockResolvedValue(ok([]));
+  const refresh = refreshNow();
+  await Promise.all([loadBranches(false), loadStashes()]);
+  scan.resolve(ok([modified]));
+  await refresh;
+  expect(useVcs.getState()).toMatchObject({ branches, stashes, status: [modified] });
+  await refreshNow();
+  expect(useVcs.getState()).toMatchObject({ branches: [], stashes: [], status });
+});
+
+it("discards lists from the previous repository when switching while branches are loading", async () => {
+  const other = { ...roots[0]!, root: "/b", branchRoot: "/b", operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  useVcs.setState({ branchesLoaded: true, stashesLoaded: true });
+  const pending = deferred<Ok<Branch[]>>();
+  const list = vi.spyOn(commands, "vcsBranches").mockReturnValueOnce(pending.promise);
+  vi.spyOn(commands, "vcsStashes").mockResolvedValue(ok([stash]));
+  const scan = refreshNow();
+  await vi.waitFor(() => expect(list).toHaveBeenCalledWith(git.root));
+  const switching = selectRepo(other.root);
+  pending.resolve(ok([main]));
+  await Promise.all([scan, switching]);
+  expect(useVcs.getState()).toMatchObject({ repo: other.root, branches: [], stashes: [] });
+});
+
+it.each(["/a", "/b"])("updates cached branches opened in %s during a scan that discovers new refs", async (root) => {
+  const first = { ...roots[0]!, refsVersion: 1 };
+  const other = { ...first, root: "/b", branchRoot: "/b", operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  const updated = [main, { ...main, name: "release", current: false }];
+  vi.spyOn(commands, "vcsBranches")
+    .mockResolvedValueOnce(ok([main]))
+    .mockResolvedValue(ok(updated));
+  await branchLines(root);
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other].map((r) => ({ ...r, refsVersion: 2 }))));
+  const scan = deferred<Ok<FileStatus[]>>();
+  const followUp = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(scan.promise).mockReturnValueOnce(followUp.promise);
+  const refresh = refreshNow();
+  const selection = selectRepo(root);
+  await loadBranches(false);
+  expect(useVcs.getState().branches).toEqual([main]);
+  scan.resolve(ok(status));
+  await refresh;
+  // The log can warm the new cache before a queued refresh finishes.
+  await branchLines(root);
+  followUp.resolve(ok(status));
+  await selection;
+  expect(useVcs.getState().branches).toEqual(updated);
+});
+
+it("clears the previous lists when a new merge selects another repository", async () => {
+  const first = { ...roots[0]!, operation: null };
+  const other = { ...first, root: "/b", branchRoot: "/b" };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  useVcs.setState({ branchesLoaded: true, branches: [main], stashesLoaded: true, stashes: [stash] });
+  vi.spyOn(commands, "vcsStashes").mockResolvedValue(ok([stash]));
+  vi.spyOn(commands, "vcsBranches").mockResolvedValue(ok([]));
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, { ...other, operation: "merge" }]));
+  await refreshNow();
+  await vi.waitFor(() => expect(useVcs.getState().branchRoot).toBe(other.root));
+  expect(useVcs.getState()).toMatchObject({
+    repo: other.root,
+    branches: [],
+    stashes: [],
+    branchesLoaded: false,
+    stashesLoaded: false,
+  });
+});
+
+it("uses one status read for a batch delete, its watcher events and the removal confirmation", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+  const thaw = freezeLocalChanges();
+  scheduleRefresh(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+  thaw();
+  scheduleRefresh(0);
+  await refreshNow();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
 });
 
 it("tells each root's version control system and keys the selected one", async () => {
@@ -273,6 +409,25 @@ describe("VCS status ownership", () => {
     reply.resolve(ok([modified]));
     await Promise.all([changed, metadata]);
     expect(useVcs.getState().refsVersion).toBe(refsVersion + 1);
+  });
+
+  it("merges a path batch in place, and reads the whole status when the batch may have split a rename", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    const added: FileStatus = { ...modified, staged: "added", unstaged: null };
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([added]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, added]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+
+    // The scoped read itself reports a rename: only the full status has both ends of it.
+    const renamed: FileStatus = { ...added, staged: "renamed", renamedFrom: "src/old.ts" };
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([conflicted, renamed]));
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([renamed]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, renamed]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
   });
 
   it("drains a queued refresh for the new project without retrying the old incremental refresh", async () => {
@@ -688,4 +843,191 @@ it("keeps the kind of the root selected while a refresh was running", async () =
   await running;
   expect(getContext().vcsKind).toBe("subversion");
   await selecting;
+});
+
+it("waits the whole delay for the first refresh queued after the store is installed again", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // Hot reload or a test disposes the store with a refresh queued, then installs it again.
+    dispose();
+    dispose = installVcsStore();
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits the whole delay for the first refresh queued after switching projects", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // The switch drops the queued refresh; the next one starts its own wait.
+    useProject.setState({ project: { ...git, root: "/c", name: "c" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+describe("a file saved in the editor", () => {
+  const edited = "/a/src/edited.ts";
+  const saved = (path = edited) => _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  const watched = (path = edited, ignoreRules: string[] = []) =>
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [], ignoreRules });
+  const reads = () =>
+    vi.mocked(commands.vcsStatusPaths).mock.calls.length + vi.mocked(commands.vcsStatus).mock.calls.length;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.spyOn(commands, "vcsStatusPaths").mockImplementation(async (paths) =>
+      ok([modified].filter((f) => paths.includes(f.path))),
+    );
+    vi.spyOn(commands, "fsCanonicalize").mockImplementation(async (path) => ok(path.replace("/a/link/", "/a/src/")));
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+    useProject.setState({ project: git });
+    await refreshNow();
+    vi.mocked(commands.vcsStatus).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const listed = () => useVcs.getState().status.map((f) => f.path);
+
+  it("is listed when the watcher reports nothing", async () => {
+    saved();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it("is listed under its real path when it was opened through a linked folder", async () => {
+    saved("/a/link/edited.ts");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it.each([0, 100, 300, 450])("reads the status once when the watcher reports it %i ms later", async (ms) => {
+    saved();
+    await vi.advanceTimersByTimeAsync(ms);
+    watched();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(listed()).toEqual([edited]);
+    expect(reads()).toBe(1);
+  });
+
+  it("reads the status once when the watcher reports it before the save returns", async () => {
+    watched();
+    await vi.advanceTimersByTimeAsync(100);
+    saved();
+    await vi.advanceTimersByTimeAsync(150);
+    // The save doesn't put off the read the watcher queued.
+    expect(reads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it("reads the status once for Save All", async () => {
+    const paths = [edited, "/a/src/b.ts", "/a/src/c.ts"];
+    paths.forEach((path) => saved(path));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+    expect(vi.mocked(commands.vcsStatusPaths).mock.calls[0]![0]).toEqual(expect.arrayContaining(paths));
+  });
+
+  it.each(["/a/.gitignore", "/a/.ignore", "/a/.git/info/exclude"])("re-reads every file for %s", async (path) => {
+    saved(path);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+    expect(commands.vcsStatusPaths).not.toHaveBeenCalled();
+  });
+
+  it("re-reads every file once when the watcher reports the ignore rules too", async () => {
+    saved("/a/.gitignore");
+    await vi.advanceTimersByTimeAsync(100);
+    watched("/a/.gitignore", ["/a"]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it("is listed when it was saved during the first status read", async () => {
+    useProject.setState({ project: nonGit });
+    useProject.setState({ project: git });
+    const info = deferred<Ok<BranchInfo>>();
+    vi.mocked(commands.vcsBranchInfo).mockReturnValueOnce(info.promise);
+    const first = refreshNow();
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+    saved();
+    await vi.advanceTimersByTimeAsync(1000);
+    info.resolve(ok(branch));
+    await first;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(listed()).toEqual([edited]);
+  });
+
+  it("reads every repository when it is in one that was unavailable", async () => {
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...roots[0]!, root: "/b2", unavailable: true }]));
+    await refreshNow();
+    expect(useVcs.getState().unavailableRoots).toEqual(["/b2"]);
+    vi.mocked(commands.vcsStatus).mockClear();
+    saved("/b2/x.ts");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+  });
+
+  it("reads the status once when its real path is slow to resolve", async () => {
+    vi.mocked(commands.fsCanonicalize).mockImplementation(
+      (path) => new Promise((resolve) => setTimeout(() => resolve(ok(path)), 1500)),
+    );
+    saved();
+    await vi.advanceTimersByTimeAsync(100);
+    watched();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(1);
+  });
+
+  it.each(["/elsewhere/notes.txt", "/a/.git/config"])("reads nothing for %s", async (path) => {
+    saved(path);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(0);
+  });
+
+  it.each([
+    ["the store is disposed", () => dispose()],
+    [
+      "the project was opened again",
+      () => {
+        useProject.setState({ project: nonGit });
+        useProject.setState({ project: git });
+      },
+    ],
+  ])("ignores a real path that arrives after %s", async (_, leave) => {
+    const real = deferred<Ok<string>>();
+    vi.mocked(commands.fsCanonicalize).mockReturnValue(real.promise);
+    saved("/a/link/edited.ts");
+    expect(commands.fsCanonicalize).toHaveBeenCalledOnce();
+    leave();
+    real.resolve(ok(edited));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads()).toBe(0);
+  });
 });

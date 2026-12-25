@@ -1,13 +1,17 @@
-//! Quick Documentation through the project's language services.
+//! Symbol information and navigation through the project's language services.
+use super::language::{Patience, ask, ask_within, not_final, stoppable, timeout_param};
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::error::ErrorKind;
-use ide_core::{DocId, IdeError, IdeResult, OutlineItem, Pos, Range, RequestId, SymbolKind};
-use ide_lsp::types::{CallHierarchy, GotoKind, HierarchyDirection, HierarchyItem, ReferencesIncomplete};
+use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Location, OutlineItem, Pos, Range, SymbolKind};
+use ide_lsp::types::{
+    CallHierarchy, ClassifiedReference, GotoKind, HierarchyDirection, HierarchyItem, Hover, ReferenceAccess,
+    ReferenceKind, References, ReferencesIncomplete,
+};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 pub fn get_symbol_info() -> Tool {
     Tool::new("get_symbol_info", "Retrieves information about the symbol at the specified position in the specified file.
@@ -22,6 +26,7 @@ Use this tool to understand symbols declaration, semantics, where it's declared,
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
     .param(Param::required("line", ParamType::Integer, "1-based line number"))
     .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column number"))
+    .param(timeout_param())
 }
 
 async fn get_info(call: Call) -> IdeResult<Output> {
@@ -58,33 +63,26 @@ async fn get_info(call: Call) -> IdeResult<Output> {
     let pos = Pos::new((line - 1) as u32, (col - 1) as u32);
     let word = word_at(line_text, char_column(line_text, col as u32));
     let mut output = json!({"documentation":""});
-    let work = async {
-        let hover = call.project.lsp.hover(doc, pos, call.cancel.clone()).await;
-        let definitions = call.project.lsp.goto(doc, pos, GotoKind::Definition).await;
-        Ok::<_, IdeError>((hover, definitions))
-    };
-    let result = tokio::select! {
-        result = tokio::time::timeout(std::time::Duration::from_secs(20), work) => result,
-        _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
-    };
-    match result {
-        Ok(Ok((hover, definitions))) => {
-            if let Ok(Some(hover)) = hover {
-                output["documentation"] = hover.contents.value.into();
-            }
-            if let Ok(definitions) = definitions
-                && let Some(location) = definitions.iter().find(|l| l.uri.is_none())
-                && let Some(info) = symbol_info(&call, &location.path, word.clone(), location.range, 1)
-            {
-                output["symbolInfo"] = serde_json::to_value(info).map_err(|e| IdeError::internal(e.to_string()))?;
-            }
+    let lsp = &call.project.lsp;
+    let nothing = |(hover, definitions): &(Option<Hover>, Vec<Location>)| hover.is_none() && definitions.is_empty();
+    let (hover, definitions) = ask(&call, doc, "hoverProvider", nothing, |stop| async move {
+        let work = async {
+            let hover = or_nothing(lsp.hover(doc, pos, stop.clone()).await)?;
+            Ok((hover, or_nothing(lsp.goto(doc, pos, GotoKind::Definition).await)?))
+        };
+        tokio::select! {
+            found = work => found,
+            () = stop.cancelled() => Err(IdeError::cancelled()),
         }
-        Ok(Err(e)) => {
-            output["partialResultReason"] = e.message.into();
-        }
-        Err(_) => {
-            output["partialResultReason"] = "The language server did not answer in time; retry later.".into();
-        }
+    })
+    .await?;
+    if let Some(hover) = hover {
+        output["documentation"] = hover.contents.value.into();
+    }
+    if let Some(location) = definitions.iter().find(|l| l.uri.is_none())
+        && let Some(info) = symbol_info(&call, &location.path, word.clone(), location.range, 1)
+    {
+        output["symbolInfo"] = serde_json::to_value(info).map_err(|e| IdeError::internal(e.to_string()))?;
     }
     if output.get("symbolInfo").is_none()
         && let Some(word) = word
@@ -109,6 +107,12 @@ async fn get_info(call: Call) -> IdeResult<Output> {
         output["partialResultReason"] = super::util::INDEXING_PARTIAL_RESULT_REASON.into();
     }
     Ok(Output::text(output.to_string()))
+}
+
+/// Nothing for a server that can't answer (none for the file, no such feature), which leaves the
+/// IDE's index to answer; the error of an answer that is not final.
+fn or_nothing<T: Default>(found: IdeResult<T>) -> IdeResult<T> {
+    found.or_else(|e| if not_final(&e) { Err(e) } else { Ok(T::default()) })
 }
 
 /// The 1-based character index of 1-based UTF-16 `column` in `line`.
@@ -211,44 +215,13 @@ fn leads_declaration(line: &str, line_comment: Option<&str>) -> bool {
 }
 
 pub fn find_references() -> Tool {
-    Tool::new("find_references", "Find references using the language service and the IDE's project index. Positions are 1-based UTF-16. Reports incomplete results when analysis is still running.", |call| async move {
-        let path = call.resolve_readable(&call.str("filePath")?).await?;
-        let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
-        let paths = super::search::PathScope::of(&call)?;
-        let opened = open_at(&call, path).await?;
-        let request = super::tool::request_id();
-        let work = crate::ops::lsp::lsp_references(&call.host, &call.window, request, opened.doc, opened.pos, call.flag("includeDeclaration", true)?, true, false, crate::ops::Channel::new(|_| {}));
-        let result = race(&call, request, work, "references timed out; retry when analysis finishes").await?;
-        let mut value = serde_json::to_value(&result).map_err(|e| IdeError::internal(e.to_string()))?;
-        // Convert every Location range at this boundary, including declarations.
-        fn positions(value: &mut serde_json::Value) {
-            match value {
-                serde_json::Value::Object(map) => {
-                    if let (Some(line), Some(col)) = (map.get("line").and_then(|v| v.as_u64()), map.get("col").and_then(|v| v.as_u64())) {
-                        map.insert("line".into(), (line + 1).into()); map.insert("col".into(), (col + 1).into());
-                    } else { for v in map.values_mut() { positions(v); } }
-                }
-                serde_json::Value::Array(items) => { for v in items { positions(v); } }
-                _ => {}
-            }
-        }
-        positions(&mut value);
-        // `classified`, when there, goes with `locations` one to one.
-        if let serde_json::Value::Object(map) = &mut value {
-            let mut list = |key: &str| match map.remove(key) { Some(serde_json::Value::Array(items)) => items, _ => Vec::new() };
-            let (mut locations, mut classified) = (list("locations"), list("classified"));
-            if !paths.is_all() {
-                let inside = |l: &serde_json::Value| l["path"].as_str().is_some_and(|p| paths.matches_path(std::path::Path::new(p)));
-                locations.retain(inside);
-                classified.retain(|c| inside(&c["location"]));
-            }
-            let classified = page.take(classified, &mut serde_json::Map::new());
-            let locations = page.take(locations, map);
-            map.insert("locations".into(), locations.into());
-            map.insert("classified".into(), classified.into());
-        }
-        Output::json(value)
-    })
+    Tool::new(
+        "find_references",
+        "Find references using the language service and the IDE's project index. Each item gives the \
+         range (1-based UTF-16, exclusive end), `lineText` when readable, and, when known, `access` \
+         (read, write or readWrite) and `kind` (getter, setter or field). Library items show a URI as filePath.",
+        references,
+    )
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
     .param(Param::required("line", ParamType::Integer, "1-based line"))
     .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
@@ -256,10 +229,117 @@ pub fn find_references() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "References to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 /// References `find_references` lists by default.
 const REFERENCES_LIMIT: usize = 100;
+
+/// A usage, with what the language service says it does.
+#[derive(Serialize)]
+struct ReferenceItem {
+    #[serde(flatten)]
+    at: Place,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<ReferenceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<ReferenceAccess>,
+}
+
+async fn references(call: Call) -> IdeResult<Output> {
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let declarations = call.flag("includeDeclaration", true)?;
+    let opened = open_at(&call, path).await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &References| found.locations.is_empty();
+    let found = ask(&call, opened.doc, "referencesProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_references(
+            &asked.host,
+            &asked.window,
+            request,
+            at.doc,
+            at.pos,
+            declarations,
+            true,
+            false,
+            crate::ops::Channel::new(|_| {}),
+        );
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
+    drop(opened);
+    let incomplete = other_than_indexing(found.incomplete);
+    let libraries = [("librariesSkipped", found.libraries_skipped), ("librariesSearched", found.libraries_searched)];
+    let (call, mut items, mut out) = call
+        .host
+        .clone()
+        .blocking(move || {
+            let in_scope = |l: &Location| paths.is_unset() || paths.matches_path(&l.path.0);
+            let items = reference_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            Ok((call, page.take(items, &mut out), out))
+        })
+        .await?;
+    fill_snippets(&call, &mut items.iter_mut().map(|i| &mut i.at).collect::<Vec<_>>()).await?;
+    out.insert("items".into(), json!(items));
+    if let Some(reason) = incomplete {
+        out.insert("incomplete".into(), json!(reason));
+    }
+    for (key, _) in libraries.into_iter().filter(|(_, set)| *set) {
+        out.insert(key.into(), true.into());
+    }
+    Output::json(out)
+}
+
+/// The usages in scope, sorted by file and position.
+fn reference_items(
+    found: References,
+    mut in_scope: impl FnMut(&Location) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<ReferenceItem>> {
+    // Not every location is classified: those of configuration files are added afterwards.
+    let mut classified: HashMap<Location, ClassifiedReference> =
+        found.classified.into_iter().map(|c| (c.location.clone(), c)).collect();
+    let mut sorted = BTreeMap::new();
+    for location in found.locations {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&location) {
+            continue;
+        }
+        let Range { start, end } = location.range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("reference position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&location.path.0, location.uri.as_ref(), &display);
+        sorted.entry((shown, location.range)).or_insert_with(|| (file, classified.remove(&location)));
+    }
+    Ok(sorted
+        .into_iter()
+        .map(|((shown, range), (file, known))| {
+            let mut at = place((file, shown), range);
+            let Some(known) = known else { return ReferenceItem { at, kind: None, access: None } };
+            // The only text there is of a library class.
+            let col = range.start.col as usize;
+            at.line_text = known.text.map(|text| super::search::snippet(&text, col, col));
+            ReferenceItem {
+                at,
+                kind: Some(known.kind).filter(|k| !matches!(k, ReferenceKind::Unknown)),
+                access: known.access.filter(|a| !matches!(a, ReferenceAccess::Unknown)),
+            }
+        })
+        .collect())
+}
+
+/// Why a final answer ([`ask`]) is incomplete: background work the server reports is no reason.
+fn other_than_indexing(incomplete: Option<ReferencesIncomplete>) -> Option<ReferencesIncomplete> {
+    incomplete.filter(|reason| *reason != ReferencesIncomplete::Indexing)
+}
 
 /// A document a tool opened for the language services and the position it asked about;
 /// dropping it closes the document.
@@ -294,31 +374,211 @@ async fn open_at(call: &Call, path: PathBuf) -> IdeResult<Opened> {
     Ok(opened)
 }
 
-/// How long a tool waits for a language service request.
-const LANGUAGE_SERVICE_TIMEOUT: Duration = Duration::from_secs(60);
+pub fn find_implementations() -> Tool {
+    Tool::new(
+        "find_implementations",
+        "Find implementations of the type or method at a position using Go to Implementation. \
+         Each item gives the provider's range (1-based UTF-16, exclusive end) and, when readable, \
+         a snippet of the first line.",
+        implementations,
+    )
+    .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
+    .param(Param::required("line", ParamType::Integer, "1-based line"))
+    .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
+    .param(super::search::paths_param())
+    .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
+    .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
+}
 
-/// `work`, the language service `request`, until it ends; when the client cancels or
-/// [`LANGUAGE_SERVICE_TIMEOUT`] passes first, the request is cancelled and `work` runs to its end.
-async fn race<T>(
-    call: &Call,
-    request: RequestId,
-    work: impl Future<Output = IdeResult<T>>,
-    timed_out: &'static str,
-) -> IdeResult<T> {
-    tokio::pin!(work);
-    tokio::select! {
-        result = &mut work => result,
-        _ = call.cancel.cancelled() => {
-            call.host.cancel_request(request);
-            let _ = work.await;
-            Err(IdeError::cancelled())
+async fn implementations(call: Call) -> IdeResult<Output> {
+    let page = super::page::Page::of(&call, 100)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let opened = open_at(&call, path).await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &Vec<Location>| found.is_empty();
+    let found = ask(&call, opened.doc, "implementationProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_goto_implementation(
+            &asked.host,
+            &asked.window,
+            request,
+            at.doc,
+            at.pos,
+            crate::ops::Channel::new(|_| {}),
+        );
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
+    drop(opened);
+    let (call, mut items, mut out) = call
+        .host
+        .clone()
+        .blocking(move || {
+            let in_scope = |l: &Location| paths.is_unset() || (l.uri.is_none() && paths.matches_path(&l.path.0));
+            let places = implementation_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            Ok((call, page.take(places, &mut out), out))
+        })
+        .await?;
+    fill_snippets(&call, &mut items.iter_mut().collect::<Vec<_>>()).await?;
+    out.insert("items".into(), json!(items));
+    Output::json(out)
+}
+
+/// Fills `lineText` of `items`, which are sorted by file and position: each file is read once.
+async fn fill_snippets(call: &Call, items: &mut [&mut Place]) -> IdeResult<()> {
+    // A provider may return a location outside the roots the client can read.
+    for group in items.chunk_by_mut(|a, b| a.file == b.file) {
+        if call.cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
         }
-        _ = tokio::time::sleep(LANGUAGE_SERVICE_TIMEOUT) => {
-            call.host.cancel_request(request);
-            let _ = work.await;
-            Err(IdeError::unavailable(timed_out))
+        let Some(file) = group[0].file.as_deref().and_then(Path::to_str) else { continue };
+        let Ok(path) = call.resolve_readable(file).await else { continue };
+        let project = call.project.clone();
+        let cancel = call.cancel.clone();
+        let positions: Vec<_> = group.iter().map(|p| (p.start_line - 1, p.start_column - 1)).collect();
+        let snippets = call
+            .host
+            .blocking(move || {
+                let Ok(text) = project.text_of(&path) else { return Ok(Vec::new()) };
+                let mut lines = text.split('\n').enumerate().peekable();
+                let mut snippets = Vec::with_capacity(positions.len());
+                for (row, col) in positions {
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    while lines.next_if(|(n, _)| *n < row as usize).is_some() {}
+                    let Some((_, line)) = lines.peek() else { break };
+                    // Even a range spanning an entire line only needs context around its start.
+                    snippets.push(super::search::snippet(line.trim_end_matches('\r'), col as usize, col as usize));
+                }
+                Ok(snippets)
+            })
+            .await?;
+        for (place, snippet) in group.iter_mut().zip(snippets) {
+            place.line_text = Some(snippet);
         }
     }
+    Ok(())
+}
+
+fn implementation_items(
+    locations: impl IntoIterator<Item = Location>,
+    mut in_scope: impl FnMut(&Location) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<Place>> {
+    let mut sorted = BTreeMap::new();
+    for location in locations {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&location) {
+            continue;
+        }
+        let Range { start, end } = location.range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("implementation position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&location.path.0, location.uri.as_ref(), &display);
+        sorted.insert((shown, location.range), file);
+    }
+    Ok(sorted.into_iter().map(|((shown, r), file)| place((file, shown), r)).collect())
+}
+
+pub fn get_type_hierarchy() -> Tool {
+    Tool::new(
+        "get_type_hierarchy",
+        "List direct subtypes or supertypes of the type at the position. Each item gives the name's \
+         range (1-based UTF-16, exclusive end). For another level, call again with a readable item's \
+         filePath, startLine and startColumn. Virtual URIs cannot be expanded. Results depend on \
+         language server support.",
+        type_hierarchy,
+    )
+    .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
+    .param(Param::required("line", ParamType::Integer, "1-based line"))
+    .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
+    .param(Param::optional("direction", ParamType::String, "subtypes (default) or supertypes"))
+    .param(super::search::paths_param())
+    .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
+    .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
+}
+
+#[derive(Serialize, Debug)]
+struct TypeItem {
+    name: String,
+    kind: SymbolKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(flatten)]
+    at: Place,
+}
+
+async fn type_hierarchy(call: Call) -> IdeResult<Output> {
+    let direction = match call.opt_str("direction")?.as_deref() {
+        None | Some("subtypes") => HierarchyDirection::Outgoing,
+        Some("supertypes") => HierarchyDirection::Incoming,
+        Some(_) => return Err(IdeError::invalid("direction must be subtypes or supertypes")),
+    };
+    let page = super::page::Page::of(&call, 100)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let opened = open_at(&call, path).await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &Vec<HierarchyItem>| found.is_empty();
+    let found = ask(&call, opened.doc, "typeHierarchyProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_type_hierarchy(&asked.host, &asked.window, request, at.doc, at.pos, direction);
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
+    drop(opened);
+    call.host
+        .clone()
+        .blocking(move || {
+            let in_scope = |i: &HierarchyItem| paths.is_unset() || (i.uri.is_none() && paths.matches_path(&i.path.0));
+            let items = type_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            let items = page.take(items, &mut out);
+            out.insert("items".into(), json!(items));
+            Output::json(out)
+        })
+        .await
+}
+
+fn type_items(
+    items: impl IntoIterator<Item = HierarchyItem>,
+    mut in_scope: impl FnMut(&HierarchyItem) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<TypeItem>> {
+    let mut sorted = BTreeMap::new();
+    for item in items {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&item) {
+            continue;
+        }
+        let Range { start, end } = item.selection_range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("type position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&item.path.0, item.uri.as_ref(), &display);
+        sorted.entry((shown, item.selection_range, item.name)).or_insert((file, item.kind, item.detail));
+    }
+    Ok(sorted
+        .into_iter()
+        .map(|((shown, range, name), (file, kind, detail))| TypeItem {
+            name,
+            kind,
+            detail,
+            at: place((file, shown), range),
+        })
+        .collect())
 }
 
 pub fn get_call_hierarchy() -> Tool {
@@ -329,7 +589,7 @@ pub fn get_call_hierarchy() -> Tool {
          One level per call: to go deeper, call again with an item's filePath, startLine and startColumn \
          (items in libraries show a URI as filePath and cannot be expanded). \
          Positions are 1-based UTF-16. `root` is the symbol the hierarchy is for; each item's callSites \
-         are where the call happens. Reports incomplete results when analysis is still running.",
+         are where the call happens.",
         call_hierarchy,
     )
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
@@ -339,13 +599,13 @@ pub fn get_call_hierarchy() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 /// Items `get_call_hierarchy` lists by default.
 const CALLS_LIMIT: usize = 100;
 /// Call sites shown per item; `callSiteCount` gives the total when there are more.
 const MAX_CALL_SITES: usize = 20;
-const CALLS_TIMED_OUT: &str = "call hierarchy timed out; retry when analysis finishes";
 
 async fn call_hierarchy(call: Call) -> IdeResult<Output> {
     let direction = match call.opt_str("direction")?.as_deref() {
@@ -357,16 +617,23 @@ async fn call_hierarchy(call: Call) -> IdeResult<Output> {
     let paths = super::search::PathScope::of(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let opened = open_at(&call, path).await?;
+    let asked = &call;
+    let doc = opened.doc;
+    // Shared by both questions: the call ends in time also when it asks for the enclosing function.
+    let patience = &Patience::of(&call)?;
     let hierarchy_at = |pos| {
-        let request = super::tool::request_id();
-        let work = crate::ops::lsp::lsp_call_hierarchy(&call.host, &call.window, request, opened.doc, pos, direction);
-        race(&call, request, work, CALLS_TIMED_OUT)
+        let nothing = |found: &CallHierarchy| found.items.is_empty();
+        ask_within(patience, asked, doc, "callHierarchyProvider", nothing, move |stop| async move {
+            let request = super::tool::request_id();
+            let work = crate::ops::lsp::lsp_call_hierarchy(&asked.host, &asked.window, request, doc, pos, direction);
+            stoppable(asked, &stop, request, work).await
+        })
     };
     let mut found = match hierarchy_at(opened.pos).await {
         // IDEA: inside a function body the hierarchy is the enclosing function's.
         Err(e) if e.kind == ErrorKind::NotFound => {
             let outline = tokio::select! {
-                outline = crate::ops::doc::doc_outline(&call.host, &call.window, opened.doc) => outline?,
+                outline = patience.within(crate::ops::doc::doc_outline(&call.host, &call.window, opened.doc)) => outline??,
                 _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
             };
             let at = enclosing_callable(&outline, opened.pos).map(|f| f.selection_range.start);
@@ -378,10 +645,10 @@ async fn call_hierarchy(call: Call) -> IdeResult<Output> {
         }
         result => result?,
     };
-    if !paths.is_all() {
+    if !paths.is_unset() {
         found.items.retain(|i| i.uri.is_none() && paths.matches_path(&i.path.0));
     }
-    let incomplete = found.incomplete;
+    let incomplete = other_than_indexing(found.incomplete);
     let (mut root, items) = call_items(found, |p| call.display(p));
     let mut out = serde_json::Map::new();
     let mut items = page.take(items, &mut out);
@@ -449,16 +716,15 @@ struct Place {
     file: Option<PathBuf>,
 }
 
-/// The root and the items of `h`, sorted by file and position, with call sites in source
-/// order, at most [`MAX_CALL_SITES`] per item. Library items show their URI.
-fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<CallItem>, Vec<CallItem>) {
-    let CallHierarchy { root, items, .. } = h;
-    // A file path, or the URI of a virtual document, which has no lines to read here.
-    let target = |path: &Path, uri: Option<&String>| match uri {
+fn target(path: &Path, uri: Option<&String>, display: impl Fn(&Path) -> String) -> (Option<PathBuf>, String) {
+    match uri {
         Some(uri) => (None, uri.clone()),
         None => (Some(path.to_path_buf()), display(path)),
-    };
-    let place = |(file, file_path): (Option<PathBuf>, String), r: Range| Place {
+    }
+}
+
+fn place((file, file_path): (Option<PathBuf>, String), r: Range) -> Place {
+    Place {
         file_path,
         start_line: r.start.line + 1,
         start_column: r.start.col + 1,
@@ -466,13 +732,19 @@ fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<Ca
         end_column: r.end.col + 1,
         line_text: None,
         file,
-    };
+    }
+}
+
+/// The root and the items of `h`, sorted by file and position, with call sites in source
+/// order, at most [`MAX_CALL_SITES`] per item. Library items show their URI.
+fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<CallItem>, Vec<CallItem>) {
+    let CallHierarchy { root, items, .. } = h;
     let convert = |i: HierarchyItem| {
-        let at = target(&i.path.0, i.uri.as_ref());
+        let at = target(&i.path.0, i.uri.as_ref(), &display);
         let sites_in = match &i.from_path {
             Some(p) => {
                 let shown = p.0.to_string_lossy();
-                target(&p.0, ide_core::is_virtual_uri(&shown).then(|| shown.into_owned()).as_ref())
+                target(&p.0, ide_core::is_virtual_uri(&shown).then(|| shown.into_owned()).as_ref(), &display)
             }
             None => at.clone(),
         };
@@ -556,6 +828,99 @@ mod tests {
 
     fn shown(path: &Path) -> String {
         path.strip_prefix("/p").unwrap_or(path).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn type_hierarchy_checks_cancellation_before_filtering_each_item() {
+        let cancel = CancellationToken::new();
+        let mut visited = 0;
+        let items = (0..3).map(|line| item("Rate", "/p/rates.rs", line, vec![]));
+        let result = type_items(
+            items,
+            |_| {
+                visited += 1;
+                cancel.cancel();
+                false
+            },
+            shown,
+            &cancel,
+        );
+        assert_eq!(visited, 1);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn type_hierarchy_rejects_unrepresentable_name_positions() {
+        let max = u32::MAX;
+        for selection_range in [range(max, 0, 0, 0), range(0, max, 0, 0), range(0, 0, max, 0), range(0, 0, 0, max)] {
+            let mut ty = item("Rate", "/p/rates.rs", 0, vec![]);
+            ty.selection_range = selection_range;
+            let result = type_items([ty], |_| true, shown, &CancellationToken::new());
+            assert_eq!(result.unwrap_err().message, "type position exceeds the 1-based range");
+        }
+    }
+
+    #[test]
+    fn references_carry_their_classification_without_what_is_unknown() {
+        let at = |line| Location::file("/p/App.java".into(), range(line, 4, line, 9));
+        let uri = "jdt://contents/lib.jar/Lib.class";
+        let library = Location { path: PathBuf::from(uri).into(), uri: Some(uri.into()), range: range(2, 4, 2, 9) };
+        let classified = |location, kind, access, text: Option<&str>| ClassifiedReference {
+            location,
+            kind,
+            access: Some(access),
+            text: text.map(Into::into),
+        };
+        let found = References {
+            locations: vec![at(7), at(1), library.clone()],
+            classified: vec![
+                classified(library, ReferenceKind::Unknown, ReferenceAccess::Unknown, Some("    count();")),
+                classified(at(1), ReferenceKind::Field, ReferenceAccess::ReadWrite, None),
+            ],
+            ..Default::default()
+        };
+        let items = reference_items(found, |_| true, shown, &CancellationToken::new()).unwrap();
+        assert_eq!(
+            serde_json::to_value(items).unwrap(),
+            json!([
+                {"filePath":"App.java","startLine":2,"startColumn":5,"endLine":2,"endColumn":10,
+                    "kind":"field","access":"readWrite"},
+                {"filePath":"App.java","startLine":8,"startColumn":5,"endLine":8,"endColumn":10},
+                {"filePath":uri,"startLine":3,"startColumn":5,"endLine":3,"endColumn":10,"lineText":"    count();"},
+            ])
+        );
+    }
+
+    #[test]
+    fn implementations_stop_filtering_when_cancelled_even_if_nothing_matches() {
+        let cancel = CancellationToken::new();
+        let locations = (0..3).map(|line| Location::file("/p/lib.rs".into(), Range::point(Pos::new(line, 0))));
+        let mut visited = 0;
+        let in_scope = |_: &Location| {
+            visited += 1;
+            cancel.cancel();
+            false
+        };
+        let result = implementation_items(locations, in_scope, shown, &cancel);
+        assert_eq!(visited, 1);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn implementations_compare_entire_ranges_and_reject_unrepresentable_positions() {
+        let items = |ranges: Vec<Range>| {
+            let locations = ranges.into_iter().map(|r| Location::file("/p/lib.rs".into(), r));
+            implementation_items(locations, |_| true, shown, &CancellationToken::new())
+        };
+        let short = range(0, 1, 0, 2);
+        let long = range(0, 1, 0, 3);
+        let places = items(vec![long, short, long]).unwrap();
+        assert_eq!(places.iter().map(|p| p.end_column).collect::<Vec<_>>(), [3, 4]);
+        let max = u32::MAX;
+        assert_eq!(items(vec![range(0, 0, 0, max - 1)]).unwrap()[0].end_column, max);
+        for bad in [range(max, 0, max, 0), range(0, max, 1, 0), range(0, 0, max, 0), range(0, 0, 0, max)] {
+            assert_eq!(items(vec![bad]).unwrap_err().kind, ErrorKind::InvalidInput);
+        }
     }
 
     fn hierarchy(root: HierarchyItem, items: Vec<HierarchyItem>) -> CallHierarchy {
@@ -670,6 +1035,7 @@ mod tests {
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         };
         let method = outline(
             "total",

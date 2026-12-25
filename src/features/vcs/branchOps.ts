@@ -40,6 +40,7 @@ import {
 } from "./ops";
 import {
   beginGitWork,
+  freezeLocalChanges,
   conflictedFiles,
   currentRepo,
   currentRepoRoot,
@@ -169,7 +170,12 @@ async function performCheckout(
     choose,
     async (opts) =>
       useProject.getState().project === project
-        ? { checkout: await call(commands.vcsCheckout(repo, rev, false, opts, batch?.id ?? null)), result: true }
+        ? {
+            checkout: await withChangesAside(opts.mode === "smart", () =>
+              call(commands.vcsCheckout(repo, rev, false, opts, batch?.id ?? null)),
+            ),
+            result: true,
+          }
         : undefined,
     !batch,
   );
@@ -373,6 +379,28 @@ export async function newBranch(from?: BranchSource, repo = currentRepo(), prese
 
 const ALL_BRANCH_REPOS = "*";
 
+async function suggestedBranchName(
+  from: BranchSource | undefined,
+  repo: string | null,
+  branches: readonly Branch[],
+  current: string | null | undefined,
+): Promise<string> {
+  if (!from) return current ?? "";
+  if (typeof from !== "string") {
+    if ("tag" in from) return `${from.tag}-copy`;
+    if (from.remote) return splitTracked(from.name, await configuredRemoteNames(repo)).branch;
+    return from.name;
+  }
+
+  // Git Log passes a commit id: the one name the branches at that commit share (a remote
+  // branch by its local name), else nothing, as IDEA's New Branch from a commit suggests.
+  const tips = branches.filter((b) => b.commit === from && !(b.remote && b.name.endsWith("/HEAD")));
+  if (!tips.length) return "";
+  const remotes = tips.some((b) => b.remote) ? await configuredRemoteNames(repo) : [];
+  const names = new Set(tips.map((b) => (b.remote ? splitTracked(b.name, remotes).branch : b.name)));
+  return names.size === 1 ? [...names][0]! : "";
+}
+
 async function createBranch(
   roots: readonly (string | null)[],
   from?: BranchSource,
@@ -406,19 +434,10 @@ async function createBranch(
   if (!scopes || useProject.getState().project !== project) return;
   const multipleRoots = roots.length > 1;
   const seedRepo = initialRepo ?? (roots.includes(state.repo) ? state.repo : roots[0]!);
+  const seedBranches = scopes.find(({ repo }) => repo === seedRepo)?.branches ?? [];
   const knownHead = head(seedRepo);
-  const currentBranch =
-    knownHead === undefined
-      ? scopes.find(({ repo }) => repo === seedRepo)?.branches.find((branch) => branch.current)?.name
-      : knownHead;
-  const suggestion =
-    typeof from === "object" && "remote" in from
-      ? from.remote
-        ? splitTracked(from.name, await configuredRemoteNames(seedRepo)).branch
-        : from.name
-      : sourceName
-        ? `${sourceName}-copy`
-        : (currentBranch ?? "");
+  const currentBranch = knownHead === undefined ? seedBranches.find((branch) => branch.current)?.name : knownHead;
+  const suggestion = preset?.suggestedName ?? (await suggestedBranchName(from, seedRepo, seedBranches, currentBranch));
   if (useProject.getState().project !== project) return;
   const inScope = (scope?: string) =>
     scopes.filter(({ repo }) => !scope || scope === ALL_BRANCH_REPOS || repo === scope);
@@ -429,7 +448,7 @@ async function createBranch(
     label: "New branch name:",
     labelPlacement: "inline",
     // Kept even when that branch exists (the current one always does): the user edits it.
-    initial: preset?.suggestedName ?? suggestion,
+    initial: suggestion,
     prefixes: (scope) => (scope && scope !== ALL_BRANCH_REPOS ? (repoPrefixes.get(scope) ?? []) : allPrefixes),
     scope: multipleRoots
       ? {
@@ -668,6 +687,20 @@ export async function openMergeConflicts(root: string | null, project: ProjectIn
   if (conflictedFiles().length) void executeAction("vcs.resolveConflicts", session ? { mergeRepo: root } : undefined);
 }
 
+/**
+ * Runs a Git operation that may put the local changes aside (stash or shelve, then restore them):
+ * the Changes view and the change lists keep them meanwhile, as IDEA freezes its change list, so a
+ * status read mid-operation cannot drop files from their lists before they come back.
+ */
+async function withChangesAside<T>(aside: boolean, fn: () => Promise<T>): Promise<T> {
+  const thaw = aside ? freezeLocalChanges() : null;
+  try {
+    return await fn();
+  } finally {
+    thaw?.();
+  }
+}
+
 /** The full ref of a branch, so a tag of the same name isn't taken instead. */
 export function branchRef(name: string, remote: boolean): string {
   return remote ? `refs/remotes/${name}` : `refs/heads/${name}`;
@@ -679,11 +712,15 @@ async function performMerge(ref: string, title: string, repo: string | null, bat
   let smart = false;
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- merge retries carry the smart flag and batch id decided by earlier attempts
-    const outcome = await runOp(title, () => call(commands.vcsMerge(repo, ref, batch?.id ?? null, smart)), {
-      refresh: false,
-      errorActions: conflictActions,
-      onError: batch ? undefined : openConflictsInstead,
-    });
+    const outcome = await runOp(
+      title,
+      () => withChangesAside(smart, () => call(commands.vcsMerge(repo, ref, batch?.id ?? null, smart))),
+      {
+        refresh: false,
+        errorActions: conflictActions,
+        onError: batch ? undefined : openConflictsInstead,
+      },
+    );
     if (!outcome || outcome.kind !== "localChanges") return outcome?.kind;
     // oxlint-disable-next-line no-await-in-loop -- the local-changes confirmation decides whether the merge is retried
     const mode = await choose(root, outcome.files, !smart);
@@ -772,11 +809,15 @@ export async function rebaseOnto(branch: string, ref = branch) {
   const repo = currentRepo();
   const current = useVcs.getState().branch?.head ?? "HEAD";
   await saveAll();
-  await runOp(tx`Rebase ${current} onto ${branch}`, () => call(commands.vcsRebase(repo, ref, null)), {
-    success: tx`Rebased ${current} onto ${branch}`,
-    errorActions: conflictActions,
-    onError: openConflictsInstead,
-  });
+  await runOp(
+    tx`Rebase ${current} onto ${branch}`,
+    () => withChangesAside(true, () => call(commands.vcsRebase(repo, ref, null))),
+    {
+      success: tx`Rebased ${current} onto ${branch}`,
+      errorActions: conflictActions,
+      onError: openConflictsInstead,
+    },
+  );
 }
 
 /**
@@ -1669,8 +1710,8 @@ function reposNotOn(name: string, roots: readonly string[]): string[] {
 const headRef = (b: BranchInfo) => (b.head ? branchRef(b.head, false) : `${b.headCommit ?? "HEAD"}^{commit}`);
 
 async function checkoutBack(root: string, before: BranchInfo) {
-  const outcome = await call(
-    commands.vcsCheckout(root, headRef(before), false, { mode: "smart", diverged: null }, null),
+  const outcome = await withChangesAside(true, () =>
+    call(commands.vcsCheckout(root, headRef(before), false, { mode: "smart", diverged: null }, null)),
   );
   if (outcome.kind !== "done") throw new Error(tx("Could not check out the previous branch"));
 }

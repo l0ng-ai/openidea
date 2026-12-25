@@ -128,7 +128,15 @@ it("leaves reference and implementation counts to Code Vision's Usages and Inher
   });
   ipc.lspCodeLens.mockResolvedValue({
     status: "ok",
-    data: [lens(0, "3 Reference(s)"), lens(1, "1 reference"), lens(2, "12 references"), lens(3, "2 implementations")],
+    data: [
+      lens(0, "3 Reference(s)"),
+      lens(1, "1 reference"),
+      lens(2, "12 references"),
+      lens(3, "2 implementations"),
+      // java-analyzer with a Chinese UI (#9329).
+      lens(0, "1 处引用"),
+      lens(3, "1 个实现"),
+    ],
   });
   const view = new EditorView({
     state: EditorState.create({
@@ -144,8 +152,37 @@ it("leaves reference and implementation counts to Code Vision's Usages and Inher
   // …and the server's own once it is off.
   project.setState({ settings: { editor: { inlay: { codeVision: true, codeVisionInheritors: false } } } as never });
   await vi.advanceTimersByTimeAsync(400);
-  expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations"]);
+  expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations", "1 个实现"]);
   project.setState({ settings: null });
+});
+
+it("does not fall back to Java implementation counts with Inheritors off", async () => {
+  vi.useFakeTimers();
+  const inlay = { codeVision: true, codeVisionInheritors: false };
+  project.setState({ settings: { editor: { inlay } } as never });
+  try {
+    const lens = (title: string) => ({
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      command: { title, command: "test", arguments: [] },
+    });
+    ipc.lspCodeLens.mockResolvedValue({
+      status: "ok",
+      data: [lens("2 implementations"), lens("1 个实现"), lens("Run test")],
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "interface A {}",
+        extensions: serverCodeLenses({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false }),
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(ipc.lspCodeLens).toHaveBeenCalledWith(1, false);
+    expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["Run test"]);
+  } finally {
+    project.setState({ settings: null });
+  }
 });
 
 it("keeps the shown lenses while the server is busy answering empty or failing, until it settles", async () => {
@@ -227,4 +264,46 @@ it("hides language-server lenses while Code Vision is off and asks again when it
   } finally {
     useProject.setState({ settings: null });
   }
+});
+
+const mount = (parent: HTMLElement | null) => {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: "class A {}",
+      extensions: serverCodeLenses({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false }),
+    }),
+    ...(parent && { parent }),
+  });
+  views.push(view);
+  return view;
+};
+const refresh = () => emitLocalIdeEvent({ type: "lspRefresh", kind: "codeLens" } as never);
+
+it("asks once more after a slow answer, however many refreshes came meanwhile", async () => {
+  vi.useFakeTimers();
+  let answer = (_: unknown) => {};
+  ipc.lspCodeLens.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  mount(document.body);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(1);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(1);
+  answer({ status: "ok", data: [] });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(2);
+  answer({ status: "ok", data: [] });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(2);
+});
+
+it("asks nothing for an editor that isn't shown", async () => {
+  vi.useFakeTimers();
+  mount(null);
+  await vi.advanceTimersByTimeAsync(400);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ipc.lspCodeLens).not.toHaveBeenCalled();
 });

@@ -62,13 +62,14 @@ install-hint = "Install CodeLLDB in Settings › Languages & Frameworks › Lang
 | `ui-mode`            | 字符串         | 用于即时高亮的 CodeMirror 模式。可以是 `@codemirror/language-data` 中的模式名（`Rust`、`Python`、`C++`、`Properties files` 等），也可以是 IDE 自带的模式（如 `CMake`、`Vue`、`Astro`、`ERB`、`JSP`、`Log`、`GoMod`）。 |
 | `framework-ui-modes` | 表数组         | 在某个框架的项目中替换 `ui-mode` 的模式，见下文。                                                                                                                                                                      |
 | `tree-sitter`        | 字符串         | 内置的 tree-sitter 语法，用于大纲、折叠和项目符号。没有 `ui-mode` 时也用它高亮。可用语法见下方列表。                                                                                                                   |
+| `injections`         | 布尔值         | 同时高亮文件中嵌入的语言（例如 `<cfquery>` 中的 SQL），使用语法的 `injections.scm`。只注入内置语法，仅一层。默认关闭。                                                                                                 |
 | `language-servers`   | 表数组         | 语言服务器，按顺序排列，见下文。                                                                                                                                                                                       |
 | `debugger`           | 表             | 调试适配器，见下文。                                                                                                                                                                                                   |
 | `formatter`          | 表             | 外部格式化工具，见下文。                                                                                                                                                                                               |
 | `scratch-template`   | 字符串         | 新建该语言草稿文件时的内容，`$END$` 表示光标位置。                                                                                                                                                                     |
 | `rainbow-brackets`   | 表             | 彩虹括号为其尖括号着色的语法节点，见下文。                                                                                                                                                                             |
 
-内置的 tree-sitter 语法：`bash`、`c`、`cmake`、`cpp`、`csharp`、`css`、`dart`、`elixir`、`fsharp`、`fsharp_signature`、`gdscript`、`go`、`graphql`、`haskell`、`hcl`、`html`、`java`、`javascript`、`json`、`kotlin`、`lua`、`make`、`markdown`、`nix`、`ocaml`、`ocaml_interface`、`php`、`prisma`、`proto`、`python`、`ruby`、`rust`、`scala`、`swift`、`toml`、`tsx`、`typescript`、`xml`、`yaml`、`zig`。新的语法需要编译进 IDE；没有语法的语言可以改由插件提供高亮和结构（见 [语言功能](/zh/plugins/guides/language-features)）。
+内置的 tree-sitter 语法：`bash`、`c`、`cfml`、`cfquery`、`cfscript`、`cmake`、`cpp`、`csharp`、`css`、`dart`、`elixir`、`fsharp`、`fsharp_signature`、`gdscript`、`gleam`、`go`、`graphql`、`haskell`、`hcl`、`html`、`java`、`javascript`、`json`、`kotlin`、`lua`、`make`、`markdown`、`nix`、`ocaml`、`ocaml_interface`、`php`、`prisma`、`proto`、`python`、`ruby`、`rust`、`scala`、`swift`、`toml`、`tsx`、`typescript`、`xml`、`yaml`、`zig`。新的语法需要编译进 IDE；没有语法的语言可以改由插件提供高亮和结构（见 [语言功能](/zh/plugins/guides/language-features)）。
 
 ### `[[framework-ui-modes]]`
 

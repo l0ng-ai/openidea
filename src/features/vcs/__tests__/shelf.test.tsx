@@ -53,6 +53,7 @@ import { ContextMenuHost } from "@/ui";
 import { registerVcsActions } from "../actions";
 import { registerHistoryActions } from "../historyActions";
 import { getAction, isActionKeyEnabled } from "@/platform/actions";
+import { actionForShortcut, primaryKeyBinding } from "@/platform/keymap";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { useProject } from "@/platform/project";
@@ -222,6 +223,99 @@ describe("shelf scope and diffs", () => {
     await waitFor(() => expect(mocks.unshelve).toHaveBeenCalledTimes(2));
     expect(mocks.unshelve.mock.calls.map((c) => c[2])).toEqual(["a.txt", "binary.dat"]);
   });
+  describe("Unshelve dialog changelist", () => {
+    const lists = (names: string[], active = "target") =>
+      useChangelists.setState({
+        loaded: true,
+        state: {
+          lists: [
+            { id: "target", name: "Target", comment: "" },
+            ...names.map((name) => ({ id: name.toLowerCase(), name, comment: "" })),
+          ],
+          active,
+          files: {},
+        },
+      });
+    const openDialog = (shelf: ShelvedChangeList = entry) => {
+      mocks.ipc
+        .mockReset()
+        .mockResolvedValueOnce({ applied: ["a.txt"], conflicts: [] })
+        .mockResolvedValue([]);
+      render(<VcsDialogHost />);
+      act(() => unshelve(shelf));
+      return screen.getByRole("textbox", { name: "Target changelist" }) as HTMLInputElement;
+    };
+    const unshelveButton = () => screen.getByRole("button", { name: "Unshelve" });
+    const cancel = () => {
+      const button = screen.queryByRole("button", { name: "Cancel" });
+      if (button) fireEvent.click(button);
+    };
+    afterEach(cancel);
+
+    it("starts on the changelist named like the shelf, else on the active one", () => {
+      lists(["Work"]);
+      expect(openDialog().value).toBe("Work");
+      cancel();
+      cleanup();
+      expect(openDialog({ ...entry, name: "Experiment" }).value).toBe("Target");
+      expect(screen.queryByText("New")).toBeNull();
+    });
+
+    it("adds a changelist with a typed new name and unshelves into it", async () => {
+      lists([]);
+      const field = openDialog();
+      fireEvent.change(field, { target: { value: "  Spike  " } });
+      expect(screen.getByText("New")).toBeInTheDocument();
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(useChangelists.getState().state.lists).toHaveLength(2));
+      const { lists: all, files, active } = useChangelists.getState().state;
+      const spike = all.find((l) => l.name === "Spike");
+      expect(spike).toBeDefined();
+      expect(files).toEqual({ "a.txt": spike!.id });
+      expect(active).toBe("target");
+    });
+
+    it("reuses an existing changelist typed in another case", async () => {
+      lists(["Work"]);
+      const field = openDialog({ ...entry, name: "Experiment" });
+      fireEvent.change(field, { target: { value: "work" } });
+      expect(screen.queryByText("New")).toBeNull();
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(useChangelists.getState().state.files).toEqual({ "a.txt": "work" }));
+      expect(useChangelists.getState().state.lists).toHaveLength(2);
+    });
+
+    it("keeps Unshelve disabled for a blank name", () => {
+      lists([]);
+      fireEvent.change(openDialog(), { target: { value: "   " } });
+      expect(unshelveButton()).toBeDisabled();
+      expect(mocks.unshelve).not.toHaveBeenCalled();
+    });
+
+    it("follows the changelists that load after the dialog opened", () => {
+      useChangelists.setState({
+        loaded: false,
+        state: { lists: [{ id: "default", name: "Changes", comment: "" }], active: "default", files: {} },
+      });
+      const field = openDialog();
+      expect(field).toBeDisabled();
+      expect(field.value).toBe("Changes");
+      act(() => lists(["Work"]));
+      expect(field).toBeEnabled();
+      expect(field.value).toBe("Work");
+    });
+
+    it("adds no changelist when nothing was unshelved", async () => {
+      lists([]);
+      const field = openDialog();
+      mocks.ipc.mockReset().mockResolvedValueOnce({ applied: [], conflicts: [] }).mockResolvedValue([]);
+      fireEvent.change(field, { target: { value: "Spike" } });
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(mocks.ipc).toHaveBeenCalledTimes(2));
+      expect(useChangelists.getState().state.lists.map((l) => l.name)).toEqual(["Target"]);
+    });
+  });
+
   it("copies only the selected file patch through the scoped patch command", async () => {
     const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -239,7 +333,7 @@ describe("shelf scope and diffs", () => {
   it("routes the configured Show Diff shortcut to the focused shelf selection", async () => {
     const off = registerVcsActions();
     try {
-      const action = getAction("vcs.showDiff")!;
+      const action = actionForShortcut("vcs.showDiff", primaryKeyBinding("vcs.showDiff"))!;
       expect(intellijWindows[action.id]).toEqual(["Ctrl+D"]);
       expect(intellijMacos[action.id]).toEqual(["Meta+D"]);
       expect(isActionKeyEnabled(action, { vcsAvailable: true, shelfFocus: true })).toBe(true);
@@ -308,6 +402,65 @@ describe("shelf scope and diffs", () => {
     await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
     fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete" });
     expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+  });
+
+  it("deletes the selected shelf with Backspace only where the keymap binds it to Delete", async () => {
+    const { useKeymap } = await import("@/platform/keymap");
+    const { usePlatform } = await import("@/platform/platformInfo");
+    const keymap = useKeymap.getState();
+    const platform = usePlatform.getState();
+    try {
+      useShelf.setState({ shelves: [entry] });
+      useCommit.setState({ selectedShelf: "work" });
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      render(<ShelfPanel />);
+      await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace" });
+      expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+      act(() => {
+        usePlatform.setState({ os: "macos" });
+        useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+      });
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace" });
+      expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+    } finally {
+      useKeymap.setState(keymap, true);
+      usePlatform.setState(platform, true);
+    }
+  });
+
+  it("keeps Delete for a shelf in keymaps that bind project.delete elsewhere, and ignores a held key", async () => {
+    const { useKeymap } = await import("@/platform/keymap");
+    const { usePlatform } = await import("@/platform/platformInfo");
+    const keymap = useKeymap.getState();
+    const platform = usePlatform.getState();
+    try {
+      useShelf.setState({ shelves: [entry] });
+      useCommit.setState({ selectedShelf: "work" });
+      usePlatform.setState({ os: "macos" });
+      useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+      render(<ShelfPanel />);
+      await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace", repeat: true });
+      expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+      act(() => useKeymap.setState({ preset: "vscode-macos", overrides: {} }));
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete", code: "Delete" });
+      expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+    } finally {
+      useKeymap.setState(keymap, true);
+      usePlatform.setState(platform, true);
+    }
+  });
+
+  it("leaves Delete pressed on the toolbars to the toolbars", async () => {
+    act(() => useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as never }));
+    render(<ShelfPanel />);
+    const previewButton = await screen.findByRole("button", { name: "Previous Difference" });
+    fireEvent.keyDown(previewButton, { key: "Delete" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "View Options" }), { key: "Delete" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "View Options" }), { key: "Backspace", metaKey: true });
+    expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
   });
 
   it("groups shelved files by directory and exposes preview and tree controls", async () => {

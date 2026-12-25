@@ -26,6 +26,8 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 
 vi.mock("@/workbench/inputDialogs", () => ({ pickItems }));
+const ask = vi.fn();
+vi.mock("@/workbench/messages", () => ({ ask }));
 
 const {
   claimAutoSync,
@@ -33,6 +35,7 @@ const {
   markPluginsHandled,
   offerPlugins,
   pendingPlugins,
+  settingsSyncActions,
   syncedStorage,
   writeSyncedStorage,
 } = await import("../settingsSync");
@@ -44,12 +47,13 @@ describe("Settings Sync storage", () => {
     expect(
       syncedStorage({
         "openidea.liveTemplates.v1": "[]",
+        "openidea.emmet.settings": '{"enabled":true}',
         "openidea.fileTemplates.v1.project:/p": "{}",
         "openidea.macros.v1": "{}",
         "openidea.projectTree.options": "{}",
       }),
     ).toEqual({
-      templates: { "openidea.liveTemplates.v1": "[]" },
+      templates: { "openidea.liveTemplates.v1": "[]", "openidea.emmet.settings": '{"enabled":true}' },
       macros: { "openidea.macros.v1": "{}" },
       ui: { "openidea.projectTree.options": "{}" },
     });
@@ -151,6 +155,37 @@ describe("automatic Settings Sync", () => {
     expect(settingsSyncNow).toHaveBeenCalledTimes(1);
   });
 
+  it("gates a WebDAV auto sync on the server URL, not the git repository", async () => {
+    useProject.setState({
+      settings: {
+        settingsSync: { backend: "webdav", repository: "git@example.test:me/s.git", webdavUrl: "  ", auto: true },
+      } as never,
+    });
+    dispose = installAutoSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settingsSyncNow).not.toHaveBeenCalled();
+
+    useProject.setState({
+      settings: {
+        settingsSync: { backend: "webdav", webdavUrl: "https://dav.example.test/dav/openidea", auto: true },
+      } as never,
+    });
+    listeners.get("settingsChanged")!();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the first-sync question about the repository it named", async () => {
+    vi.useRealTimers();
+    const asked = { ...synced, result: { ...synced.result, needsChoice: true, target: "git first.git" } };
+    settingsSyncNow.mockImplementationOnce(() => ok(asked));
+    ask.mockResolvedValueOnce({ button: "replaceRemote" });
+    await settingsSyncActions()[0]!.run({ ctx: {} } as never);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(2);
+    expect(settingsSyncNow.mock.calls[0]?.[1]).toBeNull();
+    expect(settingsSyncNow.mock.calls[1]?.[1]).toEqual({ mode: "replaceRemote", target: "git first.git" });
+  });
+
   it("syncs again after a sync that was running when the settings changed", async () => {
     let finish = () => {};
     settingsSyncNow.mockImplementationOnce(
@@ -164,6 +199,42 @@ describe("automatic Settings Sync", () => {
     finish();
     await vi.advanceTimersByTimeAsync(0);
     expect(settingsSyncNow).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("overwriting settings", () => {
+  const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
+  const synced = {
+    result: { needsChoice: false, overwritten: [], settingsChanged: false, storage: {}, pluginsElsewhere: {} },
+    settings: null,
+  };
+  const action = (id: string) => settingsSyncActions().find((a) => a.id === id)!;
+
+  beforeEach(() => {
+    localStorage.clear();
+    settingsSyncNow.mockReset().mockImplementation(() => ok(synced));
+    ask.mockReset();
+  });
+
+  it("asks what the overwrite drops, then syncs in that direction against the current repository", async () => {
+    ask.mockResolvedValueOnce({ button: "ok" });
+    await action("file.syncSettingsReplaceLocal").run({ ctx: {} } as never);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[0].focusCancel).toBe(true);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+    expect(settingsSyncNow.mock.calls[0]?.[1]).toEqual({ mode: "replaceLocal", target: "" });
+    expect(settingsSyncNow.mock.calls[0]?.[2]).toBe(true);
+
+    ask.mockResolvedValueOnce({ button: "ok" });
+    await action("file.syncSettingsReplaceRemote").run({ ctx: {} } as never);
+    expect(settingsSyncNow.mock.calls[1]?.[1]).toEqual({ mode: "replaceRemote", target: "" });
+  });
+
+  it("syncs nothing when the confirmation is cancelled", async () => {
+    ask.mockResolvedValueOnce({ button: "cancel" });
+    await action("file.syncSettingsReplaceRemote").run({ ctx: {} } as never);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(settingsSyncNow).not.toHaveBeenCalled();
   });
 });
 

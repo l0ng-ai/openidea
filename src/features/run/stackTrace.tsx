@@ -16,11 +16,13 @@ import { ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { findOutputLinks } from "./links";
 import { useRun } from "./store";
+import type { TestResults } from "./testing";
 import styles from "./StackTrace.module.css";
 import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { isThreadDump, parseThreadDump, type ThreadDump } from "./threadDump/parse";
 import { threadDumpTab, type ThreadDumpSource, type ThreadDumpTab, type VirtualSource } from "./threadDump/store";
+import type { DotnetCountersTab, GcHeapTab } from "./dotnetDiagnostics/store";
 
 export interface TraceTab {
   kind: "trace";
@@ -29,8 +31,21 @@ export interface TraceTab {
   model: ConsoleModel;
 }
 
-/** A tab of the Run tool window that is not a run session: a stack trace or a thread dump. */
-export type StackTraceTab = TraceTab | ThreadDumpTab;
+/** The results of a test report file (`importedTests.ts`). */
+export interface ImportedTestsTab {
+  kind: "tests";
+  id: string;
+  title: string;
+  results: TestResults;
+  /** What the report's suites printed outside the tree's groups. */
+  output: string[];
+}
+
+/**
+ * A tab of the Run tool window that is not a run session: a stack trace, a thread dump, the
+ * counters or a heap snapshot of a .NET program, or imported test results.
+ */
+export type StackTraceTab = TraceTab | ThreadDumpTab | DotnetCountersTab | GcHeapTab | ImportedTestsTab;
 
 interface StackTraceState {
   tabs: StackTraceTab[];
@@ -79,6 +94,22 @@ function openTab(tab: StackTraceTab): string {
   return tab.id;
 }
 
+/** Opens a tab made by `make` with a fresh id; returns the id. */
+export function openRunTab(make: (id: string) => StackTraceTab): string {
+  return openTab(make(`trace-${++seq}`));
+}
+
+/** Replaces tab `id` of kind `kind`, e.g. with its latest counters. */
+export function updateRunTab<K extends StackTraceTab["kind"]>(
+  id: string,
+  kind: K,
+  update: (tab: Extract<StackTraceTab, { kind: K }>) => Extract<StackTraceTab, { kind: K }>,
+) {
+  useStackTraces.setState((s) => ({
+    tabs: s.tabs.map((t) => (t.id === id && t.kind === kind ? update(t as Extract<StackTraceTab, { kind: K }>) : t)),
+  }));
+}
+
 function addTrace(text: string, title: string): string {
   const model = new ConsoleModel();
   model.append({ kind: "stdout", text });
@@ -122,7 +153,14 @@ export function updateThreadDump(id: string, update: (tab: ThreadDumpTab) => Thr
 }
 
 export function closeStackTrace(id: string) {
-  useStackTraces.setState((s) => ({ tabs: s.tabs.filter((t) => t.id !== id) }));
+  const { tabs } = useStackTraces.getState();
+  const index = tabs.findIndex((tab) => tab.id === id);
+  if (index === -1) return;
+
+  // Run sessions sit to the left of the diagnostic tabs in the strip.
+  const neighbor = tabs[index + 1]?.id ?? tabs[index - 1]?.id;
+  useRun.setState((s) => (s.activeSession === id ? { activeSession: neighbor ?? s.sessions.at(-1)?.id ?? null } : s));
+  useStackTraces.setState({ tabs: tabs.filter((tab) => tab.id !== id) });
 }
 
 async function openDialog() {

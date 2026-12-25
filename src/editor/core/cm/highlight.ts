@@ -16,6 +16,29 @@ export const shellCommand = Tag.define("shellCommand");
 export const docCommentTag = Tag.define(t.docComment);
 export const docCommentTagValue = Tag.define(t.docComment);
 export const docCommentMarkup = Tag.define(t.docComment);
+/** Rust's macro invocations and `self`: RustRover gives each its own colour (Functions › Macro, Self parameter). */
+export const rustMacro = Tag.define(t.macroName);
+export const rustSelf = Tag.define(t.keyword);
+/** Scala's declaration roles (class, trait, object, enum, val/var, pattern variable, implicit parameter, Scaladoc tag). */
+export const scalaClass = Tag.define(t.typeName);
+export const scalaTrait = Tag.define(t.typeName);
+export const scalaObject = Tag.define(t.typeName);
+export const scalaEnum = Tag.define(t.typeName);
+export const scalaEnumEntry = Tag.define(t.variableName);
+export const scalaTypeAlias = Tag.define(t.typeName);
+export const scalaTypeParameter = Tag.define(t.typeName);
+export const scalaVal = Tag.define(t.propertyName);
+export const scalaVar = Tag.define(t.propertyName);
+export const scalaLocalVariable = Tag.define(t.variableName);
+export const scalaPatternVariable = Tag.define(t.variableName);
+export const scalaImplicitParameter = Tag.define(parameter);
+export const scalaDocCommentTag = Tag.define(t.docComment);
+/** JSON's punctuation and property keys: IntelliJ's JSON page colours each apart from the generic ones. */
+export const jsonBraces = Tag.define(t.brace);
+export const jsonBrackets = Tag.define(t.squareBracket);
+export const jsonColon = Tag.define(t.separator);
+export const jsonComma = Tag.define(t.separator);
+export const jsonPropertyKey = Tag.define(t.propertyName);
 
 function token(
   tag: Tag | Tag[],
@@ -34,6 +57,8 @@ function token(
     textDecoration: variable("-effect", defaults.effect ?? "none"),
     // WebKit takes a decoration with a style or colour only through the prefixed property.
     WebkitTextDecoration: variable("-effect", defaults.effect ?? "none"),
+    // A bold effect's weight (Safari before 26.2 drops a shorthand that carries one).
+    textDecorationThickness: variable("-effect-thickness", "auto"),
   };
 }
 
@@ -70,11 +95,39 @@ export const openideaHighlightStyle = HighlightStyle.define([
     "function",
   ),
   token([t.comment, t.lineComment, t.blockComment], "comment", { italic: "var(--syn-comment-style)" }),
-  token(t.docComment, "doc-comment", { italic: "italic" }),
+  token(t.docComment, "doc-comment", {
+    italic: "var(--syn-comment-italic, italic)",
+    bold: "var(--syn-comment-bold, inherit)",
+  }),
   token(docCommentTag, "doc-comment-tag", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token(docCommentTagValue, "doc-comment-tag-value", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token(docCommentMarkup, "doc-markup", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token([t.meta, t.annotation, t.macroName], "decorator"),
+  token(rustMacro, "rust-macro", { color: "decorator" }),
+  token(rustSelf, "rust-self", { color: "keyword" }),
+  token(scalaClass, "scala-class", { color: "type" }),
+  token(scalaTrait, "scala-trait", { color: "type" }),
+  token(scalaObject, "scala-object", { color: "type" }),
+  token(scalaEnum, "scala-enum", { color: "type" }),
+  token(scalaEnumEntry, "scala-enum-entry", { color: "constant", italic: "var(--syn-constant-italic, italic)" }),
+  token(scalaTypeAlias, "scala-type-alias", { color: "type" }),
+  token(scalaTypeParameter, "scala-type-parameter", { color: "java-type-parameter" }),
+  token(scalaVal, "scala-val", { color: "property" }),
+  token(scalaVar, "scala-var", { color: "property" }),
+  token(scalaLocalVariable, "scala-local-variable", { color: "variable" }),
+  token(scalaPatternVariable, "scala-pattern-variable", { color: "variable" }),
+  token(scalaImplicitParameter, "scala-implicit-parameter", { color: "param" }),
+  token(scalaDocCommentTag, "scala-doc-comment-tag", {
+    color: "doc-comment-tag",
+    italic: "normal",
+    bold: "var(--fw-code, 400)",
+    effect: "var(--syn-doc-comment-tag-effect, none)",
+  }),
+  token(jsonBraces, "json-braces", { color: "punct" }),
+  token(jsonBrackets, "json-brackets", { color: "punct" }),
+  token(jsonColon, "json-colon", { color: "punct" }),
+  token(jsonComma, "json-comma", { color: "punct" }),
+  token(jsonPropertyKey, "json-property-key", { color: "property" }),
   // `<!doctype>` is a sub-tag of `meta`; PyCharm leaves the XML prologue as plain text.
   { tag: t.documentMeta, color: "var(--fg-editor)" },
   token([t.constant(t.variableName), t.atom, t.special(t.variableName)], "constant", { italic: "italic" }),
@@ -92,6 +145,8 @@ export const openideaHighlightStyle = HighlightStyle.define([
   // Markup (Markdown, docs)
   token(t.heading, "markup-heading", { bold: "var(--fw-code-bold, 700)" }),
   token(t.processingInstruction, "processing-instruction", { color: "keyword" }),
+  // An autolink is a leaf, so its link style takes precedence over quotes and headings.
+  token(t.special(t.link), "link", { effect: "underline" }),
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strong, fontWeight: "var(--fw-code-bold, 700)" },
   { tag: t.strikethrough, textDecoration: "line-through" },

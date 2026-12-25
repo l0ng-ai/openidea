@@ -1,8 +1,9 @@
 /** Project view: the "project" tool window, its file operations and actions. */
+import type { ProjectInfo } from "@/bindings";
 import { onEditorEvent, openEditorPaths } from "@/editor/api";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { useContextKeys } from "@/platform/context";
+import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { userScopes } from "@/platform/scopes";
 import { useBuildModel } from "@/platform/buildModel";
 import {
   effectiveContentRoots,
@@ -10,8 +11,11 @@ import {
   validateProjectStructure,
   type RootFolder,
 } from "@/platform/languageSettings";
+import { registerNativeFolderMenu } from "./nativeFolders";
+import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
+import { onFilesMoved } from "@/platform/fileOps";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
@@ -26,6 +30,7 @@ import {
   registerUndoHandler,
   setProjectViewLead,
   useLocalChanges,
+  useProjectViewLead,
   useProjectViewRoots,
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
@@ -33,18 +38,23 @@ import { clearLibraryProbeCache } from "./addLibrary";
 import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
+import { moveMarkedFolders } from "./markDirectory";
 import { gradleModuleGroups } from "./moduleGroups";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
+import { FileNestingDialogHost } from "./FileNestingDialog";
+import { watchUnityTreeDecorations } from "./unityDecorations";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
+import { SCOPE_FILES_LIMIT, scopeFiles } from "./scopeFiles";
 import { initProjectTypes } from "./projectTypes";
 import {
   applyFsChange,
   dropOutlines,
+  expandSolutionRoots,
   expandedFolderPaths,
   initProjectTree,
   leadSelection,
@@ -52,16 +62,17 @@ import {
   reloadArchiveDirs,
   reloadLoadedDirs,
   reloadUnavailableRoots,
+  selectionIsPassive,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  showSolutionOnFirstOpen,
+  solutionAvailable,
+  solutionViewAvailable,
   startProjectViewPanes,
   useProjectTree,
 } from "./store";
-
-/** Files a scope pane lists at most. */
-const SCOPE_FILES_LIMIT = 20000;
 
 export function activate(): () => void {
   loadHomeDir();
@@ -80,9 +91,9 @@ export function activate(): () => void {
       );
     else if (p) {
       useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null });
-      if (p.unity && !s.unity && s.mode === "project") setViewMode("unity");
+      if (p.unity && !s.unity && (s.mode === "project" || s.mode === "solution")) setViewMode("unity");
       if (!p.unity && s.mode === "unity") setViewMode("project");
-      if (p.unreal && !s.unreal && s.mode === "project") setViewMode("unreal");
+      if (p.unreal && !s.unreal && (s.mode === "project" || s.mode === "solution")) setViewMode("unreal");
       if (!p.unreal && s.mode === "unreal") setViewMode("project");
     }
   };
@@ -95,32 +106,49 @@ export function activate(): () => void {
     }
     if (s.project !== prev.project) sync();
   });
-  // Unity regenerates these files while the IDE stays open. Refresh only metadata,
+  // Unity regenerates these files, and its packages change, while the IDE stays open. Refresh only metadata,
   // retaining the current settings and ignoring replies from a previous project.
-  const unsubUnity = onIdeEvent("fsChanged", (e) => {
-    const project = useProject.getState().project;
-    if (!project || !isTauri()) return;
-    const relevant = [...e.created, ...e.modified, ...e.removed].some((p) => {
-      if (!p.startsWith(project.root + "/")) return false;
-      const rel = p.slice(project.root.length + 1);
-      return (
-        /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
-        /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
-      );
-    });
-    if (!relevant) return;
+  const refreshUnity = (project: ProjectInfo) => {
+    if (!isTauri()) return;
+    const session = projectSession();
     const generation = ++unityGeneration;
     clearTimeout(unityTimer);
     unityTimer = setTimeout(async () => {
       try {
         const fresh = await commands.projectCurrent();
         const current = useProject.getState().project;
-        if (generation !== unityGeneration || current?.root !== project.root || fresh?.root !== project.root) return;
+        if (
+          session !== projectSession() ||
+          generation !== unityGeneration ||
+          current?.root !== project.root ||
+          fresh?.root !== project.root
+        )
+          return;
         useProject.setState({ project: { ...current, unity: fresh.unity } });
       } catch {
         // A project may have closed while the metadata request was in flight.
       }
     }, 150);
+  };
+  const unsubUnity = onIdeEvent("fsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (!project) return;
+    const relevant = [...e.created, ...e.modified, ...e.removed].some((p) => {
+      if (!p.startsWith(project.root + "/")) return false;
+      const rel = p.slice(project.root.length + 1);
+      return (
+        /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
+        /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
+        /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
+      );
+    });
+    if (relevant) refreshUnity(project);
+  });
+  // Git-ignored project files stay out of `fsChanged`: only their folder is reported. Check the
+  // root while the files are missing, so other ignored files there cause no further refreshes.
+  const unsubUnityIgnored = onIdeEvent("excludedDirsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (project?.unity && !project.unity.projects.length && e.dirs.includes(project.root)) refreshUnity(project);
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
@@ -205,7 +233,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-module",
+          icon: folderIconName("module"),
           path: root.path,
           order: -50 + i,
         }),
@@ -223,10 +251,25 @@ export function activate(): () => void {
     if (s.settings !== prev.settings || s.project !== prev.project) syncContentRoots();
   });
 
-  // Contributed roots (Scratches) are part of the derived model: re-render.
-  const unsubExtraRoots = useProjectViewRoots.subscribe(() =>
-    useProjectTree.setState((s) => ({ listings: new Map(s.listings) })),
-  );
+  // Contributed roots (Scratches, Solution) are part of the derived model: re-render.
+  const unsubExtraRoots = useProjectViewRoots.subscribe(() => {
+    useProjectTree.setState((s) => ({ listings: new Map(s.listings) }));
+    expandSolutionRoots();
+    const state = useProjectTree.getState();
+    // Scratches/Consoles can register before the .NET scan answers; only leave a remembered
+    // Solution pane once `dotnet` is known and the pane is unavailable.
+    if (state.mode === "solution" && state.dotnet !== null && !solutionViewAvailable()) setViewMode("project");
+  });
+
+  // The Solution pane: shown on the first open of a .NET project, left for "Project" when the
+  // project has no solution or project file (any more).
+  const unsubSolution = useProjectTree.subscribe((s, prev) => {
+    if (s.dotnet === prev.dotnet || s.dotnet === null) return;
+    if (solutionAvailable(s)) {
+      if (prev.dotnet === null) showSolutionOnFirstOpen();
+    } else if (s.mode === "solution" && !solutionViewAvailable(s.unity, undefined, s.dotnet, s.unreal))
+      setViewMode("project");
+  });
 
   // Open Files / All Changed Files panes: editor tabs and VCS changes, via the editor API and decorations.
   let openTimer: ReturnType<typeof setTimeout> | undefined;
@@ -257,11 +300,9 @@ export function activate(): () => void {
   const loadScopeFiles = async (gen: number) => {
     const { mode, scope } = useProjectTree.getState();
     if (mode !== "scope" || !scope || !isTauri()) return;
-    const pattern = userScopes().find((s) => s.name === scope)?.pattern;
-    if (!pattern?.trim()) return setScopeFiles([]);
     try {
-      const found = await call(commands.scopeFiles(pattern, SCOPE_FILES_LIMIT));
-      if (gen !== scopeGeneration) return;
+      const found = await scopeFiles(scope, () => gen !== scopeGeneration);
+      if (!found || gen !== scopeGeneration) return;
       setScopeFiles(found.paths);
       if (found.truncated)
         notifications().notify({
@@ -288,7 +329,11 @@ export function activate(): () => void {
   });
   const unsubScopeSettings = useProject.subscribe((s, prev) => {
     const scopes = (x: typeof s) => (x.settings as { scopes?: unknown } | null)?.scopes;
-    if (scopes(s) !== scopes(prev)) syncScope();
+    if (scopes(s) !== scopes(prev) || s.settings?.projectStructure !== prev.settings?.projectStructure) syncScope();
+  });
+  // Package patterns, `$Production` and `$Tests` follow the roots.
+  const unsubScopeRoots = useProjectRoots.subscribe((s, prev) => {
+    if (s.detected !== prev.detected) syncScope();
   });
   const unsubScopeFs = onIdeEvent("fsChanged", (e) => {
     if (e.created.length || e.removed.length) syncScope();
@@ -299,7 +344,12 @@ export function activate(): () => void {
   const publishLead = () => setProjectViewLead(leadSelection());
   publishLead();
   const unsubLead = useProjectTree.subscribe((s, prev) => {
-    if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
+    if (s.selected !== prev.selected || s.lead !== prev.lead || s.selectedSegments !== prev.selectedSegments) {
+      if (!selectionIsPassive || useProjectViewLead.getState().lead !== null) publishLead();
+    }
+  });
+  const unsubFocus = useContextKeys.subscribe((ctx, prev) => {
+    if (ctx.projectViewFocus && !prev.projectViewFocus) publishLead();
   });
 
   const onWindowFocus = () => {
@@ -311,6 +361,7 @@ export function activate(): () => void {
 
   const disposers = [
     () => provideProjectItemMenu(undefined),
+    registerNativeFolderMenu(),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
@@ -318,6 +369,7 @@ export function activate(): () => void {
       clearTimeout(unityTimer);
       unityGeneration++;
       unsubUnity();
+      unsubUnityIgnored();
     },
     () => clearTimeout(openTimer),
     unsubEditor,
@@ -325,13 +377,16 @@ export function activate(): () => void {
     () => clearTimeout(scopeTimer),
     unsubScopeMode,
     unsubScopeSettings,
+    unsubScopeRoots,
     unsubScopeFs,
     () => {
       unsubLead();
+      unsubFocus();
       setProjectViewLead(null);
     },
     unsubProject,
     unsubExtraRoots,
+    unsubSolution,
     unsubExcludes,
     unsubContentRoots,
     unsubGradleRoots,
@@ -353,6 +408,7 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
     registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
+    registerOverlay({ id: "project.fileNesting", component: FileNestingDialogHost }),
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),
@@ -366,10 +422,15 @@ export function activate(): () => void {
         !!focused.closest("[data-project-view]") &&
         undoLastFileOperation(),
     ),
-    provideProjectViewSelection(() =>
-      selectedNodes()
-        .filter((n) => !n.group)
-        .map((n) => n.path),
+    provideProjectViewSelection(
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group)
+          .map((n) => n.path),
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group && n.dir)
+          .map((n) => n.path),
     ),
     provideProjectViewExpanded(() => expandedFolderPaths(useProjectTree.getState())),
     useProjectTree.subscribe((s, prev) => {
@@ -378,12 +439,14 @@ export function activate(): () => void {
       if (opened.length) notifyProjectViewExpanded(opened);
     }),
     initProjectTypes(),
+    watchUnityTreeDecorations(),
     onIdeEvent("fsChanged", (e) => {
       clearLibraryProbeCache([...e.created, ...e.removed]);
       void applyFsChange(e);
     }),
     onIdeEvent("excludedDirsChanged", (e) => void reloadLoadedDirs(e.dirs)),
     onIdeEvent("projectRootsChanged", () => void reloadArchiveDirs()),
+    onFilesMoved(moveMarkedFolders),
   ];
   return () => {
     disposers.reverse().forEach((d) => d());

@@ -13,11 +13,13 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useRowHeight } from "./density";
 import { rowSelectionMode } from "./rowSelection";
+import { pointerRests } from "./pointerRests";
 import styles from "./List.module.css";
 
 export interface ListRowState {
@@ -31,6 +33,8 @@ export interface ListProps<T> {
   items: readonly T[];
   getKey: (item: T, index: number) => string;
   renderItem: (item: T, state: ListRowState) => ReactNode;
+  /** File Colors: the colour a row is tinted with (hover and selection show over it). */
+  rowTint?: (item: T) => string | undefined;
   isSection?: (item: T) => boolean;
   renderSection?: (item: T) => ReactNode;
   activeIndex?: number;
@@ -124,6 +128,7 @@ export function List<T>({
   items,
   getKey,
   renderItem,
+  rowTint,
   isSection,
   renderSection,
   activeIndex,
@@ -165,7 +170,16 @@ export function List<T>({
     overscan,
     getItemKey: (i) => getKey(items[i]!, i),
   });
-  useEffect(() => virtualizer.measure(), [virtualizer, rowHeight, sectionHeight]);
+  const firstMeasure = useRef(true);
+  useEffect(() => {
+    // The fresh virtualizer starts with no cached sizes; clearing them again would notify
+    // and re-render the list right after mounting.
+    if (firstMeasure.current) {
+      firstMeasure.current = false;
+      return;
+    }
+    virtualizer.measure();
+  }, [virtualizer, rowHeight, sectionHeight]);
 
   const viewportHeight = virtualizer.scrollRect?.height;
   // Another active row is scrolled into view. The same one is kept in view while rows stream
@@ -254,7 +268,7 @@ export function List<T>({
           {virtualizer.getVirtualItems().map((v) => {
             const item = items[v.index]!;
             const section = isSection?.(item) ?? false;
-            const style = { transform: `translateY(${v.start}px)`, height: v.size };
+            const style = { top: v.start, height: v.size };
             if (section) {
               return (
                 <div key={v.key} role="presentation" className={styles.section} style={style}>
@@ -264,6 +278,7 @@ export function List<T>({
             }
             const isActive = v.index === active;
             const selected = isActive || (isSelected?.(item, v.index) ?? false);
+            const tint = rowTint?.(item);
             return (
               <div
                 key={v.key}
@@ -274,9 +289,9 @@ export function List<T>({
                 aria-posinset={tableBody ? undefined : optionIndex.idx[v.index]}
                 aria-setsize={tableBody ? undefined : optionIndex.count}
                 aria-rowindex={tableBody ? tableBody.headerRows + optionIndex.idx[v.index]! : undefined}
-                className={clsx(styles.row, selected && styles.active)}
-                style={style}
-                onPointerMove={hoverSelects && !isActive ? () => setActive(v.index) : undefined}
+                className={clsx(styles.row, tint && styles.tinted, selected && styles.active)}
+                style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
+                onPointerMove={hoverSelects && !isActive ? (e) => !pointerRests(e) && setActive(v.index) : undefined}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return;
                   if (!focusable) e.preventDefault();

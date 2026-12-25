@@ -2,6 +2,8 @@
  * Default keymap, matching IntelliJ IDEA's "macOS" keymap. Action ids are the
  * contract between features (which register actions) and keymaps.
  */
+const jumpToSource = ["F4", "Meta+Down"];
+
 export const intellijMacos: Record<string, string[]> = {
   "editor.addOrRemoveCaret": ["Alt+Shift+Button1"],
   "editor.createRectangularSelectionOnMouseDrag": ["Alt+Button1", "Button2"],
@@ -26,8 +28,12 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.fileStructure": ["Meta+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Ctrl+Alt+Right"],
+  "emmet.previousEditPoint": ["Ctrl+Alt+Left"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
+  // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
+  "navigate.methodHierarchy": ["Meta+Shift+H"],
   "navigate.toggleBookmark": ["F3"],
   "navigate.showBookmarks": ["Meta+F3"],
   "navigate.toggleBookmarkWithMnemonic": ["Alt+F3"],
@@ -75,13 +81,16 @@ export const intellijMacos: Record<string, string[]> = {
   "find.inPath": ["Meta+Shift+F"],
   "find.replaceInPath": ["Meta+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Meta+Alt+Shift+F7"],
   "find.highlightUsages": ["Meta+Shift+F7"],
 
   // Code
   "code.completion": ["Ctrl+Space"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
+  "editor.chooseLookupItemReplace": ["Tab"],
   "editor.inlineCompletion.trigger": ["Alt+\\"],
   "editor.inlineCompletion.accept": ["Tab"],
   "editor.inlineCompletion.acceptWord": ["Meta+Right"],
@@ -90,6 +99,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Meta+P"],
   "code.quickDocumentation": ["F1", "Ctrl+J"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Alt+Space", "Meta+Y"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],
@@ -222,6 +232,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": ["Meta+Shift+Delete"],
   "code.foldSelection": ["Meta+."],
   "editor.toggleColumnSelection": ["Meta+Shift+8"],
@@ -241,6 +252,7 @@ export const intellijMacos: Record<string, string[]> = {
   "refactor.inline": ["Meta+Alt+N"],
   "refactor.move": ["F6"],
   "refactor.safeDelete": ["Meta+Delete"],
+  "refactor.invertBoolean": [],
   "refactor.extractInterface": [],
   "refactor.extractTypeAlias": [],
   "refactor.pullMembersUp": [],
@@ -282,6 +294,9 @@ export const intellijMacos: Record<string, string[]> = {
   "window.previous": ["Meta+Alt+Shift+`"],
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
 
@@ -296,7 +311,8 @@ export const intellijMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Shift+C"],
-  "project.open": ["F4", "Meta+Down"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
@@ -341,6 +357,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleZen": [],
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
+  // TogglePresentationMode has no default.
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
@@ -398,7 +416,13 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Meta+Alt+Shift+F8"],
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
-  "debug.jumpToSource": ["F4", "Meta+Down"],
+  "debug.markObject": ["F3"],
+  "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
+  "debug.moveWatchUp": ["Alt+Shift+Up"],
+  "debug.moveWatchDown": ["Alt+Shift+Down"],
+  "debug.jumpToTypeSource": ["Shift+F4"],
+  "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Meta+Alt+F8", "Alt+Button1"],
   "debug.browseConsoleHistory": ["Meta+Alt+E"],
@@ -425,6 +449,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.annotate": [],
   "vcs.localHistory": [],
   "localHistory.recentChanges": ["Alt+Shift+C"],
+  "localHistory.showSelectionHistory": [],
   // Run Anything (⌃⌃) and View › Quick Switch Scheme… (⌃`)
   "runAnything.show": ["Ctrl Ctrl"],
   "view.quickSwitchScheme": ["Ctrl+`"],
@@ -437,6 +462,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.log.copyRevision": ["Meta+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
+  "vcs.log.copyCommitMessage": [],
   "vcs.log.goToRef": ["Meta+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Meta+Alt+N"],
@@ -453,15 +479,21 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.increaseFontSizeAll": ["Ctrl+Shift+."],
   "editor.decreaseFontSizeAll": ["Ctrl+Shift+,"],
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 / ⌘↓ there win while a diff is focused)
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
-  "diff.jumpToSource": ["F4", "Meta+Down"],
+  "diff.jumpToSource": jumpToSource,
   "diff.applyLeftSide": ["Ctrl+Meta+Right"],
   "diff.applyRightSide": ["Ctrl+Meta+Left"],
   "diff.nextFile": ["Ctrl+Shift+Right"],
   "diff.prevFile": ["Ctrl+Shift+Left"],
   "diff.showSettings": ["Meta+Shift+D"],
   "diff.focusOppositePane": ["Ctrl+Shift+Tab"],
+  // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
+  "diff.dirs.synchronizeAll": ["Meta+Enter"],
+  "diff.dirs.showDiff": ["Meta+D"],
+  "analysis.duplicates.showDiff": ["Meta+D"],
   // After Show Diff: ⌘D is Compare With… in the project view.
   "project.compareWith": ["Meta+D"],
   "diff.compareFileWithEditor": [],
@@ -472,6 +504,9 @@ export const intellijMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Meta+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "markdown.exportHtml": [],
+  "file.exportToHtml": [],
+  "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
@@ -482,9 +517,11 @@ export const intellijMacos: Record<string, string[]> = {
   "image.actualSize": ["Meta+/"],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.toggleGrid": [],
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],
   // HTTP Client / Database console: run the request or statement at the caret.
@@ -502,6 +539,8 @@ export const intellijMacos: Record<string, string[]> = {
   "notebook.runCell": ["Meta+Enter", "Ctrl+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": [],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Meta+Shift+]", "Ctrl+Right"],
   "db.previousResultTab": ["Meta+Shift+[", "Ctrl+Left"],
@@ -516,12 +555,14 @@ export const intellijMacos: Record<string, string[]> = {
   "db.nextPage": ["Meta+Alt+Down"],
   "db.lastPage": [],
   "db.addRow": ["Meta+N"],
+  "db.duplicateRows": ["Meta+D"],
   "db.deleteRows": [],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.
   "db.revertSelected": ["Meta+Alt+Z"],
   "db.copyAggregationResult": ["Meta+Shift+C"],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
@@ -584,12 +625,20 @@ export const intellijMacos: Record<string, string[]> = {
   // selection keys, so these win while the popup is open.
   "find.popup.nextResult": ["Meta+G"],
   "find.popup.previousResult": ["Meta+Shift+G"],
-  "find.popup.openResult": ["F4", "Meta+Down"],
+  "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As, Copy Path and Toggle Case, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Meta+B"],
+  "markdown.toggleItalic": ["Meta+I"],
+  "markdown.toggleStrikethrough": ["Meta+Shift+S"],
+  "markdown.toggleCodeSpan": ["Meta+Shift+C"],
+  "markdown.createLink": ["Meta+Shift+U"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Meta+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

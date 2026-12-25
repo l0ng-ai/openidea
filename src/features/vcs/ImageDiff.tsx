@@ -1,17 +1,34 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
 import { useStore } from "zustand";
 import { onEditorEvent } from "@/editor/api";
 import { isSvgPath } from "@/features/viewers/fileKinds";
 import { useForwardFocus } from "@/features/viewers/forwardFocus";
 import { useT, useTx } from "@/platform/i18n";
-import { Button, IconButton, Select, T } from "@/ui";
+import { Button, IconButton, SegmentedControl, Select, Slider, T } from "@/ui";
 import { useEditorDocuments } from "@/workbench/contributions";
 import { emptyStagedStatus, stagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 import { sideFile, sideLabel, type DiffData } from "./diffInput";
+import { IMAGE_DIFF_MODES, loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { loadImageFrames, type ImageFrame } from "./imageDiffFrames";
+import { INITIAL_SWIPE_POSITION, swipePositionAfterKey, swipePositionAt } from "./imageSwipe";
 import { canComparePixels, imageBounds, paintPixelDifference, type ImageSize } from "./imagePixels";
 import { useVcs } from "./store";
 import styles from "./ImageDiff.module.css";
+
+/**
+ * The after revision's opacity in Onion skin when a diff opens, in percent.
+ */
+const INITIAL_ONION_OPACITY = 50;
 
 function frameSize(frame: ImageFrame) {
   return frame.kind === "ready" ? [frame.size] : [];
@@ -102,6 +119,201 @@ function PixelDifference({ before, after, bounds }: { before: ImageFrame; after:
   );
 }
 
+/**
+ * Why a revision shows no image: still loading, absent on this side, or unreadable.
+ */
+function FrameMessage({ frame }: { frame: ImageFrame | undefined }) {
+  const tx = useTx();
+  return (
+    <span className={styles.message}>
+      {!frame ? (
+        <T>Loading…</T>
+      ) : frame.kind === "absent" ? (
+        <T>No image on this side</T>
+      ) : frame.kind === "error" ? (
+        tx`Cannot show the image: ${frame.error}`
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * One revision of a stacked comparison; a revision without an image leaves its layer empty.
+ */
+function StackedLayer({ frame, label, bounds }: { frame: ImageFrame; label: string; bounds: ImageSize }) {
+  if (frame.kind !== "ready") {
+    return null;
+  }
+  return (
+    <img
+      src={frame.image.src}
+      alt={label}
+      draggable={false}
+      className={styles.art}
+      style={imageStyle(frame.size, bounds)}
+    />
+  );
+}
+
+/**
+ * The two revisions a stacked comparison (Swipe, Onion skin) lays over each other.
+ */
+interface StackedComparisonProps {
+  /**
+   * The before revision; undefined while loading.
+   */
+  before: ImageFrame | undefined;
+  /**
+   * The after revision; undefined while loading.
+   */
+  after: ImageFrame | undefined;
+  beforeLabel: string;
+  afterLabel: string;
+  /**
+   * The extent of both images, which each is placed in from the top left.
+   */
+  bounds: ImageSize;
+}
+
+/**
+ * Whether both revisions can be stacked, and otherwise the frame whose message to show
+ * instead: undefined while one is still loading, or the unreadable one.
+ */
+function stackState(before: ImageFrame | undefined, after: ImageFrame | undefined) {
+  if (!before || !after) {
+    return { ready: false, blocking: undefined };
+  }
+  const unreadable = [before, after].find((frame) => frame.kind === "error");
+  return { ready: !unreadable, blocking: unreadable };
+}
+
+/**
+ * Names the revision a stacked comparison has no image for (an added or deleted image),
+ * so its empty layer isn't mistaken for a rendering problem.
+ */
+function MissingRevisionNote({ before, after, beforeLabel, afterLabel }: Omit<StackedComparisonProps, "bounds">) {
+  const tx = useTx();
+  const missingLabel = before?.kind === "absent" ? beforeLabel : after?.kind === "absent" ? afterLabel : null;
+  if (missingLabel === null) {
+    return null;
+  }
+  return <span className={styles.missing}>{missingLabel + ": " + tx("No image on this side")}</span>;
+}
+
+/**
+ * Both revisions stacked in one pane with a vertical divider: left of it shows the
+ * before revision, right of it the after one. Drag the divider, or focus it and use the
+ * arrow keys, Page Up/Down, Home and End.
+ */
+function SwipeComparison({ before, after, beforeLabel, afterLabel, bounds }: StackedComparisonProps) {
+  const tx = useTx();
+  const divider = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState(INITIAL_SWIPE_POSITION);
+  const stack = stackState(before, after);
+  const moveToPointer = (event: PointerEvent<HTMLDivElement>) => {
+    const plane = event.currentTarget.getBoundingClientRect();
+    setPosition(swipePositionAt(event.clientX, plane.left, plane.width));
+  };
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    divider.current?.focus();
+    moveToPointer(event);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      moveToPointer(event);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = swipePositionAfterKey(event.key, event.shiftKey, position);
+    if (next === null) {
+      return;
+    }
+    event.preventDefault();
+    setPosition(next);
+  };
+  const rounded = Math.round(position);
+  return (
+    <Pane
+      label={beforeLabel + " ↔ " + afterLabel}
+      detail={<MissingRevisionNote before={before} after={after} beforeLabel={beforeLabel} afterLabel={afterLabel} />}
+    >
+      {stack.ready && before && after ? (
+        <div
+          className={clsx(styles.plane, styles.swipe)}
+          style={{ "--swipe": position + "%" } as CSSProperties}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+        >
+          <StackedLayer frame={before} label={beforeLabel} bounds={bounds} />
+          <div className={styles.swipeAfter}>
+            <StackedLayer frame={after} label={afterLabel} bounds={bounds} />
+          </div>
+          <div
+            ref={divider}
+            role="slider"
+            tabIndex={0}
+            aria-label={tx("Swipe divider")}
+            aria-orientation="horizontal"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={rounded}
+            aria-valuetext={rounded + "%"}
+            className={styles.divider}
+            onKeyDown={onKeyDown}
+          />
+        </div>
+      ) : (
+        <FrameMessage frame={stack.blocking} />
+      )}
+    </Pane>
+  );
+}
+
+/**
+ * Both revisions stacked in one pane, the after one over the before one; a slider in the
+ * pane's heading fades the after revision in and out.
+ */
+function OnionComparison({ before, after, beforeLabel, afterLabel, bounds }: StackedComparisonProps) {
+  const [opacity, setOpacity] = useState(INITIAL_ONION_OPACITY);
+  const stack = stackState(before, after);
+  return (
+    <Pane
+      label={beforeLabel + " ↔ " + afterLabel}
+      detail={
+        <span className={styles.headingTools}>
+          <MissingRevisionNote before={before} after={after} beforeLabel={beforeLabel} afterLabel={afterLabel} />
+          <Slider
+            className={styles.opacity}
+            aria-label="After opacity"
+            value={opacity}
+            min={0}
+            max={100}
+            unit="%"
+            disabled={!stack.ready}
+            onChange={setOpacity}
+          />
+        </span>
+      }
+    >
+      {stack.ready && before && after ? (
+        <div className={styles.plane} style={{ "--onion": opacity / 100 } as CSSProperties}>
+          <StackedLayer frame={before} label={beforeLabel} bounds={bounds} />
+          <div className={styles.onionAfter}>
+            <StackedLayer frame={after} label={afterLabel} bounds={bounds} />
+          </div>
+        </div>
+      ) : (
+        <FrameMessage frame={stack.blocking} />
+      )}
+    </Pane>
+  );
+}
+
 export function ImageDiff({
   data,
   onSource,
@@ -155,7 +367,7 @@ export function ImageDiff({
   }, [request]);
   const frames = loaded?.request === request ? loaded.frames : undefined;
   const labels = sides.map((side) => tx(sideLabel(side)));
-  const [highlight, setHighlight] = useState(false);
+  const [mode, setMode] = useState(() => loadDiffOptions().imageMode);
   const [fit, setFit] = useState(true);
   const [pair, setPair] = useState("0-1");
   const pairs: readonly (readonly [number, number])[] = middle
@@ -166,26 +378,29 @@ export function ImageDiff({
       ]
     : [[0, 1]];
   const selected = pairs.find((p) => p.join("-") === pair) ?? pairs[0]!;
-  const visible = highlight ? selected : sides.map((_, i) => i);
+  const highlight = mode === "difference";
+  const visible = mode === "sideBySide" ? sides.map((_, i) => i) : selected;
   const bounds = imageBounds(visible.flatMap((i) => (frames?.[i] ? frameSize(frames[i]!) : [])));
   const hasImage = frames?.some((frame) => frame.kind === "ready");
 
   return (
     <div ref={forwardFocus ? root : undefined} tabIndex={-1} className={styles.root}>
       <div role="toolbar" aria-label={tx("Image diff")} className={styles.toolbar}>
-        <Button
-          size="small"
-          variant="ghost"
-          aria-pressed={highlight}
-          disabled={!hasImage && !highlight}
-          onClick={() => {
-            setHighlight(!highlight);
-            if (!highlight) setFit(false);
+        <SegmentedControl
+          className={styles.modes}
+          aria-label="Comparison mode"
+          value={mode}
+          options={IMAGE_DIFF_MODES}
+          disabled={!hasImage}
+          onChange={(next) => {
+            setMode(next);
+            saveDiffOptions({ ...loadDiffOptions(), imageMode: next });
+            if (next === "difference") {
+              setFit(false);
+            }
           }}
-        >
-          Highlight changed pixels
-        </Button>
-        {highlight && middle && (
+        />
+        {mode !== "sideBySide" && middle && (
           <Select
             value={pair}
             options={pairs.map(([a, b]) => ({
@@ -217,35 +432,45 @@ export function ImageDiff({
           } as CSSProperties
         }
       >
-        {visible.map((i) => {
-          const frame = frames?.[i];
-          const dimensions = frame?.kind === "ready" && frame.intrinsic.width + " × " + frame.intrinsic.height;
-          return (
-            <Pane key={i} label={labels[i]!} detail={dimensions}>
-              {frame?.kind === "ready" ? (
-                <div className={styles.plane}>
-                  <img
-                    src={frame.image.src}
-                    alt={labels[i]!}
-                    draggable={false}
-                    className={styles.art}
-                    style={imageStyle(frame.size, bounds)}
-                  />
-                </div>
-              ) : (
-                <span className={styles.message}>
-                  {!frame ? (
-                    <T>Loading…</T>
-                  ) : frame.kind === "absent" ? (
-                    <T>No image on this side</T>
-                  ) : (
-                    tx`Cannot show the image: ${frame.error}`
-                  )}
-                </span>
-              )}
-            </Pane>
-          );
-        })}
+        {mode === "onion" ? (
+          <OnionComparison
+            before={frames?.[selected[0]]}
+            after={frames?.[selected[1]]}
+            beforeLabel={labels[selected[0]]!}
+            afterLabel={labels[selected[1]]!}
+            bounds={bounds}
+          />
+        ) : mode === "swipe" ? (
+          <SwipeComparison
+            before={frames?.[selected[0]]}
+            after={frames?.[selected[1]]}
+            beforeLabel={labels[selected[0]]!}
+            afterLabel={labels[selected[1]]!}
+            bounds={bounds}
+          />
+        ) : (
+          visible.map((i) => {
+            const frame = frames?.[i];
+            const dimensions = frame?.kind === "ready" && frame.intrinsic.width + " × " + frame.intrinsic.height;
+            return (
+              <Pane key={i} label={labels[i]!} detail={dimensions}>
+                {frame?.kind === "ready" ? (
+                  <div className={styles.plane}>
+                    <img
+                      src={frame.image.src}
+                      alt={labels[i]!}
+                      draggable={false}
+                      className={styles.art}
+                      style={imageStyle(frame.size, bounds)}
+                    />
+                  </div>
+                ) : (
+                  <FrameMessage frame={frame} />
+                )}
+              </Pane>
+            );
+          })
+        )}
         {highlight && frames && hasImage && (
           <PixelDifference
             key={selected.join("-")}

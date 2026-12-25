@@ -312,6 +312,8 @@ fn build_project_war(
             roots: &roots,
             jdk,
             language_level: &settings.languages.java.language_level,
+            javac_heap_mb: settings.build.javac_heap_mb,
+            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
             cache,
             jar: &jar,
             service,
@@ -540,14 +542,26 @@ pub async fn run_tomcat_sync(
         return Ok(false);
     }
     tokio::task::spawn_blocking(move || {
-        let module = dunce::canonicalize(project.root.join(module))?;
+        let module = ide_core::canonicalize(project.root.join(module))?;
         let class_paths: Vec<_> =
-            class_paths.iter().filter_map(|p| dunce::canonicalize(project.root.join(p)).ok()).collect();
+            class_paths.iter().filter_map(|p| ide_core::canonicalize(project.root.join(p)).ok()).collect();
+        let cached_output = if let Ok(cache) = ide_core::canonicalize(project.build_cache_dir())
+            && class_paths.iter().any(|p| p.starts_with(&cache))
+        {
+            let scope = crate::ops::build::workspace::scope_for(&project, &module)?;
+            let model = crate::ops::build::load_synced(&scope.root, &scope.cache, &scope.settings);
+            ide_build::jbuild::recorded_main_output(&scope.root, &scope.cache, &model, &module)
+                .and_then(|dir| ide_core::canonicalize(dir).ok())
+                .filter(|dir| class_paths.contains(dir))
+        } else {
+            None
+        };
         let base = ide_run::tomcat::effective_base_dir(&project.root, &project.cache_dir, &config)?;
         ide_run::tomcat::sync_outputs(
             &ide_run::tomcat::state_dir(&base, &config),
             &module,
             &class_paths,
+            cached_output.as_deref(),
             resources_only,
         )
     })
@@ -666,7 +680,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let main = base.join("main");
         let other = base.join("other");
         let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
@@ -755,7 +769,7 @@ mod tests {
     #[test]
     fn project_structure_war_and_exploded_artifacts_survive_tomcat_prepare() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("EJSH");
         let cache = root.parent().unwrap().join("cache");
         let tomcat_home = root.parent().unwrap().join("tomcat-home");
         fake_tomcat(&tomcat_home);
@@ -845,7 +859,7 @@ mod tests {
     #[test]
     fn build_project_war_streams_build_events_and_honors_cancellation() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("EJSH");
         let cache = root.parent().unwrap().join("cache");
         std::fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
         std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();

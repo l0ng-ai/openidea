@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, Sdk } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { SettingsPageFocusContext } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   packages: vi.fn(),
   confirm: vi.fn(),
   globalSettings: vi.fn(),
+  settingsSet: vi.fn(),
   sysPath: vi.fn(),
   pathProblems: vi.fn(),
   cancelRequest: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       sdkPythonSysPath: mocks.sysPath,
       sdkPythonUserPathProblems: mocks.pathProblems,
       settingsGetGlobal: mocks.globalSettings,
+      settingsSet: mocks.settingsSet,
       cancelRequest: mocks.cancelRequest,
     },
   };
@@ -44,6 +47,7 @@ vi.mock("@/workbench/messages", () => ({ confirm: mocks.confirm, ask: vi.fn(), s
 const { PythonInterpretersPage } = await import("../languages/PythonInterpretersPage");
 const { PythonInterpreterPage } = await import("../languages/PythonInterpreterPage");
 const { useSdks } = await import("../languages/api");
+const { resetCreateVenvTasks } = await import("../languages/createVenvTask");
 const { PageContext } = await import("../components/context");
 const { DEFAULT_SETTINGS } = await import("../model/schema");
 const { openSettings, useSettingsDialog } = await import("../model/staging");
@@ -51,6 +55,7 @@ const { openSettings, useSettingsDialog } = await import("../model/staging");
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const PYTHON_INTERPRETERS_CONTEXT = { pageId: "python.interpreters", scope: "global" } as const;
 const PYTHON_DEPENDENCIES_CONTEXT = { pageId: "python.interpreter", scope: "project" } as const;
+const ADD_FOCUS = { focus: "add", consume: vi.fn() };
 
 const sdk = (path: string, name: string, home: string | null): Sdk => ({
   path,
@@ -108,20 +113,44 @@ beforeEach(() => {
     ok(paths.map((path) => (path.includes("gone") ? "missing" : path.includes(":") ? "invalid" : null))),
   );
   mocks.globalSettings.mockResolvedValue(settings());
-  useSdks.setState({ byKind: {}, loading: {}, errors: {} });
+  mocks.settingsSet.mockImplementation((_scope: string, _key: string, _val: string) => ok(settings()));
+  useSdks.setState({ byKind: {}, loading: {}, errors: {}, revisions: {} });
+  resetCreateVenvTasks();
 });
 afterEach(() => {
   cleanup();
+  resetCreateVenvTasks();
 });
 
 describe("Python dependencies page", () => {
-  it("registers an added local environment globally so switching away does not forget it", async () => {
+  it("opens the add dialog when the page is opened to add an interpreter", async () => {
+    const base = settings();
+    useProject.setState({ settings: base, project: { root: "/project", name: "backend" } as ProjectInfo });
+    useSettingsDialog.setState({ base, globalBase: base, staged: {}, query: "" });
+    render(
+      <SettingsPageFocusContext.Provider value={ADD_FOCUS}>
+        <PageContext.Provider value={PYTHON_DEPENDENCIES_CONTEXT}>
+          <PythonInterpreterPage />
+        </PageContext.Provider>
+      </SettingsPageFocusContext.Provider>,
+    );
+    await screen.findByRole("button", { name: "Base interpreter" });
+    expect(ADD_FOCUS.consume).toHaveBeenCalled();
+  });
+  it("closes the add dialog immediately and registers the created local environment globally when finished", async () => {
     Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1 } });
     const custom = sdk("/project/.venv-alt/bin/python", "Python 3.12 (backend)", "/project/.venv-alt");
     const base = settings({ interpreters: [EXTRA.path], hiddenInterpreters: [OLD.path, custom.path] });
+    mocks.globalSettings.mockResolvedValue(base);
+    mocks.settingsSet.mockResolvedValue(
+      ok(
+        settings({ interpreter: custom.path, interpreters: [EXTRA.path, custom.path], hiddenInterpreters: [OLD.path] }),
+      ),
+    );
     useProject.setState({ settings: base, project: { root: "/project", name: "backend" } as ProjectInfo });
     useSettingsDialog.setState({ base, globalBase: base, staged: {}, query: "" });
-    mocks.createVenv.mockResolvedValue(ok(custom));
+    let finish!: (res: ReturnType<typeof ok<Sdk>>) => void;
+    mocks.createVenv.mockReturnValue(new Promise((r) => (finish = r)));
     render(
       <PageContext.Provider value={PYTHON_DEPENDENCIES_CONTEXT}>
         <PythonInterpreterPage />
@@ -131,10 +160,34 @@ describe("Python dependencies page", () => {
     await screen.findByRole("button", { name: "Base interpreter" });
     fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/project/.venv-alt" } });
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    await waitFor(() => expect(stageOf("project|languages.python.interpreter")).toBe(custom.path));
-    expect(stageOf("global|languages.python.interpreters")).toEqual([EXTRA.path, custom.path]);
-    expect(stageOf("global|languages.python.hiddenInterpreters")).toEqual([OLD.path]);
-    expect(stageOf("project|languages.python.interpreters")).toBeUndefined();
+    // Dialog closes right away while creation runs in the background.
+    expect(screen.queryByRole("dialog", { name: "Add Python Interpreter" })).toBeNull();
+    finish(ok(custom));
+    await waitFor(() =>
+      expect(mocks.settingsSet).toHaveBeenCalledWith(
+        "project",
+        "languages.python.interpreter",
+        JSON.stringify(custom.path),
+      ),
+    );
+    expect(mocks.settingsSet).toHaveBeenCalledWith(
+      "global",
+      "languages.python.interpreters",
+      JSON.stringify([EXTRA.path, custom.path]),
+    );
+    expect(mocks.settingsSet).toHaveBeenCalledWith(
+      "global",
+      "languages.python.hiddenInterpreters",
+      JSON.stringify([OLD.path]),
+    );
+    expect(
+      mocks.settingsSet.mock.calls.some(
+        ([scope, key]) => scope === "project" && key === "languages.python.interpreters",
+      ),
+    ).toBe(false);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Python interpreter" })).toHaveTextContent("Python 3.12 (backend)"),
+    );
   });
 });
 

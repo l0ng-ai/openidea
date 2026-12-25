@@ -8,17 +8,23 @@ import { create } from "zustand";
 import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri, type DataBreakpoint, type FileMove, type FunctionBreakpoint } from "@/platform/ipc";
-import { newBreakpointId, type BreakpointStatus } from "./model";
+import { sameLineMark, sanitizeLineMark, type LineMark } from "@/platform/lineMark";
+import { changesDebugger, newBreakpointId, type BreakpointStatus } from "./model";
 import { useBreakpoints } from "./store";
 
-interface Common {
+interface Common extends Pick<LineMark, "was"> {
   id: string;
-  /** Source location (gutter icon, Go to Source); null for watchpoints made from a value. */
+  /**
+   * Source location (gutter icon, Go to Source); null for watchpoints made from a value. A path without
+   * a line: a reload took the line away (`LineMark.lost`).
+   */
   path: string | null;
   line: number | null;
   enabled: boolean;
   condition: string | null;
   hitCondition: string | null;
+  /** The user's note, shown in the Breakpoints dialog. */
+  description?: string;
 }
 
 export interface MethodBreakpoint extends Common {
@@ -62,6 +68,8 @@ function common(raw: Record<string, unknown>): Common {
     enabled: raw.enabled !== false,
     condition: str(raw.condition),
     hitCondition: str(raw.hitCondition),
+    ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+    ...sanitizeLineMark({ was: raw.was }),
   };
 }
 
@@ -159,10 +167,10 @@ export function loadSpecialBreakpoints(root: string | null) {
   scheduleSync();
 }
 
-function setLists(next: Partial<Pick<SpecialState, "methods" | "fields">>) {
+function setLists(next: Partial<Pick<SpecialState, "methods" | "fields">>, sync = true) {
   useSpecialBreakpoints.setState(next);
   persist();
-  scheduleSync();
+  if (sync) scheduleSync();
 }
 
 export function addMethodBreakpoint(name: string, at: { path: string; line: number } | null = null): MethodBreakpoint {
@@ -207,10 +215,13 @@ export function updateSpecial(
   patch: Partial<Omit<MethodBreakpoint, "id" | "kind">> | Partial<Omit<FieldWatchpoint, "id" | "kind">>,
 ) {
   const { methods, fields } = useSpecialBreakpoints.getState();
-  setLists({
-    methods: methods.map((m) => (m.id === id ? ({ ...m, ...patch } as MethodBreakpoint) : m)),
-    fields: fields.map((f) => (f.id === id ? ({ ...f, ...patch } as FieldWatchpoint) : f)),
-  });
+  setLists(
+    {
+      methods: methods.map((m) => (m.id === id ? ({ ...m, ...patch } as MethodBreakpoint) : m)),
+      fields: fields.map((f) => (f.id === id ? ({ ...f, ...patch } as FieldWatchpoint) : f)),
+    },
+    changesDebugger(patch),
+  );
 }
 
 export function removeSpecial(id: string) {
@@ -239,7 +250,7 @@ export function moveSpecial(moves: readonly FileMove[]) {
     const next = list.map((b) => (b.path === null ? b : { ...b, path: movedPath(b.path, moves) }));
     const moved = next.filter((b, i) => b.path !== list[i]!.path);
     return next.map((b) =>
-      !moved.includes(b) && moved.some((m) => m.path === b.path && m.line === b.line)
+      !moved.includes(b) && b.line !== null && moved.some((m) => m.path === b.path && m.line === b.line)
         ? { ...b, path: null, line: null }
         : b,
     );
@@ -252,6 +263,16 @@ export function moveSpecial(moves: readonly FileMove[]) {
 export function specialAt(path: string): SpecialBreakpoint[] {
   const { methods, fields } = useSpecialBreakpoints.getState();
   return [...methods, ...fields].filter((b) => b.path === path && b.line != null);
+}
+
+export type SpecialMark = LineMark & { id: string };
+
+/** The places in `path` of its method breakpoints / watchpoints. */
+export function specialMarks(path: string): SpecialMark[] {
+  const { methods, fields } = useSpecialBreakpoints.getState();
+  return [...methods, ...fields]
+    .filter((b) => b.path === path)
+    .map(({ id, line, was }) => ({ id, line: line ?? 0, ...(line === null ? { lost: true } : {}), was }));
 }
 
 /** Toggles the method breakpoint on `path:line` (adds `name` when there is none). */
@@ -277,21 +298,24 @@ export function toggleFieldAt(
   return addFieldWatchpoint({ ...props, accessType: "write" }, { path, line });
 }
 
-/** Moves gutter lines after an edit in `path` (see `mapLines`). */
-export function setSpecialLines(path: string, moved: ReadonlyArray<{ id: string; line: number }>) {
-  const lines = new Map(moved.map((m) => [m.id, m.line]));
+/** Moves gutter lines after an edit or a reload of `path`. */
+export function setSpecialLines(path: string, moved: readonly SpecialMark[]) {
+  const marks = new Map(moved.map((m) => [m.id, m]));
+  const before = new Map(specialMarks(path).map((m) => [m.id, m]));
   const { methods, fields } = useSpecialBreakpoints.getState();
   const touch = <T extends SpecialBreakpoint>(b: T): T => {
     if (b.path !== path) return b;
-    const line = lines.get(b.id);
+    const mark = marks.get(b.id);
     // Merged away by the edit (its line was deleted together with another breakpoint's).
-    if (line === undefined) return { ...b, path: null, line: null };
-    return line === b.line ? b : { ...b, line };
+    if (!mark) return { ...b, path: null, line: null, was: undefined };
+    if (sameLineMark(mark, before.get(b.id)!)) return b;
+    return { ...b, line: mark.lost ? null : mark.line, was: mark.was };
   };
   const nextMethods = methods.map(touch);
   const nextFields = fields.map(touch);
   if (nextMethods.every((m, i) => m === methods[i]) && nextFields.every((f, i) => f === fields[i])) return;
-  setLists({ methods: nextMethods, fields: nextFields });
+  // The debugger gets no lines for these.
+  setLists({ methods: nextMethods, fields: nextFields }, false);
 }
 
 // Muting applies to these too.

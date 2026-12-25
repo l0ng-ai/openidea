@@ -33,12 +33,12 @@ fn http_list_requests() -> Tool {
     Tool::new(
         "http_list_requests",
         "Lists the HTTP requests in a project `.http` or `.rest` file (IntelliJ-style HTTP Client).
-Returns each request's 0-based `index`, optional `name`, `method`, URL as written (variables not substituted), and `line`.
-Use `http_run_request` with the same `path` and an `index` to send one.",
+Returns each entry's 0-based `index`, optional `name`, `method`, URL as written (variables not substituted), `line`, and `kind` (`request` or `run`).
+Use `http_run_request` with the same `path` and an `index` to send one request. A `run` entry is not sent by this tool.",
         |call| async move {
             let path = resolve_http_file(&call, &call.str("path")?).await?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path).await?;
-            let requests: Vec<_> = ide_http::parse::requests(&text)
+            let requests: Vec<_> = ide_http::parse::requests(&text)?
                 .into_iter()
                 .map(|b| {
                     json!({
@@ -47,6 +47,7 @@ Use `http_run_request` with the same `path` and an `index` to send one.",
                         "method": b.method,
                         "url": b.url,
                         "line": b.line,
+                        "kind": b.kind,
                     })
                 })
                 .collect();
@@ -71,8 +72,9 @@ Use `http_run_request` with the same `path` and an `index` to send one.",
                         "method": { "type": "string" },
                         "url": { "type": "string" },
                         "line": { "type": "integer" },
+                        "kind": { "type": "string", "enum": ["request", "run"], "description": "request or run" },
                     },
-                    "required": ["index", "method", "url", "line"],
+                    "required": ["index", "method", "url", "line", "kind"],
                 },
             },
         },
@@ -121,24 +123,13 @@ fn redact_urls(s: &str) -> String {
     out
 }
 
-/// The first `< file` include that does not resolve (symlinks followed) to a file under `root`.
-fn include_outside_project<'a>(includes: &'a [String], base: &Path, root: &Path) -> Option<&'a str> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    includes
-        .iter()
-        .find(|inc| {
-            inc.contains("{{")
-                || !std::fs::canonicalize(base.join(inc.as_str())).is_ok_and(|resolved| resolved.starts_with(&root))
-        })
-        .map(String::as_str)
-}
-
 fn http_run_request() -> Tool {
     Tool::new(
         "http_run_request",
         "Runs one request from a project `.http` or `.rest` file by 0-based `index`, using the IDE HTTP Client
 (same as Run Request in the editor). Variables resolve from `http-client.env.json` / `http-client.private.env.json`
 for the optional `env` name. Asks for confirmation with the resolved URL (and header names) first.
+Requests with pre-request scripts always ask twice: before running the scripts and before sending the request.
 Returns status, timing and a truncated response body — not request headers or body (those may hold secrets).
 The `url` field in the result is as written in the file (unsubstituted); transport errors redact URLs.",
         |call| async move {
@@ -152,46 +143,121 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let index = index as u32;
             let env = call.opt_str("env")?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path.clone()).await?;
-            let blocks = ide_http::parse::requests(&text);
-            let block =
-                blocks.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
-
-            let input = ide_http::RunInput {
-                text: &text,
-                index,
-                file: Some(&path),
-                root: Some(call.root()),
-                env: env.as_deref(),
+            let parsed = ide_http::parse::parse(&text)?;
+            let entry = parsed.entries.get(index as usize)
+                .ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            let ide_http::parse::Entry::Request(raw) = entry else {
+                return Err(IdeError::invalid(
+                    "run is not supported in the HTTP client tool; run the requests it points to one by one",
+                ));
             };
+            let block = &raw.block;
+            let has_pre_script = !raw.pre_scripts.is_empty();
+
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
-            let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            if let Some(inc) = include_outside_project(&includes, &base, call.root()) {
-                return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
+            // The resolved destination is only known after running the scripts.
+            if has_pre_script {
+                let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", block.method, block.url);
+                if let Some(env) = &env {
+                    detail.push_str(&format!("\nEnvironment: {env}"));
+                }
+                for script in &raw.pre_scripts {
+                    let source = match script {
+                        ide_http::parse::Script::Inline(_) => "{% … %}",
+                        ide_http::parse::Script::File(path) => path,
+                    };
+                    detail.push_str(&format!("\n< {source}"));
+                }
+                call.confirm_always("Pre-request script", Some(detail)).await?;
             }
-            // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            let prepared = ide_http::prepare(&input)?;
-            let subject = prepared.name.clone().unwrap_or_else(|| format!("{} {}", prepared.method, prepared.url));
-            let headers: Vec<_> = prepared.headers.iter().map(|(k, _)| k.as_str()).collect();
-            let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.method, prepared.url);
+            let globals = call.project().http_globals.lock().clone();
+            let root = call.root().to_path_buf();
+            let path_prepare = path.clone();
+            let env_prepare = env.clone();
+            let globals_prepare = globals.clone();
+            let cancel_prepare = call.cancel.clone();
+            let jar = call.project().http_cookies.clone();
+            let cookies_prepare = jar.clone();
+            let (prepared, includes) = call
+                .host()
+                .blocking(move || {
+                    let base = path_prepare.parent().unwrap_or(&root);
+                    if let Some(inc) = ide_http::outside_project(&includes, base, &root) {
+                        return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
+                    }
+                    ide_http::prepare_run(
+                        &ide_http::RunInput {
+                            cookies: Some(&cookies_prepare),
+                            ..ide_http::RunInput::new(
+                                &text,
+                                index,
+                                Some(&path_prepare),
+                                Some(&root),
+                                env_prepare.as_deref(),
+                            )
+                        },
+                        &globals_prepare,
+                        &cancel_prepare,
+                    )
+                    .map(|prepared| (prepared, includes))
+                })
+                .await
+                .map_err(|error| {
+                    // Even later preparation errors can quote script-substituted secrets.
+                    if has_pre_script && error.kind != ide_core::error::ErrorKind::Cancelled {
+                        IdeError::invalid("Could not prepare the request with a pre-request script; run it in the IDE to see why")
+                    } else {
+                        error
+                    }
+                })?;
+            let subject = prepared
+                .request
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", prepared.request.method, prepared.request.url));
+            let headers: Vec<_> = prepared.request.headers.iter().map(|(k, _)| k.as_str()).collect();
+            let mut detail =
+                format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.request.method, prepared.request.url);
             if let Some(env) = &env {
                 detail.push_str(&format!("\nEnvironment: {env}"));
+            }
+            if !prepared.verify_certificate {
+                detail.push_str("\nServer certificate: not verified");
             }
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
             }
-            if prepared.body.is_some() {
+            let saved_cookies = {
+                let (jar, url) = (jar.clone(), prepared.request.url.clone());
+                call.host().blocking(move || Ok(jar.names_for(&url))).await?
+            };
+            if !saved_cookies.is_empty() {
+                detail.push_str(&format!("\nSaved cookies: {}", saved_cookies.join(", ")));
+            }
+            if prepared.request.body.is_some() {
                 detail.push_str("\nBody: present");
             }
             if !includes.is_empty() {
                 detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
             }
-            call.confirm(&subject, Some(detail)).await?;
+            if let Some(redirect) = &prepared.response_redirect {
+                let mode = if redirect.overwrite { " (overwrite)" } else { "" };
+                detail.push_str(&format!("\nSave response: {}{mode}", redirect.path.display()));
+            }
+            if has_pre_script {
+                call.confirm_always(&subject, Some(detail)).await?;
+            } else {
+                call.confirm(&subject, Some(detail)).await?;
+            }
+            // A rejected request returns above and drops `pre_globals` without applying them.
 
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
-            let redact_url = prepared.url.clone();
-            let exchange = ide_http::send(prepared, Some(&path), &call.cancel).await?;
+            let redact_url = prepared.request.url.clone();
+            let (exchange, delta) =
+                ide_http::execute_prepared(prepared, Some(&path), &globals, Some(jar), &call.cancel).await?;
+            delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
             let _ = call.host().blocking(move || history.add(&saved)).await;
@@ -215,6 +281,8 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 "error": redact_transport_error(exchange.entry.error.clone(), &redact_url),
                 "body": body,
                 "bodyTruncated": body_truncated,
+                "savedTo": response.and_then(|r| r.saved_to.as_ref()),
+                "preScript": exchange.pre_script.as_ref().map(|pre| json!({ "logs": &pre.logs })),
             }))
         },
     )
@@ -239,6 +307,14 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             "error": { "type": ["string", "null"] },
             "body": { "type": ["string", "null"] },
             "bodyTruncated": { "type": "boolean" },
+            "preScript": {
+                "type": ["object", "null"],
+                "description": "Logs from the pre-request scripts, or null when the request has none. Response-handler results are not included.",
+                "properties": {
+                    "logs": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["logs"]
+            },
         },
         "required": ["index", "method", "url", "bodyTruncated"],
     }))
@@ -264,14 +340,14 @@ mod tests {
         std::fs::write(root.join("body.json"), "{}").unwrap();
         std::fs::write(&outside, "key").unwrap();
         let inc = |s: &str| vec![s.to_owned()];
-        assert_eq!(include_outside_project(&inc("body.json"), &root, &root), None);
-        assert!(include_outside_project(&inc("../secret.txt"), &root, &root).is_some());
-        assert!(include_outside_project(&inc(outside.to_str().unwrap()), &root, &root).is_some());
-        assert!(include_outside_project(&inc("{{file}}"), &root, &root).is_some());
+        assert_eq!(ide_http::outside_project(&inc("body.json"), &root, &root), None);
+        assert!(ide_http::outside_project(&inc("../secret.txt"), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc(outside.to_str().unwrap()), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc("{{file}}"), &root, &root).is_some());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
-            assert!(include_outside_project(&inc("link.json"), &root, &root).is_some());
+            assert!(ide_http::outside_project(&inc("link.json"), &root, &root).is_some());
         }
     }
 
@@ -282,6 +358,17 @@ mod tests {
         assert!(truncated);
         assert_eq!(t.chars().count(), MAX_BODY_CHARS);
         assert_eq!(truncate_chars("ok", MAX_BODY_CHARS), ("ok".into(), false));
+    }
+
+    #[test]
+    fn http_run_request_schema_describes_pre_script() {
+        let tool = tools().into_iter().find(|tool| tool.metadata.name == "http_run_request").unwrap();
+        let schema = tool.metadata.output_schema.expect("output schema");
+        let pre = &schema["properties"]["preScript"];
+        let text = pre.to_string();
+        assert!(text.contains("logs"), "{pre}");
+        assert!(pre["description"].as_str().unwrap().contains("pre-request"), "{pre}");
+        assert!(schema["properties"].get("script").is_none(), "{schema}");
     }
 
     #[test]

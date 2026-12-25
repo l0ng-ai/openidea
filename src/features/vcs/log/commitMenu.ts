@@ -3,10 +3,11 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
+import { gitLogContextActions } from "../gitPluginActions";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs, vcsKindOf } from "../store";
+import { currentRepoRoot, knownGitBranches, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
 
 /**
@@ -22,6 +23,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     return [
       { kind: "action", action: "vcs.log.copyRevision", arg: c },
       { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: selection },
+      { kind: "action", action: "vcs.log.copyCommitMessage", arg: c },
       { kind: "separator" },
       { label: "Show Repository at Revision", run: () => browseRepositoryAt(c) },
       ...(fileHistoryTarget
@@ -52,9 +54,13 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     disabled: many || !!extra.disabled,
   });
 
-  const branches = ((c as RepoCommit).refBranches ?? []).filter(
-    (branch) => !branch.current && (branch.remote || branch.name !== head),
-  );
+  const rawBranches =
+    (c as RepoCommit).refBranches ??
+    (repo
+      ? knownGitBranches(repo)?.filter((branch) => branch.commit === c.id && c.refs.includes(branch.name))
+      : undefined) ??
+    [];
+  const branches = rawBranches.filter((branch) => !branch.current && (branch.remote || branch.name !== head));
   const local = branches.filter((branch) => !branch.remote).sort((a, b) => a.name.localeCompare(b.name));
   const revision = c.shortId;
   const checkoutRepo = repo ?? currentRepoRoot();
@@ -99,6 +105,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   return [
     { kind: "action", action: "vcs.log.copyRevision", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
+    { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
     {
       kind: "action",
@@ -148,5 +155,6 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     single("vcs.log.goToParent", { disabled: !c.parents.length }),
     { kind: "separator" },
     { kind: "action", action: "vcs.log.openInBrowser", arg: c, disabled: many },
+    ...gitLogContextActions(commits),
   ];
 }

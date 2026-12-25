@@ -14,7 +14,10 @@ OpenIDEA opens a folder as a project. Any of these works:
 - From a terminal, run `openidea .` in the folder. See [Command line](/en/reference/cli).
 - Clone a repository with **Clone Repository** on the Welcome screen or **Git › Clone…**.
 
-A single file opened outside any project opens on its own, without a project. Use **Open as Project** in its window to open the containing folder as a project.
+A single file opened outside any project opens on its own, without a project. It opens in Restricted Mode: you can view and edit it, but language servers and formatters don't run for it. A banner above the editor offers two ways on:
+
+- **Trust File…** turns on completion, diagnostics and **Reformat Code** for this file, and OpenIDEA remembers it. Check **Trust all files and projects in** to trust its whole folder: projects in it, now and later, then open trusted without asking, so don't use it for a folder of downloads.
+- **Open as Project** opens the containing folder as a project.
 
 ## Trust the project
 
@@ -23,6 +26,8 @@ The first time you open a folder, OpenIDEA asks **Trust and Open Project?** Open
 - **Trust Project** opens it with everything enabled. Check **Trust projects in** to trust every project in the parent folder too.
 - **Preview in Restricted Mode** opens it read-only for tools: you can browse, edit and search files, but language servers, builds, run configurations and other project commands don't start. A banner shows **Restricted Mode**; click **Trust Project** there when you're ready.
 - **Don't Open** cancels.
+
+Trusting a workspace also covers the projects in it. If you put one of them in Restricted Mode, the whole workspace window is restricted until you trust that project; the banner names it.
 
 Manage trusted projects and trusted folders later in **Settings › Security › Project Trust**.
 

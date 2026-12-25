@@ -80,6 +80,7 @@ pub async fn plugin_run_command(
         selected_paths: paths.unwrap_or_default(),
         global_settings: matches!(settings_scope, Some(SettingsScope::Global)),
         git_action: None,
+        confirmed_tool_call: false,
     };
     let cancel = request.map(|id| host.begin_project_read_request(window, id));
     let result = host
@@ -93,7 +94,7 @@ pub async fn plugin_run_command(
     result
 }
 
-/// Runs a declared Git menu command with the menu's repository and branch snapshot.
+/// Runs a declared Git menu command with the menu's repository, branch, or commit snapshot.
 #[command(trust = trusted)]
 pub async fn plugin_run_git_command(
     host: &Host,
@@ -211,6 +212,13 @@ pub async fn plugin_set_ui_locale(plugins: &Arc<PluginHost>, tag: String) -> Ide
     Ok(())
 }
 
+/// The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`.
+#[command(trust = always)]
+pub async fn plugin_set_ui_appearance(plugins: &Arc<PluginHost>, appearance: ide_plugin::Appearance) -> IdeResult<()> {
+    plugins.set_ui_appearance(appearance);
+    Ok(())
+}
+
 /// Workbench events from this window (only the kinds of `plugin_event_kinds`).
 #[command(trust = trusted)]
 pub async fn plugin_post_events(
@@ -249,8 +257,19 @@ pub fn plugin_context_keys(plugins: &Arc<PluginHost>, window: &str) -> Vec<Plugi
 
 /// Cancels a plugin task (`taskStarted` with `cancellable`).
 #[command(trust = trusted)]
-pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, task_id: String) -> bool {
-    plugins.cancel_task(&task_id)
+pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, window: &str, task_id: String) -> bool {
+    plugins.cancel_task(window, &task_id)
+}
+
+/// Search within an open picker, cancel a superseded query, or finish the session.
+#[command(trust = trusted)]
+pub async fn plugin_picker_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    prompt_id: String,
+    action: crate::plugins::PickerAction,
+) -> IdeResult<Option<ide_plugin::PickerPage>> {
+    plugins.picker_action(window, &prompt_id, action).await
 }
 
 /// Reports the user's answer to a plugin's `promptRequested`: the chosen keys
@@ -438,6 +457,24 @@ pub fn plugin_finish_operation(
     Ok(plugins.finish_operation(window, &id, status, stopped))
 }
 
+/// Sends one action to the owner of a review and returns its replacement snapshot.
+#[command(trust = trusted)]
+pub async fn plugin_diff_review_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    session: String,
+    action: ide_plugin::DiffReviewAction,
+) -> IdeResult<ide_plugin::DiffReview> {
+    plugins.diff_review_action(window, &session, action).await
+}
+
+/// Release an editor's review session, including any pending reply.
+#[command(trust = trusted)]
+pub fn plugin_close_diff_review(plugins: &Arc<PluginHost>, window: &str, session: String) -> IdeResult<()> {
+    plugins.close_diff_review(window, &session);
+    Ok(())
+}
+
 /// Dispatches a wasm content editor action through the owning plugin's event handler.
 #[command(trust = trusted)]
 pub fn plugin_content_tab_action(
@@ -589,11 +626,14 @@ ide_command::domain!(
     plugin_answer_command,
     plugin_answer_commit,
     plugin_answer_prompt,
+    plugin_picker_action,
     plugin_cancel_task,
     plugin_choose_program,
     plugin_console_links,
     plugin_console_rules,
     plugin_content_tab_action,
+    plugin_diff_review_action,
+    plugin_close_diff_review,
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,
@@ -616,6 +656,7 @@ ide_command::domain!(
     plugin_select_tests,
     plugin_set_active_file,
     plugin_set_ui_locale,
+    plugin_set_ui_appearance,
     plugin_status_items,
     plugin_syntax_decoration_languages,
     plugin_syntax_decorations,

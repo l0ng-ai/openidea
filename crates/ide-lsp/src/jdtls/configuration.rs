@@ -257,9 +257,11 @@ impl LspManager {
         let Some(run) = server.running().filter(|_| !server.is_loading()) else {
             return Ok(None);
         };
-        let provider = if usages { "referencesProvider" } else { "definitionProvider" };
         let doc_caps = run.caps.read().for_document(snap.language.as_str(), &snap.path).map(Arc::new);
-        if !doc_caps.as_deref().map_or_else(|| run.caps.read().has(provider), |caps| caps.has(provider)) {
+        let has =
+            |provider| doc_caps.as_deref().map_or_else(|| run.caps.read().has(provider), |caps| caps.has(provider));
+        let finds_usages = has("referencesProvider");
+        if !(if usages { finds_usages } else { has("definitionProvider") }) {
             return Ok(None);
         }
         let target = Target { server: server.clone(), run, doc_caps };
@@ -268,32 +270,47 @@ impl LspManager {
             return Ok(None);
         }
         let enc = target.run.caps.read().encoding;
-        let params = json!({
-            "textDocument": { "uri": crate::uri::path_to_uri(&snap.path) },
-            "position": snap.text.ide_to_lsp(enc, pos),
-            "context": { "includeDeclaration": include_declaration },
-        });
+        let params = |include_declaration: bool| {
+            json!({
+                "textDocument": { "uri": crate::uri::path_to_uri(&snap.path) },
+                "position": snap.text.ide_to_lsp(enc, pos),
+                "context": { "includeDeclaration": include_declaration },
+            })
+        };
         let conv = self.conv(enc);
-        let found = if usages {
+        let references = async |include_declaration: bool| {
             self.call::<_, Option<Vec<lsp_types::Location>>>(
                 &target,
                 "textDocument/references",
-                params,
+                params(include_declaration),
                 Some(cancel),
                 JAVA_ANALYZER_TIMEOUT,
             )
             .await
             .map(|r| r.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<_>>())
+        };
+        let found = if usages {
+            references(include_declaration).await
         } else {
-            self.call::<_, Option<lsp_types::GotoDefinitionResponse>>(
-                &target,
-                "textDocument/definition",
-                params,
-                Some(cancel),
-                JAVA_ANALYZER_TIMEOUT,
-            )
-            .await
-            .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default())
+            let found = self
+                .call::<_, Option<lsp_types::GotoDefinitionResponse>>(
+                    &target,
+                    "textDocument/definition",
+                    params(false),
+                    Some(cancel),
+                    JAVA_ANALYZER_TIMEOUT,
+                )
+                .await
+                .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default());
+            match found {
+                // Its definition of a key is a `@ConfigurationProperties` member only. The code that
+                // reads the key by name (`@Value`, `getProperty`) is among its references.
+                Ok(none) if none.is_empty() && finds_usages => references(false).await.map(|mut read| {
+                    read.retain(|l| language(&l.path).is_none());
+                    read
+                }),
+                found => found,
+            }
         };
         drop(held);
         let locations = match found {
@@ -357,16 +374,26 @@ impl LspManager {
             None
         };
         let answered = local.as_ref().is_some_and(|local| !local.locations.is_empty());
-        let (server, run) = match self.jdtls(&snap.path, cancel).await {
-            Ok(found) => found,
-            Err(e) if cancel.is_cancelled() || e.kind == ErrorKind::Cancelled => return Err(IdeError::cancelled()),
-            Err(_) if answered => return Ok(local),
-            Err(e) => return Err(e),
+        let target = if snap.uri.as_str().starts_with("jdt:") {
+            let targets = self
+                .doc_ready_targets(snap, &snap.servers, |caps| caps.commands().iter().any(|command| command == COMMAND))
+                .await;
+            let Some(target) = targets.into_iter().find(|target| target.server.name == SERVER) else {
+                return Ok(local);
+            };
+            target
+        } else {
+            let (server, run) = match self.jdtls(&snap.path, cancel).await {
+                Ok(found) => found,
+                Err(e) if cancel.is_cancelled() || e.kind == ErrorKind::Cancelled => return Err(IdeError::cancelled()),
+                Err(_) if answered => return Ok(local),
+                Err(e) => return Err(e),
+            };
+            Target::new(server, run)
         };
-        if !run.caps.read().commands().iter().any(|command| command == COMMAND) {
+        if !target.caps().commands().iter().any(|command| command == COMMAND) {
             return Ok(if placeholder { local } else { None });
         }
-        let target = Target::new(server.clone(), run);
         let position = snap.text.ide_to_lsp(Encoding::Utf16, pos);
         let response: Response = match self
             .call(
@@ -398,13 +425,13 @@ impl LspManager {
             incomplete: response.incomplete.then_some(ReferencesIncomplete::FilesSkipped),
             ..Default::default()
         };
-        self.note_virtual(&server, result.locations.iter().map(|l| l.uri.as_deref()));
+        self.note_virtual(&target.server, result.locations.iter().map(|l| l.uri.as_deref()));
         if let Some(local) = local {
             result.locations.extend(local.locations);
             result.incomplete = result.incomplete.or(local.incomplete);
         }
         if key.is_none() || usages || placeholder {
-            let roots: Vec<PathBuf> = response.roots.iter().filter_map(|uri| super::project_path(uri)).collect();
+            let roots: Vec<PathBuf> = response.roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect();
             let patterns = if placeholder {
                 vec![Pattern { name: key.clone().unwrap_or_default(), relaxed: true }]
             } else {

@@ -17,21 +17,24 @@ pub const COMPOSE_SCHEMA_URL: &str =
 mod markers;
 pub mod plugin_point;
 mod registry;
+pub mod shader_languages;
 mod syntax;
+pub mod ui_toolkit;
+pub mod unity_asmdef;
 pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
-pub use plugin_point::PluginLanguages;
-pub use registry::{FileTypes, LanguageRegistry};
+pub use plugin_point::{PluginLanguages, ServerDecl, parse_server_declaration};
+pub use registry::{FileTypes, LanguageRegistry, NameClassifier, wildcard_match};
 pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_impl_traits, merge_kinds,
-    merge_visibility, set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_flavors, merge_impl_traits,
+    merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
-    MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
-    PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases,
-    resolve_fixture, visible_fixtures,
+    MethodBody, PhpAlignment, PropertyKey, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind,
+    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression,
+    bundler_additional_data, bundler_aliases, resolve_fixture, visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
@@ -67,6 +70,10 @@ pub struct LanguageConfig {
     pub framework_files: Vec<FrameworkFiles>,
     #[serde(default)]
     pub tree_sitter: Option<String>,
+    /// Also highlight the languages embedded in a file (the grammar's `injections.scm`), such as
+    /// the SQL of a `<cfquery>`. Off unless the language was checked with it.
+    #[serde(default)]
+    pub injections: bool,
     #[serde(default)]
     pub language_servers: Vec<LanguageServerConfig>,
     #[serde(default)]
@@ -201,7 +208,10 @@ pub struct FrameworkFiles {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "kebab-case"))]
 pub struct IndentConfig {
+    // Plugin languages also round-trip through the desktop's JSON representation.
+    #[serde(alias = "tabSize")]
     pub tab_size: u32,
+    #[serde(alias = "insertSpaces")]
     pub insert_spaces: bool,
 }
 
@@ -489,6 +499,9 @@ pub struct SymbolTag {
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Kotlin `object`, `annotation class` and `abstract class`: a class whose icon differs.
+    #[serde(default)]
+    pub flavor: Option<ide_core::TypeFlavor>,
 }
 
 /// One inline TS/JS `<script>` block of a Vue SFC / HTML document.

@@ -1,4 +1,4 @@
-/* global document, localStorage, navigator, window */
+/* global document, localStorage, location, navigator, sessionStorage, window */
 // Keep this independent of the module graph: a dependency can fail before main.tsx runs.
 (() => {
   const zh = navigator.language.toLowerCase().startsWith("zh");
@@ -9,6 +9,7 @@
         link: "报告问题",
         copy: "复制详情",
         copied: "已复制",
+        retry: "重试",
         manual: "无法复制。请选择下方详情并手动复制。",
         details: "启动错误详情",
         timeout: "启动未在 60 秒内完成。",
@@ -23,6 +24,7 @@
         link: "Report an issue",
         copy: "Copy details",
         copied: "Copied",
+        retry: "Try again",
         manual: "Could not copy. Select the details below and copy them.",
         details: "Startup error details",
         timeout: "Startup did not finish within 60 seconds.",
@@ -91,12 +93,16 @@
           status.textContent = text.manual;
         }
       });
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = text.retry;
+      retry.addEventListener("click", () => location.reload());
       const report = document.createElement("a");
       report.href = "https://github.com/l0ng-ai/openidea/issues/new?template=bug_report.yml";
       report.target = "_blank";
       report.rel = "noreferrer";
       report.textContent = text.link;
-      actions.append(copy, report);
+      actions.append(copy, retry, report);
       panel.append(title, hint, details, actions, status);
       document.getElementById("splash")?.remove();
       document.body.appendChild(panel);
@@ -105,10 +111,29 @@
     if (document.body) render();
     else document.addEventListener("DOMContentLoaded", render, { once: true });
   };
+  // The scripts ship with the app, so one that fails to load was a passing fault of the web
+  // engine (WebView2 short of memory): load the page again, once, before giving up.
+  const RELOADED = "openidea.bootReloaded";
+  const reload = () => {
+    if (failed || ready) return false;
+    try {
+      if (sessionStorage.getItem(RELOADED)) {
+        sessionStorage.removeItem(RELOADED);
+        return false;
+      }
+      sessionStorage.setItem(RELOADED, "1");
+    } catch {
+      return false;
+    }
+    failed = true;
+    window.clearTimeout(timer);
+    location.reload();
+    return true;
+  };
   const onError = (event) => {
     const target = event.target;
     if (target?.tagName === "SCRIPT" || (target?.tagName === "LINK" && target.rel === "modulepreload")) {
-      show(`Could not load startup script: ${target.src || target.href}`);
+      if (!reload()) show(`Could not load startup script: ${target.src || target.href}`);
     } else if (event.error || event.message) {
       // ResizeObserver defers undelivered notifications to the next frame; startup can
       // continue. Blink reports the loop as a bare message, WebKit (Tauri on Linux) as an
@@ -132,6 +157,11 @@
   const onReady = () => {
     ready = true;
     window.clearTimeout(timer);
+    try {
+      sessionStorage.removeItem(RELOADED);
+    } catch {
+      /* storage unavailable */
+    }
     window.removeEventListener("error", onError, true);
     window.removeEventListener("unhandledrejection", onRejection);
     window.removeEventListener("openidea:boot-error", onBootError);

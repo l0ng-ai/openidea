@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { deferred } from "@/test/deferred";
 import { registerAction } from "@/platform/actions";
 import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { projectKey } from "@/platform/search";
+import type { SearchablePlugin } from "@/workbench/contributions";
 import type { SeDeps } from "../everywhere/controller";
 
 const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
@@ -35,6 +37,12 @@ vi.mock("../common/open", async (orig) => ({
   openLocation: vi.fn(async () => {}),
 }));
 
+const writeClipboardText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
+vi.mock("@/platform/clipboard", async (orig) => ({
+  ...(await orig<typeof import("@/platform/clipboard")>()),
+  writeClipboardText,
+}));
+
 vi.mock("../everywhere/deps", async (orig) => {
   const { ipcDeps } = await orig<typeof import("../everywhere/deps")>();
   return {
@@ -42,6 +50,9 @@ vi.mock("../everywhere/deps", async (orig) => {
     loadLanguages: async () => [
       { id: "kotlin", name: "Kotlin", extensions: ["kt"] },
       { id: "markdown", name: "Markdown", extensions: ["md"] },
+      { id: "plaintext", name: "Plain Text", extensions: ["txt"] },
+      { id: "cmake", name: "CMake", extensions: ["cmake"], filenames: ["CMakeLists.txt"] },
+      { id: "gomod", name: "Go Module", extensions: [], filenames: ["go.mod"] },
     ],
   };
 });
@@ -76,6 +87,7 @@ const {
   showSearchEverywhere,
   hideSearchEverywhere,
   setIncludeNonProject,
+  setSearchEverywherePreview,
   useSearchEverywhere,
   pushSearchHistory,
   searchHistory,
@@ -104,6 +116,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => {
+    contributions.provideSearchPlugins(null);
     hideSearchEverywhere();
     hideFindPopup();
     hideRecentPopup();
@@ -134,6 +147,20 @@ describe("Search Everywhere dialog", () => {
     expect(useSearchEverywhere.getState().open).toBe(false);
     expect(run).toHaveBeenCalled();
     dispose();
+  });
+
+  it("copies the result of an arithmetic query on Enter, without waiting for the other sources", async () => {
+    findFiles = () => new Promise(() => {});
+    writeClipboardText.mockClear();
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all"));
+    const input = screen.getByLabelText("Search query");
+    fireEvent.change(input, { target: { value: "6 * 7" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(writeClipboardText.mock.calls).toEqual([["42"]]));
+    expect(useSearchEverywhere.getState().open).toBe(false);
+    expect(searchHistory("all")[0]).toBe("6 * 7");
   });
 
   it("passes the Text tab's query to Find in Files as typed, port included", async () => {
@@ -430,6 +457,44 @@ describe("Search Everywhere dialog", () => {
     );
   });
 
+  it("filters Files recognised by their name, and by the project's File Types", async () => {
+    const settings = useProject.getState().settings;
+    findFiles = async () =>
+      ["CMakeLists.txt", "go.mod", "notes.txt", "order.txt"].map((name) => ({
+        path: `/p/${name}`,
+        relPath: name,
+        score: 1,
+        indices: [],
+      }));
+    const results = () => document.getElementById("se-results")!.textContent;
+    useProject.setState({ settings: { files: { fileTypes: { cmake: { patterns: ["notes.txt"] } } } } as never });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => showSearchEverywhere("files", { query: "o" }));
+      await tick();
+      fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+      await tick();
+      fireEvent.click(screen.getByLabelText("CMake"));
+      await tick();
+      expect(results()).not.toContain("CMakeLists.txt");
+      fireEvent.click(screen.getByLabelText("Go Module"));
+      await tick();
+      expect(results()).not.toContain("go.mod");
+      expect(results()).not.toContain("notes.txt");
+      expect(results()).toContain("order.txt");
+      act(() => useProject.setState({ settings: { files: {} } as never }));
+      await tick();
+      expect(results()).toContain("notes.txt");
+    } finally {
+      act(() => {
+        useProject.setState({ settings });
+        useSearchEverywhere.setState({
+          filters: { ...useSearchEverywhere.getState().filters, files: { languages: [] } },
+        });
+      });
+    }
+  });
+
   it("searches everywhere when nothing is found in the project", async () => {
     render(<SearchEverywhereOverlay />);
     act(() => showSearchEverywhere("symbols", { query: "zzz" }));
@@ -461,6 +526,53 @@ function clickOption(index: number, modifiers = {}) {
   fireEvent.mouseDown(row, modifiers);
   fireEvent.click(row, modifiers);
 }
+
+describe("Search Everywhere streaming results", () => {
+  it("opens the first visible file on Enter while workspace symbols are pending", async () => {
+    workspaceSymbols = () => new Promise(() => {});
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "" }));
+    const input = screen.getByLabelText("Search query");
+    fireEvent.change(input, { target: { value: "OrderController" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("OrderController.kt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("waits when the visible file still belongs to the previous query", async () => {
+    const next = deferred<Awaited<ReturnType<typeof findFiles>>>();
+    const input = await showDuplicateFiles();
+    findFiles = () => next.promise;
+    fireEvent.change(input, { target: { value: "Order" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("index.ts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).not.toHaveBeenCalled();
+    await act(async () => next.resolve(await defaultFindFiles("Order", 1)));
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("keeps the keyboard selection when a better match arrives above it", async () => {
+    const late = deferred<Awaited<ReturnType<typeof settings>>>();
+    settings = () => late.promise;
+    findFiles = async () => duplicateFiles;
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "index" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    await act(async () => late.resolve([{ pageId: "editor", title: "Index", path: ["Editor"] }]));
+    expect(selectedOptions()).toEqual([resultOptions()[2]]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side: false });
+  });
+});
 
 describe("Search Everywhere result actions", () => {
   it.each(["keyboard", "right click"] as const)("selects a file in the Project view from the %s menu", async (how) => {
@@ -879,7 +991,7 @@ describe("Recent Files window chrome", () => {
     fireEvent.pointerDown(header, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).not.toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
 
     fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), {
       button: 0,
@@ -990,6 +1102,28 @@ describe("Find in Files dialog", () => {
       useKeymap.setState({ preset: previous.preset });
     }
   });
+});
+
+it("answers the Actions tab immediately instead of waiting for the debounce", async () => {
+  const dispose = registerAction({
+    id: "test.immediate",
+    title: "Order Immediate",
+    category: "Test",
+    run: () => {},
+  });
+  try {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("actions"));
+    await act(async () => {});
+    const input = screen.getByRole("combobox", { name: "Search query" });
+    fireEvent.change(input, { target: { value: "ord imm" } });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.getElementById("se-results")!.textContent).toContain("Order Immediate");
+  } finally {
+    act(dispose);
+  }
 });
 
 it("restarts a custom query restored before its debounce expires", async () => {
@@ -1121,5 +1255,238 @@ describe("Search Everywhere resize", () => {
     });
     expect(results.getByText("java.base")).toBeInTheDocument();
     act(() => setIncludeNonProject(false));
+  });
+});
+
+describe("Search Everywhere /plugins", () => {
+  const plugin = (partial: Partial<SearchablePlugin> & Pick<SearchablePlugin, "id" | "name">): SearchablePlugin => ({
+    version: "1.0.0",
+    searchText: `${partial.id}\n${partial.name}`.toLowerCase(),
+    description: `${partial.name} description`,
+    enabled: true,
+    busy: false,
+    ...partial,
+  });
+
+  const samplePlugins = () => [
+    plugin({ id: "hello", name: "Hello", version: "2.1.0", description: "Greets you" }),
+    plugin({
+      id: "toy",
+      name: "Toy Language",
+      version: "0.3.0",
+      enabled: false,
+      description: "Scripting language",
+      searchText: "toy\nscripting language\npython",
+    }),
+  ];
+
+  function registerProvider(initial: SearchablePlugin[], opts: { ready?: boolean } = {}) {
+    let plugins = initial;
+    let ready = opts.ready ?? true;
+    const listeners = new Set<() => void>();
+    const notify = () => {
+      for (const listener of listeners) listener();
+    };
+    const toggle = vi.fn(async (id: string, enabled: boolean) => {
+      plugins = plugins.map((p) => (p.id === id ? { ...p, enabled } : p));
+      notify();
+    });
+    const dispose = contributions.provideSearchPlugins({
+      list: () => plugins,
+      ready: () => ready,
+      toggle,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    });
+    return {
+      toggle,
+      dispose,
+      setPlugins(next: SearchablePlugin[]) {
+        plugins = next;
+        notify();
+      },
+      setReady(next: boolean) {
+        ready = next;
+        notify();
+      },
+    };
+  }
+
+  it("lists /plugins in the command list and enters plugin mode without switching tabs", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    const results = within(document.getElementById("se-results")!);
+    expect(results.getByText("/plugins")).toBeInTheDocument();
+    expect(results.getByText("/files")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/p" } });
+    await tick();
+    expect(results.queryByText("/files")).toBeNull();
+    expect(results.getByText("/plugins")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(useSearchEverywhere.getState()).toMatchObject({ tab: "all", query: "/plugins", open: true });
+    expect(screen.getByRole("switch", { name: "Disable Hello" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Enable Toy Language" })).toHaveAttribute("aria-checked", "false");
+    act(() => provider.dispose());
+  });
+
+  it("toggles a plugin from Enter, a row click and its switch without closing", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    expect(input).toHaveValue("/plugins");
+    expect(screen.getByText("Greets you")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(provider.toggle).toHaveBeenCalledWith("hello", false);
+    expect(screen.getByRole("switch", { name: "Enable Hello" })).toHaveAttribute("aria-checked", "false");
+    expect(useSearchEverywhere.getState()).toMatchObject({ open: true, tab: "all", query: "/plugins" });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("hello", true);
+    expect(screen.getByRole("switch", { name: "Disable Hello" })).toHaveAttribute("aria-checked", "true");
+
+    const toy = screen.getByRole("option", { name: /Toy Language/ });
+    fireEvent.mouseDown(toy);
+    fireEvent.click(toy);
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("toy", true);
+    expect(screen.getByRole("switch", { name: "Disable Toy Language" })).toHaveAttribute("aria-checked", "true");
+    expect(useSearchEverywhere.getState().open).toBe(true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable Toy Language" }));
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("toy", false);
+    expect(useSearchEverywhere.getState().open).toBe(true);
+    act(() => provider.dispose());
+  });
+
+  it("filters plugin rows by name and searchText, and shows nothing found for no match", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins toy" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    expect(input).toHaveValue("/plugins toy");
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Hello/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "/plugins python" } });
+    await tick();
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Hello/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "/plugins nope" } });
+    await tick();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText("Nothing found")).toBeInTheDocument();
+    act(() => provider.dispose());
+  });
+
+  it("shows loading until a provider is ready, then follows its updates", async () => {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins" }));
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+    expect(screen.queryByRole("option")).toBeNull();
+
+    let provider!: ReturnType<typeof registerProvider>;
+    act(() => {
+      provider = registerProvider(samplePlugins(), { ready: false });
+    });
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+    act(() => provider.setReady(true));
+    await tick();
+    expect(screen.queryByText("Loading plugins")).toBeNull();
+    expect(screen.getByRole("option", { name: /Hello/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+
+    act(() => provider.setPlugins([]));
+    await tick();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText("No plugins installed.")).toBeInTheDocument();
+    act(() => provider.dispose());
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+  });
+
+  it("does not toggle a busy plugin and ignores split, preview and context menus", async () => {
+    const toggle = vi.fn(async () => {});
+    const dispose = contributions.provideSearchPlugins({
+      list: () => [
+        plugin({ id: "hello", name: "Hello", busy: true }),
+        plugin({ id: "toy", name: "Toy Language", enabled: false }),
+      ],
+      ready: () => true,
+      toggle,
+    });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => {
+        setSearchEverywherePreview(true);
+        showSearchEverywhere("all", { query: "/plugins" });
+      });
+      await tick();
+      const input = screen.getByLabelText("Search query");
+      expect(screen.getByRole("switch", { name: "Disable Hello" })).toBeDisabled();
+      expect(screen.getByRole("switch", { name: "Enable Toy Language" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Open In Right Split" })).toBeNull();
+      expect(screen.queryByRole("separator", { name: "Preview" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("option", { name: /Hello/ }));
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.keyDown(input, { key: "Enter", altKey: true });
+      fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+      fireEvent.contextMenu(screen.getByRole("option", { name: /Hello/ }));
+      await tick();
+      expect(toggle).not.toHaveBeenCalled();
+      expect(useSearchEverywhere.getState().open).toBe(true);
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await tick();
+      expect(toggle).toHaveBeenCalledWith("toy", true);
+    } finally {
+      act(() => {
+        setSearchEverywherePreview(false);
+        hideSearchEverywhere();
+      });
+      act(() => dispose());
+    }
+  });
+
+  it("does not query the search controller in plugin mode, but leaves /plugins/foo a query", async () => {
+    const findFilesSpy = vi.fn<SeDeps["findFiles"]>(async () => []);
+    findFiles = findFilesSpy;
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins hello" }));
+    await tick();
+    expect(findFilesSpy).not.toHaveBeenCalled();
+    expect(textSearch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Search query"), { target: { value: "/plugins order" } });
+    await tick();
+    expect(findFilesSpy).not.toHaveBeenCalled();
+    expect(textSearch).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Search query"), { target: { value: "/plugins/foo" } });
+    await tick();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(findFilesSpy).toHaveBeenCalled();
+    act(() => provider.dispose());
   });
 });

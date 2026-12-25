@@ -1,11 +1,21 @@
-import { useId } from "react";
-import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
+import { useId, useRef } from "react";
+import { useSettingFocus } from "../components/settingFocus";
+import type {
+  MarkdownDefaultViewMode,
+  MarkdownPreviewLayout,
+  MarkdownSoftLineBreaks,
+  MdxExecutionPolicy,
+} from "@/bindings";
 import { NumberInput, Row, Section, Select, SettingToggle } from "../components/Form";
 import { useSetting } from "../components/context";
 
 /** Languages & Frameworks › Markdown, after IDEA's: application-level, preview font size follows the editor font until set. */
 export function MarkdownPage() {
   const id = useId();
+  const fontRowRef = useRef<HTMLDivElement>(null);
+  const [defaultViewMode, setDefaultViewMode] = useSetting<MarkdownDefaultViewMode>(
+    "languages.markdown.defaultViewMode",
+  );
   const [layout, setLayout] = useSetting<MarkdownPreviewLayout>("languages.markdown.previewLayout");
   const [size, setSize] = useSetting<number | null>("languages.markdown.previewFontSize");
   const [softLineBreaks, setSoftLineBreaks] = useSetting<MarkdownSoftLineBreaks>("languages.markdown.softLineBreaks");
@@ -13,28 +23,44 @@ export function MarkdownPage() {
   const [editorSize] = useSetting<number>("editor.fontSize");
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
+
+  useSettingFocus("previewFontSize", fontRowRef, () => document.getElementById(id));
+
   return (
     <>
       <Section title="Preview">
+        <Row
+          label="Default view mode"
+          hint="Mode used when opening or restoring a Markdown tab. Remember last used follows the last layout you picked."
+        >
+          <Select
+            value={defaultViewMode}
+            options={DEFAULT_VIEW_MODES}
+            onChange={setDefaultViewMode}
+            aria-label="Default view mode"
+          />
+        </Row>
         <Row label="Preview layout">
           <Select value={layout} options={PREVIEW_LAYOUTS} onChange={setLayout} aria-label="Preview layout" />
         </Row>
-        <Row
-          label="Preview font size"
-          htmlFor={id}
-          hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
-        >
-          <NumberInput
-            id={id}
-            value={size ?? editorSize}
-            onChange={setSize}
-            min={8}
-            max={72}
-            integer
-            unit="px"
-            aria-label="Preview font size"
-          />
-        </Row>
+        <div ref={fontRowRef}>
+          <Row
+            label="Preview font size"
+            htmlFor={id}
+            hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
+          >
+            <NumberInput
+              id={id}
+              value={size ?? editorSize}
+              onChange={setSize}
+              min={8}
+              max={72}
+              integer
+              unit="px"
+              aria-label="Preview font size"
+            />
+          </Row>
+        </div>
         <Row
           label="Soft line breaks"
           hint="Choose whether a single newline inside a paragraph collapses into a space or renders as a line break."
@@ -76,6 +102,14 @@ export function MarkdownPage() {
     </>
   );
 }
+
+const DEFAULT_VIEW_MODES = [
+  { value: "remember", label: "Remember last used" },
+  { value: "editor", label: "Editor Only" },
+  { value: "split", label: "Editor and Preview" },
+  { value: "live", label: "Live Preview" },
+  { value: "preview", label: "Preview Only" },
+] as const;
 
 const PREVIEW_LAYOUTS = [
   { value: "sideBySide", label: "Side by side" },

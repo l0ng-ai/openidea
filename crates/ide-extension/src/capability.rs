@@ -34,6 +34,9 @@ pub enum Capability {
     BuildRead,
     /// Run, debug, and reload Maven goals and projects through the IDE's Maven runner (API 1.23).
     BuildRun,
+    /// Contribute Project Structure (roots, excluded folders, libraries, module JDKs) kept in
+    /// memory and merged with the user's own (API 1.24).
+    ProjectStructure,
     /// The plugin's own key-value store and data directory.
     Storage,
     /// The plugin's own secrets (kept in the client's OS keychain).
@@ -75,8 +78,13 @@ pub enum Capability {
     /// Load the plugin's Java agent into the JVMs of Java run configurations. Never
     /// declared: it comes from `[[contributes.javaAgents]]`.
     JavaAgent,
+    /// Intercept clicks on `http:`/`https:` links to one host (`*.example.com` matches subdomains).
+    /// Never declared directly: it comes from `[[contributes.urlHandlers]]` (API 1.26).
+    UrlHandle(String),
     /// Fork a recorded native agent session into a new task in the open project (API 1.18).
     Agents,
+    /// Read usage limits reported by configured agents (API 1.24).
+    AgentsLimits,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
@@ -104,7 +112,8 @@ impl Capability {
             | Self::Events
             | Self::VcsRead
             | Self::BuildRead
-            | Self::CodeSemantics => Risk::Low,
+            | Self::CodeSemantics
+            | Self::AgentsLimits => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
             | Self::DatabaseSchema
@@ -117,12 +126,15 @@ impl Capability {
             | Self::InputEvents
             | Self::Clipboard
             | Self::ClipboardRead
+            | Self::UrlHandle(_)
             | Self::Agents
             | Self::RunOutput => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
             | Self::BuildRun
+            // Libraries reach the run classpath: as much as editing the project's settings.
+            | Self::ProjectStructure
             | Self::DatabaseQuery
             | Self::IdeCommands
             | Self::Ipc(_)
@@ -155,6 +167,7 @@ impl Capability {
             Self::VcsWrite => "Change version control state (commit, fetch, checkout)".into(),
             Self::BuildRead => "Read the project's resolved Maven and Gradle dependencies".into(),
             Self::BuildRun => "Run, debug, and reload Maven goals and projects through the IDE's Maven runner".into(),
+            Self::ProjectStructure => "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects".into(),
             Self::Storage => "Store its own data".into(),
             Self::Secrets => "Store secrets in the system keychain".into(),
             Self::Events => "Observe editor, filesystem and version control events".into(),
@@ -187,7 +200,9 @@ impl Capability {
             Self::FsRead(path) => format!("Read files under {path}, outside the project"),
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
+            Self::UrlHandle(host) => format!("Open {host} links you click inside the IDE instead of the browser"),
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
+            Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
@@ -202,15 +217,33 @@ impl Capability {
         }
         match (self, wanted) {
             (Self::Ipc(pattern), Self::Ipc(path)) => ipc_matches(pattern, path),
-            (Self::Net(pattern), Self::Net(host)) | (Self::NetHttp(pattern), Self::NetHttp(host)) => {
-                host_matches(pattern, host)
-            }
+            (Self::Net(pattern), Self::Net(host))
+            | (Self::NetHttp(pattern), Self::NetHttp(host))
+            | (Self::UrlHandle(pattern), Self::UrlHandle(host)) => host_matches(pattern, host),
             (Self::FsRead(base), Self::FsRead(path)) | (Self::FsWrite(base), Self::FsWrite(path)) => {
-                std::path::Path::new(path).starts_with(std::path::Path::new(base))
+                !has_parent_segment(base)
+                    && !has_parent_segment(path)
+                    && std::path::Path::new(path).starts_with(std::path::Path::new(base))
             }
             _ => self == wanted,
         }
     }
+}
+
+/// Whether a segment of `path` is `..`, with either separator. Path scopes are compared as
+/// written, so one that climbs would name a folder other than the one it appears to be under.
+fn has_parent_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|segment| segment.trim_end_matches(' ') == "..")
+}
+
+/// Whether `path` is absolute on Unix or on Windows (`C:\…`, `C:/…`, `\\server\share`),
+/// whatever the platform validating the manifest. A scope for another platform's paths
+/// grants nothing locally: the sandbox only matches bases this platform calls absolute.
+fn is_absolute_on_any_platform(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    drive || path.starts_with('/') || path.starts_with("\\\\") || std::path::Path::new(path).is_absolute()
 }
 
 /// `example.com` matches exactly; `*.example.com` matches any subdomain (not the apex).
@@ -234,6 +267,41 @@ pub fn manifest_host(host: &str) -> Result<String, String> {
             !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     valid.then(|| host.to_ascii_lowercase()).ok_or_else(|| "invalid host".into())
+}
+
+/// Validates a host pattern for `[[contributes.urlHandlers]]` and `url.handle:<host>`
+/// (`example.com` or `*.example.com`, lowercased). Rejects bare wildcards and TLD-only wildcards.
+pub fn valid_url_handler_host(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 253 {
+        return Err(format!("host pattern {raw:?} must be 1–253 bytes"));
+    }
+    if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return Err(format!("host pattern {raw:?} must not contain whitespace or control characters"));
+    }
+    let host = raw.to_ascii_lowercase();
+    let suffix = if let Some(rest) = host.strip_prefix("*.") {
+        if rest.is_empty() || !rest.contains('.') {
+            return Err(format!("wildcard host {raw:?} must specify a domain such as \"*.example.com\""));
+        }
+        rest
+    } else {
+        host.as_str()
+    };
+    if suffix.contains('*') {
+        return Err(format!(
+            "host pattern {raw:?}: '*' is only allowed as a leading subdomain wildcard (\"*.example.com\")"
+        ));
+    }
+    if suffix.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return Err(format!("host pattern {raw:?} is not a valid domain name"));
+    }
+    Ok(host)
 }
 
 /// Validates a socket path; a grant may use `*` in its last segment only.
@@ -320,6 +388,7 @@ impl fmt::Display for Capability {
             Self::VcsWrite => f.write_str("vcs.write"),
             Self::BuildRead => f.write_str("build.read"),
             Self::BuildRun => f.write_str("build.run"),
+            Self::ProjectStructure => f.write_str("project.structure"),
             Self::Storage => f.write_str("storage"),
             Self::Secrets => f.write_str("secrets"),
             Self::Events => f.write_str("events"),
@@ -337,7 +406,9 @@ impl fmt::Display for Capability {
             Self::FsRead(p) => write!(f, "fs.read:{p}"),
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
+            Self::UrlHandle(h) => write!(f, "url.handle:{h}"),
             Self::Agents => f.write_str("agents"),
+            Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
         }
@@ -386,7 +457,7 @@ impl FromStr for Capability {
                     Ok(Self::Ipc(arg.to_owned()))
                 }
                 "process" => {
-                    if arg.contains(['/', '\\']) && !std::path::Path::new(arg).is_absolute() {
+                    if arg.contains(['/', '\\']) && !is_absolute_on_any_platform(arg) {
                         return Err(format!("{s:?}: use a program name or an absolute path"));
                     }
                     Ok(Self::Process(arg.to_owned()))
@@ -398,10 +469,16 @@ impl FromStr for Capability {
                     Ok(Self::Lsp(arg.to_owned()))
                 }
                 "fs.read" | "fs.write" => {
-                    if !std::path::Path::new(arg).is_absolute() && !arg.starts_with('~') {
+                    if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
+                    if has_parent_segment(arg) {
+                        return Err(format!("{s:?}: write the folder's path without `..`"));
+                    }
                     Ok(if kind == "fs.read" { Self::FsRead(arg.to_owned()) } else { Self::FsWrite(arg.to_owned()) })
+                }
+                "url.handle" => {
+                    valid_url_handler_host(arg).map(Self::UrlHandle).map_err(|_| format!("invalid host in {s:?}"))
                 }
                 _ => Err(format!("unknown capability {s:?}")),
             };
@@ -419,6 +496,7 @@ impl FromStr for Capability {
             "vcs.write" => Self::VcsWrite,
             "build.read" => Self::BuildRead,
             "build.run" => Self::BuildRun,
+            "project.structure" => Self::ProjectStructure,
             "storage" => Self::Storage,
             "secrets" => Self::Secrets,
             "events" => Self::Events,
@@ -427,6 +505,7 @@ impl FromStr for Capability {
             "clipboard.read" => Self::ClipboardRead,
             "java.agent" => Self::JavaAgent,
             "agents" => Self::Agents,
+            "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
             "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),
@@ -503,6 +582,8 @@ mod tests {
             "lsp:phoxite",
             "lsp:rust-analyzer",
             "java.agent",
+            "url.handle:slack.com",
+            "url.handle:*.slack.com",
         ] {
             assert_eq!(s.parse::<Capability>().unwrap().to_string(), s);
         }
@@ -524,6 +605,10 @@ mod tests {
         assert!("lsp:phoxite:phoxite/laravel".parse::<Capability>().is_err());
         assert!("fs.read:rel".parse::<Capability>().is_err());
         assert!("fs.write:rel".parse::<Capability>().is_err());
+        assert!("url.handle:".parse::<Capability>().is_err());
+        assert!("url.handle:*".parse::<Capability>().is_err());
+        assert!("url.handle:*.com".parse::<Capability>().is_err());
+        assert!("url.handle:https://slack.com".parse::<Capability>().is_err());
         assert!("network".parse::<Capability>().is_err());
     }
 
@@ -531,6 +616,8 @@ mod tests {
     fn risk_levels() {
         assert_eq!(Capability::ProjectRead.risk(), Risk::Low);
         assert_eq!(Capability::Net("x".into()).risk(), Risk::Medium);
+        assert_eq!(Capability::UrlHandle("slack.com".into()).risk(), Risk::Medium);
+        assert!(!Capability::UrlHandle("slack.com".into()).auto_migrates());
         assert_eq!(Capability::InputEvents.risk(), Risk::Medium);
         assert_eq!("clipboard".parse::<Capability>().unwrap(), Capability::Clipboard);
         assert_eq!(Capability::Clipboard.risk(), Risk::Medium);
@@ -566,8 +653,47 @@ mod tests {
         assert!(!host_matches("*.github.com", "evilgithub.com"));
         let any_gh: Capability = "net:*.github.com".parse().unwrap();
         assert!(any_gh.covers(&"net:api.github.com".parse().unwrap()));
+        let any_slack: Capability = "url.handle:*.slack.com".parse().unwrap();
+        assert!(any_slack.covers(&"url.handle:app.slack.com".parse().unwrap()));
+        assert!(!any_slack.covers(&"url.handle:slack.com".parse().unwrap()));
         assert!(Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etc/hosts".into())));
         assert!(!Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etcx".into())));
+    }
+
+    #[test]
+    fn path_scopes_cannot_climb_out_of_a_folder() {
+        for path in ["/srv/app/../../etc", "~/data/../.ssh", "~/data/..", r"C:\data\..\Users", "/srv/.. /etc"] {
+            for kind in ["fs.read", "fs.write"] {
+                assert!(format!("{kind}:{path}").parse::<Capability>().is_err(), "{kind}:{path}");
+            }
+        }
+        assert!("fs.read:/srv/..app/a..b".parse::<Capability>().is_ok());
+        // A scope that did not come from the parser is not covered either.
+        let data = Capability::FsWrite("~/data".into());
+        assert!(data.covers(&Capability::FsWrite("~/data/sub".into())));
+        assert!(!data.covers(&Capability::FsWrite("~/data/../.ssh".into())));
+        assert!(!Capability::FsWrite("~/data/..".into()).covers(&Capability::FsWrite("~/data/../x".into())));
+    }
+
+    #[test]
+    fn path_scopes_of_every_platform_parse_everywhere() {
+        for scope in [
+            r"fs.read:C:\Program Files (x86)\IIS Express\config\applicationhost.config",
+            "fs.read:C:/Users/Public",
+            r"fs.write:\\server\share\out",
+            "fs.read:/etc/hosts",
+            "fs.read:~/.config",
+            r"process:C:\Windows\System32\cmd.exe",
+            "process:/usr/bin/git",
+        ] {
+            let parsed: Capability = scope.parse().unwrap_or_else(|e| panic!("{scope}: {e}"));
+            assert_eq!(parsed.to_string(), scope);
+        }
+        for scope in
+            ["fs.read:relative/dir", r"fs.read:C:relative", "fs.read:C:", r"process:bin\tool", "process:./tool"]
+        {
+            assert!(scope.parse::<Capability>().is_err(), "{scope}");
+        }
     }
 }
 
@@ -772,6 +898,20 @@ mod database_tests {
         for (api, valid) in [("^1.22", false), ("^1.23", true)] {
             let text = format!(
                 "id='mh'\nname='MH'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['build.run']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
+    fn project_structure_is_high_risk_and_requires_api24() {
+        let cap: Capability = "project.structure".parse().unwrap();
+        assert_eq!(cap, Capability::ProjectStructure);
+        assert_eq!(cap.to_string(), "project.structure");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!Capability::ProjectWrite.covers(&cap) && !Capability::ProjectRead.covers(&cap));
+        for (api, valid) in [("^1.23", false), ("^1.24", true)] {
+            let text = format!(
+                "id='ps'\nname='PS'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['project.structure']"
             );
             assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
         }

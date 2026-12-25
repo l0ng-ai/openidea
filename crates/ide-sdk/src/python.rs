@@ -109,15 +109,64 @@ pub(crate) fn create_venv_with(
             if inherit {
                 args.push("--system-site-packages".to_owned());
             }
-            stream(&program, &args, None, &[], cancel, on_line)?;
+            let before = LocationBefore::of(location);
             let python = location.join(bin_dir()).join(exe("python"));
-            crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
-                .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+            stream(&program, &args, None, &[], cancel, on_line)
+                .and_then(|_| {
+                    crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
+                        .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+                })
+                .inspect_err(|_| before.restore(location))
         }
         VenvTool::Poetry => create_poetry_env(base, location, &which, cancel, on_line),
         VenvTool::Conda => create_conda_env(base, location, &which, cancel, on_line),
         VenvTool::Pipenv => create_pipenv_env(base, location, install, &which, cancel, on_line),
         VenvTool::Hatch => create_hatch_env(base, location, &which, cancel, on_line),
+    }
+}
+
+/// What was at the location of a new environment before the tool ran. `python -m venv` writes the
+/// interpreter first and the activate scripts last, so a failed or cancelled run leaves an
+/// environment that looks usable but cannot be activated.
+enum LocationBefore {
+    Missing,
+    EmptyDir,
+    /// The user's own files, or a location that cannot be read: never cleaned up.
+    InUse,
+}
+
+impl LocationBefore {
+    fn of(location: &Path) -> Self {
+        let missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match std::fs::read_dir(location).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => Self::EmptyDir,
+            Err(_) if location.symlink_metadata().is_err_and(missing) => Self::Missing,
+            _ => Self::InUse,
+        }
+    }
+
+    /// Removes what the failed run left behind.
+    fn restore(&self, location: &Path) {
+        let result = match self {
+            Self::InUse => return,
+            Self::Missing => std::fs::remove_dir_all(location),
+            Self::EmptyDir => std::fs::read_dir(location).and_then(|entries| {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        std::fs::remove_dir_all(entry.path())?;
+                    } else {
+                        std::fs::remove_file(entry.path())?;
+                    }
+                }
+                Ok(())
+            }),
+        };
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cannot remove the unfinished environment {}: {e}", location.display());
+        }
     }
 }
 
@@ -501,10 +550,43 @@ pub(crate) fn has_pip(python: &Path) -> bool {
 }
 
 fn installer(python: &Path) -> IdeResult<Installer> {
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    let dirs = ["UV_INSTALL_DIR", "UV_UNMANAGED_INSTALL"]
+        .into_iter()
+        .filter_map(ide_core::process::host_var_os)
+        .map(PathBuf::from);
+    // A desktop launch may have a different HOME or predate the installer's PATH update.
+    #[cfg(windows)]
+    let dirs = dirs
+        .chain(dirs::home_dir().into_iter().flat_map(|h| [h.join(".local/bin"), h.join("scoop/shims")]))
+        .chain(dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links")));
+    installer_with(python, uv, dirs)
+}
+
+pub(crate) fn installer_with(
+    python: &Path,
+    uv: Option<PathBuf>,
+    install_dirs: impl IntoIterator<Item = PathBuf>,
+) -> IdeResult<Installer> {
+    let venv = venv_of(python);
+    let uv = uv.or_else(|| {
+        install_dirs.into_iter().filter(|dir| dir.is_absolute()).find_map(|dir| {
+            let path = std::env::join_paths([dir]).ok()?;
+            ide_core::tool_path::find_command("uv", &path, Path::new(""))
+        })
+    });
+    // A venv uv created is managed with uv even when it was seeded with pip; any other
+    // interpreter keeps its own pip (and pip.conf) first.
+    if let (Some(home), Some(uv)) = (venv, &uv)
+        && std::fs::read_to_string(home.join("pyvenv.cfg"))
+            .is_ok_and(|cfg| cfg.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "uv")))
+    {
+        return Ok(Installer::Uv(uv.clone()));
+    }
     if has_pip(python) {
         return Ok(Installer::Pip);
     }
-    if let Some(uv) = which("uv") {
+    if let Some(uv) = uv {
         return Ok(Installer::Uv(uv));
     }
     Err(IdeError::unavailable(format!(
@@ -717,6 +799,60 @@ pub fn install_package(
     pip_install(python, &installer, &requirement, upgrade, editable, cancel, on_line)
 }
 
+/// The uv project `python` is the environment of: the nearest folder from `dir` up to `top` with
+/// a `pyproject.toml` and a `uv.lock` (or a `[tool.uv]` table), when `python` is in its `.venv`.
+pub fn uv_project(python: &Path, dir: &Path, top: &Path) -> Option<PathBuf> {
+    let venv = venv_of(python)?;
+    let project = dir.ancestors().take_while(|d| d.starts_with(top)).find(|d| d.join("pyproject.toml").is_file())?;
+    let is_uv = project.join("uv.lock").is_file()
+        || std::fs::read_to_string(project.join("pyproject.toml"))
+            .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("[tool.uv")));
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    (is_uv && same(&venv, &project.join(".venv"))).then(|| project.to_path_buf())
+}
+
+/// Installs the package an unresolved import names, for the file in `dir`: `uv add` in a uv
+/// project whose `.venv` is `python`'s (PyCharm does the same for a uv interpreter), so the
+/// dependency is also recorded in `pyproject.toml`; otherwise as the Python Packages tool window
+/// installs it (pip, `uv pip`, conda).
+pub fn add_package(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    add_package_with(python, package, dir, top, uv, cancel, on_line)
+}
+
+pub(crate) fn add_package_with(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    uv: Option<PathBuf>,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let valid = !package.is_empty()
+        && package.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && package.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if !valid {
+        return Err(IdeError::invalid(format!("{package} is not a package name")));
+    }
+    if let (Some(project), Some(uv)) = (uv_project(python, dir, top), uv) {
+        let _busy = Busy::take(python)?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let args = ["add".to_owned(), package.to_owned()];
+        return stream(&uv, &args, Some(&project), &pip_env(python), cancel, on_line).map(|_| ());
+    }
+    install_package(python, package, false, false, Some(top), cancel, on_line)
+}
+
 /// Installs Django stubs into the IDE-owned container analysis venv. Only call on explicit install.
 pub fn install_container_django_stubs(
     python: &Path,
@@ -871,43 +1007,42 @@ pub(crate) fn install_args(requirement: &str, upgrade: bool, editable: bool) -> 
     sub
 }
 
-/// Run by the interpreter itself, so markers and PEP 440 specifiers are judged as pip would:
-/// prints, per requirement of `argv[1]` (a JSON list), `null` when satisfied or not applicable
-/// there, else `{"installed": <version or null>}`.
-const CHECK_REQUIREMENTS: &str = r#"
-import json, re, sys
-try:
-    from packaging.requirements import Requirement
-except Exception:
-    try:
-        from pip._vendor.packaging.requirements import Requirement
-    except Exception:
-        Requirement = None
+/// Prints the interpreter's installed distributions (PEP 503 names) and its PEP 508 marker
+/// environment, with the standard library only: uv's environments have no pip or packaging.
+const ENVIRONMENT_SCRIPT: &str = r#"
+import json, os, platform, re, sys
 from importlib import metadata
-norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+def fmt(v):
+    s = "%d.%d.%d" % (v.major, v.minor, v.micro)
+    return s if v.releaselevel == "final" else s + v.releaselevel[0] + str(v.serial)
 installed = {}
 for d in metadata.distributions():
-    name = d.metadata["Name"]
-    if name:
-        installed.setdefault(norm(name), d.version)
-out = []
-for line in json.loads(sys.argv[1]):
-    try:
-        if Requirement:
-            r = Requirement(line)
-            name, spec, applies = r.name, r.specifier, r.marker is None or r.marker.evaluate({"extra": ""})
-        else:
-            # Without packaging only names are compared; a marker can't be judged.
-            name, spec, applies = re.match(r"[A-Za-z0-9._-]+", line).group(0), None, ";" not in line
-        version = installed.get(norm(name))
-        if not applies or (version is not None and (spec is None or spec.contains(version, prereleases=True))):
-            out.append(None)
-        else:
-            out.append({"installed": version})
-    except Exception:
-        out.append(None)
-print(json.dumps(out))
+    # A broken install can lack its name or version; Python 3.15 raises KeyError for a missing field.
+    name, version = d.metadata.get("Name"), d.metadata.get("Version")
+    if name and version:
+        installed.setdefault(re.sub(r"[-_.]+", "-", name).lower(), version)
+env = {
+    "implementation_name": sys.implementation.name,
+    "implementation_version": fmt(sys.implementation.version),
+    "os_name": os.name,
+    "platform_machine": platform.machine(),
+    "platform_python_implementation": platform.python_implementation(),
+    "platform_release": platform.release(),
+    "platform_system": platform.system(),
+    "platform_version": platform.version(),
+    # A development build says "3.14.0a1+", which isn't a PEP 440 version.
+    "python_full_version": platform.python_version().rstrip("+"),
+    "python_version": ".".join(platform.python_version_tuple()[:2]),
+    "sys_platform": sys.platform,
+}
+print(json.dumps({"installed": installed, "env": env}))
 "#;
+
+#[derive(Deserialize)]
+pub(crate) struct Environment {
+    pub installed: std::collections::HashMap<String, String>,
+    pub env: std::collections::HashMap<String, String>,
+}
 
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct Unsatisfied {
@@ -917,34 +1052,87 @@ pub struct Unsatisfied {
 
 /// Which of `requirements` (PEP 508 strings) `python` doesn't satisfy, in order;
 /// `None` for satisfied ones, for ones whose marker excludes this interpreter, and
-/// for ones it can't parse.
+/// for ones that don't parse.
 pub fn unsatisfied_requirements(
     python: &Path,
     requirements: &[&str],
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<Option<Unsatisfied>>> {
-    let list = serde_json::to_string(requirements).map_err(|e| IdeError::internal(e.to_string()))?;
     let dir = neutral_dir().ok_or_else(|| IdeError::internal("no temporary directory"))?;
-    let out = query_in_cancellable(
-        python,
-        &["-c", CHECK_REQUIREMENTS, &list],
-        dir.path(),
-        &[],
-        Duration::from_secs(20),
-        cancel,
-    );
+    let out =
+        query_in_cancellable(python, &["-c", ENVIRONMENT_SCRIPT], dir.path(), &[], Duration::from_secs(20), cancel);
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
     let out =
         out.ok_or_else(|| IdeError::unavailable(format!("cannot check requirements with {}", python.display())))?;
-    let json = out.lines().rev().find(|l| l.starts_with('[')).unwrap_or("");
-    let result: Vec<Option<Unsatisfied>> =
+    let json = out.lines().rev().find(|l| l.starts_with('{')).unwrap_or("");
+    let found: Environment =
         serde_json::from_str(json).map_err(|e| IdeError::internal(format!("unexpected output: {e}")))?;
-    if result.len() != requirements.len() {
-        return Err(IdeError::internal("unexpected output: wrong number of results"));
+    Ok(judge(&found, requirements))
+}
+
+pub(crate) fn judge(found: &Environment, requirements: &[&str]) -> Vec<Option<Unsatisfied>> {
+    use pep508_rs::pep440_rs::{Version, VersionSpecifiers};
+    use pep508_rs::{MarkerEnvironment, MarkerEnvironmentBuilder, Requirement, VersionOrUrl};
+    use std::str::FromStr;
+    let var = |k: &str| found.env.get(k).map(String::as_str).unwrap_or_default();
+    let env = MarkerEnvironment::try_from(MarkerEnvironmentBuilder {
+        implementation_name: var("implementation_name"),
+        implementation_version: var("implementation_version"),
+        os_name: var("os_name"),
+        platform_machine: var("platform_machine"),
+        platform_python_implementation: var("platform_python_implementation"),
+        platform_release: var("platform_release"),
+        platform_system: var("platform_system"),
+        platform_version: var("platform_version"),
+        python_full_version: var("python_full_version"),
+        python_version: var("python_version"),
+        sys_platform: var("sys_platform"),
+    })
+    .ok();
+    requirements
+        .iter()
+        .map(|text| {
+            let requirement = Requirement::<pep508_rs::VerbatimUrl>::from_str(text).ok()?;
+            // An unknown environment (an odd version string) can't rule a marker out.
+            if env.as_ref().is_some_and(|env| !requirement.marker.evaluate(env, &[])) {
+                return None;
+            }
+            let Some(installed) = found.installed.get(requirement.name.as_ref()) else {
+                return Some(Unsatisfied { installed: None });
+            };
+            let specifiers: Option<&VersionSpecifiers> = match &requirement.version_or_url {
+                Some(VersionOrUrl::VersionSpecifier(specifiers)) => Some(specifiers),
+                _ => None,
+            };
+            // A version pip itself can't parse (legacy) isn't judged.
+            let version = Version::from_str(installed).ok()?;
+            specifiers
+                .is_some_and(|s| !s.contains(&version))
+                .then(|| Unsatisfied { installed: Some(installed.clone()) })
+        })
+        .collect()
+}
+
+/// Installs the lines of a requirements file (`-r`): global options such as `--index-url`
+/// or `-c constraints.txt` (paths absolute) and requirement lines with their `--hash`es.
+pub fn install_requirements(
+    python: &Path,
+    lines: &[String],
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    if lines.iter().any(|l| l.contains('\n')) {
+        return Err(IdeError::invalid("one requirement or option per line"));
     }
-    Ok(result)
+    let installer = installer(python)?;
+    let dir = neutral_dir().ok_or_else(|| IdeError::internal("no temporary directory"))?;
+    let file = dir.path().join("requirements.txt");
+    std::fs::write(&file, lines.join("\n") + "\n")?;
+    let file = file.to_string_lossy().into_owned();
+    let (program, args) = pip_command(python, &installer, &["install", "-r", &file]);
+    stream(&program, &args, Some(dir.path()), &pip_env(python), cancel, on_line).map(|_| ())
 }
 
 pub fn uninstall_package(

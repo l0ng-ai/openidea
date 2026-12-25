@@ -78,10 +78,10 @@ impl LspManager {
             if attempt > 0 {
                 tokio::time::sleep(RETRY).await;
             }
-            if !self.docs.lock().contains_key(&doc) {
+            if self.background_requests_blocked() || !self.docs.lock().contains_key(&doc) {
                 break;
             }
-            let Ok(lenses) = self.code_lens(doc).await else { continue };
+            let Ok(lenses) = self.code_lens(doc, false).await else { continue };
             let Some(command) = lenses.into_iter().filter_map(|l| l.command).find(|c| c.command == CHECK_UPGRADES)
             else {
                 continue;
@@ -91,7 +91,7 @@ impl LspManager {
             }
             return;
         }
-        // Not checked after all (closed, or gopls never offered the lens): a later open retries.
+        // Not checked after all (closed, blocked, or gopls never offered the lens): a later open retries.
         self.go_mod_checked.lock().remove(path);
     }
 
@@ -114,7 +114,10 @@ impl LspManager {
     }
 
     async fn report_deprecated_modules_query(&self, doc: DocId, server: &Server, cancel: &CancellationToken) {
-        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.execution_allowed.load(Ordering::Acquire)
+            || self.background_requests_blocked()
+        {
             return;
         }
         let Some((path, text)) = self.docs.lock().get(&doc).map(|d| (d.path.clone(), d.text.as_str().to_owned()))
@@ -252,11 +255,11 @@ async fn run_query(command: Command, cancel: &CancellationToken, timeout: Durati
     tokio::spawn(async move { supervise_query(command, &cancel, timeout).await }).await.ok().flatten()
 }
 
-async fn supervise_query(mut command: Command, cancel: &CancellationToken, timeout: Duration) -> Option<Vec<u8>> {
+async fn supervise_query(command: Command, cancel: &CancellationToken, timeout: Duration) -> Option<Vec<u8>> {
     if cancel.is_cancelled() {
         return None;
     }
-    ide_core::process::prepare(&mut command);
+    let mut command = ide_core::process::prepare_tool_async(command, Some(cancel)).await.ok()?;
     ide_core::process::own_group(&mut command);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut command = tokio::process::Command::from(command);

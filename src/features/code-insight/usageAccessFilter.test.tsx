@@ -4,9 +4,16 @@ import {
   hasImportStatements,
   isImportStatement,
   loadAccessOptions,
+  loadFileSets,
+  setUsageFileSet,
   toggleUsageAccess,
   useUsageAccessOptions,
+  useUsageFileSets,
 } from "./UsageAccessFilter";
+import { setLibraryRoots } from "@/editor/api";
+import type { RootFolder } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import type { Usage } from "./usages";
 const rows: Usage[] = ["read", "write", "readWrite", "unknown", undefined].map((access, line) => ({
   path: "/Bean.java",
@@ -19,6 +26,7 @@ const rows: Usage[] = ["read", "write", "readWrite", "unknown", undefined].map((
 const statement = (text: string): Usage => ({ path: "/Bean.java", line: 9, col: 7, endCol: 11, text });
 afterEach(() => {
   localStorage.clear();
+  useUsageFileSets.setState({}, true);
   useUsageAccessOptions.setState({ read: true, write: true, imports: true });
 });
 describe("read/write visibility", () => {
@@ -84,5 +92,55 @@ describe("import statements", () => {
     expect(loadAccessOptions()).toEqual({ read: true, write: true, imports: false });
     toggleUsageAccess("imports");
     expect(useUsageAccessOptions.getState()).toEqual({ read: true, write: true, imports: true });
+  });
+});
+
+describe("file set", () => {
+  const roots: RootFolder[] = [
+    { path: "src/main/java", kind: "source", detectedFrom: null },
+    { path: "src/test/java", kind: "test", detectedFrom: null },
+  ];
+  const at = (path: string): Usage => ({ path, line: 0, col: 0, endCol: 1, text: "x" });
+  const items = [at("/p/src/main/java/A.java"), at("/p/src/test/java/ATest.java"), at("/elsewhere/Lib.java")];
+  const options = { read: true, write: true, imports: true };
+  const kept = (set: "all" | "production" | "test") => filterUsageAccess(items, options, set, roots).map((u) => u.path);
+
+  it("keeps production or test files of the project, and everything only under all", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: roots });
+    expect(kept("all")).toHaveLength(3);
+    expect(kept("production")).toEqual(["/p/src/main/java/A.java"]);
+    expect(kept("test")).toEqual(["/p/src/test/java/ATest.java"]);
+  });
+
+  it("counts the files of a module linked from outside the project", () => {
+    const linked: RootFolder[] = [
+      { path: "lib/src/main/java", kind: "source", detectedFrom: "/lib/pom.xml" },
+      { path: "lib/src/test/java", kind: "test", detectedFrom: "/lib/pom.xml" },
+      { path: "lib/target", kind: "excluded", detectedFrom: "/lib/pom.xml" },
+    ];
+    const files = [at("/lib/src/main/java/B.java"), at("/lib/src/test/java/BTest.java"), at("/lib/target/C.java")];
+    const own = (set: "production" | "test") => filterUsageAccess(files, options, set, linked).map((u) => u.path);
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", librariesListed: true, detected: linked, linkedModules: ["/lib"] });
+    expect(own("production")).toEqual(["/lib/src/main/java/B.java"]);
+    expect(own("test")).toEqual(["/lib/src/test/java/BTest.java"]);
+    // A library kept in the module is none of its code.
+    const dispose = setLibraryRoots("test", ["/lib/src/main"]);
+    expect(own("production")).toEqual([]);
+    dispose();
+    useProjectRoots.setState({ linkedModules: [] });
+  });
+
+  it("remembers the choice per project and falls back to all on bad storage", () => {
+    setUsageFileSet("/p", "test");
+    setUsageFileSet("/q", "production");
+    expect(loadFileSets()).toEqual({ "/p": "test", "/q": "production" });
+    localStorage.setItem("openidea.usages.fileSet.v1", '{"/p":"nonsense","/q":"test"}');
+    expect(loadFileSets()).toEqual({ "/q": "test" });
+    localStorage.setItem("openidea.usages.fileSet.v1", "{broken");
+    expect(loadFileSets()).toEqual({});
+    localStorage.setItem("openidea.usages.fileSet.v1", "7");
+    expect(loadFileSets()).toEqual({});
   });
 });

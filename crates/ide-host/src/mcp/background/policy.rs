@@ -30,8 +30,8 @@ pub(crate) fn resolve(
     if !path.is_absolute() {
         return None;
     }
-    let path = dunce::canonicalize(path).ok()?;
-    let within = within.map(|root| (root, dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())));
+    let path = ide_core::canonicalize(path).ok()?;
+    let within = within.map(|root| (root, ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())));
     let open = within.as_ref().map(|(_, root)| root.as_path());
     // Only folders strictly inside `within` count. An entry is checked by its text before it
     // is canonicalized, so folders elsewhere (a network mount among them) aren't touched; one
@@ -44,7 +44,7 @@ pub(crate) fn resolve(
     // A relative entry would be read against the working directory, which says nothing
     // about the user's folders (`/` for an app started from the Finder).
     let existing = |entry: &PathBuf| {
-        (entry.is_absolute() && inside(entry, false)).then(|| dunce::canonicalize(entry).ok()).flatten()
+        (entry.is_absolute() && inside(entry, false)).then(|| ide_core::canonicalize(entry).ok()).flatten()
     };
     // A listed folder serves its subtree whether or not it is trusted: it opens restricted then.
     let mut candidates: Vec<PathBuf> = listed.iter().filter_map(existing).collect();
@@ -54,7 +54,7 @@ pub(crate) fn resolve(
         // Remote projects are recorded as locations (`ssh://…`), not as folders of this machine.
         let local = recents.iter().filter(|p| !p.to_string_lossy().contains("://"));
         candidates.extend(local.filter_map(existing).filter(|p| trusted_here(decisions, p)));
-        let home = home.map(|h| dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
+        let home = home.map(|h| ide_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
         // A trusted location and the home folder hold projects; neither is one.
         candidates
             .extend(marker_root(&path, open).filter(|a| {
@@ -63,6 +63,28 @@ pub(crate) fn resolve(
     }
     candidates.retain(|candidate| inside(candidate, true));
     innermost(&candidates, &path).cloned()
+}
+
+/// Why [`resolve`] found no folder for the existing `path`, and what to ask the user for.
+pub(crate) fn refusal(mode: McpBackgroundProjects, decisions: &TrustDecisions, path: &Path) -> &'static str {
+    match mode {
+        McpBackgroundProjects::Off => {
+            "Only projects open in a window are served: ask the user to open this folder in OpenIDEA."
+        }
+        McpBackgroundProjects::Listed => {
+            "Without a window only the folders listed there are served: ask the user to open this one in OpenIDEA or \
+             to list it."
+        }
+        McpBackgroundProjects::Trusted => {
+            let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if trusted_here(decisions, &path) {
+                "It is trusted but no project (it has no .git, .jj or .openidea): ask the user to open it in OpenIDEA \
+                 or to list it there."
+            } else {
+                "It is not trusted: ask the user to open it in OpenIDEA and trust it."
+            }
+        }
+    }
 }
 
 /// The entry with the most components among those of `entries` that contain `path`.
@@ -111,7 +133,7 @@ mod tests {
     /// `code/` with projects of every marker kind, and `home/` standing in for the user's home.
     fn tree() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in [
             "code/app/.git",
             "code/app/src",
@@ -175,11 +197,31 @@ mod tests {
                 projects: paths(projects),
                 locations: paths(locations),
                 restricted: paths(restricted),
+                ..Default::default()
             };
             let home = base.join("home");
             let found =
                 resolve(*mode, &paths(listed), &decisions, &paths(recents), Some(&home), &base.join(path), None);
             assert_eq!(found, expected.map(|root| base.join(root)), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_reason() {
+        let (_tmp, base) = tree();
+        let at = |folder: &str| vec![base.join(folder)];
+        let code = TrustDecisions { locations: at("code"), ..Default::default() };
+        let restricted = TrustDecisions { restricted: at("code/app"), ..code.clone() };
+        let nobody = TrustDecisions::default();
+        for (what, mode, decisions, path, reason) in [
+            ("no window", Off, &code, "code/app", "open in a window"),
+            ("not listed", Listed, &code, "code/app", "listed"),
+            ("nobody trusted it", Trusted, &nobody, "code/app/src", "not trusted"),
+            ("restricted", Trusted, &restricted, "code/app/src", "not trusted"),
+            ("trusted without a marker", Trusted, &code, "code/plain", "no project"),
+        ] {
+            let refusal = refusal(mode, decisions, &base.join(path));
+            assert!(refusal.contains(reason) && refusal.contains("ask the user"), "{what}: {refusal}");
         }
     }
 
@@ -223,7 +265,7 @@ mod tests {
     #[test]
     fn a_relative_list_or_recent_entry_serves_nothing() {
         // Read against the working directory, `.` would serve whatever folder the app was started from.
-        let here = dunce::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let here = ide_core::canonicalize(std::env::current_dir().unwrap()).unwrap();
         let around = TrustDecisions { locations: vec![here.parent().unwrap().to_path_buf()], ..Default::default() };
         let none = TrustDecisions::default();
         let (dot, absolute): (&[PathBuf], &[PathBuf]) = (&[PathBuf::from(".")], std::slice::from_ref(&here));

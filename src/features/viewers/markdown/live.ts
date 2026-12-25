@@ -40,6 +40,7 @@ export interface LiveMarkdown {
   fontZoom: number;
   /** The preview div's own scrollTop, kept so Preview Only survives a remount. */
   previewTop: number;
+  previewAnchor?: { line: number; offset: number } | null;
   /** 0-based caret line, set when the caret moves without an edit (navigation). */
   caretLine: number;
   /** Bumped with `caretLine`, so going to the same place again still scrolls. */
@@ -57,6 +58,26 @@ export interface LiveMarkdown {
 }
 
 export const useLiveMarkdown = create<Record<string, LiveMarkdown | undefined>>(() => ({}));
+
+/** The workbench focuses the custom tab, sometimes before the active Markdown view has loaded. */
+export function forwardDraftFocus(element: HTMLElement, focus: () => void) {
+  const pane = element.closest("[data-editor-focus]");
+  if (!pane) return;
+  // TipTap reparents its content during mount. Wait for it to settle without stealing focus back.
+  let frame = 0;
+  const schedule = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (document.activeElement === pane) focus();
+    });
+  };
+  pane.addEventListener("focus", schedule);
+  if (document.activeElement === pane) schedule();
+  return () => {
+    cancelAnimationFrame(frame);
+    pane.removeEventListener("focus", schedule);
+  };
+}
 
 /** Marks editor transactions dispatched from a Markdown preview click so the preview does not bounce-scroll. */
 export const previewClickNavigation = Annotation.define<boolean>();
@@ -82,19 +103,23 @@ function publish(path: string, patch: Partial<LiveMarkdown>) {
   });
 }
 
-/** Steps or resets the Markdown preview's font zoom through its backing editor. */
-export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): void {
+/** Steps or resets the Markdown preview's font zoom through its backing editor. Returns true when zoom changed. */
+export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): boolean {
   const pane = previewRoot?.closest("[data-pane-id]");
   const editors = [...useEditorRegistry.getState().editors].filter((ed) => ed.ctx.path === path);
   const match = (pane ? editors.find((ed) => pane.contains(ed.view.dom)) : undefined) ?? editors[0];
-  if (!match) return;
-  if (delta === 0) resetConfiguredEditorsFontZoom(match.view);
-  else stepConfiguredEditorsFontZoom(match.view, delta);
+  if (!match) return false;
+  if (delta === 0) {
+    const hadZoom = (match.view.state.field(fontZoom, false) ?? 0) !== 0;
+    resetConfiguredEditorsFontZoom(match.view);
+    return hadZoom;
+  }
+  return stepConfiguredEditorsFontZoom(match.view, delta, { notify: false });
 }
 
 /** Records the preview's own scroll offset, published by the preview's scroll listener. */
-export function publishPreviewTop(path: string, top: number) {
-  publish(path, { previewTop: top });
+export function publishPreviewTop(path: string, top: number, anchor?: LiveMarkdown["previewAnchor"]) {
+  publish(path, { previewTop: top, previewAnchor: anchor });
 }
 
 /** Records single-line text selected in the preview so a split editor highlights its occurrences. */
@@ -257,7 +282,7 @@ function sourceViewportTop(view: EditorView): number {
   return scroller.getBoundingClientRect().top + scroller.clientTop * view.scaleY - view.documentTop;
 }
 
-function livePlugin(path: string) {
+export function markdownLivePlugin(path: string) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
@@ -362,9 +387,31 @@ function livePlugin(path: string) {
         });
       }
 
+      private selectionTimer: ReturnType<typeof setTimeout> | undefined;
+      private pendingNav = false;
+
+      private publishSelection() {
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        const nav = this.pendingNav;
+        this.pendingNav = false;
+        const editorSelection = editorSelectionOf(this.view.state);
+        if ((useLiveMarkdown.getState()[path]?.editorSelection ?? "") !== editorSelection)
+          publish(path, { editorSelection });
+        this.publishCaret(nav);
+        if (nav && !this.destroyed) this.view.requestMeasure(this.measureSource);
+      }
+
       update(u: ViewUpdate) {
         const zoom = u.state.field(fontZoom, false) ?? 0;
         if (zoom !== (u.startState.field(fontZoom, false) ?? 0)) publish(path, { fontZoom: zoom });
+
+        // Every step of a drag selects something else. The preview renders and searches its whole
+        // text for each, so it waits for a pause (#13733).
+        const dragging =
+          !u.docChanged &&
+          !u.state.selection.main.empty &&
+          u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
 
         const findChanged =
           u.docChanged ||
@@ -380,7 +427,7 @@ function livePlugin(path: string) {
           const nextEditorSel = editorSelectionOf(u.state);
           const patch: Partial<LiveMarkdown> = {};
           if (!sameFind(prev?.find, nextFind)) patch.find = nextFind;
-          if ((prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
+          if (!dragging && (prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
           if (u.selectionSet && nextEditorSel && this.previewSel) {
             this.previewSel = "";
             patch.previewSelection = "";
@@ -407,12 +454,16 @@ function livePlugin(path: string) {
         }
         if (!u.docChanged) {
           if (u.selectionSet && !fromPreview) {
-            const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
-            this.publishCaret(isNav);
-            if (isNav) u.view.requestMeasure(this.measureSource);
+            this.pendingNav ||= u.transactions.some((tr) => tr.selection && isNavigation(tr));
+            clearTimeout(this.selectionTimer);
+            if (dragging) this.selectionTimer = setTimeout(() => this.publishSelection(), TEXT_DELAY);
+            else this.publishSelection();
           }
           return;
         }
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        this.pendingNav = false;
         const pending = this.pendingEdit;
         this.pendingEdit = {
           before: pending?.before ?? u.startState.doc,
@@ -432,6 +483,7 @@ function livePlugin(path: string) {
 
       destroy() {
         this.destroyed = true;
+        if (this.selectionTimer) this.publishSelection();
         clearTimeout(this.timer);
         this.clearScrollSuppression();
         this.unsubscribe();
@@ -453,7 +505,7 @@ export function registerMarkdownLiveSource(): () => void {
     // The document's language: contributions are rebuilt when File Types change it.
     extensions: (ctx) =>
       (ctx.virtual ? isMarkdownRevision(ctx.path) : ctx.language === "markdown" || ctx.language === "mdx")
-        ? [livePlugin(ctx.path)]
+        ? [markdownLivePlugin(ctx.path)]
         : [],
   });
   const unsubscribe = onEditorEvent((event) => {

@@ -2,14 +2,15 @@
  * Language support of query consoles beyond completion, answered from the
  * data source's schema model without a language server: unresolved-name
  * inspections, Go to Declaration (aliases and CTEs in the text, tables and
- * columns in the Database tool window), Quick Documentation and Reformat Code.
+ * columns in the Database tool window), Quick Documentation, Expand column list and Reformat Code.
  */
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_FORMAT,
   CONTRIBUTED_HOVER,
+  intentionProviders,
   offsetToPos,
   type ContributedDefinition,
   type ContributedFormatter,
@@ -17,19 +18,44 @@ import {
 } from "@/editor/api";
 import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { showHint } from "@/editor/lsp/hint";
+import { tx } from "@/platform/i18n";
 import type { DbCompletion, DbCompletionTable } from "@/platform/ipc";
+import { expandColumnList } from "./sql/expand";
+import { jdbcDialect } from "./vendors";
 import { sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatSql } from "./sql/format";
-import { editorPrefs, sqlCaseStyle } from "@/platform/editorSettings";
+import { editorPrefs, sqlStyleOf } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
 import { useProject } from "@/platform/project";
+import { configuredSqlFileDialect } from "./sqlLanguage";
 import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceById, useDatabase } from "./store";
 
 /** Producer id of the console's diagnostics (Problems view, hover). */
 const INSPECTIONS = "sql-inspections";
 const INSPECT_DELAY = 400;
 
-function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
+const utf8Encoder = new TextEncoder();
+
+/** Configured byte threshold from `editor.maxCodeInsightFileSizeMb`. */
+export function sqlCodeInsightLimitBytes(): number {
+  return editorPrefs(useProject.getState().settings).maxCodeInsightFileSizeMb * 1024 * 1024;
+}
+
+/** Returns whether `doc` exceeds `editor.maxCodeInsightFileSizeMb` in UTF-8 bytes. */
+export function exceedsSqlCodeInsightLimit(doc: Text): boolean {
+  const limitBytes = sqlCodeInsightLimitBytes();
+  if (doc.length > limitBytes) return true;
+  if (doc.length * 3 <= limitBytes) return false;
+  let bytes = 0;
+  const iter = doc.iter();
+  while (!iter.next().done) {
+    bytes += utf8Encoder.encode(iter.value).length;
+    if (bytes > limitBytes) return true;
+  }
+  return false;
+}
+
+export function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
   const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
   // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
@@ -48,6 +74,12 @@ function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: 
 export interface SqlText {
   text(state: EditorState): string;
   at?(state: EditorState, pos: number): boolean;
+  /** Completion text as the host language writes it at `pos` (escaped in a string literal). */
+  escape?(state: EditorState, pos: number, text: string): string;
+  /** Whether the file holds any SQL now: without, inspections have nothing to check. */
+  has?(state: EditorState): boolean;
+  /** How sure an unresolved name at `from` is a mistake: `warning` where the SQL is only guessed at. */
+  severity?(state: EditorState, from: number): "error" | "warning";
 }
 
 export const WHOLE_FILE: SqlText = { text: (state) => state.doc.toString() };
@@ -57,19 +89,24 @@ function resolver(path: string, state: EditorState, sql: SqlText): SqlResolver {
   return new SqlResolver(sql.text(state), driver, model);
 }
 
-/** Unresolved tables / columns / aliases as error diagnostics, re-checked after edits and schema loads. */
+/** Unresolved tables / columns / aliases as diagnostics (errors unless `sql.severity` says otherwise), re-checked after edits and schema loads. */
 function inspections(path: string, sql: SqlText): Extension {
   return ViewPlugin.define((view) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       const doc = view.state.doc;
-      const problems = sourceOf(path).model ? resolver(path, view.state, sql).problems() : [];
+      if (exceedsSqlCodeInsightLimit(doc)) {
+        setFileDiagnostics(path, INSPECTIONS, []);
+        return;
+      }
+      const problems =
+        sourceOf(path).model && sql.has?.(view.state) !== false ? resolver(path, view.state, sql).problems() : [];
       setFileDiagnostics(
         path,
         INSPECTIONS,
         problems.map((p) => ({
           range: { start: offsetToPos(doc, p.from), end: offsetToPos(doc, p.to) },
-          severity: "error",
+          severity: sql.severity?.(view.state, p.from) ?? "error",
           message: p.message,
           source: "SQL",
           code: null,
@@ -224,16 +261,54 @@ function hover(path: string, sql: SqlText): ContributedHover {
   };
 }
 
-function formatter(path: string): ContributedFormatter {
-  return (state, range) => formatSql(state.doc.toString(), sourceOf(path).driver, range, sqlCaseStyle(editorPrefs()));
+function expandColumns(path: string): Extension {
+  return intentionProviders.of((view) => {
+    const { doc, selection, readOnly } = view.state;
+    const pos = selection.main.head;
+    if (readOnly || selection.ranges.length !== 1 || !doc.sliceString(Math.max(0, pos - 1), pos + 1).includes("*"))
+      return [];
+    const { id, driver, model } = sourceOf(path);
+    if (!model) return [];
+    const dialect = driver === "jdbc" ? (jdbcDialect(sourceById(id)?.url) ?? driver) : driver;
+    const change = expandColumnList(doc.toString(), pos, dialect, model);
+    if (!change) return [];
+    return [
+      {
+        id: "database.expandColumnList",
+        label: tx("Expand column list"),
+        run: () => {
+          if (view.state.doc !== doc || view.state.readOnly) return;
+          view.dispatch({
+            changes: change,
+            selection: { anchor: change.from + change.insert.length },
+            userEvent: "input",
+          });
+          view.focus();
+        },
+      },
+    ];
+  });
 }
 
-/** Inspections, navigation and documentation for the SQL of `path` (and Reformat Code for SQL files). */
+function formatter(path: string): ContributedFormatter {
+  return (state, range) => {
+    const dialect = configuredSqlFileDialect(path);
+    const driver = dialect === "generic" ? "sqlite" : (dialect ?? sourceOf(path).driver);
+    const { languages, hardWrapAt } = editorPrefs().codeStyle;
+    return formatSql(state.doc.toString(), driver, range, sqlStyleOf(languages.sql, hardWrapAt));
+  };
+}
+
+/** Inspections, navigation and documentation for SQL, with editing actions for SQL files. */
 export function sqlSupport(path: string, sql: SqlText = WHOLE_FILE): Extension {
   const data = {
     [CONTRIBUTED_DEFINITION]: definition(path, sql),
     [CONTRIBUTED_HOVER]: hover(path, sql),
     ...(sql === WHOLE_FILE ? { [CONTRIBUTED_FORMAT]: formatter(path) } : {}),
   };
-  return [inspections(path, sql), EditorState.languageData.of(() => [data])];
+  return [
+    inspections(path, sql),
+    sql === WHOLE_FILE ? expandColumns(path) : [],
+    EditorState.languageData.of(() => [data]),
+  ];
 }

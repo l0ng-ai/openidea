@@ -5,7 +5,7 @@ import { basename } from "@/platform/project";
 import { taskDisplayTitle } from "./model";
 
 /** Indices of `query` in the task's displayed title to highlight ([] when another field matched), or null when it doesn't match. */
-export function matchTask(task: AgentTask, query: string): number[] | null {
+export function matchTask(task: AgentTask, query: string, extra: readonly (string | null)[] = []): number[] | null {
   const q = query.trim();
   if (!q) return [];
   const title = fuzzyMatch(taskDisplayTitle(task), q);
@@ -15,6 +15,7 @@ export function matchTask(task: AgentTask, query: string): number[] | null {
     task.branch,
     task.automation ? `#${task.automation.runNumber}` : null,
     task.automation?.automationName ?? null,
+    ...extra,
   ];
   return others.some((text) => text && wordMatch(text, q)) ? [] : null;
 }

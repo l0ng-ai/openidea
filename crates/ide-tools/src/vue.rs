@@ -6,6 +6,14 @@ pub const SERVER: &str = "vue-language-server";
 pub(crate) const PACKAGE: &str = "@vue/language-server";
 const LEGACY: &str = "3.0.x";
 
+/// The versioned executable is looked up only in the IDE's managed tools directory.
+pub fn install_hint(release: &str) -> String {
+    format!(
+        "This project needs Vue Language Server {release}. Install it from the project's \
+         Settings › Languages & Frameworks › Language Servers."
+    )
+}
+
 /// A chosen version wins over project detection. Invalid values are never given to npm.
 pub fn release<'a>(project: Option<&Path>, preferred: &'a str) -> &'a str {
     let preferred = preferred.trim();
@@ -31,7 +39,7 @@ fn read_manifest(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn uses_vue_two(project: &Path) -> Option<bool> {
+pub fn uses_vue_two(project: &Path) -> Option<bool> {
     let manifest = read_manifest(&project.join("package.json"))?;
     let dependency = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
         .iter()

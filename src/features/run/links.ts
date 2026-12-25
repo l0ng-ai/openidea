@@ -3,10 +3,14 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
+import { onOtherShare, shareRoot } from "@/platform/paths";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
   path: string;
+  /** Last token of a possible spaced path, in case the prefix was part of the message. */
+  fallbackPath?: string;
   line?: number;
   col?: number;
   /**
@@ -20,6 +24,8 @@ export interface FileTarget {
   resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name (`com.acme.OrderController$Inner`). */
   className?: string;
+  /** A logger's class, its package maybe shortened, rather than a stack frame's file. */
+  jvmClass?: boolean;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -50,9 +56,19 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 
 // All link matchers anchor on a fixed delimiter or bounded suffix so scanning
 // stays strictly linear even on multi-kilobyte lines with no matches.
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
+const URL_RE = new RegExp(`\\bhttps?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+`, "g");
+// Node prints ES modules this way, with spaces and other characters percent-encoded.
+// A name's own `?` and `#` are encoded too: a bare one starts a query or a hash, not part of the file.
+const FILE_URL_RE = new RegExp(
+  `\\bfile:\\/\\/\\/(?:[A-Za-z]:\\/)?[^\\s:?#<>"'\`${CJK_PUNCTUATION}]+:\\d+(?::\\d+)?(?![\\w/])`,
+  "g",
+);
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
-const JVM_FRAME_RE = /\(([\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/g;
+const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
+/** `com.acme.OrderService`, `c.a.OrderService$Item`: a lower-case package, in full or shortened, and a class. */
+const LOGGER_CLASS_RE =
+  /(?:^|[^\p{L}\p{M}\p{N}_$./\\-])((?:[\p{Ll}_][\p{L}\p{M}\p{N}_$]*\.)+\p{Lu}[\p{L}\p{M}\p{N}_$]*)/gu;
+const LOG_LEVEL_RE = /\b(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b/i;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
 
@@ -68,16 +84,34 @@ function isSlash(c: number): boolean {
   return c === 47 || c === 92;
 }
 
-function isJvmClassChar(c: number): boolean {
-  return isWord(c) || c === 36;
+const LETTER = /^[\p{L}\p{M}]$/u;
+
+/** A letter or combining mark of any script other than ASCII at `i`, either half of a surrogate pair included. */
+function isNonAsciiLetterAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  if (c < 128) return false;
+  if (c < 0xd800 || c > 0xdfff) return LETTER.test(text[i]!);
+  const cp = text.codePointAt(c >= 0xdc00 ? i - 1 : i) ?? 0;
+  return cp > 0xffff && LETTER.test(String.fromCodePoint(cp));
 }
 
-function isJvmMethodChar(c: number): boolean {
-  return isWord(c) || c === 36 || c === 60 || c === 62 || c === 45;
+function isJvmClassCharAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  return isWord(c) || c === 36 || isNonAsciiLetterAt(text, i);
+}
+
+function isJvmMethodCharAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  return isJvmClassCharAt(text, i) || c === 60 || c === 62 || c === 45;
 }
 
 function isPathSegChar(c: number): boolean {
   return isWord(c) || c === 46 || c === 64 || c === 43 || c === 45;
+}
+
+/** Allowed inside a folder's brackets only: `[id=integer]` (SvelteKit), `(home,search)` (Expo Router). */
+function isRouteParamChar(c: number): boolean {
+  return c === 61 || c === 44;
 }
 
 function isGenericBoundaryBlock(c: number): boolean {
@@ -87,14 +121,19 @@ function isGenericBoundaryBlock(c: number): boolean {
 /** Extracts `com.acme.Foo` from `…com.acme.Foo.bar(` immediately before `parenIdx`. */
 function jvmClassBefore(text: string, parenIdx: number): string | undefined {
   let methodStart = parenIdx;
-  while (methodStart > 0 && isJvmMethodChar(text.charCodeAt(methodStart - 1))) methodStart--;
+  while (methodStart > 0 && isJvmMethodCharAt(text, methodStart - 1)) methodStart--;
   if (methodStart === parenIdx || methodStart === 0 || text.charCodeAt(methodStart - 1) !== 46) return undefined;
   const dotIdx = methodStart - 1;
   let pos = dotIdx;
   let classStart = dotIdx;
   for (;;) {
     let i = pos;
-    while (i > 0 && isJvmClassChar(text.charCodeAt(i - 1))) i--;
+    while (i > 0 && isJvmClassCharAt(text, i - 1)) i--;
+    // The outermost name stays ASCII: CJK text runs into a frame without a space.
+    if (i === 0 || text.charCodeAt(i - 1) !== 46) {
+      i = pos;
+      while (i > 0 && (isWord(text.charCodeAt(i - 1)) || text.charCodeAt(i - 1) === 36)) i--;
+    }
     if (i === pos) break;
     classStart = i;
     if (i > 0 && text.charCodeAt(i - 1) === 46) pos = i - 1;
@@ -104,24 +143,57 @@ function jvmClassBefore(text: string, parenIdx: number): string | undefined {
 }
 
 /**
- * Finds the leftmost start index (>= `minStart`) of a valid path ending at `dotIdx`,
- * matching `(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}\/)?(?:[\w.@+\-]+[\\/])*[\w@+\-][\w.@+\-]*`,
- * or -1 if no valid stem precedes `dotIdx`.
+ * Start of the path name that ends at `end`. A name after a separator may hold any letters
+ * (`src/组件/App.tsx`, `C:\Users\José\a.js`) and balanced brackets (`app/(shop)/[...slug]/page.tsx`);
+ * other names stay plain ASCII, as CJK text and `[tag]` prefixes run into a path without a space
+ * (`在src/a.ts:3行`).
  */
-function findPathStart(text: string, dotIdx: number, minStart: number): number {
-  let segStart = dotIdx;
-  while (segStart > minStart && isPathSegChar(text.charCodeAt(segStart - 1))) segStart--;
-  if (segStart === dotIdx) return -1;
+function nameStart(text: string, end: number, minStart: number): number {
+  // File names are at most 255 bytes long; the cap keeps a long line of CJK text cheap to scan.
+  const min = Math.max(minStart, end - 255);
+  const openers: number[] = [];
+  let start = end;
+  for (let i = end; i > min; i--) {
+    const c = text.charCodeAt(i - 1);
+    if (c === 93 || c === 41) openers.push(c === 93 ? 91 : 40);
+    else if (c === 91 || c === 40) {
+      if (openers.pop() !== c) break;
+    } else if (!isPathSegChar(c) && !isNonAsciiLetterAt(text, i - 1) && !(openers.length > 0 && isRouteParamChar(c))) {
+      break;
+    }
+    if (openers.length === 0) start = i - 1;
+  }
+  // `turbopack:///[project]/src/a.ts`, `webpack-internal:///(rsc)/./src/a.ts`: a bundler's label, not a folder.
+  const label =
+    (text[start] === "[" || text[start] === "(") && (text.endsWith(":///", start) || text.endsWith("://", start));
+  if (start < end && start > minStart && isSlash(text.charCodeAt(start - 1)) && !label) return start;
+  start = end;
+  while (start > minStart && isPathSegChar(text.charCodeAt(start - 1))) start--;
+  return start;
+}
+
+/**
+ * Walk back from the extension to the path start, stopping at the previous
+ * match or an earlier link. Keep the last token when the prefix is ambiguous.
+ */
+function findPathStart(
+  text: string,
+  dotIdx: number,
+  extEnd: number,
+  minStart: number,
+  free: (s: number, e: number) => boolean,
+): { start: number; fallbackPath?: string } | null {
+  const segStart = nameStart(text, dotIdx, minStart);
+  if (segStart === dotIdx) return null;
   if (text.charCodeAt(segStart) === 46) {
     let stemStart = segStart + 1;
     while (stemStart < dotIdx && text.charCodeAt(stemStart) === 46) stemStart++;
-    return stemStart < dotIdx ? stemStart : -1;
+    return stemStart < dotIdx ? { start: stemStart } : null;
   }
   let pos = segStart;
   while (pos > minStart && isSlash(text.charCodeAt(pos - 1))) {
     const slashIdx = pos - 1;
-    let seg = slashIdx;
-    while (seg > minStart && isPathSegChar(text.charCodeAt(seg - 1))) seg--;
+    const seg = nameStart(text, slashIdx, minStart);
     if (seg < slashIdx) {
       pos = seg;
       continue;
@@ -137,7 +209,47 @@ function findPathStart(text: string, dotIdx: number, minStart: number): number {
     }
     break;
   }
-  return pos;
+  const wider = spacedPathStart(text, pos, dotIdx, minStart);
+  // A path in a URL's query can look like the beginning of the next file link.
+  return wider < pos && free(wider, pos) ? { start: wider, fallbackPath: text.slice(pos, extEnd) } : { start: pos };
+}
+
+/** Extend the last token only when an earlier token has a clear path prefix. */
+function spacedPathStart(text: string, start: number, dotIdx: number, minStart: number): number {
+  const rooted = /^(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])/;
+  if (text[start - 1] !== " " || rooted.test(text.slice(start, start + 3))) return start;
+  let pos = start;
+  while (pos > minStart && text[pos - 1] === " ") {
+    while (pos > minStart && text[pos - 1] === " ") pos--;
+    const end = pos;
+    while (pos > minStart && (isPathSegChar(text.charCodeAt(pos - 1)) || isSlash(text.charCodeAt(pos - 1)))) pos--;
+    if (pos === end) break;
+    // Treat stack and diagnostic markers between paths as message boundaries.
+    const token = text.slice(pos, end);
+    if (/^(?:at|error|warning|failed|while)$/i.test(token)) break;
+    // "Next.js App/src" can be a directory, "build.log failed on" ends a path.
+    if (/\.[A-Za-z]\w{0,9}$/.test(token) && (end < start - 1 || !/[\\/]/.test(text.slice(start, dotIdx)))) break;
+    if (text.startsWith("///", pos) && text.endsWith("file:", pos)) return pos + 2;
+    if (text.startsWith("//", pos)) break;
+    if (
+      isSlash(text.charCodeAt(pos)) &&
+      pos >= minStart + 2 &&
+      text[pos - 1] === ":" &&
+      (pos === minStart + 2 || !isPathSegChar(text.charCodeAt(pos - 3))) &&
+      isAsciiLetter(text.charCodeAt(pos - 2))
+    ) {
+      return pos - 2;
+    }
+    if (pos > minStart && text[pos - 1] === "~" && text[pos] === "/") return pos - 1;
+    if (rooted.test(token)) return pos;
+    if (/[\\/]/.test(token)) {
+      let before = pos;
+      while (before > minStart && (text[before - 1] === " " || text[before - 1] === "\t")) before--;
+      if (before === 0 || text[before - 1] === "(") return pos;
+      if (before < pos && text.endsWith("at", before) && (before === 2 || /\s/.test(text[before - 3]!))) return pos;
+    }
+  }
+  return start;
 }
 
 function trimUrl(url: string): string {
@@ -166,7 +278,7 @@ function trimUrl(url: string): string {
 }
 
 /** Merges sorted non-overlapping `added` links into sorted non-overlapping `existing` links. */
-function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
+export function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
   if (added.length === 0) return existing;
   if (existing.length === 0) return added;
   const out: OutputLink[] = [];
@@ -209,6 +321,19 @@ export function findOutputLinks(text: string): OutputLink[] {
       const url = trimUrl(m[0]);
       links.push({ kind: "url", start: m.index, end: m.index + url.length, url });
     }
+  }
+
+  if (hasColon && text.includes("file:///")) {
+    const free = makeOverlapFilter(links);
+    const added: OutputLink[] = [];
+    FILE_URL_RE.lastIndex = 0;
+    for (let m = FILE_URL_RE.exec(text); m; m = FILE_URL_RE.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const target = fileUrlTarget(m[0]);
+      if (target && free(start, end)) added.push({ kind: "file", start, end, target: { ...target, resolve: "path" } });
+    }
+    links = mergeLinks(links, added);
   }
 
   if (hasPython) {
@@ -256,8 +381,9 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart);
-      if (pathStart < 0) continue;
+      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!path) continue;
+      const { start: pathStart, fallbackPath } = path;
       let start = pathStart;
       let filePathStart = pathStart;
       if (pathStart >= minStart + 7 && text.startsWith("file://", pathStart - 7)) {
@@ -277,7 +403,13 @@ export function findOutputLinks(text: string): OutputLink[] {
           kind: "file",
           start,
           end,
-          target: { path: text.slice(filePathStart, extEnd), line: num(m[2]), col: num(m[3]), resolve: "path" },
+          target: {
+            path: text.slice(filePathStart, extEnd),
+            fallbackPath,
+            line: num(m[2]),
+            col: num(m[3]),
+            resolve: "path",
+          },
         });
       }
     }
@@ -293,17 +425,20 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart);
-      if (pathStart < 0) continue;
+      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!path) continue;
+      const { start: pathStart, fallbackPath } = path;
+      const start = pathStart >= minStart + 7 && text.endsWith("file://", pathStart) ? pathStart - 7 : pathStart;
       minStart = end;
-      if (pathStart > 0 && isGenericBoundaryBlock(text.charCodeAt(pathStart - 1))) continue;
-      if (free(pathStart, end)) {
+      if (start > 0 && isGenericBoundaryBlock(text.charCodeAt(start - 1))) continue;
+      if (free(start, end)) {
         added.push({
           kind: "file",
-          start: pathStart,
+          start,
           end,
           target: {
             path: text.slice(pathStart, extEnd),
+            fallbackPath,
             line: num(m[2] ?? m[5]),
             col: num(m[3] ?? m[4] ?? m[6]),
             resolve: "path",
@@ -317,15 +452,53 @@ export function findOutputLinks(text: string): OutputLink[] {
   return links;
 }
 
-/** Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept. */
+/**
+ * The class names a JVM logger printed in a log line, not looked up yet. The console asks for them
+ * when a line is hovered: doing it while output streams in would slow a busy console down.
+ */
+export function findJvmLoggerLinks(text: string): OutputLink[] {
+  // A stack frame links its file already.
+  if (text.length > 4000 || !LOG_LEVEL_RE.test(text) || /^\s*at\s/.test(text)) return [];
+  const links = findOutputLinks(text);
+  const free = makeOverlapFilter(links);
+  const found: OutputLink[] = [];
+  for (const m of text.matchAll(LOGGER_CLASS_RE)) {
+    const className = m[1]!;
+    const end = m.index + m[0].length;
+    const start = end - className.length;
+    if (!free(start, end)) continue;
+    // `com.acme.Foo.bar(Foo.java:42)`: the line of its own link.
+    const frame = links.find((l) => l.kind === "file" && l.target.className === className);
+    found.push({
+      kind: "file",
+      start,
+      end,
+      target: {
+        path: className,
+        line: frame?.kind === "file" ? frame.target.line : undefined,
+        resolve: "name",
+        className,
+        jvmClass: true,
+      },
+    });
+  }
+  return found;
+}
+
+/**
+ * Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept, except that one
+ * naming a network share `base` is not on loses the share: run output must not lead there.
+ */
 export function joinPath(base: string, path: string): string {
   const p = path.replace(/\\/g, "/").replace(/^file:\/\//, "");
   const full = p.startsWith("/") || /^[A-Za-z]:\//.test(p) ? p : `${base.replace(/\/+$/, "")}/${p}`;
+  const share = onOtherShare(full, base) ? "" : shareRoot(full);
   const out: string[] = [];
-  for (const seg of full.split("/")) {
+  for (const seg of full.slice(share.length).split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") out.pop();
     else out.push(seg);
   }
+  if (share) return [shareRoot(base), ...out].join("/");
   return (/^[A-Za-z]:$/.test(out[0] ?? "") ? "" : "/") + out.join("/");
 }

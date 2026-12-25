@@ -3,12 +3,13 @@
  * Stepping), Python Debugger and Run/Debug. Consumed by the run and debugger
  * features (and `ide-run` for encoding / termination timeout).
  */
-import { useEffect } from "react";
-import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useEffect, useId, useState } from "react";
+import { javacHeapMb, WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useTx } from "@/platform/i18n";
 import { useSettingsPageFocus } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import type { SelectOption } from "@/ui";
+import { Input, type SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
 import { PathInput } from "../languages/PathInput";
@@ -17,11 +18,14 @@ import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
 import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
+import styles from "./Workflow.module.css";
 
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
 const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
 const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
+
+const SbtPage = lazyPage("build.sbt", () => import("../languages/LanguagePages").then((m) => m.SbtPage));
 
 export const BUILD_GROUP = "Build, Execution, Deployment";
 
@@ -185,6 +189,45 @@ function ValueTooltipRow() {
   );
 }
 
+function JavacHeapRow() {
+  const id = useId();
+  const tx = useTx();
+  const [size, setSize] = useSetting<number | null | undefined>("build.javacHeapMb");
+  const [draft, setDraft] = useState<{ text: string; initial: number | null } | null>(null);
+  const parse = (text: string) => (/^\d+$/.test(text.trim()) ? javacHeapMb(Number(text)) : null);
+  const invalid = draft !== null && draft.text.trim() !== "" && parse(draft.text) === null;
+  return (
+    <Row
+      label="Java build process heap size (MB)"
+      htmlFor={id}
+      hint={
+        invalid
+          ? tx("Enter a positive whole number of megabytes or leave blank.")
+          : tx(
+              "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.",
+            )
+      }
+    >
+      <Input
+        id={id}
+        className={styles.small}
+        inputMode="numeric"
+        placeholder={tx("Auto")}
+        invalid={invalid}
+        value={draft?.text ?? (size == null ? "" : String(size))}
+        onChange={(e) => {
+          const text = e.target.value;
+          const initial = draft ? draft.initial : (size ?? null);
+          setDraft({ text, initial });
+          // An invalid suffix must not leave a partial value (e.g. 4 from "4g") staged.
+          setSize(text.trim() ? (parse(text) ?? initial) : null);
+        }}
+        onBlur={() => setDraft(null)}
+      />
+    </Row>
+  );
+}
+
 const BUILD_WINDOW_WHEN = [
   { value: "always", label: "Always" },
   { value: "onError", label: "Only on errors" },
@@ -206,6 +249,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "before launch",
       "Xcode",
       "code insight",
+      "javac",
+      "Java Compiler",
     ],
     sections: [
       {
@@ -225,10 +270,35 @@ export const EXECUTION_PAGES: PageSpec[] = [
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
           },
           {
+            kind: "custom",
+            label: "Java build process heap size (MB)",
+            keywords: ["javac", "JVM", "Xmx", "jvm.config"],
+            component: JavacHeapRow,
+          },
+          {
+            kind: "text",
+            key: "build.javacVmOptions",
+            label: "Java build process VM options",
+            placeholder: "-XX:ActiveProcessorCount=4",
+            hint: "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.",
+          },
+          {
             kind: "toggle",
             key: "build.xcodeIndexBuild",
             label: "Build Xcode projects in the background for code insight",
             hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+          },
+        ],
+      },
+      {
+        title: "Java Compiler",
+        options: [
+          {
+            kind: "text",
+            key: "build.javacOptions",
+            label: "Additional command line parameters",
+            placeholder: "-parameters -Xlint:unchecked",
+            hint: "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.",
           },
         ],
       },
@@ -292,6 +362,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
     component: GradlePage,
   },
   {
+    id: "build.sbt",
+    projectScope: true,
+    defaultScope: "project",
+    title: "sbt",
+    group: BUILD_GROUP,
+    order: 359.5,
+    keywords: ["sbt home", "sbt launcher", "scala", "build.sbt"],
+    component: SbtPage,
+  },
+  {
     id: "build.maven",
     projectScope: true,
     defaultScope: "project",
@@ -326,6 +406,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "SNAPSHOT",
       "-U",
       "Importing",
+      "Discover Maven projects automatically",
       "Automatically download sources",
     ],
     component: MavenPage,

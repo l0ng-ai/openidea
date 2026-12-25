@@ -17,6 +17,9 @@ pub struct Dependency {
     /// The plugin runs without it; when present it starts first.
     #[serde(default)]
     pub optional: bool,
+    /// The dependency's APIs this plugin calls (API 1.26): API id → semver requirement.
+    #[serde(default)]
+    pub apis: BTreeMap<String, String>,
 }
 
 impl Dependency {
@@ -290,15 +293,15 @@ mod tests {
     use super::*;
 
     fn dep(id: &str) -> Dependency {
-        Dependency { id: id.into(), version: None, optional: false }
+        Dependency { id: id.into(), version: None, optional: false, apis: BTreeMap::new() }
     }
 
     fn dep_v(id: &str, version: &str) -> Dependency {
-        Dependency { id: id.into(), version: Some(version.into()), optional: false }
+        Dependency { id: id.into(), version: Some(version.into()), optional: false, apis: BTreeMap::new() }
     }
 
     fn optional(id: &str) -> Dependency {
-        Dependency { id: id.into(), version: None, optional: true }
+        Dependency { id: id.into(), version: None, optional: true, apis: BTreeMap::new() }
     }
 
     fn node<'a>(id: &'a str, depends: &'a [Dependency]) -> Node<'a> {

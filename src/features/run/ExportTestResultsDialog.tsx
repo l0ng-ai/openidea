@@ -3,15 +3,11 @@
  * open an HTML report in the browser once it is written.
  */
 import { useId, useState } from "react";
-import { executeAction } from "@/platform/actions";
-import { toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
-import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { isRemoteWindow } from "@/platform/remote";
 import { Checkbox, Dialog, IconButton, Input, Radio, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
-import { confirm } from "@/workbench/messages";
+import { openExportedFile, writeExportedFile } from "@/workbench/exportedFile";
 import { exportTestResults, isAbsolutePath, type TestExportFormat } from "./testing/export";
 import type { TestResults } from "./testing";
 import styles from "./Run.module.css";
@@ -70,59 +66,6 @@ function resolveDestination({ folder, fileName, pickedPath }: Destination, cwd: 
   const base = dir.replace(posix ? /\/+$/ : /[\\/]+$/, "");
   const path = dir ? `${base}/${file}` : file;
   return isAbsolutePath(path) ? path : `${cwd.replace(/[\\/]+$/, "")}/${path}`;
-}
-
-async function exists(path: string): Promise<"file" | "dir" | null> {
-  try {
-    const kind = await call(commands.fsEntryKind(path));
-    return kind === "dir" ? "dir" : "file";
-  } catch {
-    return null;
-  }
-}
-
-/** Writes the report; false when the user kept an existing file or the write failed. */
-export async function writeTestReport(path: string, text: string, confirmed: boolean): Promise<boolean> {
-  const name = path.split(/[\\/]/).pop() ?? path;
-  try {
-    const kind = await exists(path);
-    if (kind === "dir") throw new Error(tx`${path} is a directory`);
-    if (kind === "file") {
-      if (
-        !confirmed &&
-        !(await confirm({
-          title: "Export Test Results",
-          message: tx`File '${name}' already exists. Do you want to overwrite it?`,
-          ok: "Overwrite",
-        }))
-      )
-        return false;
-      await call(commands.fsDelete(path));
-    }
-    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
-    return true;
-  } catch (e) {
-    notifications().notify({
-      group: "run",
-      level: "error",
-      title: "Cannot export test results",
-      body: e instanceof Error ? e.message : String(e),
-      key: "run-test-export",
-    });
-    return false;
-  }
-}
-
-/**
- * Opens the report with the system's browser as a file, without saving open editors; a file outside the project
- * (which that refuses) goes through the built-in server instead.
- */
-async function openReport(path: string): Promise<void> {
-  try {
-    await call(commands.fsOpenWithSystem(path));
-  } catch {
-    await executeAction("web.openInBrowser", { path });
-  }
 }
 
 export function ExportTestResultsDialog({
@@ -191,7 +134,13 @@ export function ExportTestResultsDialog({
     if (!target) return;
     setBusy(true);
     const text = exportTestResults(options.format, results, { name, cwd, date: new Date() });
-    const ok = await writeTestReport(target, text, pickedPath !== undefined);
+    const ok = await writeExportedFile(target, text, {
+      title: "Export Test Results",
+      failed: "Cannot export test results",
+      key: "run-test-export",
+      group: "run",
+      confirmed: pickedPath !== undefined,
+    });
     setBusy(false);
     if (!ok) return;
     onClose();
@@ -202,7 +151,7 @@ export function ExportTestResultsDialog({
       body: target,
       key: "run-test-export",
     });
-    if (html && options.openInBrowser) void openReport(target);
+    if (html && options.openInBrowser) void openExportedFile(target);
   };
 
   return (

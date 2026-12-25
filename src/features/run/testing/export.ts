@@ -2,7 +2,7 @@
  * IDEA's Export Test Results: the results tree as a self-contained HTML report,
  * or as XML in IDEA's `<testrun>` format (counts, suites, tests, output, diff).
  */
-import { parseComparison } from "./comparison";
+import { nodeComparison } from "./comparison";
 import { nodeDuration, nodeStatus, type TestNode, type TestResults } from "./results";
 import { formatDuration } from "./types";
 
@@ -55,7 +55,7 @@ const ms = (d: number | undefined) => (d === undefined ? undefined : Math.round(
 
 // XML 1.0 can't hold most control characters even escaped; test output may contain them.
 // eslint-disable-next-line no-control-regex
-const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
+export const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 
 function escapeXml(s: string): string {
   return s
@@ -106,7 +106,9 @@ export function testResultsXml(results: TestResults, info: TestExportInfo): stri
       status: statusOf(node),
       duration: ms(nodeDuration(node)),
     })}`;
-    const comparison = tag === "test" && nodeStatus(node) === "failed" ? parseComparison(node.output) : null;
+    const parsed = tag === "test" && nodeStatus(node) === "failed" ? nodeComparison(node) : null;
+    // Labelled values (Rust's `left` / `right`) don't say which side is expected; the output shows them.
+    const comparison = parsed?.labels ? null : parsed;
     if (node.children.length === 0 && node.output.length === 0 && !comparison) {
       out.push(`${head}/>`);
       return;
@@ -135,7 +137,7 @@ h1 { font-size: 18px; margin: 0 0 4px; }
 ul { list-style: none; margin: 0; padding-left: 20px; }
 body > ul { padding-left: 0; }
 summary, .test { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; }
-summary { cursor: pointer; list-style: none; }
+summary { cursor: default; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: "\\25B8"; width: 10px; color: var(--muted); }
 details[open] > summary::before { content: "\\25BE"; }

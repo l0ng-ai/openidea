@@ -69,6 +69,9 @@ const startHierarchyRefactoring = vi.fn();
 vi.mock("./hierarchy", () => ({ startHierarchyRefactoring }));
 const startExtractInterface = vi.fn();
 vi.mock("./extractInterface", () => ({ EXTRACT_INTERFACE_LANGUAGES: new Set(["java"]), startExtractInterface }));
+const canInvertBoolean = vi.fn(() => false);
+const invertBoolean = vi.fn();
+vi.mock("./invertBoolean", () => ({ canInvertBoolean, invertBoolean }));
 
 const { registerAction } = await import("@/platform/actions");
 const { classifyAction, kindAdvertised, cannotPerform } = await import("./catalog");
@@ -125,6 +128,7 @@ beforeEach(() => {
   expression = false;
   candidates = [];
   onApply = null;
+  canInvertBoolean.mockReturnValue(false);
 });
 afterEach(() => {
   view?.destroy();
@@ -170,6 +174,38 @@ describe("catalog", () => {
     expect(c("Inline method/variable/parameter", "refactor.inline")).toBe("inline");
     expect(c("Introduce parameter", "refactor")).toBe("extractParameter");
     expect(c("To method object", "refactor.rewrite")).toBeNull();
+  });
+
+  it("maps java-analyzer's localized extract kinds by the stable suffix", () => {
+    const c = (title: string, kind: string | null) => classifyAction({ title, kind });
+    // java-analyzer localizes titles (zh here); the `refactor.extract.<id>` kind is not.
+    expect(c("提取为局部变量", "refactor.extract.variable")).toBe("extractVariable");
+    expect(c("提取为方法", "refactor.extract.method")).toBe("extractMethod");
+    expect(c("提取为字段", "refactor.extract.field")).toBe("extractField");
+    expect(c("提取为常量", "refactor.extract.constant")).toBe("extractConstant");
+    // Extract Interface keeps its own flow: the kind alone doesn't claim it.
+    expect(c("Extract interface...", "refactor.extract.interface")).toBeNull();
+    // A bare kind still uses the title, as before.
+    expect(c("提取为局部变量", "refactor.extract")).toBeNull();
+  });
+
+  it.each([
+    ["提取为局部变量", "extract_variable", "extractVariable"],
+    ["提取为常量", "extract_constant", "extractConstant"],
+    ["提取为字段", "extract_field", "extractField"],
+    ["提取为方法", "extract_method", "extractMethod"],
+    ["引入形参 `text`", "introduce_parameter", "extractParameter"],
+  ])("maps java-analyzer's %s with a bare extract kind by its resolve id", (title, id, expected) => {
+    expect(classifyAction({ title, kind: "refactor.extract", data: { id } })).toBe(expected);
+  });
+
+  it("ignores unknown ids and preserves more specific kinds", () => {
+    const data = { id: "extract_constant" };
+    expect(classifyAction({ title: "Fix", kind: "quickfix", data })).toBeNull();
+    expect(classifyAction({ title: "Extract", kind: "refactor.extract.variable", data })).toBe("extractVariable");
+    expect(classifyAction({ title: "Extract method", kind: "refactor.extract", data: { id: 1 } })).toBe(
+      "extractMethod",
+    );
   });
 
   it("knows which kinds an advertised list can produce", () => {
@@ -246,6 +282,19 @@ describe("Refactor This", () => {
     expect(rename).toHaveBeenCalledWith(v);
     items.find((i) => i.label === "Safe Delete…")!.run();
     expect(safeDelete).toHaveBeenCalledWith(v);
+  });
+
+  it("offers Invert Boolean in IDEA order when a boolean target is at the caret and runs it locally", async () => {
+    canInvertBoolean.mockReturnValue(true);
+    prepare = ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } });
+    query = answer([action("Inline variable", "refactor.inline")]);
+    const v = editor("flag = True", "python");
+    await refactorThis(v, vi.fn());
+    expect(labels()).toEqual(["Rename…", "Change Signature…", "Inline…", "Safe Delete…", "Invert Boolean…"]);
+    const items = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    items.find((i) => i.label === "Invert Boolean…")!.run();
+    expect(invertBoolean).toHaveBeenCalledWith(v);
+    expect(canInvertBoolean).toHaveBeenCalledWith(v);
   });
 
   it("offers the syntax-based Introduce Variable / Constant when the server is down and an expression is there", async () => {
@@ -333,6 +382,15 @@ describe("Refactor menu actions", () => {
     expect(labels()).toEqual(["Inline variable", "Inline call"]);
   });
 
+  it("move the requests of a .http file with its own dialog, without a language server", async () => {
+    const run = vi.fn();
+    const off = registerAction({ id: "http.moveRequests", title: "Move HTTP Requests…", run });
+    await runRefactoring(editor("GET /price\n", "http"), "move");
+    off();
+    expect(run).toHaveBeenCalledOnce();
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+  });
+
   it("say the server doesn't support it when its advertised kinds can't produce it", async () => {
     query = answer([], ["quickfix", "refactor.extract", "refactor.inline"]);
     const v = editor();
@@ -386,12 +444,37 @@ describe("Refactor menu actions", () => {
     }
   });
 
+  it("run Invert Boolean locally without asking the language server", async () => {
+    const v = editor("flag = True", "python");
+    await runRefactoring(v, "invertBoolean");
+    expect(invertBoolean).toHaveBeenCalledWith(v);
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+    expect(showPendingHint).not.toHaveBeenCalled();
+    expect(showHint).not.toHaveBeenCalled();
+  });
+
   it("Introduce Variable falls back to the syntax refactoring", async () => {
     query = async () => unavailable;
     const v = editor();
     await runRefactoring(v, "extractVariable");
     expect(introduceFallback).toHaveBeenCalledWith(v, "variable", "notReady");
     expect(showHint).not.toHaveBeenCalled();
+  });
+
+  it("resolves the localized Java constant action for the selected string literal", async () => {
+    const text = 'return indicator.getProjectId() + "|" + indicator.getPackageId();';
+    const v = editor(text, "java");
+    const from = text.indexOf('"|"');
+    v.dispatch({ selection: { anchor: from, head: from + 3 } });
+    const lazy = (title: string, id: string) =>
+      ({ ...action(title, "refactor.extract"), data: { id, label: title } }) as unknown as CodeAction;
+    const constant = lazy("提取为常量", "extract_constant");
+    query = answer([lazy("提取为局部变量", "extract_variable"), constant]);
+    onApply = () => v.dispatch({ changes: { from, to: from + 3, insert: "EXTRACTED" } });
+    await runRefactoring(v, "extractConstant");
+    expect(lspResolveCodeAction).toHaveBeenCalledWith(1, constant);
+    expect(lspExecuteCodeAction).toHaveBeenCalledOnce();
+    expect(introduceFallback).not.toHaveBeenCalled();
   });
 
   it("Introduce Variable builds the variable itself when the server offers only Extract constant", async () => {

@@ -7,6 +7,9 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const visualStudioMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "build.buildProject": ["F7"],
   "build.compileFile": ["Meta+F7"],
@@ -32,6 +35,10 @@ export const visualStudioMacos: Record<string, string[]> = {
   "code.insertLiveTemplate": ["Meta+E L", "Meta+E Meta+L"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
+  "debug.jumpToTypeSource": [],
+  "debug.markObject": [],
   "code.moveStatementDown": ["Ctrl+Alt+Shift+Down"],
   "code.moveStatementUp": ["Ctrl+Alt+Shift+Up"],
   "code.overrideMethods": [],
@@ -70,6 +77,8 @@ export const visualStudioMacos: Record<string, string[]> = {
   "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
   "editor.toggleLocalWhitespaces": ["Meta+R W", "Meta+R Meta+W"],
   "file.openFile": ["Meta+O"],
+  // Its key is Save here.
+  "markdown.toggleStrikethrough": [],
   "file.save": ["Shift+Meta+S"],
   "file.saveAs": [],
   "find.highlightUsages": ["Alt+Shift+F11"],
@@ -80,9 +89,11 @@ export const visualStudioMacos: Record<string, string[]> = {
   "find.replaceInPath": ["Shift+Meta+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "find.wordAtCaret": ["Meta+F3"],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "navigate.back": ["Meta+-", "Meta+NumpadSubtract", "Button4", "SwipeRight"],
   "navigate.declaration": ["F12"],
   "navigate.fileStructure": ["Alt+\\"],
@@ -100,6 +111,9 @@ export const visualStudioMacos: Record<string, string[]> = {
   "navigate.nextError": ["Alt+PageDown"],
   "navigate.prevBookmark": ["Meta+K P", "Meta+K Meta+P"],
   "navigate.prevError": ["Alt+PageUp"],
+  // Ctrl+Alt+Left is Super Method here, Jump to Navigation Bar in ReSharper.
+  "emmet.nextEditPoint": [],
+  "emmet.previousEditPoint": [],
   "navigate.recentFiles": ["Ctrl+,"],
   "navigate.recentLocations": [],
   "navigate.relatedSymbol": ["Shift+Meta+F7"],

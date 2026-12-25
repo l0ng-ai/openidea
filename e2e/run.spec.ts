@@ -77,6 +77,39 @@ test("⌃R runs the selected configuration and shows its output and exit", async
   expect(started).toMatchObject({ config: { id: "npm:dev", command: "npm", args: ["run", "dev"] } });
 });
 
+test("⌃⇧R runs the selected test package while the Project view has focus", async ({ workbench: page }, testInfo) => {
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.evaluate(async () => {
+    const treePath = "/src/features/project-tree/store.ts";
+    const { revealPath, setViewOption } = await import(treePath);
+    setViewOption("compact", false);
+    revealPath("/dev/acme-api/src/test/kotlin/com/acme/orders");
+  });
+  const folder = page.getByRole("tree", { name: "Project" }).getByRole("treeitem", { name: "orders", exact: true });
+  await expect(folder).toBeVisible();
+  await stubRun(page, [], 0, {
+    id: "gradle:test",
+    kind: "gradle",
+    name: "test",
+    command: "./gradlew",
+    args: ["test"],
+    isTest: true,
+    detected: true,
+    cwd: null,
+  });
+  await folder.click();
+  await expect(folder).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "README.md", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.screenshot({ path: testInfo.outputPath("1-selected-package.png") });
+  await page.keyboard.press("Control+Shift+r");
+  await expect
+    .poll(() => ipcCalls(page, "run_start"))
+    .toMatchObject([{ config: { args: ["test", "--tests", "com.acme.orders.*"] } }]);
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("2-running-package.png") });
+});
+
 test("expanded console folds stay reachable at the start of their rows", async ({ workbench: page }) => {
   const heading = "Reconciling orders for the overnight settlement and inventory reporting pipeline";
   await stubRun(
@@ -572,6 +605,9 @@ test("CMake builds the selected target in Build before starting only the applica
   });
   await page.getByRole("button", { name: "Build 'hello [Release, release]'", exact: true }).click();
   const build = page.getByRole("region", { name: "Build", exact: true });
+  await expect(page.getByText(/Build completed successfully/).first()).toBeVisible();
+  await expect(build).toBeHidden();
+  await page.getByRole("button", { name: "Show Build", exact: true }).click();
   await expect(build.getByText("COMPILER_OUTPUT", { exact: true })).toBeVisible();
   expect(await ipcCalls(page, "run_start")).toHaveLength(0);
   expect(await ipcCalls(page, "build_run")).toEqual([expect.objectContaining({ cmake: "cmake:release:hello:build" })]);
@@ -632,4 +668,83 @@ test("test report export separates the format and destination in a narrow window
   await expect(dialog).toBeHidden();
   const [write] = await ipcCalls(page, "fs_create_file_bytes");
   expect(write).toMatchObject({ path: "/dev/acme-api/reports/receipts.xml" });
+});
+
+test("Import Tests from File joins the reports picked together", async ({ workbench: page }) => {
+  await stubRun(page, [{ kind: "stdout", text: '{"Action":"pass","Test":"TestReceipt","Elapsed":0.1}\n' }], null, {
+    id: "go:report-tests",
+    name: "Checkout tests",
+    kind: "go",
+    command: "go",
+    args: ["test", "-json"],
+    isTest: true,
+  });
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.fs_read_text;
+    const reports: Record<string, string> = {
+      "/ci/surefire-reports/TEST-Cart.xml": `<testsuite name="Cart"><testcase classname="Cart" name="sums"/></testsuite>`,
+      "/ci/surefire-reports/TEST-Pay.xml": `<testsuite name="Pay"><testcase classname="Pay" name="pays"><failure message="declined"/></testcase></testsuite>`,
+      "/ci/surefire-reports/testng-failed.xml": "<suite/>",
+    };
+    h["plugin:dialog|open"] = () => Object.keys(reports);
+    h.fs_read_text = (args) => reports[args.path as string] ?? read?.(args);
+  });
+  await page.keyboard.press("Control+r");
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await run.getByRole("toolbar", { name: "Test results" }).getByRole("button", { name: "More Actions" }).click();
+  await page.getByRole("menuitem", { name: "Import Tests from File…" }).click();
+
+  await expect(run.getByRole("tab", { name: "surefire-reports" })).toHaveAttribute("aria-selected", "true");
+  await expect(run.getByRole("status").filter({ hasText: "1 failing" })).toContainText("1 passed");
+  await expect(run.getByRole("treeitem", { name: /pays/ })).toBeVisible();
+  await expect(page.getByText("testng-failed.xml: The file is not a JUnit XML report")).toBeVisible();
+  const [open] = await ipcCalls(page, "plugin:dialog|open");
+  expect(open).toMatchObject({ options: { multiple: true, directory: false } });
+});
+
+test("Import Tests from File opens a JUnit XML report beside the run, which goes on", async ({ workbench: page }) => {
+  await stubRun(page, [{ kind: "stdout", text: '{"Action":"pass","Test":"TestReceipt","Elapsed":0.1}\n' }], null, {
+    id: "go:report-tests",
+    name: "Checkout tests",
+    kind: "go",
+    command: "go",
+    args: ["test", "-json"],
+    isTest: true,
+  });
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.fs_read_text;
+    h["plugin:dialog|open"] = () => "/ci/TEST-cart.xml";
+    h.fs_read_text = (args) =>
+      args.path === "/ci/TEST-cart.xml"
+        ? `<testsuite name="cart"><testcase name="sums" time="0.02"><system-out>adding</system-out></testcase>
+            <testcase name="pays" time="0.125"><failure message="expected: &lt;1&gt; but was: &lt;2&gt;"/></testcase></testsuite>`
+        : read?.(args);
+  });
+  await page.keyboard.press("Control+r");
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await run.getByRole("toolbar", { name: "Test results" }).getByRole("button", { name: "More Actions" }).click();
+  await page.getByRole("menuitem", { name: "Import Tests from File…" }).click();
+
+  await expect(run.getByRole("tab", { name: "TEST-cart.xml" })).toHaveAttribute("aria-selected", "true");
+  await expect(run.getByRole("status").filter({ hasText: "1 failing" })).toContainText("1 passed");
+  const failed = run.getByRole("treeitem", { name: /pays/ });
+  await expect(failed).toContainText("125 ms");
+  const output = run.getByRole("log");
+  await expect(output).toContainText("adding");
+  const [tree, log] = await Promise.all([run.getByRole("tree").boundingBox(), output.boundingBox()]);
+  expect(log!.x).toBeGreaterThan(tree!.x + tree!.width - 1);
+  await failed.click();
+  await expect(output).not.toContainText("adding");
+  await failed.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Show Diff" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Run 'pays'" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await run.getByRole("tab", { name: "Checkout tests" }).click();
+  await expect(run.getByRole("button", { name: "Stop" })).toBeEnabled();
+  await run.getByRole("tab", { name: "TEST-cart.xml" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close Tab" }).click();
+  await expect(run.getByRole("tab")).toHaveCount(1);
 });

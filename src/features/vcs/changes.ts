@@ -203,8 +203,14 @@ function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scop
 }
 
 function collect(t: Trie): FileStatus[] {
-  const out = [...t.files];
-  for (const s of t.dirs.values()) out.push(...collect(s));
+  const out: FileStatus[] = [];
+  // A stack and one push per file: a folder can nest deeper, or hold more changed files, than the call stack allows.
+  const stack = [t];
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    for (const f of node.files) out.push(f);
+    const dirs = [...node.dirs.values()];
+    for (let i = dirs.length - 1; i >= 0; i--) stack.push(dirs[i]!);
+  }
   return out;
 }
 
@@ -348,6 +354,10 @@ function tagList(nodes: ChangeNode[], id: string): ChangeNode[] {
   return nodes;
 }
 
+/** The group a file is listed under; null for one the change tree leaves out. */
+export const listedGroup = (fs: FileStatus, byStaging: boolean): GroupId | null =>
+  groupOf(fs) ?? (byStaging && addedThenDeleted(fs) ? "changes" : null);
+
 /**
  * Group roots (Merge Conflicts / Changes / Unversioned Files) with flat or directory
  * children. With change lists, "Changes" is split into one group per list
@@ -378,7 +388,7 @@ export function buildChangeTree(
   const moduleList = byModule ? modules : [];
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
-    const kind = groupOf(fs) ?? (byStaging && addedThenDeleted(fs) ? "changes" : null);
+    const kind = listedGroup(fs, byStaging);
     const g = kind === "unversioned" && !showUnversionedSeparately ? "changes" : kind;
     if (!g) continue;
     let list = byGroup.get(g);

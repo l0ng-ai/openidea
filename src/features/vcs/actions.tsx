@@ -4,16 +4,19 @@ import { commitRepo } from "./multiRoot";
 import { executeAction, registerActions, useRunningActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
-import { Menu, type MenuItem } from "@/ui";
+import { hideContextMenu, Menu, useContextMenuStore, type MenuItem } from "@/ui";
+import { topPopupElement } from "@/ui/popupState";
 import {
   editorService,
   maybeEditorService,
   notifications,
   projectViewContextLead,
+  projectViewFolders,
   projectViewSelection,
   toolWindowService,
   type WorktreeReview,
@@ -64,18 +67,21 @@ import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showCo
 import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import type { DiffWindowMove } from "./diffPlacement";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
   changeNodeDiffData,
+  groupDiffData,
+  isReviewDiff,
   openDiff,
   openVcsDiff,
   stagingGutterDiffData,
+  targetsDiffData,
   withChain,
-  workingDiffData,
   type DiffData,
 } from "./diffInput";
-import { buildChangeTree, changeFileNodes, changeGroupPaths, selectedChangeNodes, type ChangeNode } from "./changes";
+import { buildChangeTree, changeFileNodes, selectedChangeNodes, type ChangeNode } from "./changes";
 import { currentChangeModules } from "./changeModules";
 import { useChangelists } from "./changelists";
 import { openDialog } from "./dialogs";
@@ -91,7 +97,7 @@ import {
 } from "./gutter";
 import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
-import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
+import { logPathRepository, openFoldersHistory, openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
 import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
@@ -126,6 +132,7 @@ import {
   rootOfKind,
   statusOf,
   useVcs,
+  vcsKindOf,
 } from "./store";
 import {
   bulkStagePaths,
@@ -215,29 +222,6 @@ export function currentChangeTree(): ChangeNode[] {
   );
 }
 
-/** A changed file's working diff, with the other files of its group (in tree order) as the F7 chain. */
-function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
-  const siblings = changeGroupPaths(tree, path);
-  return withChain(
-    siblings.map((p) => workingDiffData(p)),
-    Math.max(0, siblings.indexOf(path)),
-  );
-}
-
-/**
- * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
- * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
- */
-function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
-  const [first] = targets;
-  if (targets.length > 1)
-    return withChain(
-      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
-      0,
-    );
-  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
-}
-
 /**
  * Show Diff's files as tree nodes where the side of the index is known: the changes
  * tree's selected file nodes, else the nodes of `paths` the tree lists once. A
@@ -268,8 +252,11 @@ function changedPaths(arg: unknown): string[] {
 }
 
 function unstagedRollbackFiles(arg: unknown) {
-  if (!stagingAreaOn()) return [];
-  const paths = argPaths(arg) ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
+  const explicit = argPaths(arg);
+  // Unstaged Changes rows exist under View Options › Group By Staging State without the
+  // staging area, and their menu action names its paths (#11265).
+  if (!stagingAreaOn() && !(useCommit.getState().groupByStaging && explicit?.length)) return [];
+  const paths = explicit ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
   return [...new Set(paths)].flatMap((path) => {
     const file = statusOf(path);
     return file && canRestoreUnstaged(file) ? [file] : [];
@@ -348,13 +335,19 @@ async function showSourceDiff(source: DiffSource) {
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
   if (data) await movedToDiffWindow(data);
-  else if (source.show) await source.show();
+  else if (source.show) await source.show({ newWindow: true });
   else notifySelectChangedFile();
 }
 
-/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
-async function movedToDiffWindow(data: DiffData) {
-  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+function windowDiff(arg: unknown) {
+  return arg && typeof arg === "object" && "left" in arg && "right" in arg
+    ? (arg as DiffData)
+    : focusedDiffNavigator()?.viewer?.()?.data;
+}
+
+/** Dismiss the original dialog or tab only once its replacement window opens. */
+async function movedToDiffWindow(data: DiffData, onWindowOpened = closeOpenDiffDialog) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) onWindowOpened();
 }
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
@@ -366,7 +359,35 @@ function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): st
 
 /** Uses the Project view's selection while the tree has focus or owns the context. */
 function focusedPaths(arg: unknown, ctx: { projectViewFocus?: unknown }): string[] {
-  return ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
+  const paths = ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
+  // Several members of a file (Show Members) are rows of one path.
+  return [...new Set(paths)];
+}
+
+/**
+ * Several paths have a history together only when all are folders in Git, and either all or none
+ * are repository roots, as in IDEA (`FileHistoryUtil.createLogPathsFilter`).
+ */
+function haveHistory(paths: readonly string[]): boolean {
+  if (paths.length < 2) return true;
+  const folders = new Set(projectViewFolders());
+  const { roots } = useVcs.getState();
+  const repos = paths.map((path) => logPathRepository(path, roots));
+  const rootCount = paths.filter((path, i) => path === repos[i]).length;
+  return (
+    repos.every((repo) => repo !== null && vcsKindOf(repo) === "git") &&
+    (rootCount === paths.length || (rootCount === 0 && paths.every((path) => folders.has(path))))
+  );
+}
+
+/** A Changes tree's context menu takes focus but still owns the Add to VCS targets. */
+function changesMenuAddPaths(): string[] | undefined {
+  const menu = useContextMenuStore.getState().menu;
+  if (!menu?.owner?.matches("[data-changes-tree]")) return;
+  const active = menu.document.activeElement;
+  if (!active?.closest('[role="menu"]') || !topPopupElement()?.contains(active)) return;
+  const add = menu.items.find((item) => item.kind === "action" && item.action === "vcs.addToVcs");
+  return add?.kind === "action" ? (argPaths(add.arg) ?? []) : [];
 }
 
 /** The chosen repository, or every repository (only those with uninitialized submodules when `missing`). */
@@ -489,9 +510,14 @@ export function registerVcsActions(): () => void {
       icon: "check",
       when: VCS,
       enabled: () => !useCommit.getState().operation,
-      run: ({ arg }) => {
-        if (arg !== "current") openCommit();
-        return checkCommitChanges();
+      run: async ({ arg }) => {
+        if (arg !== "current") {
+          // The dialog chooses the changelist to check.
+          const session = projectSession();
+          await openCommit();
+          if (session !== projectSession()) return;
+        }
+        await checkCommitChanges();
       },
     },
     {
@@ -891,13 +917,21 @@ export function registerVcsActions(): () => void {
         // nothing rollbackable (unversioned files, stale paths), the checked changes are
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
-        if (focused && stagingAreaOn() && !explicit?.length) {
-          const { unstagedSelection, selection } = useCommit.getState();
-          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
-          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
-          if (others.length) return showRollbackDialog(rollbackCandidates(others));
-          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
-          return;
+        if (focused && !explicit?.length) {
+          const { unstagedSelection, selection, groupByStaging } = useCommit.getState();
+          if (stagingAreaOn()) {
+            // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+            const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+            if (others.length) return showRollbackDialog(rollbackCandidates(others));
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
+          // Grouping by staging state without the staging area still tells an Unstaged Changes
+          // row from a Staged Changes one: roll back only its working side (#11265).
+          if (groupByStaging && unstagedSelection.length) {
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
         }
         const sel = useCommit.getState().selection;
         const fromSel = focused && sel.length ? rollbackCandidates(sel) : null;
@@ -921,8 +955,10 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       // ⌘D duplicates the line inside a text editor, a diff or a preview; Git › Show Diff still
-      // works there. In the Git Log's changed files it shows the commit's diff instead.
-      keyWhen:
+      // works there, and so does a shortcut of the user's own. In the Git Log's changed files it
+      // shows the commit's diff instead.
+      keyWhen: "!vcsLogChangesFocus && !vcsLogRevisionFocus",
+      sharedKeyWhen:
         "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       run: async ({ arg, ctx }) => {
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
@@ -958,13 +994,18 @@ export function registerVcsActions(): () => void {
         // Several selected changed files (a changelist node) open as one diff chain,
         // as the modal interface does; a path that the tree lists once keeps its group.
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
-          await openVcsDiff({
-            ...withChain(
-              targets.map((t) => taggedDiff(tree, t)),
-              0,
-            ),
-            line,
-          });
+          // Next File steps through the chain in a preview tab: start in that same slot
+          // (#11358), like a single file's Show Diff below.
+          await openVcsDiff(
+            {
+              ...withChain(
+                targets.map((t) => taggedDiff(tree, t)),
+                0,
+              ),
+              line,
+            },
+            { preview: true },
+          );
           return;
         }
         for (const target of targets.slice(0, 5)) {
@@ -981,12 +1022,20 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       keyWhen: "!editorTextFocus",
+      enabled: ({ arg }) => {
+        if (arg && typeof arg === "object" && "moveDiff" in arg) return !isReviewDiff((arg as DiffWindowMove).moveDiff);
+        const data = windowDiff(arg);
+        return !data || !isReviewDiff(data);
+      },
       run: ({ arg, ctx }) => {
-        const requested = arg && typeof arg === "object" && "left" in arg && "right" in arg ? (arg as DiffData) : null;
+        if (arg && typeof arg === "object" && "moveDiff" in arg) {
+          const { moveDiff, onWindowOpened } = arg as DiffWindowMove;
+          return movedToDiffWindow(moveDiff, onWindowOpened);
+        }
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;
         if (source) return showSourceDiffInNewWindow(source);
-        const viewed = requested ?? focusedDiffNavigator()?.viewer?.()?.data;
+        const viewed = windowDiff(arg);
         const paths = focusedSelection(arg, ctx);
         const path = paths[0];
         if (!viewed && arg === undefined && path && !statusOf(path)) return notifyNoLocalChanges(path);
@@ -1288,14 +1337,16 @@ export function registerVcsActions(): () => void {
     },
     {
       id: "vcs.showHistory",
-      title: "Show History for File",
+      title: "Show History",
       category: "Git",
       icon: "history",
       when: VCS,
+      enabled: ({ arg, ctx }) => haveHistory(focusedPaths(arg, ctx)),
       run: ({ arg, ctx }) => {
-        const path = focusedPaths(arg, ctx)[0];
-        if (!path) return;
-        openLogTab("history", path);
+        const paths = focusedPaths(arg, ctx);
+        if (!paths.length) return;
+        if (paths.length > 1) openFoldersHistory(paths);
+        else openLogTab("history", paths[0]!);
         showGitWindow();
       },
     },
@@ -1563,7 +1614,11 @@ export function registerVcsActions(): () => void {
       icon: "plus",
       when: VCS,
       keywords: ["git add", "stage"],
-      run: ({ arg, ctx }) => addToVcs(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => {
+        const paths = arg === undefined ? changesMenuAddPaths() : undefined;
+        if (paths) hideContextMenu();
+        return addToVcs(paths ?? focusedPaths(arg, ctx));
+      },
     },
     {
       id: "vcs.stash",

@@ -1,7 +1,7 @@
 //! What the incremental build needs from a class file (JVMS §4): its name, supertypes, the
 //! classes its constant pool refers to, and fingerprints of its API and of its compile-time
 //! constants. Bounds-checked: a malformed file is `None`, never a panic.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A class file, as the dependency graph and the API diff see it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +17,8 @@ pub struct ClassFile {
     pub api: u64,
     /// The compile-time constants (`static final` fields with a `ConstantValue`), which javac
     /// copies into the classes that use them: a change can't be traced through references.
-    pub constants: u64,
+    /// Field name → fingerprint of its type, access and value.
+    pub constants: BTreeMap<String, u64>,
 }
 
 const ACC_PRIVATE: u16 = 0x0002;
@@ -248,7 +249,7 @@ fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
         let entry = match tag {
             1 => {
                 let len = r.u2()? as usize;
-                Entry::Utf8(String::from_utf8_lossy(r.take(len)?).into_owned())
+                Entry::Utf8(simd_cesu8::mutf8::decode_lossy(r.take(len)?).into_owned())
             }
             3 | 4 => Entry::Number(r.take(4)?.to_vec()),
             5 | 6 => Entry::Number(r.take(8)?.to_vec()),
@@ -297,6 +298,47 @@ pub fn class_file_name(data: &[u8]) -> Option<String> {
     let pool = read_pool(&mut r)?;
     r.u2()?; // access_flags
     Some(pool.class(r.u2()?)?.to_owned())
+}
+
+/// The access flags and the internal name of the superclass (`None` for `java/lang/Object`).
+pub fn class_file_header(data: &[u8]) -> Option<(u16, Option<String>)> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    let access = r.u2()?;
+    r.u2()?; // this_class
+    Some((access, pool.class(r.u2()?).map(str::to_owned)))
+}
+
+/// The source a class file names (`SourceFile`), under the folders of its package:
+/// `com/acme/Order.java` for `com/acme/Order$Line`.
+pub fn class_file_source(data: &[u8]) -> Option<String> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    r.u2()?; // access_flags
+    let name = pool.class(r.u2()?)?;
+    r.u2()?; // super_class
+    for _ in 0..r.u2()? {
+        r.u2()?;
+    }
+    let mut refs = BTreeSet::new();
+    members(&mut r, &pool, &mut refs)?;
+    members(&mut r, &pool, &mut refs)?;
+    let mut source = None;
+    attributes(&mut r, &pool, |attr, body| {
+        if attr == "SourceFile" {
+            source = (Bytes { data: body, pos: 0 }).u2().and_then(|i| pool.utf8(i));
+        }
+    })?;
+    let package = name.rfind('/').map_or("", |at| &name[..=at]);
+    Some(format!("{package}{}", source?))
+}
+
+/// The `access_flags` of a class file (JVMS §4.1), without parsing the rest of
+/// the file. `None` for a malformed or non-class file.
+pub fn class_file_access(data: &[u8]) -> Option<u16> {
+    let mut r = Bytes { data, pos: 0 };
+    let _pool = read_pool(&mut r)?;
+    r.u2()
 }
 
 /// A compile-time constant: the value of a `static final` field's `ConstantValue`.
@@ -451,7 +493,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         api.str(attr);
         api.bytes(&h.to_be_bytes());
     }
-    let mut constants = Fnv::new();
+    let mut constants = BTreeMap::new();
     let mut api_members: Vec<(u8, &str, &str, u16, u64)> = Vec::new();
     for (kind, list) in [(0u8, &fields), (1u8, &methods)] {
         for m in list.iter() {
@@ -460,9 +502,11 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
             {
                 // Private constants are inlined too, but only in their own class.
                 if m.access & ACC_PRIVATE == 0 {
-                    constants.str(&m.name);
-                    constants.str(&m.descriptor);
-                    constants.bytes(value);
+                    let mut constant = Fnv::new();
+                    constant.str(&m.descriptor);
+                    constant.u16(m.access);
+                    constant.bytes(value);
+                    constants.insert(m.name.clone(), constant.0);
                 }
             }
             if m.access & (ACC_PRIVATE | ACC_SYNTHETIC) != 0 || m.name == "<clinit>" {
@@ -481,7 +525,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
     }
     refs.remove(&name);
     refs.retain(|r| !r.starts_with("java/"));
-    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants: constants.0 })
+    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants })
 }
 
 /// Adds the types of the annotations in a `Runtime*Annotations` attribute.
@@ -535,10 +579,4 @@ fn element_value(b: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>, h: &mu
         _ => return None,
     }
     Some(())
-}
-
-/// The simple name of a class (`com/acme/Order$Line` → `Line`), which a new class can shadow.
-pub fn simple_name(name: &str) -> &str {
-    let tail = name.rsplit('/').next().unwrap_or(name);
-    tail.rsplit('$').next().unwrap_or(tail)
 }

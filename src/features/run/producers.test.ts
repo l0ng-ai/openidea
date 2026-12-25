@@ -1,8 +1,14 @@
+import disabledCargoTest from "../../../fixtures/rust-cargo-targets/tests/disabled.rs?raw";
+import declaredCargoTest from "../../../fixtures/rust-cargo-targets/tests/declared/case.rs?raw";
+import declaredCargoExample from "../../../fixtures/rust-cargo-targets/examples/aa/bb.rs?raw";
 import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift?raw";
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
+import { useAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
 import {
   innermostTarget,
@@ -21,12 +27,157 @@ import {
   type LocatedTool,
   type ToolEnv,
 } from "./producers";
+import { jdwpLaunch } from "./javaDebug";
+import { junitCommandLine } from "./junitType";
 import { clearInheritedMain, resolveCandidates, unresolvedCandidates } from "./inheritedMain";
 import { BUILTIN_TYPES, formParams, withParams } from "./types";
 
 afterEach(() => clearInheritedMain());
 
 const ROOT = "/work/app";
+
+it("uses a declared Cargo source path for the run gutter and context action", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/examples/aa/bb.rs`,
+    configs: [],
+    content: declaredCargoExample,
+    line: 0,
+    cargoTargets: () => [
+      { kind: "example" as const, name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "main", line: 0 }]);
+  expect(produceContext(input, OPTIMISTIC)?.config).toMatchObject({
+    command: "cargo",
+    args: ["run", "--package", "cargo-targets", "--example", "bb"],
+  });
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/examples/disabled.rs`, cargoTargets: () => [] }, input.content),
+  ).toEqual([]);
+});
+
+it("scopes a declared Cargo integration test to its actual target and test name", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/tests/declared/case.rs`,
+    configs: [],
+    content: declaredCargoTest,
+    line: 1,
+    cargoTargets: () => [
+      {
+        kind: "test" as const,
+        name: "declared-test",
+        packageName: "cargo-targets",
+        manifestPath: `${ROOT}/Cargo.toml`,
+      },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "test", line: 1 }]);
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/tests/disabled.rs`, cargoTargets: () => [] }, disabledCargoTest),
+  ).toEqual([]);
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    "test",
+    "--package",
+    "cargo-targets",
+    "--test",
+    "declared-test",
+    "--",
+    "declared_test",
+    "--exact",
+  ]);
+});
+it("runs the benchmarks of a Cargo target with cargo bench and its tests with cargo test", () => {
+  const content = "#[bench]\nfn sum(b: &mut Bencher) {}\n#[test]\nfn works() {}\n";
+  const at = (kind: "bin" | "bench", name: string, line: number) =>
+    produceContext(
+      {
+        root: ROOT,
+        path: `${ROOT}/${kind === "bin" ? "src/main" : "benches/parse"}.rs`,
+        configs: [],
+        content,
+        line,
+        cargoTargets: () => [{ kind, name, packageName: "app", manifestPath: `${ROOT}/Cargo.toml` }],
+      },
+      OPTIMISTIC,
+    )?.config;
+  expect(at("bench", "parse", 1)).toMatchObject({
+    name: "sum",
+    args: ["bench", "--package", "app", "--bench", "parse", "--", "sum", "--exact"],
+    isTest: true,
+    debugAdapter: null,
+  });
+  expect(at("bin", "app", 1)).toMatchObject({
+    args: ["bench", "--package", "app", "--bin", "app", "--", "sum", "--exact"],
+    debugAdapter: null,
+  });
+  // `cargo bench` would report the test as ignored.
+  expect(at("bench", "parse", 3)).toMatchObject({
+    args: ["test", "--package", "app", "--bench", "parse", "--", "works", "--exact"],
+    debugAdapter: "codelldb",
+  });
+  expect(at("bench", "parse", 4)?.args).toEqual(["bench", "--package", "app", "--bench", "parse"]);
+});
+it("runs a library's benchmarks through the package's test configuration", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/src/parse.rs`,
+    configs: [cfg({ id: "cargo:test", kind: "cargo", command: "cargo", args: ["test", "-p", "app"], isTest: true })],
+    content: "#[bench]\nfn sum(b: &mut Bencher) {}\n",
+    line: 1,
+    // Cargo's metadata names a library by its root file only.
+    cargoTargets: () => [],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ name: "sum", bench: true }]);
+  expect(produceContext(input, OPTIMISTIC)?.config).toMatchObject({
+    command: "cargo",
+    args: ["bench", "-p", "app", "--", "parse::sum", "--exact"],
+    debugAdapter: null,
+  });
+});
+it("never compiles a benchmark with rustc", () => {
+  // A library deeper than the detected run configurations: metadata knows it, no configuration owns it.
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/a/b/c/d/src/lib.rs`,
+    configs: [],
+    content: "fn main() {}\n#[bench]\nfn sum(b: &mut Bencher) {}\n",
+    line: 2,
+    cargoTargets: () => [],
+  };
+  expect(produceContext(input, OPTIMISTIC)).toBeNull();
+});
+it("has no benchmarks to run outside a Cargo package", () => {
+  const content = "#[bench]\nfn sum(b: &mut Bencher) {}\n#[test]\nfn works() {}\n";
+  for (const path of [`${ROOT}/notes/a.rs`, `${ROOT}/src/a.rs`, "/elsewhere/a.rs"])
+    expect(fileTargets({ root: ROOT, path, configs: [] }, content).filter((t) => t.bench)).toEqual([]);
+  expect(fileTargets({ root: ROOT, path: `${ROOT}/notes/a.rs`, configs: [] }, content)).toMatchObject([
+    { name: "works" },
+  ]);
+});
+it("offers Cargo targets from both packages that own the same source file", () => {
+  const path = `${ROOT}/b/src/main.rs`;
+  const choices = produceContextChoices(
+    {
+      root: ROOT,
+      path,
+      configs: [],
+      content: "fn main() {}",
+      line: 0,
+      cargoTargets: () => [
+        { kind: "bin", name: "shared", packageName: "b", manifestPath: `${ROOT}/b/Cargo.toml` },
+        { kind: "example", name: "shared", packageName: "a", manifestPath: `${ROOT}/a/Cargo.toml` },
+      ],
+    },
+    OPTIMISTIC,
+  );
+  expect(choices).toMatchObject([
+    { detail: "b", config: { cwd: "b", args: ["run", "--package", "b", "--bin", "shared"] } },
+    { detail: "a", config: { cwd: "a", args: ["run", "--package", "a", "--example", "shared"] } },
+  ]);
+  expect(new Set(choices.map((choice) => choice.config?.id)).size).toBe(2);
+});
 const superItem: Omit<HierarchyItem, "name" | "path"> = {
   kind: "class",
   detail: null,
@@ -203,8 +354,14 @@ describe("single-file producers (scratches)", () => {
     const venv = [cfg({ id: "python:module:app", kind: "python", command: ".venv/bin/python", args: ["-m", "app"] })];
     expect(run({ ...scratch("hi.py"), configs: venv })).toMatchObject({ command: "/work/app/.venv/bin/python" });
     expect(run({ path: `${ROOT}/tools/gen.py`, root: ROOT, configs: venv })).toMatchObject({
+      command: "/work/app/.venv/bin/python",
+      args: ["gen.py"],
+      cwd: "tools",
+    });
+    // At the project root the interpreter stays relative.
+    expect(run({ path: `${ROOT}/gen.py`, root: ROOT, configs: venv })).toMatchObject({
       command: ".venv/bin/python",
-      args: ["tools/gen.py"],
+      args: ["gen.py"],
       cwd: null,
     });
     expect(produceContext(scratch("hi.py"), ALL)!.config).toMatchObject({
@@ -233,9 +390,9 @@ describe("single-file producers (scratches)", () => {
     expect(at(`${ROOT}/scripts/gen.py`, relative)).toMatchObject({ args: ["-m", "scripts.gen"], cwd: null });
     // Without relative imports, the file runs as a script.
     expect(at(`${ROOT}/src/tasks/cli.py`, "import argparse\n")).toMatchObject({
-      command: ".venv/bin/python",
-      args: ["src/tasks/cli.py"],
-      cwd: null,
+      command: `${ROOT}/.venv/bin/python`,
+      args: ["cli.py"],
+      cwd: "src/tasks",
     });
   });
 
@@ -259,8 +416,8 @@ describe("single-file producers (scratches)", () => {
       });
       expect(run({ ...input, content: "import argparse\n" }, tools)).toMatchObject({
         command,
-        args: ["pkg/cli.py"],
-        cwd: "backend",
+        args: ["cli.py"],
+        cwd: "backend/pkg",
       });
     }
   });
@@ -454,6 +611,8 @@ describe("single-file producers (scratches)", () => {
     );
     expect(p.config!.kind).toBe("rustc");
     expect(p.debug!.build.command).toMatch(/rustc -g .* hihi\.rs$/);
+    expect(produceContext(scratch("hihi.rs", "#[allow(unused)] fn main() {}"), ALL)!.config).toEqual(p.config);
+    expect(produceContext(scratch("hihi.rs", "#[allow(\n    unused\n)] fn main() {}"), ALL)!.config).toEqual(p.config);
     expect(p.debug!.config).toMatchObject({ kind: "native", debugAdapter: "codelldb", args: [] });
     expect(p.debug!.config.command).toMatch(/^\/tmp\/openidea-run\/hihi-\w+$/);
     expect(produceContext(scratch("hihi.rs", "fn main() {}"), env({}))!.missing!.body).toMatch(/rustup/);
@@ -558,6 +717,55 @@ describe("single-file producers (scratches)", () => {
     });
   });
 
+  it("Gleam: a test module runs its project's gleam test, the main module its gleam run", () => {
+    const pinned = { PATH: "/tools/gleam/1.14.0/bin:/tools/erlang/28/bin:/usr/bin" };
+    const gleam = (over: Partial<RunConfig> & { id: string }) =>
+      cfg({ kind: "gleam", command: "gleam", env: pinned, ...over });
+    const lasagna = gleam({
+      id: "gleam:test:lasagna",
+      name: "lasagna: gleam test",
+      args: ["test"],
+      cwd: "lasagna",
+      module: "lasagna",
+      isTest: true,
+    });
+    const app = [
+      gleam({ id: "gleam:run", name: "gleam run", args: ["run"], params: { source: "src/app.gleam" } }),
+      gleam({ id: "gleam:test", name: "gleam test", args: ["test"], isTest: true }),
+    ];
+    const main = "import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n";
+    const plain = "pub fn cook(minutes: Int) -> Int {\n  minutes\n}\n";
+    const file = (rel: string, content: string, configs: RunConfig[], line?: number) =>
+      produceContext({ path: `${ROOT}/${rel}`, root: ROOT, configs, content, line }, OPTIMISTIC);
+
+    // Anywhere under `test/`, the whole project's tests, as listed (same id, same environment).
+    expect(file("lasagna/test/lasagna_test.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    expect(file("lasagna/test/support/helpers.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    // Test modules define `pub fn main` too.
+    expect(file("lasagna/test/lasagna_test.gleam", main, [lasagna], 2)?.config).toEqual(lasagna);
+    expect(file("lasagna/src/lasagna.gleam", plain, [lasagna])).toBeNull();
+    expect(file("test/app_test.gleam", main, app)?.config).toEqual(app[1]);
+
+    // The main module runs `gleam run`; other modules, and the main module without `main`, nothing.
+    expect(file("src/app.gleam", main, app, 2)?.config).toEqual(app[0]);
+    expect(file("src/app.gleam", plain, app)).toBeNull();
+    expect(file("src/other.gleam", main, app)).toBeNull();
+    expect(file("dev/app_dev.gleam", main, app)).toBeNull();
+
+    // Outside any Gleam project: nothing to run.
+    expect(file("tools/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("test/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("tools/gen.gleam", main, [])).toBeNull();
+
+    // A nested project's files run in the nearest project.
+    const nested = [
+      gleam({ id: "gleam:test:outer", args: ["test"], cwd: "outer", module: "outer", isTest: true }),
+      gleam({ id: "gleam:test:outer/inner", args: ["test"], cwd: "outer/inner", module: "outer/inner", isTest: true }),
+    ];
+    expect(file("outer/inner/test/inner_test.gleam", plain, nested)?.config).toEqual(nested[1]);
+    expect(file("outer/test/outer_test.gleam", plain, nested)?.config).toEqual(nested[0]);
+  });
+
   it("SwiftPM tests: XCTest methods, @Test functions and suites run swift test --filter in the package", () => {
     const input = (path: string, content: string, line?: number): ContextInput => ({
       path: `${ROOT}/${path}`,
@@ -633,6 +841,70 @@ describe("single-file producers (scratches)", () => {
       ALL,
     )!;
     expect(ex.config).toMatchObject({ args: ["run", "--example", "demo"], name: "Run demo" });
+    // Cargo's multi-file targets: `<kind>/<name>/main.rs` at a package root is target `<name>`.
+    const with_ = (configs: RunConfig[], path: string, content = "fn main() {}") =>
+      produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs, content }, ALL);
+    const at = (path: string, content?: string) => with_(cargo, path, content);
+    const mains = (configs: RunConfig[], path: string) =>
+      fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs }, "fn main() {}").filter((t) => t.kind === "main");
+    expect(at("src/bin/server/main.rs")!.config!.id).toBe("cargo:run:server");
+    expect(mains(cargo, "src/bin/server/main.rs")).toHaveLength(1);
+    // Only through the binary's own configuration: without one, no icon rather than another binary.
+    expect(at("src/bin/other/main.rs")).toBeNull();
+    expect(mains(cargo, "src/bin/other/main.rs")).toEqual([]);
+    const pkg = [
+      cfg({ id: "cargo:run:aaa", kind: "cargo", command: "cargo", args: ["run", "-p", "tool", "--bin", "aaa"] }),
+      cfg({ id: "cargo:run:tool:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "tool", "--bin", "tool"] }),
+    ];
+    expect(with_(pkg, "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tool");
+    // Program arguments after `--` don't select the binary.
+    const passing = [
+      cfg({
+        id: "cargo:run:other",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "--bin", "other", "--", "--bin", "tool"],
+      }),
+    ];
+    expect(with_(passing, "src/bin/tool/main.rs")).toBeNull();
+    expect(mains(passing, "src/bin/tool/main.rs")).toEqual([]);
+    // An id left over on a configuration edited to run another target doesn't select the binary either.
+    const run = (...args: string[]) => [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", ...args] }),
+    ];
+    for (const args of [["--bin", "other"], ["--bin=other"], ["--example", "demo"], ["--example=demo"]]) {
+      expect(with_(run(...args), "src/bin/tool/main.rs")).toBeNull();
+      expect(mains(run(...args), "src/bin/tool/main.rs")).toEqual([]);
+    }
+    expect(with_(run(), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    expect(with_(run("--", "--bin", "other"), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    // A package nested in the project: detection appends its directory to the id.
+    const nested = [
+      cfg({
+        id: "cargo:run:tool:tools/helper",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run"],
+        module: "tools/helper",
+      }),
+    ];
+    expect(with_(nested, "tools/helper/src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tools/helper");
+    expect(mains(nested, "tools/helper/src/bin/tool/main.rs")).toHaveLength(1);
+    expect(with_(nested, "tools/helper/src/bin/helper/main.rs")).toBeNull();
+    // A package without that binary doesn't take an outer package's binary of the same name.
+    const outer = [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "app", "--bin", "tool"] }),
+      cfg({ id: "cargo:test:lib", kind: "cargo", command: "cargo", args: ["test", "-p", "lib"], module: "crates/lib" }),
+    ];
+    expect(with_(outer, "crates/lib/src/bin/tool/main.rs")).toBeNull();
+    expect(mains(outer, "crates/lib/src/bin/tool/main.rs")).toEqual([]);
+    expect(with_(outer, "crates/lib/examples/x/main.rs")!.config!.args).toEqual(["run", "-p", "lib", "--example", "x"]);
+    expect(at("examples/demo/main.rs")!.config).toMatchObject({ args: ["run", "--example", "demo"], name: "Run demo" });
+    // Its test icon runs `cargo test` unnarrowed: a `[[test]]` may name the directory form otherwise.
+    expect(at("tests/it/main.rs", "#[test]\nfn works() {}\n")!.config!.args).toEqual(["test"]);
+    // Other files of such a directory are its modules, not targets.
+    expect(at("examples/demo/util.rs")).toBeNull();
+    expect(at("tests/it/util.rs", "#[test]\nfn works() {}\n")?.config?.args ?? []).not.toContain("--test");
     expect(
       produceContext({ path: `${ROOT}/src/lib.rs`, root: ROOT, configs: cargo, content: "pub fn x() {}" }, ALL),
     ).toBeNull();
@@ -641,6 +913,55 @@ describe("single-file producers (scratches)", () => {
       ALL,
     )!;
     expect(test.config).toMatchObject({ command: "cargo", args: ["test", "--", "works", "--exact"], name: "works" });
+  });
+
+  it("Rust directory targets belong to the innermost detected package", () => {
+    const member = (pkg: string, module: string, extra: string[] = []) => [
+      cfg({
+        id: `cargo:run:${pkg}`,
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "-p", pkg, "--bin", pkg, ...extra],
+        module,
+      }),
+      cfg({
+        id: `cargo:test:${pkg}`,
+        kind: "cargo",
+        command: "cargo",
+        args: ["test", "-p", pkg],
+        module,
+        isTest: true,
+      }),
+    ];
+    const workspace = [
+      cfg({ id: "cargo:test", kind: "cargo", command: "cargo", args: ["test", "--workspace"], isTest: true }),
+      cfg({ id: "cargo:build", kind: "cargo", command: "cargo", args: ["build", "--workspace"] }),
+    ];
+    const at = (configs: RunConfig[], path: string, content = "fn main() {}") =>
+      produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs, content }, ALL)?.config?.args ?? null;
+    // A package under `src/bin/` keeps main's targets, and its own directory forms.
+    const nested = [...member("tool", "src/bin/tool"), ...workspace];
+    expect(at(nested, "src/bin/tool/tests/api.rs", "#[test]\nfn works() {}\n")).toEqual([
+      "test",
+      "-p",
+      "tool",
+      "--test",
+      "api",
+    ]);
+    expect(at(nested, "src/bin/tool/examples/api.rs")).toEqual(["run", "-p", "tool", "--example", "api"]);
+    expect(at(nested, "src/bin/tool/examples/demo/main.rs")).toEqual(["run", "-p", "tool", "--example", "demo"]);
+    // A package at `examples/api/`: its `main.rs` is not the root's example `api`.
+    const inExamples = [...member("app", ""), ...member("api", "examples/api"), ...workspace];
+    expect(at(inExamples, "examples/api/main.rs")).toBeNull();
+    expect(at(inExamples, "examples/demo/main.rs")).toEqual(["run", "-p", "app", "--example", "demo"]);
+    // Not at a package root: `src/src/bin/tool/main.rs` is a module.
+    expect(at(nested, "src/src/bin/tool/main.rs")).toBeNull();
+    // A virtual workspace root is no package: its `examples/x/main.rs` gets nothing; a member's does.
+    const virtual = [...member("a", "crates/a"), ...workspace];
+    expect(at(virtual, "examples/x/main.rs")).toBeNull();
+    expect(at(virtual, "crates/a/examples/x/main.rs")).toEqual(["run", "-p", "a", "--example", "x"]);
+    // A package folder named `examples`: `hello/main.rs` in it is not an example.
+    expect(at([...member("examples", "crates/examples"), ...workspace], "crates/examples/hello/main.rs")).toBeNull();
   });
 
   it("Java: java <File>.java outside a build project; the Application configuration inside", () => {
@@ -1142,15 +1463,214 @@ describe("project producers", () => {
       config: { args: ["manage.py", "test", "polls.tests", "--keepdb"] },
     });
     expect(produceDirectory({ path: `${ROOT}/polls/migrations`, root: ROOT, configs: django })).toBeNull();
-    // Outside Django projects `tests.py` is a script: no test targets, and the file runs as one.
+    // An explicit pytest run can collect the TestCase regardless of its module name.
     const plain = { ...input, configs: [configs[1]!] };
-    expect(fileTargets(plain, src)).toEqual([]);
-    expect(produceContext(plain, ALL)).toMatchObject({ name: "tests.py", config: { kind: "python", isTest: false } });
+    expect(fileTargets(plain, src).map((t) => t.name)).toEqual(["QuestionTests", "QuestionTests.test_recent"]);
+    expect(produceContext(plain, ALL)?.config).toMatchObject({ kind: "pytest", args: ["polls/tests.py"] });
     // pytest detected as well (pytest-django): the user chooses, pytest first.
     const both = [configs[1]!, ...django];
     expect(produceContextChoices({ ...input, configs: both, line: 4 }, ALL).map((c) => c.detail)).toEqual([
       "pytest",
       "django:test",
+    ]);
+  });
+
+  it.each(["test_script.py", "script_test.py"])("python: runs %s as a script when it contains no tests", (file) => {
+    const input = { path: `${ROOT}/${file}`, root: ROOT, configs: [] };
+    const content = 'if __name__ == "__main__":\n    print("hello")';
+    const script = { kind: "python", isTest: false, args: [file] };
+    expect(produceFile({ ...input, content }, ALL)?.config).toMatchObject(script);
+    expect(produceContext({ ...input, configs, content, line: 1 }, ALL)?.config).toMatchObject(script);
+    expect(produceFile({ ...input, content: "" }, ALL)?.config).toMatchObject(script);
+    expect(produceFile(input, ALL)?.config?.kind).toBe("pytest");
+  });
+
+  it("python: runs import-free pytest tests by content", () => {
+    const input = { path: `${ROOT}/checks.py`, root: ROOT, configs: [] };
+    for (const content of ["def test_add(): pass", "class TestMath:\n    def test_add(self): pass"]) {
+      expect(produceFile({ ...input, content }, ALL)?.config).toMatchObject({
+        kind: "pytest",
+        args: ["-m", "pytest", "checks.py"],
+      });
+      expect(fileTargets(input, content).at(-1)?.kind).toBe("test");
+    }
+  });
+
+  it("pytest: a saved suite is narrowed to the selected method, class, function, file or directory", () => {
+    const command = "venv/Scripts/python.exe";
+    const args = ["-m", "pytest", "tests", "-v", "--tb=line"];
+    const base = cfg({
+      id: "suite",
+      kind: "pytest",
+      isTest: true,
+      detected: false,
+      command,
+      args: [...args],
+      params: { command, runnerArgs: "-m pytest", target: "tests", options: "-v --tb=line" },
+      cwd: "app",
+      env: { MODE: "test" },
+      debugAdapter: "debugpy",
+    });
+    const file = "tests/test_example.py";
+    const input = {
+      root: ROOT,
+      path: `${ROOT}/app/${file}`,
+      configs: [base],
+      content: "class TestExample:\n    def test_specific_case(self): pass\n\ndef test_function(): pass",
+    };
+    const expected = (target: string) => ({
+      command,
+      args: ["-m", "pytest", "-v", "--tb=line", target],
+      cwd: "app",
+      env: base.env,
+      debugAdapter: "debugpy",
+      params: { ...base.params, target },
+    });
+    expect(produceContextChoices({ ...input, line: 1 }, ALL)[0]?.config).toMatchObject(
+      expected(file + "::TestExample::test_specific_case"),
+    );
+    expect(produceContext({ ...input, line: 0 }, ALL)?.config).toMatchObject(expected(file + "::TestExample"));
+    expect(produceContext({ ...input, line: 3 }, ALL)?.config).toMatchObject(expected(file + "::test_function"));
+    expect(produceFile(input, ALL)?.config).toMatchObject(expected(file));
+    expect(produceDirectory({ ...input, path: `${ROOT}/app/tests/test_sub` })?.config).toMatchObject(
+      expected("tests/test_sub"),
+    );
+    expect(base.args).toEqual(args);
+    expect(base.params?.target).toBe("tests");
+  });
+
+  it("pytest: keeps plugin options and runner arguments from the saved form", () => {
+    const params = {
+      command: "uv",
+      runnerArgs: "run --with pytest pytest",
+      target: "old",
+      options: '--data "test files" -k fast',
+    };
+    const args = ["run", "--with", "pytest", "pytest", "old", "--data", "test files", "-k", "fast"];
+    const base = cfg({ id: "uv", kind: "pytest", isTest: true, command: "uv", args, params });
+    const input = { root: ROOT, path: `${ROOT}/test_new.py`, configs: [base], content: "def test_new(): pass" };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([...args.slice(0, 4), ...args.slice(5), "test_new.py"]);
+  });
+
+  it.each([
+    ["pytest", [], "integration"],
+    [".venv/bin/pytest", [], "old/test_old.py"],
+    ["uv", ["run", "--project", "app", "pytest"], "old/test_old.py::TestOld::test_old[1]"],
+    ["poetry", ["run", "pytest"], "test suite"],
+  ] as const)("pytest: keeps %s runner arguments and option values", (command, prefix, old) => {
+    const options = ["--ignore", "tests", "--config-file", "ci/pytest.ini", "--log-file=out.py", "-m", "fast"];
+    const base = cfg({ id: "suite", kind: "pytest", isTest: true, command, args: [...prefix, old, ...options] });
+    const input = { root: ROOT, path: `${ROOT}/test_new.py`, configs: [base], content: "def test_new(): pass" };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([...prefix, ...options, "test_new.py"]);
+  });
+
+  it("python: runs a unittest module, class and method outside test paths", () => {
+    const input = {
+      path: `${ROOT}/checks.py`,
+      root: ROOT,
+      configs: [],
+      content: "import unittest\nclass MathChecks(unittest.TestCase):\n    def test_add(self): pass",
+    };
+    expect(fileTargets(input, input.content).map((t) => t.line)).toEqual([1, 2]);
+    for (const [line, name] of ["checks", "checks.MathChecks", "checks.MathChecks.test_add"].entries()) {
+      expect(produceContext({ ...input, line }, ALL)?.config).toMatchObject({
+        kind: "unittest",
+        args: ["-m", "unittest", name],
+      });
+    }
+  });
+
+  it("unittest: a saved suite is narrowed to the selected method, class, module or folder", () => {
+    const command = ".venv/bin/python";
+    const args = ["-m", "unittest", "tests.test_models", "-v", "-k", "fast"];
+    const base = cfg({
+      id: "suite",
+      kind: "unittest",
+      isTest: true,
+      detected: false,
+      command,
+      args: [...args],
+      params: { command, runnerArgs: "", target: "tests.test_models", options: "-v -k fast" },
+      cwd: "app",
+      env: { MODE: "test" },
+      debugAdapter: "debugpy",
+    });
+    const input = {
+      root: ROOT,
+      path: `${ROOT}/app/tests/test_views.py`,
+      configs: [base],
+      content: "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass",
+    };
+    const expected = (target: string) => ({
+      command,
+      args: ["-m", "unittest", target, "-v", "-k", "fast"],
+      cwd: "app",
+      env: base.env,
+      debugAdapter: "debugpy",
+    });
+    expect(produceFile(input, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views"),
+      params: { ...base.params, target: "tests.test_views" },
+    });
+    expect(produceContext({ ...input, line: 1 }, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views.ViewTests"),
+      params: { ...base.params, target: "tests.test_views.ViewTests" },
+    });
+    expect(produceContext({ ...input, line: 2 }, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views.ViewTests.test_list"),
+      params: { ...base.params, target: "tests.test_views.ViewTests.test_list" },
+    });
+    expect(produceDirectory({ ...input, path: `${ROOT}/app/tests/test_api` })?.config).toMatchObject({
+      args: ["-m", "unittest", "discover", "-s", "tests/test_api", "-v", "-k", "fast"],
+      params: { ...base.params, target: "discover -s tests/test_api", options: "-v -k fast" },
+    });
+    expect(base.args).toEqual(args);
+    expect(base.params?.target).toBe("tests.test_models");
+  });
+
+  it.each([
+    ["options", ["-s", "tests", "-p", "*_test.py", "-t", "."]],
+    ["long options", ["--start-directory=tests", "--pattern", "*_test.py", "--top-level-directory=."]],
+    ["attached values", ["-stests", "-p*_test.py", "-t."]],
+    ["positional arguments", ["tests", "*_test.py", "."]],
+  ] as const)("unittest: a saved discover run with %s keeps its pattern", (_, discover) => {
+    const base = cfg({
+      id: "discover",
+      kind: "unittest",
+      isTest: true,
+      command: "uv",
+      args: ["run", "python", "-m", "unittest", "discover", ...discover, "-b"],
+    });
+    const content = "import unittest\nclass ApiTests(unittest.TestCase):\n    def test_get(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/api_test.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual(["run", "python", "-m", "unittest", "tests.api_test", "-b"]);
+    expect(produceDirectory({ ...input, path: `${ROOT}/tests/test_api` })?.config?.args).toEqual([
+      ..."run python -m unittest discover -s tests/test_api -p *_test.py".split(" "),
+      "-b",
+    ]);
+  });
+
+  it("unittest: a command line without `-m unittest` still narrows a class to its module", () => {
+    const base = cfg({ id: "attached", kind: "unittest", isTest: true, command: "python3", args: ["-munittest"] });
+    const content = "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/test_views.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual(["-munittest", "tests.test_views"]);
+    expect(produceContext({ ...input, line: 1 }, ALL)?.config?.args).toEqual([
+      "-munittest",
+      "tests.test_views.ViewTests",
+    ]);
+  });
+
+  it("unittest: a hand-written run drops its own test names and keeps option values", () => {
+    const args = ["-m", "unittest", "--durations", "5", "tests.test_models", "-k", "slow", "tests.test_forms"];
+    const base = cfg({ id: "mixed", kind: "unittest", isTest: true, command: "python3", args });
+    const content = "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/test_views.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([
+      "-m",
+      "unittest",
+      "tests.test_views",
+      ..."--durations 5 -k slow".split(" "),
     ]);
   });
 
@@ -1339,6 +1859,204 @@ describe("project producers", () => {
     } finally {
       useBuildModel.setState({ model: null } as never);
     }
+  });
+});
+
+describe("Android local unit tests", () => {
+  const FOLDERS: Record<string, string[]> = {
+    testFreeDebugUnitTest: ["test", "testFree", "testDebug", "testFreeDebug"],
+    testPaidDebugUnitTest: ["test", "testPaid", "testDebug", "testPaidDebug"],
+    testFreeReleaseUnitTest: ["test", "testFree", "testRelease", "testFreeRelease"],
+    testPaidReleaseUnitTest: ["test", "testPaid", "testRelease", "testPaidRelease"],
+  };
+  const tasks = (module: string, sets: Record<string, string[]>, selected: string) =>
+    [selected, ...Object.keys(sets).filter((n) => n !== selected)].map((name) => ({
+      name,
+      sourceFolders: sets[name]!.flatMap((s) => [`${module}/src/${s}/java`, `${module}/src/${s}/kotlin`]),
+    }));
+  /** The model after a sync: `:app` with flavors, `:core` without, and a plain JVM module. */
+  const sync = (app = "testFreeDebugUnitTest", folders = FOLDERS) => {
+    const project = (dir: string, testTasks: { name: string; sourceFolders: string[] }[]) => ({
+      path: `:${dir}`,
+      name: dir,
+      dir,
+      buildFile: null,
+      tasks: [],
+      build: null,
+      testTasks,
+      android: dir !== "jvm",
+    });
+    const core = { testDebugUnitTest: ["test", "testDebug"], testReleaseUnitTest: ["test", "testRelease"] };
+    const projects = [
+      project("app", folders[app] ? tasks("app", folders, app) : []),
+      project("core", tasks("core", core, "testDebugUnitTest")),
+      project("jvm", [{ name: "test", sourceFolders: ["jvm/src/test/kotlin"] }]),
+    ];
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects }] } } as never);
+  };
+  afterEach(() => {
+    useBuildModel.setState({ model: null } as never);
+    useAndroidModules.setState({ modules: [] });
+    useProject.setState({ project: null });
+    useBuildPresentation.setState({ modules: new Map() });
+  });
+
+  const CONTENT =
+    "package demo\n\nimport org.junit.Test\n\nclass TierTest {\n  @Test\n  fun known() {\n  }\n\n" +
+    "  class Inner {\n    @Test\n    fun deep() {\n    }\n  }\n}\n";
+  const configs = (command = "./gradlew") => [
+    cfg({ id: "gradle:test", kind: "gradle", command, args: ["test"], isTest: true }),
+  ];
+  const at = (path: string, line?: number, command?: string) =>
+    produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs: configs(command), content: CONTENT, line }, ALL)
+      ?.config;
+  const file = (path: string) =>
+    produceFile({ path: `${ROOT}/${path}`, root: ROOT, configs: configs(), content: CONTENT }, ALL)?.config;
+  const folder = (path: string) =>
+    produceDirectory({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() })?.config;
+  const TIER = "app/src/test/kotlin/demo/TierTest.kt";
+
+  it("run a class, method, nested class, file and folder with the selected variant's task", () => {
+    sync();
+    const task = ":app:testFreeDebugUnitTest";
+    expect(at(TIER, 4)!.args).toEqual([task, "--tests", "demo.TierTest"]);
+    expect(at(TIER, 6)).toMatchObject({ isTest: true, args: [task, "--tests", "demo.TierTest.known"] });
+    expect(at(TIER, 9)!.args).toEqual([task, "--tests", "demo.TierTest$Inner"]);
+    expect(at(TIER, 11)!.args).toEqual([task, "--tests", "demo.TierTest$Inner.deep"]);
+    expect(file(TIER)!.args).toEqual([task, "--tests", "*TierTest"]);
+    expect(folder("app/src/test/kotlin")!.args).toEqual([task]);
+    expect(folder("app/src/test/kotlin/demo")!.args).toEqual([task, "--tests", "demo.*"]);
+    expect(folder("app/src/testFree/kotlin/demo")!.args).toEqual([task, "--tests", "demo.*"]);
+  });
+
+  it("follow a variant switch", () => {
+    sync();
+    expect(at(TIER, 4)!.args[0]).toBe(":app:testFreeDebugUnitTest");
+    sync("testPaidReleaseUnitTest");
+    expect(at(TIER, 4)!.args[0]).toBe(":app:testPaidReleaseUnitTest");
+  });
+
+  it("run another flavor's folder with a variant holding it", () => {
+    sync();
+    expect(file("app/src/testPaid/kotlin/demo/TierTest.kt")!.args[0]).toBe(":app:testPaidDebugUnitTest");
+  });
+
+  it("work without flavors, and leave a JVM module of the same build on `test`", () => {
+    sync();
+    expect(file("core/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":core:testDebugUnitTest");
+    expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+    expect(file("jvm/src/other/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("keep the build's launcher (gradlew.bat on Windows) and debug through the test JVM's agent", () => {
+    sync();
+    const config = at(TIER, 6, "gradlew.bat")!;
+    expect(config.command).toBe("gradlew.bat");
+    expect(jdwpLaunch(config)!.args).toEqual([...config.args, "-Dopenidea.run.debug=true"]);
+  });
+
+  it("run a device test with the chosen variant's connected test task, and offer no run without one", () => {
+    sync();
+    useProject.setState({ project: { root: ROOT } } as never);
+    const variant = (androidTestTask: string | null) =>
+      useAndroidModules.setState({ modules: [{ path: ":app", dir: `${ROOT}/app`, androidTestTask }] } as never);
+    variant(":app:connectedFreeDebugAndroidTest");
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)!.args).toEqual([
+      ":app:connectedFreeDebugAndroidTest",
+      "-Pandroid.testInstrumentationRunnerArguments.class=demo.TierTest#known",
+    ]);
+    // Local unit tests keep the tasks of the build model beside it.
+    expect(file(TIER)!.args).toEqual([":app:testFreeDebugUnitTest", "--tests", "*TierTest"]);
+    expect(folder("app/src/androidTest/kotlin")).toBeUndefined();
+    variant(null);
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(at("app/src/androidTestFree/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+    const markers = (path: string) => fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() }, CONTENT);
+    expect(markers("app/src/androidTest/kotlin/demo/TierTest.kt")).toEqual([]);
+    expect(markers(TIER)).toHaveLength(4);
+    // Not an Android module: an ordinary source set of that name.
+    expect(file("jvm/src/androidTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("offer no run for a folder only variants without unit tests hold, as release with AGP 9", () => {
+    const { testFreeDebugUnitTest, testPaidDebugUnitTest } = FOLDERS;
+    sync("testPaidDebugUnitTest", { testFreeDebugUnitTest, testPaidDebugUnitTest } as Record<string, string[]>);
+    expect(file(TIER)!.args[0]).toBe(":app:testPaidDebugUnitTest");
+    expect(at("app/src/testPaidRelease/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(at("app/src/testRelease/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+  });
+
+  it("follow test folders the module moved, and leave a file outside them alone", () => {
+    const task = { name: "testDebugUnitTest", sourceFolders: ["app/tests/java", "app/tests/kotlin"] };
+    const project = { path: ":app", name: "app", dir: "app", testTasks: [task], android: true };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(at(TIER, 6)).toBeUndefined();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")).toBeUndefined();
+    expect(folder("app/tests/kotlin/demo")!.args).toEqual([":app:testDebugUnitTest", "--tests", "demo.*"]);
+    expect(junitCommandLine({ module: "app", testKind: "class", className: "demo.TierTest" }, configs()).args).toEqual([
+      ":app:testDebugUnitTest",
+      "--tests",
+      "demo.TierTest",
+    ]);
+  });
+
+  it("run the folder holding the reported ones, and tests shared with them", () => {
+    sync();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")!.args).toEqual([":app:testFreeDebugUnitTest"]);
+    expect(file("app/src/commonTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":app:testFreeDebugUnitTest");
+  });
+
+  it("offer no run in an Android module without unit tests", () => {
+    sync("none");
+    expect(at(TIER, 6)).toBeUndefined();
+    expect(folder("app/src/test/kotlin/demo")).toBeUndefined();
+    for (const testKind of ["all", "package", "class", "method", "pattern"])
+      expect(
+        junitCommandLine(
+          {
+            module: "app",
+            testKind,
+            className: "demo.TierTest",
+            methodName: "known",
+            packageName: "demo",
+            pattern: "*",
+          },
+          configs(),
+        ),
+      ).toEqual({ command: "", args: [], cwd: null });
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("keep the icon of an inherited Java main in an Android module without unit tests", async () => {
+    sync("none");
+    const path = `${ROOT}/app/src/main/java/demo/Tool.java`;
+    const content = "package demo;\n\npublic class Tool extends Starter {}\n";
+    await resolveCandidates(path, unresolvedCandidates(path, content), {
+      supertypes: async () => [{ ...superItem, name: "Starter", path: "jdt://lib/Starter.class" }],
+      text: async () => "package x; public class Starter { public static void main(String[] a) {} }",
+    });
+    expect(fileTargets({ path, root: ROOT, configs: configs() }, content)).toMatchObject([
+      { kind: "main", className: "demo.Tool" },
+    ]);
+  });
+
+  it("leave a JVM module's own `test…UnitTest` tasks behind its lifecycle `test`", () => {
+    const testTasks = ["testFastUnitTest", "testSlowUnitTest"].map((name) => ({ name, sourceFolders: [] }));
+    const project = { path: ":jvm", name: "jvm", dir: "jvm", testTasks };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(junitCommandLine({ module: "jvm", testKind: "all" }, configs()).args).toEqual([":jvm:test"]);
+  });
+
+  it("give JUnit configurations the module's task without a file to look up", () => {
+    sync("testPaidDebugUnitTest");
+    const line = (testKind: string, module = "app") =>
+      junitCommandLine({ module, testKind, packageName: "demo", pattern: "*IT" }, configs()).args;
+    expect(line("all")).toEqual([":app:testPaidDebugUnitTest"]);
+    expect(line("package")).toEqual([":app:testPaidDebugUnitTest", "--tests", "demo.*"]);
+    expect(line("pattern", "jvm")).toEqual([":jvm:test", "--tests", "*IT"]);
   });
 });
 
@@ -1577,6 +2295,19 @@ describe("Go test names (GoLand)", () => {
         }),
       ];
       expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "-race", "./pricing/...", "-args", "-v"]);
+    });
+
+    it("replaces the packages after a two-dash boolean flag", () => {
+      const own = [
+        cfg({
+          id: "go:own",
+          kind: "go",
+          command: "go",
+          args: ["test", "--race", "./cart", "--args", "-v"],
+          isTest: true,
+        }),
+      ];
+      expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "--race", "./pricing/...", "--args", "-v"]);
     });
 
     it("a Go Test form configuration gets the directory as its target", () => {
@@ -1871,4 +2602,86 @@ it("nested Ruby scripts use their own source paths relative to their cwd", () =>
   } finally {
     spy.mockRestore();
   }
+});
+
+it("gutter targets and context of a ScalaTest file run its suite and one test on sbt", () => {
+  const content = [
+    "package com.acme.calc", // 0
+    "import org.scalatest.funsuite.AnyFunSuite", // 1
+    "", // 2
+    "class CalcTest extends AnyFunSuite {", // 3
+    '  test("adds numbers") {', // 4
+    "    assert(1 + 1 === 2)", // 5
+    "  }", // 6
+    "}", // 7
+  ].join("\n");
+  const input: ContextInput = {
+    root: ROOT,
+    path: `${ROOT}/src/test/scala/CalcTest.scala`,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "sbt", args: ["test"], isTest: true })],
+    content,
+    line: 4,
+  };
+  // The gutter's targets…
+  expect(fileTargets(input, content).map((t) => [t.kind, t.path.join("/")])).toEqual([
+    ["suite", "CalcTest"],
+    ["test", "CalcTest/adds numbers"],
+  ]);
+  // …and the context at the test produce the same run: sbt's `testOnly` with ScalaTest's filter.
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+  ]);
+});
+
+it("scopes one sbt command to the closest model project, even with different file and class names", () => {
+  const content = [
+    "package calc",
+    "class First extends munit.FunSuite {",
+    "  /*",
+    '  test("comment") {}',
+    "  */",
+    '  test("a.b (1)") {}',
+    "}",
+    "class Other extends org.scalatest.funsuite.AnyFunSuite {",
+    '  test("adds 1") {}',
+    "}",
+  ].join("\n");
+  const input = {
+    root: ROOT,
+    path: ROOT + "/libs/core/src/test/scala/First.scala",
+    content,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "./sbt", args: ["test"], isTest: true })],
+  };
+  const previous = useBuildModel.getState().model;
+  try {
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        gradle: [],
+        sbt: [
+          { dir: "", command: "./sbt", version: null, projects: [{ dir: "libs/core", id: "engine", root: false }] },
+        ],
+      },
+    });
+    expect(fileTargets(input, content).map((t) => t.line)).toEqual([1, 5, 7, 8]);
+    expect(produceContext({ ...input, line: 5 }, OPTIMISTIC)?.config?.args).toEqual([
+      'engine/testOnly calc.First -- "calc.First.a.b (1)"',
+    ]);
+    expect(produceContext({ ...input, line: 8 }, OPTIMISTIC)?.config?.args).toEqual([
+      'engine/testOnly calc.Other -- -t "adds 1"',
+    ]);
+  } finally {
+    useBuildModel.setState({ model: previous });
+  }
+});
+
+it("does not fall back to a file run for an unfilterable Scala test", () => {
+  const input = {
+    root: ROOT,
+    path: ROOT + "/src/test/scala/CalcTest.scala",
+    content: 'class CalcTest {\n  test("unknown") {}\n}',
+    line: 1,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "sbt", args: ["test"], isTest: true })],
+  };
+  expect(produceContext(input, OPTIMISTIC)).toBeNull();
 });

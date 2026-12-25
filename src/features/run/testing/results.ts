@@ -1,5 +1,6 @@
 /** Folds parser events into a results tree with aggregated statuses and counts. */
 import { tx } from "@/platform/i18n";
+import type { Comparison } from "./comparison";
 import type { TestEvent, TestLocation, TestStatus } from "./types";
 
 export interface TestNode {
@@ -11,6 +12,10 @@ export interface TestNode {
   own: TestStatus | null;
   durationMs?: number;
   reportName?: string;
+  /** Titles the test may have in the source instead of `name`, likeliest first. */
+  titles?: string[];
+  /** Expected and actual values the runner reported with the failure. */
+  comparison?: Comparison;
   location?: TestLocation;
   /** Output captured for this node: what it printed, then its failure details. */
   output: string[];
@@ -170,6 +175,8 @@ export class TestResults {
     if (source.own && (!target.own || source.own === "failed")) target.own = source.own;
     target.durationMs ??= source.durationMs;
     if (source.reportName !== undefined) target.reportName ??= source.reportName;
+    if (source.titles) target.titles ??= source.titles;
+    if (source.comparison) target.comparison ??= source.comparison;
     target.location ??= source.location;
     if (target.output.length === 0) {
       target.output = source.output;
@@ -197,15 +204,18 @@ export class TestResults {
           if (n.own !== "failed" || e.status === "failed") n.own = e.status;
           if (e.durationMs !== undefined) n.durationMs = e.durationMs;
           if (e.reportName !== undefined) n.reportName = e.reportName;
+          if (e.titles) n.titles = e.titles;
+          if (e.comparison) n.comparison = e.comparison;
           break;
         }
         case "location": {
           const n = this.node(e.path);
-          // A guessed declaration (Ruby or Django test) gives way to the real failure site.
+          // A guessed declaration (Ruby, Django or pytest test) gives way to the real failure site.
           if (
             !n.location ||
             (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest") ||
-            (n.location.resolve === "pythonModule" && e.location.resolve === "path")
+            (n.location.resolve === "pythonModule" && e.location.resolve === "path") ||
+            (n.location.test && n.location.line === undefined && e.location.line !== undefined)
           )
             n.location = e.location;
           break;

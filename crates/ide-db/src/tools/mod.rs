@@ -154,7 +154,7 @@ pub fn find_installs(tool: DbTool) -> Vec<ToolInstall> {
     for dir in dirs {
         for program in tool.programs() {
             let Some(found) = ide_core::process::find_executable(program, dir.as_os_str()) else { continue };
-            let real = dunce::canonicalize(&found).unwrap_or_else(|_| found.clone());
+            let real = ide_core::canonicalize(&found).unwrap_or_else(|_| found.clone());
             if seen.contains(&real) {
                 continue;
             }
@@ -206,8 +206,11 @@ fn capture(path: &Path, arg: &str) -> IdeResult<(bool, String)> {
         return Err(IdeError::not_found(format!("{} does not exist", path.display())));
     }
     let mut cmd = std::process::Command::new(path);
-    cmd.arg(arg).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    ide_core::process::prepare(&mut cmd);
+    ide_core::process::prepare_tool(&mut cmd, None)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| IdeError::invalid(format!("cannot run {}: {e}", path.display())))?;
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
@@ -474,14 +477,10 @@ pub async fn run(
         ),
         None => Stdio::null(),
     };
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    ide_core::process::prepare(cmd.as_std_mut());
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    let mut cmd = tokio::process::Command::from(ide_core::process::prepare_tool_async(cmd, Some(cancel)).await?);
+    cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     ide_core::process::own_group(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(|e| IdeError::invalid(format!("cannot start {}: {e}", program.display())))?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

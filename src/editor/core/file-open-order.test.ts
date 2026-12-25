@@ -139,6 +139,7 @@ describe("file open order", () => {
   });
 
   it("discards an earlier preview without replacing the newer preview", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const { started, response } = delayProvider();
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { preview: true, focus: false });
@@ -149,6 +150,27 @@ describe("file open order", () => {
     expect(openFilePaths(useTabs.getState())).toEqual(["/p/b.ts"]);
     expect(tabFor("/p/b.ts")?.preview).toBe(true);
     expect(activePath()).toBe("/p/b.ts");
+  });
+
+  it("keeps a busy preview when another input would replace it", async () => {
+    dispose = registerEditorKind({
+      kind: "test-review",
+      reusesPreviewTab: true,
+      component: () => null,
+      title: (input) => input.key,
+      isBusy: (input) => input.key === "draft",
+    });
+    const controller = setup();
+    const preview = (key: string) =>
+      controller.openInput({ kind: "test-review", key }, { preview: true, focus: false });
+    await preview("draft");
+    await preview("clean");
+    await preview("next");
+    const state = useTabs.getState();
+    expect(state.panes[state.activePane]!.tabs.map((t) => [t.input.key, t.preview])).toEqual([
+      ["draft", false],
+      ["next", true],
+    ]);
   });
 
   it("reuses one tab for kinds that ask for it while the preview tab is off", async () => {
@@ -182,6 +204,7 @@ describe("file open order", () => {
   });
 
   it("keeps an earlier regular file without removing the newer preview", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const { started, response } = delayProvider();
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { focus: false });
@@ -223,6 +246,7 @@ describe("file open order", () => {
   });
 
   it("promotes an admitted preview when the same file is opened explicitly", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const controller = setup();
     await controller.openFile("/p/a.ts", { preview: true, focus: false });
     const tabId = tabFor("/p/a.ts")!.id;
@@ -351,6 +375,7 @@ describe("file open order", () => {
         return { kind: "image", key: "image:/p/a.ts", path };
       },
     });
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { preview: true, focus: false });
     await started.promise;

@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
+import { deleteCharBackward, history, indentLess, insertNewlineAndIndent, undo } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
@@ -18,7 +18,7 @@ import {
   selectLineAtCaret,
   unselectOccurrence,
 } from "./editing";
-import { caretExtension, pasteReindentFilter } from "./prefs";
+import { CARET_BLINK_RESUME_MS, caretExtension, pasteReindentFilter } from "./prefs";
 import { closesStringAt, skipClosingQuote } from "./smartKeys";
 import {
   collapseAllEffects,
@@ -32,7 +32,7 @@ import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
 import { validateEditorExtras } from "@/platform/editorSettings";
-import { commentTokens } from "./languages";
+import { commentTokens, findLanguageDescription, loadSupport } from "./languages";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -75,6 +75,8 @@ const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const java = await languages.find((l) => l.name === "Java")!.load();
 const rust = await languages.find((l) => l.name === "Rust")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
+/** With the app's own Enter rules, which `yaml` lacks. */
+const appYaml = (await loadSupport(findLanguageDescription("YAML", "test.yaml")!))!;
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 const json = await languages.find((l) => l.name === "JSON")!.load();
 
@@ -314,6 +316,22 @@ describe("occurrences", () => {
     expect(show(v)).toBe("[foo] [foo]bar foo");
   });
 
+  it("does not extend a selection into an overlapping match when wrapping", () => {
+    const v = make("ban[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("none");
+    expect(show(v)).toBe("ban[ana]");
+    v.dispatch(v.state.replaceSelection("X"));
+    expect(v.state.doc.toString()).toBe("banX");
+  });
+
+  it("still adds an adjacent match on wrap", () => {
+    const v = make("ana[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[ana][ana]");
+  });
+
   it("reports nothing found once, then searches from the top", () => {
     const v = make("foo x [foo]");
     expect(nextOccurrence(v)).toBe("notFound");
@@ -325,6 +343,34 @@ describe("occurrences", () => {
     const v = make("a|b abc ab");
     selectAllOccurrences(v);
     expect(show(v)).toBe("[ab] abc [ab]");
+  });
+
+  it("selects complete words containing supplementary letters from a caret", () => {
+    const v = make("𠮷|田 田 𠮷田");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("selects the full word even from inside its first surrogate pair", () => {
+    const v = make("𠮷田 田 𠮷田");
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(nextOccurrence(v)).toBe("selected");
+    expect(show(v)).toBe("[𠮷田] 田 𠮷田");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("keeps a supplementary letter at the end of the word", () => {
+    const v = make("田|𠮷 田 田𠮷");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[田𠮷] 田 [田𠮷]");
+  });
+
+  it("skips matches next to supplementary letters or digits but not emoji", () => {
+    const v = make("f|oo 𠮷foo foo𝟙 😀foo");
+    nextOccurrence(v);
+    nextOccurrence(v);
+    expect(show(v)).toBe("[foo] 𠮷foo foo𝟙 😀[foo]");
   });
 
   it("⌃⇧G keeps the whole-word run going", () => {
@@ -398,7 +444,7 @@ describe("Delete to Word Start", () => {
 describe('in Different "CamelHumps" Mode', () => {
   function run(text: string, op: Parameters<typeof inDifferentHumpsMode>[0], camelHumps: boolean, times = 1) {
     const v = make(text);
-    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, camelHumps)(v);
+    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, { camelHumps, stops: "current" })(v);
     return show(v);
   }
 
@@ -439,8 +485,8 @@ describe('in Different "CamelHumps" Mode', () => {
   it("does not delete in a read-only editor", () => {
     for (const camelHumps of [false, true]) {
       const v = make("foo|Bar", EditorState.readOnly.of(true));
-      expect(inDifferentHumpsMode("deleteToStart", camelHumps)(v)).toBe(false);
-      expect(inDifferentHumpsMode("deleteToEnd", camelHumps)(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToStart", { camelHumps, stops: "current" })(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToEnd", { camelHumps, stops: "current" })(v)).toBe(false);
       expect(show(v)).toBe("foo|Bar");
     }
   });
@@ -539,6 +585,69 @@ describe("paste reformatting", () => {
     insertNewlineAndIndent(single);
     paste(single, "test4: yyy");
     expect(single.state.doc.toString()).toBe(`${block}\n    test4: yyy`);
+  });
+
+  describe.each(["indentEachLine", "indentBlock"] as const)("YAML nesting (%s)", (mode) => {
+    /** Pastes at `^`: `make` reads the `|` of a block scalar as a caret. */
+    const pasteYaml = (text: string, clip: string, enter = false) => {
+      const at = text.indexOf("^");
+      const v = make("", [appYaml, pasteReindentFilter(mode)]);
+      v.dispatch({ changes: { from: 0, insert: text.replace("^", "") }, selection: { anchor: at } });
+      if (enter) insertNewlineAndIndent(v);
+      paste(v, clip);
+      return v.state.doc.toString();
+    };
+
+    it("keeps a paste inside an empty key that has a sibling below", () => {
+      expect(pasteYaml("a:\n  b:^\n  c: 1", "p: 1", true)).toBe("a:\n  b:\n    p: 1\n  c: 1");
+      expect(pasteYaml("a:\n  b:\n    ^\n  c: 1", "p:\n  q: 1\nr: 2")).toBe(
+        "a:\n  b:\n    p:\n      q: 1\n    r: 2\n  c: 1",
+      );
+    });
+
+    it.each([
+      ["a script", "run: |\n  c\n  d", "run: |\n      c\n      d"],
+      ["a script in a list item", "- run: |\n    c\n    d", "- run: |\n        c\n        d"],
+      ["a script that starts with a dash", "- run: >-\n    - c", "- run: >-\n        - c"],
+      ["a script and the keys after it", "- run: |\n      c\n    env: 1", "- run: |\n        c\n      env: 1"],
+      ["a script and the items after it", "- run: |\n      c\n  - d: 1", "- run: |\n        c\n    - d: 1"],
+      ["a script and the key after its list", "run: |\n      c\n    d: 1", "run: |\n      c\n    d: 1"],
+    ])("keeps the nesting of %s", (_name, clip, expected) => {
+      expect(pasteYaml("a:\n  b:\n    ^", clip)).toBe(`a:\n  b:\n    ${expected}`);
+    });
+
+    it("keeps the keys of a pasted list item in the item", () => {
+      const doc = "a:\n  - b: 1\n  ^";
+      expect(pasteYaml(doc, "- p: 1\n  q: 2")).toBe("a:\n  - b: 1\n  - p: 1\n    q: 2");
+      expect(pasteYaml(doc, "- p: 1\n  q:\n  - 2")).toBe("a:\n  - b: 1\n  - p: 1\n    q:\n    - 2");
+      expect(pasteYaml(doc, "- p: 1\n    q: 2\n  - r: 3")).toBe("a:\n  - b: 1\n  - p: 1\n    q: 2\n  - r: 3");
+    });
+
+    it("pastes a list item or a key after a block scalar, not into it", () => {
+      const doc = "a:\n  - run: |\n      b\n";
+      const step = "- run: |\n    c\n    d";
+      for (const tail of ["", "\nz: 1"]) {
+        expect(pasteYaml(`${doc}  ^${tail}`, step)).toBe(`${doc}  - run: |\n      c\n      d${tail}`);
+        expect(pasteYaml(`${doc}    ^${tail}`, "env: 1")).toBe(`${doc}    env: 1${tail}`);
+      }
+    });
+
+    it("treats # and dashes as text inside a block scalar", () => {
+      expect(pasteYaml("run: |\n  a\n  ^\n  b", "    c\n  # d")).toBe("run: |\n  a\n  c\n  # d\n  b");
+      expect(pasteYaml("- |\n  ^", "c <<E\n- d: 1\nE")).toBe("- |\n  c <<E\n  - d: 1\n  E");
+    });
+
+    it.each([
+      ["a:\n  - b: ^", "x\n    c: y\n  - b: z", "a:\n  - b: x\n    c: y\n  - b: z"],
+      ["a:\n    - x^", "\n    - y\n    - z", "a:\n    - x\n    - y\n    - z"],
+      ["a:\n  b: 1\n    ^\n  d: 1", "c: 2", "a:\n  b: 1\n  c: 2\n  d: 1"],
+      ["a:\n  b:\n      ^\n    c: 1", "d: 1", "a:\n  b:\n    d: 1\n    c: 1"],
+      ["a:\n  b:\n    ^\n  c: 1", "- d: 1", "a:\n  b:\n  - d: 1\n  c: 1"],
+      ["a:\n  b: |\n    c\n  ^\n    d", "e", "a:\n  b: |\n    c\n    e\n    d"],
+      ["a:\n  b: 1\n^c: 2", "  d: 3\n", "a:\n  b: 1\n  d: 3\nc: 2"],
+    ])("leaves a paste into %j that already fits", (text, clip, expected) => {
+      expect(pasteYaml(text, clip)).toBe(expected);
+    });
   });
 });
 
@@ -679,8 +788,43 @@ describe("overwrite mode", () => {
     expect(show(v)).toBe("abXYZ|\nx");
   });
 
-  it("overwrites a whole surrogate pair after the caret", () => {
+  it.each(["你", "😀", ""])("overwrites only the IME commit %j, leaving previews reversible", async (commit) => {
+    const v = make("|abc", [overwriteField, history()]);
+    toggleOverwrite(v);
+    const composition = (type: string, data: string) =>
+      v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    composition("compositionstart", "");
+    for (const text of ["ni", commit]) {
+      composition("compositionupdate", text);
+      const to = v.state.selection.main.head;
+      const insert = () =>
+        v.state.update({
+          changes: { from: 0, to, insert: text },
+          selection: { anchor: text.length },
+          userEvent: "input.type.compose",
+        });
+      if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, to, text, insert))) v.dispatch(insert());
+    }
+    composition("compositionend", commit);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(show(v)).toBe(commit ? commit + "|bc" : "|abc");
+    if (commit) {
+      undo(v);
+      expect(show(v)).toBe("|abc");
+    }
+  });
+
+  it("overwrites one code point per typed character without splitting surrogate pairs", () => {
     for (const [text, typed, after] of [
+      ["|abc", "😀", "😀|bc"],
+      ["|abc", "𠮷", "𠮷|bc"],
+      ["|abcd", "👩‍💻", "👩‍💻|d"],
+      ["|abc", "🇨🇦", "🇨🇦|c"],
+      ["|abc", "e\u0301", "e\u0301|c"],
+      ["|ab\n|😀c", "😀", "😀|b\n😀|c"],
+      ["|😀bc", "XY", "XY|c"],
+      ["|a😀bc", "𠮷XY", "𠮷XY|c"],
+      ["|a\nb", "😀X", "😀X|\nb"],
       ["|😀b", "A", "A|b"],
       ["|ab😀c", "XYZ", "XYZ|c"],
       ["|是\u200D全角", "非", "非|\u200D全角"],
@@ -698,6 +842,41 @@ describe("overwrite mode", () => {
     v.dispatch({ selection: { anchor: 1 } });
     v.state.facet(EditorView.inputHandler).some((h) => h(v, 1, 1, "", () => v.state.update({})));
     expect(v.state.doc.toString()).toBe("😀b");
+  });
+});
+
+describe("caret blink", () => {
+  const caret = (appearance: object) => caretExtension(validateEditorExtras({ appearance }));
+  const scrolling = (v: EditorView) => v.dom.classList.contains("cm-openidea-scrolling");
+
+  it("does not blink while the editor scrolls, and blinks again shortly after", () => {
+    vi.useFakeTimers();
+    try {
+      const v = make("ab|c", caret({ caretBlinking: true }));
+      v.scrollDOM.dispatchEvent(new Event("scroll"));
+      expect(scrolling(v)).toBe(true);
+      // Each scroll event starts the pause again.
+      vi.advanceTimersByTime(CARET_BLINK_RESUME_MS - 10);
+      v.scrollDOM.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(CARET_BLINK_RESUME_MS - 10);
+      expect(scrolling(v)).toBe(true);
+      vi.advanceTimersByTime(10);
+      expect(scrolling(v)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is only in an editor whose caret blinks, and clears the pause when reconfigured away", () => {
+    const still = make("ab|c", caret({ caretBlinking: false }));
+    still.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(scrolling(still)).toBe(false);
+    const slot = new Compartment();
+    const v = make("ab|c", slot.of(caret({ caretBlinking: true })));
+    v.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(scrolling(v)).toBe(true);
+    v.dispatch({ effects: slot.reconfigure([]) });
+    expect(scrolling(v)).toBe(false);
   });
 });
 
@@ -844,5 +1023,59 @@ describe("smooth caret", () => {
     expect(block.state.selection.ranges.every((r) => r.empty)).toBe(true);
     expect(glides(block)).toBe(false);
     q.release();
+  });
+
+  it("does not cancel an in-flight or pending click glide on unrelated non-selection updates", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+
+    // Pending click measure survives a non-selection update before measure runs.
+    p.press();
+    v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+    v.dispatch({ effects: [] });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    p.release();
+
+    // In-flight glide animation is not cancelled by a non-selection update (e.g. LSP/decoration refresh).
+    const caretEl = v.scrollDOM.querySelector(".cm-cursor") as HTMLElement;
+    const cancelled: string[] = [];
+    (caretEl as unknown as { getAnimations: () => Animation[] }).getAnimations = () => [
+      { transitionProperty: "left", cancel: () => cancelled.push("left") } as unknown as Animation,
+    ];
+    v.dispatch({ effects: [] });
+    expect(cancelled).toEqual([]);
+    expect(glides(v)).toBe(true);
+
+    // A document change still cancels the glide immediately.
+    v.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(cancelled).toEqual(["left"]);
+    expect(glides(v)).toBe(false);
+  });
+
+  it("commits transition styles on existing carets when re-enabling glide after typing", () => {
+    const v = smoothCaret();
+    const win = v.dom.ownerDocument.defaultView!;
+    // Ensure a cursor element exists before typing disables glide.
+    v.dispatch({ selection: { anchor: 1 } });
+    measure(v);
+    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(false);
+
+    const spy = vi.spyOn(win, "getComputedStyle");
+    try {
+      const p = pointer(v);
+      p.press();
+      v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+      p.release();
+      measure(v);
+      expect(glides(v)).toBe(true);
+      const caretEl = v.scrollDOM.querySelector(".cm-cursor");
+      expect(caretEl).not.toBeNull();
+      expect(spy).toHaveBeenCalledWith(caretEl);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

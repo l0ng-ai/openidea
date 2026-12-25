@@ -5,6 +5,7 @@ import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api"
 import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
 import {
+  diagnosticMarks,
   diagnosticsAt,
   diagnosticsExtension,
   diagnosticsFor,
@@ -113,6 +114,19 @@ describe("toLintDiagnostics", () => {
   });
 });
 
+describe("diagnosticMarks", () => {
+  const doc = Text.of(["import java.util.List;", "let x = 1;"]);
+
+  it("marks an unused-code warning, as IDEA does, but not an unused-code info or hint", () => {
+    const lint = toLintDiagnostics(doc, [
+      d(0, 7, 21, "warning", { unnecessary: true, message: "The import java.util.List is never used" }),
+      d(0, 0, 6, "info", { unnecessary: true, message: "Unused import `java.util.List`" }),
+      d(1, 4, 5, "hint", { unnecessary: true, message: "x is declared but never read" }),
+    ]);
+    expect(diagnosticMarks(lint).map((m) => [m.from, m.severity])).toEqual([[7, "warning"]]);
+  });
+});
+
 describe("editor diagnostics in a view", () => {
   it("marks a problem that has no text to underline", async () => {
     const path = "/p/eof.php";
@@ -215,5 +229,145 @@ describe("editor diagnostics in a view", () => {
     expect(getComputedStyle(warning as Element).paddingBlock).toBe("calc(0.5 * (1lh - 1em))");
     view.destroy();
     setFileDiagnostics(path, "eslint", []);
+  });
+});
+
+describe("java unresolved type references", () => {
+  const unresolved = (over: Partial<Diagnostic> = {}): Diagnostic => ({
+    ...d(1, 4, 8, "error"),
+    message: "List cannot be resolved to a type",
+    source: "jdtls",
+    ...over,
+  });
+
+  it.each([
+    { server: "jdtls", source: "Java", code: "16777218", message: "List cannot be resolved to a type" },
+    {
+      server: "java-analyzer",
+      source: "java-analyzer",
+      code: "unresolved-type",
+      message: "Cannot resolve type `List`",
+    },
+  ])("greys only the unresolved type until $server clears the diagnostic", async (problem) => {
+    const path = "/p/Example.java";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "class Example {\n    List values;\n    Map other;\n}",
+        extensions: [lspDoc.of({ doc: 1, path, language: "java" } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    // Only `List` misses an import; `Map` resolves from the same package.
+    setFileDiagnostics(path, problem.server, [unresolved(problem)]);
+    await Promise.resolve();
+    const marks = view.contentDOM.querySelectorAll(".cm-lintRange");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]!.className).toContain("cm-lsp-unresolved-type");
+    expect(marks[0]!.className).toContain("cm-lintRange-error");
+    // Adding the import resolves the type: a new list without the error restores the colour.
+    setFileDiagnostics(path, problem.server, []);
+    await Promise.resolve();
+    expect(view.contentDOM.querySelector(".cm-lsp-unresolved-type")).toBeNull();
+    view.destroy();
+  });
+
+  it("greys nothing while the server starts, and no other analysis but the unresolved type", async () => {
+    const path = "/p/Index.java";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "class Example {\n    List values;\n}",
+        extensions: [lspDoc.of({ doc: 1, path, language: "java" } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    // Starting up or indexing: no diagnostics published yet.
+    await Promise.resolve();
+    expect(view.contentDOM.querySelector(".cm-lsp-unresolved-type")).toBeNull();
+    // An unused declaration (an Unnecessary hint) and an unrelated problem keep their own classes.
+    setFileDiagnostics(path, "jdtls", [
+      d(1, 4, 10, "hint", { unnecessary: true, message: "never used" }),
+      d(0, 0, 5, "warning", { message: "problem" }),
+    ]);
+    await Promise.resolve();
+    expect(view.contentDOM.querySelector(".cm-lsp-unresolved-type")).toBeNull();
+    expect(view.contentDOM.querySelector(".cm-lsp-unnecessary")).not.toBeNull();
+    view.destroy();
+    setFileDiagnostics(path, "jdtls", []);
+  });
+
+  it("applies to Java documents only, and leaves unused imports to their own highlighting", async () => {
+    const path = "/p/Script.py";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "from java.util import List\nList values",
+        extensions: [lspDoc.of({ doc: 1, path, language: "python" } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    setFileDiagnostics(path, "jdtls", [unresolved()]);
+    await Promise.resolve();
+    expect(view.contentDOM.querySelector(".cm-lsp-unresolved-type")).toBeNull();
+    view.destroy();
+    // An unused import stays on the Unnecessary mark; an unresolved import is not a type reference.
+    const java = "/p/Imports.java";
+    const imports = new EditorView({
+      state: EditorState.create({
+        doc: "import java.util.Listx;\nimport java.util.List;\nclass Example {}",
+        extensions: [lspDoc.of({ doc: 1, path: java, language: "java" } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    setFileDiagnostics(java, "jdtls", [
+      d(0, 7, 22, "error", { message: "The import java.util.Listx cannot be resolved" }),
+      d(1, 7, 21, "warning", { unnecessary: true, message: "The import java.util.List is never used" }),
+    ]);
+    await Promise.resolve();
+    const used = imports.contentDOM.querySelector(".cm-lintRange-warning");
+    expect(used?.className).toContain("cm-lsp-unnecessary");
+    expect(used?.className).not.toContain("cm-lsp-unresolved-type");
+    const missing = imports.contentDOM.querySelector(".cm-lintRange-error");
+    expect(missing?.className).not.toContain("cm-lsp-unresolved-type");
+    imports.destroy();
+    setFileDiagnostics(path, "jdtls", []);
+    setFileDiagnostics(java, "jdtls", []);
+  });
+
+  it("clears cached diagnostics on project switch, close, and remote loss", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useRemote } = await import("@/platform/remote");
+    const proj = (root: string) => ({ name: root, root, trusted: true, isGit: false, settings: {} }) as never;
+    const stop = installDiagnosticsEvents();
+    const path = "/a/App.java";
+    const notified = vi.fn();
+    const unsub = subscribeDiagnostics(path, notified);
+    try {
+      useProject.setState({ project: proj("/a") });
+      emitLocalIdeEvent({ type: "diagnostics", path, source: "java-analyzer", items: [d(0, 0, 4)] });
+      expect(diagnosticsFor(path)).toHaveLength(1);
+
+      notified.mockClear();
+      useProject.setState({ project: proj("/b") });
+      expect(diagnosticsFor(path)).toEqual([]);
+      expect(notified).toHaveBeenCalled();
+
+      const session = {
+        host: "Ubuntu",
+        root: "/b",
+        os: "linux",
+        target: { kind: "ssh" as const, config: "s1" },
+        commands: [],
+      };
+      useRemote.setState({ session, lost: null });
+      emitLocalIdeEvent({ type: "diagnostics", path, source: "java-analyzer", items: [d(0, 0, 4)] });
+      expect(diagnosticsFor(path)).toHaveLength(1);
+
+      useRemote.setState({ lost: session.host });
+      expect(diagnosticsFor(path)).toEqual([]);
+    } finally {
+      unsub();
+      stop();
+      useProject.setState({ project: null });
+      useRemote.setState({ session: null, lost: null });
+    }
   });
 });

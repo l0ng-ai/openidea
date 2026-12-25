@@ -1,7 +1,7 @@
 /**
  * Container log in a regular CodeMirror 6 Editor Tab (`DOCKER_LOG_EDITOR_KIND`),
  * with log syntax highlighting, line numbers, Timestamps & Soft-wrap toggles,
- * Find (`⌘F`) and font zoom (`⌘=` / `⌘-` / `⌘0`), matching `PluginLogEditor`.
+ * Scroll to End, Find (`⌘F`) and font zoom (`⌘=` / `⌘-` / `⌘0`), matching `PluginLogEditor`.
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Channel } from "@tauri-apps/api/core";
@@ -14,6 +14,7 @@ import { findExtension, findResultLines, findScope, type FindOptions } from "@/e
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { logLanguage } from "@/editor/core/cm/log";
+import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
 import { openideaTheme } from "@/editor/core/cm/theme";
@@ -58,14 +59,6 @@ export function openContainerLogInEditor(conn: string, container: DockerContaine
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
 
-function boundedLog(text: string): string {
-  let result = text.slice(-(1 << 20));
-  if (/^[\uDC00-\uDFFF]/.test(result)) result = result.slice(1);
-  const lines = result.split("\n");
-  if (lines.length > 5000) result = lines.slice(-5000).join("\n");
-  return result;
-}
-
 function isActionStroke(stroke: string | null, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
 }
@@ -95,6 +88,8 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
   }, []);
   const [timestamps, setTimestamps] = useState(false);
   const [wrap, setWrap] = useState<boolean>(initialWrap);
+  // Scroll to End: follows new output; scrolling up turns it off, back to the end turns it on.
+  const [follow, setFollow] = useState(true);
   const [find, setFind] = useState<{ seq: number } | null>(null);
   const [viewGen, setViewGen] = useState(0);
 
@@ -108,6 +103,11 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
   const viewRef = useRef<EditorView | null>(null);
   const wrapSlotRef = useRef(new Compartment());
   const stickRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const setFollowing = (on: boolean) => {
+    stickRef.current = on;
+    setFollow(on);
+  };
   const receivedRef = useRef(false);
   const findOpenRef = useRef(false);
   const findWatchersRef = useRef(new Set<(u: { docChanged: boolean; selectionSet: boolean }) => void>());
@@ -229,7 +229,18 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
 
     const onScroll = () => {
       const el = view.scrollDOM;
-      stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+      const movedUp = el.scrollTop < lastScrollTopRef.current;
+      // A sideways scroll (long lines, a Find reveal) is not the reader leaving or reaching the end.
+      if (el.scrollTop === lastScrollTopRef.current) return;
+      lastScrollTopRef.current = el.scrollTop;
+      const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+      if (movedUp && !atEnd) setFollowing(false);
+      else if (!movedUp && atEnd) setFollowing(true);
+      else if (!movedUp && stickRef.current && !findOpenRef.current) {
+        // Lines measured taller after the pin leave a following view short of the end: pin again.
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      }
     };
     view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
 
@@ -372,7 +383,6 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
     if (!view) return;
     receivedRef.current = false;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: tx("Waiting for output…") } });
-    stickRef.current = true;
     let stopped = false;
     let buffer: string[] = [];
     let frame = 0;
@@ -380,12 +390,11 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
     const append = (chunk: string) => {
       if (stopped || !viewRef.current) return;
       const v = viewRef.current;
-      const previous = receivedRef.current ? v.state.doc.toString() : "";
+      const keep = receivedRef.current;
       receivedRef.current = true;
-      const joined = previous ? `${previous}\n${chunk}` : chunk;
-      const result = boundedLog(joined);
+      const text = keep && v.state.doc.length ? `\n${chunk}` : chunk;
       const stick = stickRef.current;
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: result } });
+      v.dispatch({ changes: boundedAppend(v.state, text, keep) });
       if (stick && !findOpenRef.current) v.scrollDOM.scrollTop = v.scrollDOM.scrollHeight;
     };
 
@@ -428,6 +437,13 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
     });
   };
 
+  const toggleFollow = () => {
+    const view = viewRef.current;
+    const next = !stickRef.current;
+    setFollowing(next);
+    if (view && next) view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
+  };
+
   return (
     <div ref={rootRef} className={logStyles.pane} onKeyDown={onKeyDown}>
       <div className={logStyles.toolbar}>
@@ -435,6 +451,7 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
         <Toggle checked={wrap} onChange={setWrap} label="Soft-wrap" aria-label="Soft-wrap" />
         <span className={logStyles.flex} />
         <IconButton icon="search" size="small" title="Find in Logs" onClick={openFind} />
+        <IconButton icon="scroll-to-end" size="small" title="Scroll to End" pressed={follow} onClick={toggleFollow} />
         <IconButton icon="trash" size="small" title="Clear" onClick={clearLogs} />
       </div>
       {find && <FindPanel target={findTarget} version={viewGen} replace={false} seq={find.seq} onClose={closeFind} />}

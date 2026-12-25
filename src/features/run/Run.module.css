@@ -440,13 +440,19 @@
 }
 .stopCount {
   position: absolute;
-  right: 6px;
-  bottom: 3px;
+  right: 14%;
+  bottom: 7%;
+  /* The button's fill masks the glyph's bottom-right corner, leaving a notch for the count. */
+  padding: 4px 0 0 1px;
   font-size: var(--fs-tiny);
   font-weight: 600;
   line-height: 1;
   color: var(--fg-on-accent, white);
+  background: var(--danger);
   pointer-events: none;
+}
+.stopButton:hover .stopCount {
+  filter: brightness(0.94);
 }
 .widgetStopping {
   display: inline-flex;
@@ -467,6 +473,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* The chosen run device is no longer connected. */
+.widgetName[data-disconnected] {
+  color: var(--fg-muted);
 }
 .widgetIcon {
   color: var(--fg-subtle);
@@ -559,6 +569,7 @@
   max-width: 35%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-faint);
   font-size: var(--fs-small);
 }
@@ -632,7 +643,6 @@
   font: inherit;
   color: inherit;
   text-align: start;
-  cursor: pointer;
   user-select: none;
 }
 .chooserGroup:hover {
@@ -658,10 +668,18 @@
   flex-direction: column;
 }
 .editBody {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   height: min(520px, calc(100vh - 200px));
   min-height: 0;
+}
+.editFloatingToast {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 3;
+  max-width: min(360px, calc(100% - 24px));
 }
 .editSplit {
   flex: 1;
@@ -705,6 +723,22 @@
 }
 .editItem:hover {
   background: var(--bg-hover);
+}
+.editItemDragging {
+  opacity: 0.55;
+}
+.editItemDropTarget,
+.editItemDropTarget:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.editDisclosure {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
 }
 .editItemSelected,
 .editItemSelected:hover {
@@ -773,6 +807,16 @@
 }
 .formHeader > .field {
   grid-column: 1 / -1;
+}
+/* WebKit lays a scrolling subgrid's items on the parent's tracks without taking its scrollbar
+   off them, so the scrollbar (10px, global.css) covered the controls at the end of each row
+   (#10433). The options reach into a gutter the parent keeps free, and the scrollbar takes it;
+   engines that follow the spec count the gutter as the edge items' margin, to the same effect. */
+html[data-os="macos"] .configFields:not(.configFieldsTomcat) {
+  padding-inline-end: 10px;
+}
+html[data-os="macos"] .configFields:not(.configFieldsTomcat) > .formSettings {
+  margin-inline-end: -10px;
 }
 /* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
    header and the options share a fixed label column instead. */
@@ -1334,6 +1378,27 @@ html[data-os="linux"] .formSettings {
 .userInput {
   color: var(--ansi-green);
 }
+/* What an input method is composing, before it commits. */
+.inputComposition {
+  text-decoration: underline;
+}
+/* Receives typed input (input methods compose only in an editable element); drawn by the console. */
+.inputSink {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  overflow: hidden;
+  resize: none;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  font: inherit;
+}
 .inputCaret {
   display: inline-block;
   width: 1px;
@@ -1343,7 +1408,7 @@ html[data-os="linux"] .formSettings {
   background: transparent;
 }
 
-.console:focus .inputCaret {
+.console:focus-within .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
 }
@@ -1887,4 +1952,48 @@ html[data-os="linux"] .formSettings {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+:global(:root[data-form-factor="phone"]) .chooserViewport {
+  flex: 1;
+}
+:global(:root[data-form-factor="phone"]) .chooserShortcut,
+:global(:root[data-form-factor="phone"]) .chooserMnemonic {
+  display: none;
+}
+
+/* Pair Devices Using Wi-Fi: a label above each field. */
+.pairField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.pairHint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pairError {
+  color: var(--danger);
+  white-space: pre-wrap;
+}
+
+/* A folded command line: its program and ` ...` (IDEA's command line folding). */
+.commandFold {
+  padding-inline: 2px 6px;
+}
+/* Folds an expanded command line again from its end, as IDEA's gutter marks a fold's end too. */
+.commandFoldEnd {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-3);
+  margin-inline-start: 1ch;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-faint);
+  vertical-align: middle;
+}
+.commandFoldEnd:hover {
+  color: var(--fg);
+  background: var(--bg-fold-placeholder);
 }

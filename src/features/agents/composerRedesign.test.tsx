@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
@@ -6,6 +7,9 @@ import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 
 const ipcMocks = vi.hoisted(() => ({
   ghPrList: vi.fn(),
+  get agentConversation(): ReturnType<typeof conversationOf> {
+    return conversationOf(this.agentEntries);
+  },
   agentEntries: vi.fn(),
   findFiles: vi.fn(),
   findDirs: vi.fn(),
@@ -17,6 +21,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       ghPrList: (...args: unknown[]) => ipcMocks.ghPrList(...args),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: (...args: unknown[]) => ipcMocks.agentEntries(...args),
       findFiles: (...args: unknown[]) => ipcMocks.findFiles(...args),
       findDirs: (...args: unknown[]) => ipcMocks.findDirs(...args),
@@ -27,8 +34,20 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { Composer } from "./Composer";
 import { ConfigPickers } from "./ConfigPickers";
 import { normalizeWorktreePath, selectReusableWorktrees } from "./HomeEditor";
-import { completionAt, emptyDraft, indentLineChange, insideFencedBlock, listContinuationAt } from "./composerModel";
-import { setCaret, textOf, typeIn } from "./composerTesting";
+import {
+  completionAt,
+  emptyDraft,
+  fenceAutoCreateAfterInsert,
+  fenceAutoCreateAt,
+  fenceBlockDeleteAt,
+  fenceExitAfterAt,
+  fenceExitBeforeAt,
+  fenceForwardDeleteAt,
+  indentLineChange,
+  insideFencedBlock,
+  listContinuationAt,
+} from "./composerModel";
+import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import {
   composerDraft,
   deleteStashedPrompt,
@@ -101,6 +120,80 @@ describe("composerModel markdown & code-block ergonomics", () => {
     });
     // Inside a fenced block, list continuation does not trigger.
     expect(listContinuationAt("```md\n- item", 12)).toBeNull();
+  });
+
+  it("auto-creates a code block when the third backtick lands, and only then", () => {
+    expect(fenceAutoCreateAfterInsert("``", 2, "```", 3)).toEqual({ from: 0, to: 3, insert: "```\n\n```", caret: 4 });
+    expect(fenceAutoCreateAfterInsert("text\n``", 7, "text\n```", 8)).toEqual({
+      from: 5,
+      to: 8,
+      insert: "```\n\n```",
+      caret: 9,
+    });
+    // Not after other text on the line, not mid-line, not inside an open fence, and not when
+    // the next line already closes a block.
+    expect(fenceAutoCreateAfterInsert("`", 1, "``", 2)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``x", 2, "``xx", 3)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``", 0, "``", 1)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("```ts\n``", 9, "```ts\n```", 10)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``", 2, "```\n```", 3)).toBeNull();
+  });
+
+  it("auto-creates a code block on keydown when two backticks precede the caret at line end", () => {
+    expect(fenceAutoCreateAt("``", 2)).toEqual({ from: 0, to: 2, insert: "```\n\n```", caret: 4 });
+    expect(fenceAutoCreateAt("text\n``", 7)).toEqual({ from: 5, to: 7, insert: "```\n\n```", caret: 9 });
+    expect(fenceAutoCreateAt("`", 1)).toBeNull();
+    expect(fenceAutoCreateAt("``x", 2)).toBeNull();
+    expect(fenceAutoCreateAt("```ts\n``", 8)).toBeNull();
+    expect(fenceAutoCreateAt("``\n```", 2)).toBeNull();
+  });
+
+  it("removes an auto-created code block as one unit on Backspace", () => {
+    // On the empty middle line.
+    expect(fenceBlockDeleteAt("```\n\n```", 4)).toEqual({ from: 0, to: 8, insert: "", caret: 0 });
+    // At the end of the opening fence: no stray closing fence.
+    expect(fenceBlockDeleteAt("```\n\n```\nafter", 3)).toEqual({ from: 0, to: 8, insert: "", caret: 0 });
+    // Elsewhere, Backspace deletes one character as usual.
+    expect(fenceBlockDeleteAt("``\n", 2)).toBeNull();
+    expect(fenceBlockDeleteAt("plain", 5)).toBeNull();
+    // Removing an empty line right after a fenced block deletes only that newline, keeping the block intact.
+    expect(fenceBlockDeleteAt("```\ncode\n```\n", 13)).toEqual({ from: 12, to: 13, insert: "", caret: 8 });
+    // Backspace at the start of a non-empty line after the block does not merge into the closing fence.
+    expect(fenceBlockDeleteAt("```\ncode\n```\nafter", 13)).toEqual({ from: 13, to: 13, insert: "", caret: 13 });
+    // Backspace at the start of a non-empty block's first code line does not break the opening fence.
+    expect(fenceBlockDeleteAt("```\ncode\n```", 4)).toEqual({ from: 4, to: 4, insert: "", caret: 4 });
+  });
+
+  it("guards forward Delete on the line immediately before a fenced block", () => {
+    // Empty line before the block: removes just that empty line.
+    expect(fenceForwardDeleteAt("\n```\ncode\n```", 0)).toEqual({ from: 0, to: 1, insert: "", caret: 0 });
+    // Non-empty line before the block: does not merge into the opening fence.
+    expect(fenceForwardDeleteAt("intro\n```\ncode\n```", 5)).toEqual({ from: 5, to: 5, insert: "", caret: 5 });
+    // Mid-line or unrelated text: leaves Delete alone.
+    expect(fenceForwardDeleteAt("intro\n```\ncode\n```", 2)).toBeNull();
+    expect(fenceForwardDeleteAt("plain", 5)).toBeNull();
+  });
+
+  it("exits before a fenced code block on ArrowLeft at the start of its first code line", () => {
+    // At the start of the document: inserts a blank line above the block.
+    expect(fenceExitBeforeAt("```\n\n```", 4)).toEqual({ from: 0, to: 0, insert: "\n", caret: 0 });
+    // With a line before the block: jumps to that line's end without editing text.
+    expect(fenceExitBeforeAt("intro\n```\ncode\n```", 10)).toEqual({ from: 10, to: 10, insert: "", caret: 5 });
+    // Mid-line inside the code block: leaves normal ArrowLeft alone.
+    expect(fenceExitBeforeAt("```\ncode\n```", 6)).toBeNull();
+    // On the whole line (ArrowUp): exits before the block from mid-line too.
+    expect(fenceExitBeforeAt("```\ncode\n```", 6, true)).toEqual({ from: 0, to: 0, insert: "\n", caret: 0 });
+    expect(fenceExitBeforeAt("plain", 0)).toBeNull();
+  });
+
+  it("exits after a fenced code block on ArrowRight at line end or ArrowDown on its last code line", () => {
+    // At the end of the document: inserts a blank line below the block.
+    expect(fenceExitAfterAt("```\ncode\n```", 8)).toEqual({ from: 12, to: 12, insert: "\n", caret: 13 });
+    // With a line after the block: jumps to that line's start without editing text.
+    expect(fenceExitAfterAt("```\ncode\n```\nafter", 8)).toEqual({ from: 8, to: 8, insert: "", caret: 13 });
+    // Mid-line on ArrowRight: leaves normal movement alone; on ArrowDown exits below.
+    expect(fenceExitAfterAt("```\ncode\n```", 6)).toBeNull();
+    expect(fenceExitAfterAt("```\ncode\n```", 6, true)).toEqual({ from: 12, to: 12, insert: "\n", caret: 13 });
   });
 
   it("indents and outdents lines inside lists and fenced blocks, leaving plain text to cycle mode", () => {
@@ -245,6 +338,56 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     setCaret(box, 10);
     fireEvent.keyDown(box, { key: "Tab", shiftKey: true });
     expect(onConfig).toHaveBeenCalledWith("mode", "plan");
+  });
+
+  it("auto-creates a code block on the third backtick, keeps a language on the opening fence, and removes the block on Backspace", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+
+    // The first two backticks type normally; the third one triggers the block.
+    typeChars(box, "``");
+    typeChars(box, "`");
+    expect(textOf(box)).toBe("```\n\n```");
+    expect(caretOf(box)).toBe(4);
+
+    // A language typed on the opening fence stays there; the closing fence does not move.
+    setCaret(box, 3);
+    typeChars(box, "ts");
+    expect(textOf(box)).toBe("```ts\n\n```");
+
+    // Backspace on the empty middle line removes the whole block as one unit.
+    setCaret(box, 6);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    expect(textOf(box)).toBe("");
+  });
+
+  it("undoes an auto-created code block as one unit", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeChars(box, "``");
+    typeChars(box, "`");
+    expect(textOf(box)).toBe("```\n\n```");
+    expect(caretOf(box)).toBe(4);
+
+    // Triggering undo removes the entire inserted block as one unit.
+    fireEvent.keyDown(box, { key: "z", ctrlKey: true });
+    expect(textOf(box)).toBe("```");
+  });
+
+  it("pastes multi-line text inside an open fence raw, without a nested fence", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeChars(box, "``");
+    typeChars(box, "`");
+    setCaret(box, 4);
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { files: [], types: ["text/plain"], getData: () => "a ``` b\nc" },
+    });
+    act(() => {
+      box.dispatchEvent(pasteEvent);
+    });
+    expect(textOf(box)).toBe("```\na ``` b\nc\n```");
   });
 
   it("does not render a Current File suggestion chip for the active editor", () => {
@@ -500,6 +643,67 @@ describe("Composer # PR and @ Session completions", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(textOf(box)).toContain("Session: Fix OAuth refresh (fix/oauth-refresh)"));
     expect(textOf(box)).toContain("Updated token skew window to 60s.");
+  });
+
+  it("shortens a session's messages without splitting an emoji or a flag", async () => {
+    const otherTask: AgentTask = {
+      id: "task-emoji",
+      title: "Release notes",
+      provider: "codex",
+      status: "ready",
+      isolation: "local",
+      model: null,
+      cwd: "/p",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: 1,
+      updatedMs: 100,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    // The excerpt keeps 319 UTF-16 units: the first one ends in the middle of 🚀 (2 units),
+    // the second one between the two regional indicators of 🇹🇷 (2 units each).
+    const user = `${"a".repeat(318)}🚀 ship it`;
+    const agent = `${"b".repeat(317)}🇹🇷 done`;
+    useAgents.setState({
+      tasks: new Map([[otherTask.id, otherTask]]),
+      entries: new Map([
+        [
+          otherTask.id,
+          [
+            { type: "user", text: user, attachments: [], steered: false },
+            { type: "agent", text: agent },
+          ],
+        ],
+      ]),
+    });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "@release");
+    await screen.findByRole("listbox", { name: "Files" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(textOf(box)).toContain("Session: Release notes"));
+    const text = textOf(box);
+    expect(text).toContain(`User: ${"a".repeat(318)}…`);
+    expect(text).toContain(`Agent: ${"b".repeat(317)}…`);
+    // Neither half an emoji (a lone surrogate) nor half a flag before the ellipsis.
+    expect(text).not.toMatch(/[\uD800-\uDBFF]…/);
+    expect(text).not.toMatch(/\u{1F1F9}…/u);
   });
 
   it("skips inserting an async @session reference if the user edited the token while loading", async () => {

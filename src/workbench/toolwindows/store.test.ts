@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getContext, setContext } from "@/platform/context";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 import { useProject } from "@/platform/project";
 import { actionToggled, executeAction, getAction } from "@/platform/actions";
 import { registerToolWindow } from "../contributions";
@@ -9,6 +10,7 @@ import {
   applyToolWindowLayout,
   collapseSidesForNarrowWindow,
   enterDistractionFreeLayout,
+  openInActionId,
   exitDistractionFreeLayout,
   toolWindowLayoutSnapshot,
   restoreSidesAfterNarrowWindow,
@@ -16,6 +18,7 @@ import {
   hideAllToolWindows,
   hideSideToolWindows,
   hideToolWindow,
+  toggleAnchorToolWindows,
   hasStripeButton,
   removeFromStripe,
   anchorOf,
@@ -26,6 +29,7 @@ import {
   resizeActiveToolWindow,
   RESIZE_STEP,
   resetToolWindowPlacements,
+  setToolWindowOpenIn,
   setToolWindowSplit,
   slotOfId,
   toggleMaximizeToolWindow,
@@ -60,6 +64,33 @@ beforeEach(() => {
 afterEach(() => disposers.forEach((d) => d()));
 
 describe("tool window semantics", () => {
+  it("waits for deferred features before syncing or saving a layout", async () => {
+    const scope = "/work/deferred";
+    const key = `openidea.layout.v1:${scope}`;
+    const snapshot = toolWindowLayoutSnapshot();
+    localStorage.setItem(key, JSON.stringify({ ...snapshot, visible: { ...snapshot.visible, left: "late" } }));
+    beginFeaturesReady();
+    try {
+      loadToolWindowLayout(scope);
+      const before = localStorage.getItem(key);
+      // A change while features are still registering must not write a layout without their windows.
+      setToolWindowSize("left", 222);
+      expect(localStorage.getItem(key)).toBe(before);
+
+      disposers.push(
+        registerToolWindow({ id: "late", title: "Late", icon: "folder", anchor: "left", component: Empty }),
+      );
+      finishFeaturesReady();
+      await Promise.resolve();
+      expect(useToolWindowLayout.getState().visible.left).toBe("late");
+
+      setToolWindowSize("left", 333);
+      expect(JSON.parse(localStorage.getItem(key)!).visible.left).toBe("late");
+    } finally {
+      finishFeaturesReady();
+    }
+  });
+
   it("shows one window per anchor; showing another replaces it", () => {
     expect(isToolWindowVisible("project")).toBe(true);
     showToolWindow("structure");
@@ -169,6 +200,47 @@ describe("tool window semantics", () => {
     expect(useToolWindowLayout.getState().maximized).toBeNull();
     hideAllToolWindows();
     expect(useToolWindowLayout.getState()).toMatchObject({ visible: before.visible, maximized: "bottom" });
+  });
+
+  it("toggle anchor hides all windows on a side and restores them", () => {
+    showToolWindow("terminal");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    // Hide the left side.
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    // Toggle again restores the left side.
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
+  it("toggle anchor hides both primary and split areas", () => {
+    moveToolWindow("structure", "left-split");
+    showToolWindow("structure");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("structure")).toBe(true);
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(isToolWindowVisible("structure")).toBe(false);
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("structure")).toBe(true);
+  });
+
+  it("toggle anchor opens the side's first window when nothing was hidden there", () => {
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+    toggleAnchorToolWindows("bottom");
+    expect(useToolWindowLayout.getState().visible.bottom).not.toBeNull();
+  });
+
+  it("toggle anchor leaves a window moved to another side where it is", () => {
+    toggleAnchorToolWindows("left");
+    moveToolWindow("project", "right");
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(useToolWindowLayout.getState().visible.left).not.toBe("project");
   });
 
   it("resizes the active window by moving its inner edge", () => {
@@ -828,6 +900,16 @@ describe("narrow window", () => {
     expect(isToolWindowVisible("project")).toBe(true);
   });
 
+  it("keeps the sides hidden when the window widens in Distraction Free Mode, and shows them after it", () => {
+    collapseSidesForNarrowWindow();
+    enterDistractionFreeLayout();
+    restoreSidesAfterNarrowWindow();
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(saved().left).toBe("project");
+    exitDistractionFreeLayout();
+    expect(isToolWindowVisible("project")).toBe(true);
+  });
+
   it("includes the hidden sides in a saved layout snapshot and drops them when a layout is applied", () => {
     collapseSidesForNarrowWindow();
     const snapshot = toolWindowLayoutSnapshot();
@@ -915,5 +997,160 @@ describe("hide open tool windows on shortcut", () => {
     activateToolWindow("terminal");
     expect(isToolWindowVisible("terminal")).toBe(true);
     expect(useToolWindowLayout.getState().focusRequest?.id).toBe("terminal");
+  });
+});
+
+describe("choose where tool windows open", () => {
+  const setOpenIn = (on: boolean) =>
+    useProject.setState({ settings: { appearance: { toolWindowOpenIn: on } } } as never);
+  afterEach(() => setOpenIn(false));
+
+  it("opens a window in its Open In area while its button stays in another group", () => {
+    setOpenIn(true);
+    moveToolWindow("terminal", "left");
+    setToolWindowOpenIn("terminal", "bottom");
+    showToolWindow("terminal");
+    const s = useToolWindowLayout.getState();
+    expect(s.visible.bottom).toBe("terminal");
+    expect(s.visible.left).toBe("project");
+    expect(s.placements.terminal).toMatchObject({ anchor: "left", split: false, openIn: "bottom" });
+    expect(getContext()["toolWindow.terminal.visible"]).toBe(true);
+
+    // Kept across a reload.
+    loadToolWindowLayout("/work/a");
+    expect(useToolWindowLayout.getState().placements.terminal).toMatchObject({ anchor: "left", openIn: "bottom" });
+    expect(slotOfId("terminal")).toBe("bottom");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+
+    // Moving the button doesn't move the panel.
+    moveToolWindow("terminal", "left-split");
+    expect(useToolWindowLayout.getState().placements.terminal).toMatchObject({
+      anchor: "left",
+      split: true,
+      openIn: "bottom",
+    });
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible["left-split"]).toBeNull();
+  });
+
+  it("moves a visible window when its Open In area changes, and back to its button's area when cleared", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    setToolWindowOpenIn("terminal", "right");
+    expect(useToolWindowLayout.getState().visible.right).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+    setToolWindowOpenIn("terminal", null);
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+    expect(useToolWindowLayout.getState().placements.terminal).not.toHaveProperty("openIn");
+  });
+
+  it("ignores Open In while the setting is off, and moves shown windows when it changes", () => {
+    disposers.push(installToolWindowLayoutSync());
+    hideToolWindow("project");
+    setOpenIn(true);
+    moveToolWindow("terminal", "left");
+    setToolWindowOpenIn("terminal", "bottom");
+    showToolWindow("terminal");
+    setOpenIn(false);
+    expect(slotOfId("terminal")).toBe("left");
+    expect(useToolWindowLayout.getState().visible.left).toBe("terminal");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    setOpenIn(true);
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+  });
+
+  it("restores a split side when the setting sends its maximized window back to its button", () => {
+    disposers.push(installToolWindowLayoutSync());
+    setOpenIn(true);
+    moveToolWindow("problems", "right-split");
+    showToolWindow("problems");
+    setToolWindowOpenIn("terminal", "right");
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    expect(useToolWindowLayout.getState().maximized).toBe("right");
+
+    setOpenIn(false);
+    const state = useToolWindowLayout.getState();
+    expect(state.visible).toMatchObject({ bottom: "terminal", "right-split": "problems" });
+    expect(state.maximized).toBeNull();
+    expect(state.maximizedWindows.terminal).toBeUndefined();
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
+  it("swaps two windows whose Open In areas are each other's", () => {
+    setOpenIn(true);
+    localStorage.setItem(
+      "openidea.layout.v1:/work/b",
+      JSON.stringify({
+        v: 2,
+        visible: { left: "terminal", bottom: "project" },
+        placements: { terminal: { anchor: "left", openIn: "bottom" }, project: { anchor: "left", openIn: "left" } },
+      }),
+    );
+    loadToolWindowLayout("/work/b");
+    expect(useToolWindowLayout.getState().visible).toMatchObject({ left: "project", bottom: "terminal" });
+  });
+
+  it("forgets a window's maximized state when Open In moves it to another side", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    expect(useToolWindowLayout.getState().maximizedWindows.terminal).toBe(true);
+    setToolWindowOpenIn("terminal", "right");
+    expect(useToolWindowLayout.getState().maximized).toBeNull();
+    expect(useToolWindowLayout.getState().maximizedWindows.terminal).toBeUndefined();
+  });
+
+  it("restores a window hidden by Distraction Free Mode in the Open In area chosen meanwhile", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    enterDistractionFreeLayout();
+    setToolWindowOpenIn("terminal", "right");
+    exitDistractionFreeLayout();
+    expect(useToolWindowLayout.getState().visible.right).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+  });
+
+  it("restores Hide All without the maximized state of a window moved to another side meanwhile", () => {
+    setOpenIn(true);
+    moveToolWindow("problems", "bottom-split");
+    showToolWindow("problems");
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    hideAllToolWindows();
+    hideAllToolWindows();
+    // Nothing moved: the side stays maximized.
+    expect(useToolWindowLayout.getState().maximized).toBe("bottom");
+    hideAllToolWindows();
+    setToolWindowOpenIn("terminal", "right");
+    hideAllToolWindows();
+    const s = useToolWindowLayout.getState();
+    expect(s.visible.right).toBe("terminal");
+    expect(s.visible["bottom-split"]).toBe("problems");
+    expect(s.maximized).toBeNull();
+    expect(s.maximizedWindows.terminal).toBeUndefined();
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
+  it("sets the Open In area through the toolwindow.openIn actions", async () => {
+    const dispose = installToolWindowActions();
+    try {
+      setOpenIn(true);
+      await executeAction(openInActionId("right"), "terminal");
+      expect(useToolWindowLayout.getState().placements.terminal?.openIn).toBe("right");
+      await executeAction(openInActionId(null), "terminal");
+      expect(useToolWindowLayout.getState().placements.terminal).not.toHaveProperty("openIn");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps a valid stored Open In area and drops an invalid one", () => {
+    expect(sanitizePlacements({ terminal: { anchor: "left", openIn: "bottom" } })).toEqual({
+      terminal: { anchor: "left", openIn: "bottom" },
+    });
+    expect(sanitizePlacements({ terminal: { anchor: "left", openIn: "top" } })).toEqual({
+      terminal: { anchor: "left" },
+    });
   });
 });

@@ -1,6 +1,6 @@
 use super::*;
 use crate::FoldKind;
-use ide_core::{OutlineItem, Pos, SymbolKind, Visibility};
+use ide_core::{OutlineItem, Pos, SymbolKind, TypeFlavor, Visibility};
 
 fn syntax() -> &'static Syntax {
     static S: OnceLock<Syntax> = OnceLock::new();
@@ -71,6 +71,93 @@ fn every_grammar_parses_without_abi_errors() {
 fn syntax_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Syntax>();
+}
+
+#[test]
+fn builtin_outline_covers_shaderlab_and_hlsl() {
+    check_outline(
+        "shaderlab",
+        "Shader \"Game/Lit\" {\n  SubShader {\n    Pass { }\n  }\n}\n",
+        "Module Game/Lit\n  Namespace SubShader\n    Namespace Pass\n",
+    );
+    check_outline("hlsl", "float4 vert(float3 p : POSITION) : SV_POSITION {\n  return 0;\n}\n", "Function vert\n");
+}
+
+#[test]
+fn a_deeply_nested_file_has_an_outline_of_limited_depth() {
+    fn measure(items: &[OutlineItem]) -> (usize, usize) {
+        items
+            .iter()
+            .map(|i| measure(&i.children))
+            .fold((0, 0), |(count, depth), (n, d)| (count + n + 1, depth.max(d + 1)))
+    }
+    let nested = 3000;
+    let text = format!("{}{}", "mod a {\n".repeat(nested), "}\n".repeat(nested));
+    let (count, depth) = measure(&syntax().outline(&lang("rust"), &text));
+    assert_eq!((count, depth), (nested, 200));
+}
+
+#[test]
+fn builtin_outline_covers_ui_toolkit() {
+    check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
+    check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");
+}
+
+#[test]
+fn builtin_outline_covers_unity_yaml() {
+    let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789\nGameObject:\n  m_ObjectHideFlags: 0\n  m_Name: \"Player\"\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!4 &987654321\nTransform:\n  m_GameObject: {fileID: 123456789}\n";
+    check_outline(
+        "unity-yaml",
+        src,
+        "
+        Class GameObject
+          Variable Player
+        Class Transform
+        ",
+    );
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!1 &123456789"));
+    assert_eq!(items[1].detail.as_deref(), Some("!u!4 &987654321"));
+    assert_eq!(items[0].selection_range, Range::new(Pos::new(3, 0), Pos::new(3, 10)));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(5, 11), Pos::new(5, 17)));
+    assert_eq!(items[0].range.start, Pos::new(2, 0));
+    let last_line = src.lines().nth(7).unwrap().len() as u32;
+    assert_eq!(items[0].range.end, Pos::new(7, last_line));
+    assert!(items[1].children.is_empty());
+}
+
+#[test]
+fn unity_yaml_respects_the_parse_limit() {
+    let language = lang("unity-yaml");
+    let mut src = String::from("--- !u!1 &1\nGameObject:\n  m_Name: Player\n");
+    src.push_str(&" ".repeat(MAX_PARSE_BYTES));
+    assert!(syntax().outline(&language, &src).is_empty());
+    assert!(syntax().highlights(&language, &src).is_none());
+}
+
+#[test]
+fn unity_yaml_handles_signed_anchors_and_utf16_names() {
+    let src = "--- !u!114 &-987654321 stripped\r\nMonoBehaviour:\r\n  m_Name: \"Pilot 𐐀\"\r\n";
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!114 &-987654321"));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(2, 11), Pos::new(2, 19)));
+}
+
+#[test]
+fn unity_yaml_highlights_and_outline_work_through_cache() {
+    use ide_core::DocId;
+    use std::sync::Arc;
+
+    let src = "%YAML 1.1\n--- !u!1 &123456789\nGameObject:\n  m_Name: Player\n  m_Component: {fileID: 987654321}\n";
+    let language = lang("unity-yaml");
+    let id = DocId::next();
+    let cache = SyntaxCache::new(Arc::new(Syntax::new()));
+    cache.open(id, &language, 0);
+    assert_eq!(cache.outline(id, &language, 0, src).as_ref(), &syntax().outline(&language, src));
+    let expected = syntax().highlights(&language, src).unwrap();
+    assert!(!expected.data.is_empty());
+    assert_eq!(cache.highlights(id, &language, 0, src), expected);
 }
 
 #[test]
@@ -460,6 +547,129 @@ fun top() = 1
         Function top
         ",
     );
+}
+
+#[test]
+fn kotlin_class_flavors_set_objects_annotations_and_abstract_classes_apart() {
+    use ide_core::{SymbolKind as K, TypeFlavor as F};
+    let src = r#"class Plain {}
+
+object Single {
+  fun f() {}
+}
+
+class Host {
+  companion object Inner {
+    val k = 1
+  }
+}
+
+class Anon {
+  companion object {
+    val k = 1
+  }
+}
+
+annotation class Tag
+
+@Target(AnnotationTarget.CLASS)
+annotation class Marker(val v: String = "")
+
+abstract class Base {
+  abstract fun run()
+}
+
+abstract class Impl2 : Base() {}
+
+data class P(val x: Int)
+
+enum class E { A }
+
+interface I {
+  fun m()
+}
+"#;
+    let flavors = |items: &[OutlineItem]| {
+        fn walk(items: &[OutlineItem], out: &mut Vec<(String, SymbolKind, Option<TypeFlavor>)>) {
+            for i in items {
+                out.push((i.name.clone(), i.kind, i.flavor));
+                walk(&i.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(items, &mut out);
+        out
+    };
+    let items = syntax().outline(&lang("kotlin"), src);
+    let got = flavors(&items);
+    let expect = |name: &str, kind: SymbolKind, flavor: Option<TypeFlavor>| {
+        assert!(got.contains(&(name.to_owned(), kind, flavor)), "{name}: {kind:?} {flavor:?} in {got:?}");
+    };
+    expect("Plain", K::Class, None);
+    expect("Single", K::Class, Some(F::Object));
+    expect("Inner", K::Class, Some(F::Object));
+    expect("companion", K::Class, Some(F::Object));
+    expect("Host", K::Class, None);
+    expect("Tag", K::Class, Some(F::Annotation));
+    expect("Marker", K::Class, Some(F::Annotation));
+    expect("Base", K::Class, Some(F::Abstract));
+    expect("Impl2", K::Class, Some(F::Abstract));
+    expect("P", K::Class, None);
+    expect("E", K::Enum, None);
+    expect("I", K::Interface, None);
+
+    // The symbol index gets the same flavors.
+    let tags = syntax().tags(&lang("kotlin"), src);
+    let tag = |name: &str| tags.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tag {name}"));
+    assert_eq!((tag("Single").kind, tag("Single").flavor), (K::Class, Some(F::Object)));
+    assert_eq!((tag("Base").kind, tag("Base").flavor), (K::Class, Some(F::Abstract)));
+    assert_eq!((tag("Plain").kind, tag("Plain").flavor), (K::Class, None));
+
+    // A server that reports an object as a value keeps its own kinds for the rest.
+    let mut lsp = items.clone();
+    for i in &mut lsp {
+        i.flavor = None;
+        if i.name == "Single" {
+            i.kind = K::Variable;
+        }
+    }
+    crate::merge_flavors(&mut lsp, &items);
+    let single = lsp.iter().find(|i| i.name == "Single").unwrap();
+    assert_eq!((single.kind, single.flavor), (K::Class, Some(F::Object)));
+    assert_eq!(lsp.iter().find(|i| i.name == "Plain").unwrap().flavor, None);
+    assert_eq!(lsp.iter().find(|i| i.name == "Base").unwrap().flavor, Some(F::Abstract));
+}
+
+#[test]
+fn merge_flavors_matches_the_identifier_whatever_the_server_reports() {
+    use SymbolKind as K;
+    use TypeFlavor as F;
+    let src = "class Host {\n  companion object {}\n}\nannotation class Tag\nfun plain() {}\n";
+    let items = syntax().outline(&lang("kotlin"), src);
+    let mut lsp = items.clone();
+    fn walk(items: &mut [OutlineItem]) {
+        for i in items {
+            i.flavor = None;
+            match i.name.as_str() {
+                "companion" => (i.name, i.kind) = ("Companion".into(), K::Variable),
+                "Tag" => i.kind = K::Interface,
+                _ => {}
+            }
+            walk(&mut i.children);
+        }
+    }
+    walk(&mut lsp);
+    crate::merge_flavors(&mut lsp, &items);
+    let companion = &lsp[0].children[0];
+    assert_eq!((companion.name.as_str(), companion.kind, companion.flavor), ("Companion", K::Class, Some(F::Object)));
+    assert_eq!((lsp[1].kind, lsp[1].flavor), (K::Class, Some(F::Annotation)));
+    assert_eq!((lsp[2].kind, lsp[2].flavor), (K::Function, None));
+
+    let mut moved = lsp.clone();
+    moved[1].selection_range.start.line += 5;
+    moved[1].flavor = None;
+    crate::merge_flavors(&mut moved, &items);
+    assert_eq!(moved[1].flavor, None);
 }
 
 #[test]
@@ -961,6 +1171,35 @@ fn outline_more_languages() {
         Function add
         ",
     );
+    let gleam = concat!(
+        "import gleam/io\n",
+        "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n",
+        "pub type Point =\n  #(Int, Int)\n",
+        "pub opaque type Id {\n  Id(Int)\n}\n",
+        "const max = 10\n",
+        "@external(erlang, \"math\", \"pi\")\n",
+        "pub fn pi() -> Float\n",
+        "pub fn area(shape: Shape) -> Float {\n  case shape {\n    Circle(r) -> pi() *. r *. r\n    Square -> 1.0\n  }\n}\n",
+    );
+    check_outline(
+        "gleam",
+        gleam,
+        "
+        Enum Shape
+          EnumMember Circle
+            Field radius
+          EnumMember Square
+        TypeAlias Point
+        Enum Id
+          EnumMember Id
+        Constant max
+        Function pi
+        Function area
+        ",
+    );
+    let outline = syntax().outline(&lang("gleam"), gleam);
+    let area = outline.iter().find(|i| i.name == "area").expect("area");
+    assert_eq!(area.detail.as_deref(), Some("(shape: Shape)"));
     check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
@@ -1360,6 +1599,38 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
+    let src = concat!(
+        "import gleam/io\n",
+        "import gleam/list\n",
+        "\n",
+        "/// Says which.\n",
+        "/// Twice.\n",
+        "pub fn main() {\n",
+        "  case 1 {\n",
+        "    1 -> io.println(\"one\")\n",
+        "    _ -> io.println(\"other\")\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "pub type Shape {\n",
+        "  Circle(radius: Float)\n",
+        "  Square\n",
+        "}\n",
+    );
+    assert_eq!(
+        folds("gleam", src),
+        vec![
+            (0, 1, FoldKind::Imports),
+            (3, 4, FoldKind::Comment),
+            (5, 10, FoldKind::Region),
+            (6, 9, FoldKind::Region),
+            (12, 15, FoldKind::Region),
+        ]
+    );
+}
+
+#[test]
 fn go_compact_folds_keep_only_single_line_statements_inline() {
     let src = r#"package main
 
@@ -1637,6 +1908,31 @@ fn outline_visibility_rust() {
 }
 
 #[test]
+fn outline_visibility_gleam() {
+    let src = "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n\
+               type Hidden {\n  Hidden(label: Int)\n}\n\
+               pub opaque type Id {\n  Id(Int)\n}\n\
+               type Pair =\n  #(Int, Int)\n\
+               const max = 10\n\
+               pub const min = 0\n\
+               pub fn area(s: Shape) -> Float {\n  1.0\n}\n\
+               fn helper() {\n  Nil\n}\n";
+    let v = visibilities("gleam", src);
+    assert_eq!(vis_of(&v, "Shape"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "Id"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Pair"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "max"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "min"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "area"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "helper"), Some(Visibility::Private));
+    // Constructors and labelled fields carry no visibility of their own.
+    for name in ["Circle", "Square", "radius", "label"] {
+        assert_eq!(vis_of(&v, name), None, "{name}");
+    }
+}
+
+#[test]
 fn outline_visibility_java_ts_python() {
     let java = "public class A {\n  private int x;\n  protected void p() {}\n  void pkg() {}\n  public A() {}\n}\ninterface I { void m(); }\n";
     let v = visibilities("java", java);
@@ -1831,6 +2127,56 @@ fn spelling_regions_cover_declared_names_only() {
         .map(|r| &java[r.start..r.end])
         .collect();
     assert_eq!(names, ["Bird", "fly", "text"]);
+}
+
+#[test]
+fn spelling_keeps_prose_around_code_in_literals() {
+    for (id, src) in [
+        (
+            "typescript",
+            r#"import a from 'pkgname'; export * from 'pkgname'; const key = require("pkgname"); const b = import('pkgname'); const t = `mesage ${xyzzy.foo()} wrng`;"#,
+        ),
+        ("tsx", r#"const b = {"pkgname": "mesage wrng"};"#),
+        ("python", r#"t = f"mesage {xyzzy.foo():>10} wrng""#),
+        ("go", "package p\nimport \"pkgname\"\ntype T struct { Key string `json:\"xyzzy\"` }\nvar t = \"mesage wrng\""),
+        ("csharp", r#"class Test { string t = $"mesage {xyzzy.foo()} wrng"; }"#),
+        ("kotlin", r#"val t = "mesage ${xyzzy.foo()} wrng""#),
+        ("java", r#"@SuppressWarnings("pkgname") class Test { String s = "mesage wrng"; }"#),
+        ("rust", r#"fn run() { println!("mesage {xyzzy:?} wrng"); }"#),
+        ("cpp", "#include \"pkgname.h\"\nconst char* s = \"mesage wrng\";"),
+        ("json", r#"{"pkgname": "mesage wrng"}"#),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let strings: String =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        assert!(strings.contains("mesage") && strings.contains("wrng"), "{id}: {strings}");
+        assert!(!strings.contains("pkgname") && !strings.contains("xyzzy"), "{id}: {strings}");
+    }
+}
+
+#[test]
+fn spelling_skips_exact_code_references_only_in_comments() {
+    let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
+    let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
+    let comments: String =
+        parts.iter().filter(|r| r.kind == SpellingKind::Comment).map(|r| &src[r.start..r.end]).collect();
+    assert_eq!(comments, "// ,  and missingSymbol; frobnitzes.// mesage mesage");
+    assert!(parts.iter().any(|r| r.kind == SpellingKind::Name && &src[r.start..r.end] == "getWidget"));
+}
+
+#[test]
+fn spelling_keeps_descriptions_outside_documentation_markup() {
+    for (id, src) in [
+        ("java", "/** {@link xyzzy} <code>xyzzy()</code> @param xyzzy mesage */ class A {}"),
+        ("javascript", "/** @param {xyzzy} xyzzy mesage [text](xyzzy) */"),
+        ("python", "def run():\n    \"\"\"See :py:func:`xyzzy` mesage\"\"\"\n"),
+        ("rust", "// `xyzzy` and https://xyzzy.org and a@xyzzy.org mesage"),
+        ("rust", "/// ```rust\n/// xyzzy();\n/// ```\n/// mesage\nfn run() {}"),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let prose: String = parts.iter().map(|r| &src[r.start..r.end]).collect();
+        assert!(prose.contains("mesage") && !prose.contains("xyzzy"), "{id}: {prose}");
+    }
 }
 
 #[test]
@@ -2481,4 +2827,135 @@ fn fsharp_large_file_stays_responsive() {
     println!("fsharp large file: {} bytes, outline + folding in {elapsed:?}", src.len());
     // Debug builds on a loaded CI machine; the point is that it is not quadratic.
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+const CFML_TAG_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Tag.cfc");
+const CFML_SCRIPT_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Script.cfc");
+const CFML_TEMPLATE: &str = include_str!("../../../../fixtures/cfml/index.cfm");
+
+#[test]
+fn cfml_outline_tag_component() {
+    check_outline(
+        "cfml",
+        CFML_TAG_COMPONENT,
+        "
+        Class Greeter
+          Property greeting
+          Constructor init
+          Method greet
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_script_component_comes_from_the_cfscript_grammar() {
+    check_outline(
+        "cfml",
+        CFML_SCRIPT_COMPONENT,
+        "
+        Class Users
+          Property datasource
+          Constructor init
+          Method findAll
+          Method log
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_cfscript_block_in_a_template() {
+    let outline = syntax().outline(&lang("cfml"), CFML_TEMPLATE);
+    assert_eq!(render(&outline), "Function render\n");
+    assert_eq!(outline[0].selection_range.start, Pos { line: 3, col: 13 });
+}
+
+#[test]
+fn cfml_outline_nests_a_cfscript_function_in_the_tag_component() {
+    let src = "<cfcomponent name=\"Box\">\n<cfscript>\nfunction open() {}\n</cfscript>\n</cfcomponent>\n";
+    check_outline(
+        "cfml",
+        src,
+        "
+        Class Box
+          Method open
+        ",
+    );
+}
+
+#[test]
+fn cfml_tags_include_script_declarations_in_document_coordinates() {
+    let found = syntax().tags(&lang("cfml"), CFML_SCRIPT_COMPONENT);
+    let find_all = found.iter().find(|t| t.name == "findAll").expect("findAll is indexed");
+    assert_eq!(find_all.container.as_deref(), Some("Users"));
+    assert_eq!(find_all.range.start.line, 8);
+    assert!(has_tag(&tags("cfml", CFML_TEMPLATE), "render", SymbolKind::Function, None));
+}
+
+#[test]
+fn cfml_folding_covers_tag_blocks_and_script_bodies() {
+    let region = FoldKind::Region;
+    assert_eq!(folds("cfml", CFML_TAG_COMPONENT), vec![(4, 8, region), (10, 17, region), (12, 16, region)]);
+    assert_eq!(
+        folds("cfml", CFML_SCRIPT_COMPONENT),
+        vec![(0, 15, region), (3, 6, region), (8, 10, region), (12, 14, region)]
+    );
+    assert_eq!(
+        folds("cfml", CFML_TEMPLATE),
+        vec![(2, 6, region), (3, 5, region), (8, 17, region), (9, 16, region), (10, 12, region), (13, 15, region)]
+    );
+}
+
+#[test]
+fn cfml_survives_unclosed_and_mismatched_tags() {
+    for src in [
+        "<cfcomponent>\n<cffunction name=\"a\">\n<cfif x>\n",
+        "<cffunction name=\"a\"></cfif></cffunction>\n",
+        "<cfscript>\nfunction broken( {\n",
+        "component {\nfunction f() {\n",
+        "<cfquery name=\"q\">SELECT",
+    ] {
+        let _ = syntax().outline(&lang("cfml"), src);
+        let _ = syntax().folding(&lang("cfml"), src);
+        let _ = syntax().tags(&lang("cfml"), src);
+    }
+}
+
+fn script_ranges(id: &str, src: &str) -> Vec<(String, String)> {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    syntax()
+        .script_ranges(&lang(id), src)
+        .chunks(2)
+        .map(|pair| {
+            let range = pair[0] as usize..pair[1] as usize;
+            (String::from_utf16(&units[range.clone()]).unwrap().trim().to_owned(), format!("{range:?}"))
+        })
+        .collect()
+}
+
+#[test]
+fn cfml_script_ranges_cover_cfscript_blocks_and_script_components() {
+    let page = "<cfset a = 1>\n<cfscript>\n  b = 2;\n</cfscript>\n<p>é 😀</p>\n<cfscript>c = 3;</cfscript>\n";
+    let found: Vec<String> = script_ranges("cfml", page).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(found, ["b = 2;", "c = 3;"]);
+
+    let component = "component {\n  function f() {}\n}\n";
+    let found = script_ranges("cfml", component);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].0.starts_with("component {"), "{found:?}");
+}
+
+#[test]
+fn script_ranges_are_empty_outside_cfml_and_for_tag_only_pages() {
+    assert!(script_ranges("cfml", "<cfset a = 1>\n<cfoutput>#a#</cfoutput>\n").is_empty());
+    assert!(script_ranges("cfscript", "function f() {}\n").is_empty());
+    assert!(script_ranges("html", "<script>var a = 1;</script>\n").is_empty());
+}
+
+#[test]
+fn cfml_script_ranges_are_utf16_offsets_after_multibyte_text() {
+    let page = "<p>😀</p><cfscript>x = 1;</cfscript>";
+    let units: Vec<u16> = page.encode_utf16().collect();
+    let ranges = syntax().script_ranges(&lang("cfml"), page);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(String::from_utf16(&units[ranges[0] as usize..ranges[1] as usize]).unwrap(), "x = 1;");
 }

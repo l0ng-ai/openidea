@@ -17,7 +17,7 @@ import {
 
 export interface QueryParam {
   name: string;
-  /** `defaultValue`, if any. */
+  /** Required mapping value or `defaultValue`, if any. */
   value: string | null;
 }
 
@@ -41,6 +41,8 @@ export interface Endpoint {
   produces: string | null;
   /** `@RequestBody` parameter type as written, if any. */
   bodyType: string | null;
+  /** Offsets of the method mapping's path string literals. */
+  urls: number[];
 }
 
 export interface Controller {
@@ -49,6 +51,10 @@ export interface Controller {
   /** The class declaration, annotations included. */
   range: { from: number; to: number };
   endpoints: Endpoint[];
+  /** The class-level mapping's paths. */
+  paths: string[];
+  /** Offsets of the class-level mapping's path string literals. */
+  urls: number[];
 }
 
 const SHORTCUTS: Record<string, string> = {
@@ -114,16 +120,7 @@ export class Constants {
   /** Every element of an array (`{a, b}`, `[a, b]`, `arrayOf(a, b)`) or the single value; unresolvable ones dropped. */
   strings(expr: Expr | undefined, enums = false): string[] {
     if (!expr?.length) return [];
-    const first = expr[0]!;
-    let inner: Expr | null = null;
-    if (first.kind === "p" && (first.text === "{" || first.text === "[")) inner = expr.slice(1, -1);
-    else if (first.kind === "id" && /^(arrayOf|listOf|setOf)$/.test(first.text) && expr[1]?.text === "(")
-      inner = expr.slice(2, -1);
-    if (!inner) {
-      const v = this.value(expr, enums, new Set());
-      return v === null ? [] : [v];
-    }
-    return splitTop(inner)
+    return elements(expr)
       .map((e) => this.value(e, enums, new Set()))
       .filter((v): v is string => v !== null);
   }
@@ -161,7 +158,8 @@ export class Constants {
     const names = part.filter((t) => t.kind === "id").map((t) => t.text);
     const last = names[names.length - 1]!;
     const qualifier = names[names.length - 2];
-    if (qualifier === "MediaType") return MEDIA_TYPES[last.replace(/_VALUE$/, "")] ?? null;
+    if (qualifier === "MediaType")
+      return MEDIA_TYPES[last.replace(/_VALUE$/, "")] ?? this.external?.(qualifier, last) ?? null;
     // `Other.NAME` of a class declared elsewhere.
     if (qualifier && !this.classes.has(qualifier)) {
       const v = this.external?.(qualifier, last);
@@ -178,6 +176,15 @@ export class Constants {
     }
     return enums ? last : null;
   }
+}
+
+/** The elements of an array expression, else the expression itself. */
+function elements(expr: Expr): Expr[] {
+  const first = expr[0]!;
+  if (first.kind === "p" && (first.text === "{" || first.text === "[")) return splitTop(expr.slice(1, -1));
+  if (first.kind === "id" && /^(arrayOf|listOf|setOf)$/.test(first.text) && expr[1]?.text === "(")
+    return splitTop(expr.slice(2, -1));
+  return [expr];
 }
 
 function splitTop(expr: Expr): Expr[] {
@@ -225,6 +232,14 @@ function mappingPaths(ann: Annotation | undefined, c: Constants): string[] {
   return c.strings(ann.args.get("path") ?? ann.args.get("value"));
 }
 
+/** Where each path of the mapping starts its first string literal (none for a bare constant). */
+function pathLiterals(ann: Annotation | undefined): number[] {
+  const expr = ann?.args.get("path") ?? ann?.args.get("value");
+  if (!expr?.length) return [];
+  // `end > start`: arguments copied from an interface in another file have no position.
+  return elements(expr).flatMap((e) => e.find((t) => t.kind === "str" && t.end > t.start)?.start ?? []);
+}
+
 export function joinPaths(base: string, path: string): string {
   const joined = `/${base}/${path}`.replace(/\/{2,}/g, "/");
   return joined.length > 1 ? joined.replace(/\/$/, "") : "/";
@@ -238,10 +253,12 @@ function annotation(p: Param, name: string): Annotation | undefined {
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
-/** `name=value` of a `params`/`headers` condition. Only the first "=" divides it: `Accept=text/plain;charset=UTF-8`. */
-function condition(cond: string): [name: string, value: string | undefined] {
+/** Skip `!name` and `name!=value`. Any "!" or "=" after the first "=" belongs to the value. */
+function condition(cond: string): [] | [name: string, value?: string] {
   const at = cond.indexOf("=");
-  return at < 0 ? [cond, undefined] : [cond.slice(0, at), cond.slice(at + 1)];
+  if (at < 0) return cond.trimStart().startsWith("!") ? [] : [cond.trim()];
+  const name = cond.slice(0, at).trim();
+  return name.endsWith("!") ? [] : [name, cond.slice(at + 1).trim()];
 }
 
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
@@ -272,15 +289,23 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
       headers.push({ name, value: c.string(rh.args.get("defaultValue")) ?? `{{${name}}}` });
     } else if (annotation(p, "RequestBody")) bodyType = p.type || "Object";
   }
-  // `params = "a=1"` / `headers = "X-Api=1"` narrow the mapping: the request must carry them.
+  // Spring checks mapping conditions before it binds arguments or applies their defaults.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
     const [name, value] = condition(cond);
-    if (name && !cond.includes("!") && !query.some((q) => q.name === name.trim()))
-      query.push({ name: name.trim(), value: value?.trim() ?? null });
+    if (!name) continue;
+    const param = query.find((q) => q.name === name);
+    if (!param) query.push({ name, value: value ?? null });
+    else if (value !== undefined) param.value = value;
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
     const [name, value] = condition(cond);
-    if (name && !cond.includes("!") && value !== undefined) headers.push({ name: name.trim(), value: value.trim() });
+    if (!name) continue;
+    const key = name.toLowerCase();
+    // Spring handles media types separately and ignores their name-only conditions.
+    if (value === undefined && (key === "accept" || key === "content-type")) continue;
+    const header = headers.find((h) => h.name.toLowerCase() === key);
+    if (!header) headers.push({ name, value: value ?? `{{${name}}}` });
+    else if (value !== undefined) header.value = value;
   }
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
@@ -297,6 +322,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
     consumes: first("consumes"),
     produces: first("produces"),
     bodyType,
+    urls: pathLiterals(m.ann),
   };
 }
 
@@ -393,7 +419,15 @@ export function controllersOf(
         return from ? endpoint(from.cls, from.method, constants) : endpoint(cls, m, constants);
       })
       .filter((e): e is Endpoint => !!e);
-    out.push({ name: cls.name, offset: cls.nameStart, range: { from: cls.start, to: cls.end }, endpoints });
+    const classMapping = cls.annotations.find((a) => a.name === "RequestMapping");
+    out.push({
+      name: cls.name,
+      offset: cls.nameStart,
+      range: { from: cls.start, to: cls.end },
+      endpoints,
+      paths: mappingPaths(classMapping, constants).map((p) => joinPaths(p, "")),
+      urls: pathLiterals(classMapping),
+    });
   }
   return out;
 }

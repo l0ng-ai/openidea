@@ -9,10 +9,13 @@
 //! behind by replaced/removed entries is reclaimed by compaction inside `insert`/`remove`
 //! once it dominates the table, and by `shrink`.
 
-use ide_core::{Range, SymbolKind};
+use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::ops::Range as IndexRange;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Bit set of the (lower-cased) ASCII letters/digits/punctuation present in a
 /// string; a cheap pre-filter before fuzzy matching (query mask ⊆ haystack mask).
@@ -78,7 +81,7 @@ fn arena_limit() -> usize {
 }
 
 /// A substring of an interned text arena.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Span {
     pub start: u32,
     pub len: u32,
@@ -128,6 +131,21 @@ pub(crate) struct StoredSymbol {
     /// Base names of a class definition; empty for every other symbol.
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Kotlin `object`, `annotation class` or `abstract class`; `None` for every other symbol.
+    #[serde(default)]
+    pub flavor: Option<TypeFlavor>,
+}
+
+/// A symbol whose strings already lie in the arena [`IndexData::load_bulk`] takes over.
+pub(crate) struct SpanSymbol {
+    pub name: Span,
+    pub container: Span,
+    /// Base names joined with `'\0'`; [`Span::NONE`] when the symbol has none.
+    pub bases: Span,
+    pub kind: SymbolKind,
+    pub range: Range,
+    pub definition: bool,
+    pub flavor: Option<TypeFlavor>,
 }
 
 /// A symbol resolved out of [`SymTable`].
@@ -139,62 +157,52 @@ pub(crate) struct SymRef<'a> {
     pub definition: bool,
     /// Base names joined with `'\0'`; empty when the symbol has none.
     pub bases: &'a str,
+    pub flavor: Option<TypeFlavor>,
 }
 
+/// A cold entry: everything a non-query reader needs. The rel text, the name
+/// offsets and masks and the symbol range live in the hot row only
+/// ([`FileRow`]); [`IndexData`] exposes them per slot.
 pub(crate) struct FileEntry {
-    pub path: PathBuf,
-    /// `/`-separated path relative to the root, as displayed.
-    pub rel: Box<str>,
-    /// Byte offset of the file name inside `rel`.
-    pub name_start: u32,
-    /// Char offset of the file name inside `rel`.
-    pub name_start_chars: u32,
-    pub rel_mask: u64,
-    pub name_mask: u64,
+    pub path: Arc<Path>,
     pub mtime: u64,
     pub size: u64,
     pub hash: [u8; 32],
-    /// Range of this file's symbols in [`IndexData::syms`].
-    pub sym_start: u32,
-    pub sym_len: u32,
+}
+
+/// A file handed to [`IndexData::insert`]: the cold entry plus the rel its hot
+/// row is built from. Kept out of [`FileEntry`] so the text is stored once.
+pub(crate) struct NewFile {
+    pub entry: FileEntry,
+    /// `/`-separated path relative to the root, as displayed.
+    pub rel: Box<str>,
     pub ignored: bool,
 }
 
-impl FileEntry {
-    /// Splits the record into the entry and its symbols; the symbols are flattened into
-    /// the index-wide [`SymTable`] by [`IndexData::insert`].
+impl NewFile {
+    /// Splits a record into the file to insert and its symbols; the symbols are flattened
+    /// into the index-wide [`SymTable`] by [`IndexData::insert`].
     pub(crate) fn new(path: PathBuf, rel: String, record: FileRecord) -> (Self, Vec<StoredSymbol>) {
-        let name_start = rel.rfind('/').map_or(0, |i| i + 1);
-        let name = &rel[name_start..];
-        let FileRecord { mtime, size, hash, symbols, ignored } = record;
-        let entry = Self {
-            name_start_chars: rel[..name_start].chars().count() as u32,
-            name_mask: char_mask(name),
-            rel_mask: char_mask(&rel),
-            name_start: name_start as u32,
-            path,
-            rel: rel.into_boxed_str(),
-            mtime,
-            size,
-            hash,
-            sym_start: 0,
-            sym_len: 0,
-            ignored,
-        };
-        (entry, symbols)
+        let ignored = record.ignored;
+        let (entry, symbols) = FileEntry::new(path, record);
+        (Self { entry, rel: rel.into_boxed_str(), ignored }, symbols)
     }
 
     pub(crate) fn name(&self) -> &str {
-        &self.rel[self.name_start as usize..]
+        &self.rel[self.rel.rfind('/').map_or(0, |i| i + 1)..]
+    }
+}
+
+impl FileEntry {
+    pub(crate) fn new(path: PathBuf, record: FileRecord) -> (Self, Vec<StoredSymbol>) {
+        let FileRecord { mtime, size, hash, symbols, .. } = record;
+        (Self { path: path.into(), mtime, size, hash }, symbols)
     }
 
-    pub(crate) fn dir(&self) -> &str {
-        &self.rel[..self.name_start as usize]
-    }
-
-    /// Whether the entry is out of date for `found` on disk.
-    pub(crate) fn stale_for(&self, found: &crate::filter::Found) -> bool {
-        self.mtime != found.mtime || self.size != found.size || self.ignored != found.ignored
+    /// Whether the entry is out of date for `found` on disk; `ignored` mirrors
+    /// the hot row.
+    pub(crate) fn stale_for(&self, found: &crate::filter::Found, ignored: bool) -> bool {
+        self.mtime != found.mtime || self.size != found.size || ignored != found.ignored
     }
 }
 
@@ -204,6 +212,8 @@ pub(crate) struct FileRow {
     pub rel: Span,
     /// Byte offset of the file name inside `rel`.
     pub name_start: u32,
+    /// Char offset of the file name inside `rel`.
+    pub name_start_chars: u32,
     pub sym_start: u32,
     pub sym_len: u32,
     /// Union of every symbol's [`char_mask`]: a selective symbol query can skip
@@ -284,24 +294,25 @@ impl HotFiles {
     }
 
     /// Updates the row of an existing slot (replace) in place.
-    fn update(&mut self, slot: u32, e: &FileEntry, sym_mask: u64) {
+    fn update(&mut self, slot: u32, f: &NewFile, sym: (u32, u32), sym_mask: u64) {
         let idx = slot as usize;
-        if self.rows[idx].rel.get(&self.text) != &*e.rel {
+        if self.rows[idx].rel.get(&self.text) != &*f.rel {
             self.dead_text += self.rows[idx].rel.len as usize;
-            let span = self.append(&e.rel);
+            let span = self.append(&f.rel);
             self.rows[idx].rel = span;
-            self.rows[idx].ascii = e.rel.is_ascii();
-            self.rows[idx].dir_mask = char_mask(e.dir());
+            self.rows[idx].ascii = f.rel.is_ascii();
+            self.rows[idx].dir_mask = char_mask(rel_dir(&f.rel));
         }
         let row = &mut self.rows[idx];
-        row.name_start = e.name_start;
-        row.name_mask = e.name_mask;
-        row.rel_mask = e.rel_mask;
-        row.sym_start = e.sym_start;
-        row.sym_len = e.sym_len;
+        row.name_start = name_start_of(&f.rel) as u32;
+        row.name_start_chars = f.rel[..row.name_start as usize].chars().count() as u32;
+        row.name_mask = char_mask(f.name());
+        row.rel_mask = char_mask(&f.rel);
+        row.sym_start = sym.0;
+        row.sym_len = sym.1;
         row.sym_mask = sym_mask;
         row.live = true;
-        row.ignored = e.ignored;
+        row.ignored = f.ignored;
     }
 
     fn remove(&mut self, slot: u32) {
@@ -330,7 +341,9 @@ impl HotFiles {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead_text > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -408,7 +421,9 @@ impl HotDirs {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -423,8 +438,49 @@ pub(crate) struct SymHead {
     pub name: Span,
 }
 
+/// Where each container of one file is stored. Members of a class follow each other, so the
+/// previous container is compared before the map is asked.
+pub(crate) struct Containers<K> {
+    last: Option<(K, Span)>,
+    spans: HashMap<K, Span>,
+}
+
+impl<K: Copy + Eq + Hash> Containers<K> {
+    pub(crate) fn new() -> Self {
+        Self { last: None, spans: HashMap::new() }
+    }
+
+    /// Forgets the previous file's containers.
+    pub(crate) fn clear(&mut self) {
+        self.last = None;
+        self.spans.clear();
+    }
+
+    /// The span of `container`; `write` stores its text when this file does not hold it yet.
+    pub(crate) fn span(&mut self, container: K, write: impl FnOnce() -> Span) -> Span {
+        if let Some((last, span)) = self.last
+            && last == container
+        {
+            return span;
+        }
+        let span = *self.spans.entry(container).or_insert_with(write);
+        self.last = Some((container, span));
+        span
+    }
+}
+
+/// What only some type definitions have, kept beside the columns: a slot in every row would
+/// cost more than the entries do.
+#[derive(Clone, Copy)]
+struct SymExtra {
+    sym: u32,
+    bases: Span,
+    flavor: Option<TypeFlavor>,
+}
+
 /// Index-wide symbol storage: one row per symbol in parallel arrays, with names and
-/// containers interned in a single arena. Each file points at a contiguous range.
+/// containers interned in a single arena, where the symbols of a file share the text of each
+/// container. Each file points at a contiguous range.
 #[derive(Default)]
 pub(crate) struct SymTable {
     head: Vec<SymHead>,
@@ -432,8 +488,9 @@ pub(crate) struct SymTable {
     kind: Vec<SymbolKind>,
     range: Vec<Range>,
     definition: Vec<bool>,
-    /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
-    bases: Vec<Span>,
+    /// One entry for each symbol with base names (joined with `'\0'`) or a flavor, by
+    /// ascending symbol number.
+    extras: Vec<SymExtra>,
     text: String,
     dead_rows: usize,
 }
@@ -445,26 +502,48 @@ impl SymTable {
     }
 
     #[inline]
-    pub(crate) fn mask(&self, i: u32) -> u64 {
-        self.head[i as usize].mask
-    }
-
-    #[inline]
     pub(crate) fn container(&self, i: u32) -> Option<&str> {
         let span = self.container[i as usize];
         (span.start != u32::MAX).then(|| span.get(&self.text))
     }
 
+    fn extra(&self, i: u32) -> Option<&SymExtra> {
+        self.extras.binary_search_by_key(&i, |e| e.sym).ok().map(|k| &self.extras[k])
+    }
+
+    /// The entries of the symbols from `start` on.
+    fn extras_from(&self, start: u32) -> &[SymExtra] {
+        &self.extras[self.extras.partition_point(|e| e.sym < start)..]
+    }
+
     /// The symbol's base names joined with `'\0'`; empty when it has none.
     #[inline]
     pub(crate) fn bases(&self, i: u32) -> &str {
-        let span = self.bases[i as usize];
-        if span.start == u32::MAX { "" } else { span.get(&self.text) }
+        self.base_names(self.extra(i))
     }
 
-    /// The base names of row `i`, split out of the interned string.
-    pub(crate) fn base_list(&self, i: u32) -> Vec<&str> {
-        self.bases(i).split('\0').filter(|b| !b.is_empty()).collect()
+    fn base_names(&self, extra: Option<&SymExtra>) -> &str {
+        match extra {
+            Some(e) if e.bases != Span::NONE => e.bases.get(&self.text),
+            _ => "",
+        }
+    }
+
+    /// The symbols of a contiguous range, reading their extra entries in one pass.
+    fn symbols(&self, start: u32, len: u32) -> impl Iterator<Item = SymRef<'_>> {
+        let mut extras = self.extras_from(start).iter().peekable();
+        (start..start + len).map(move |i| {
+            let extra = extras.next_if(|e| e.sym == i);
+            SymRef {
+                name: self.name(i),
+                kind: self.kind(i),
+                container: self.container(i),
+                range: self.range(i),
+                definition: self.definition(i),
+                bases: self.base_names(extra),
+                flavor: extra.and_then(|e| e.flavor),
+            }
+        })
     }
 
     /// The mask + name rows of a file's contiguous symbol range.
@@ -489,10 +568,39 @@ impl SymTable {
         self.definition[i as usize]
     }
 
+    #[inline]
+    pub(crate) fn flavor(&self, i: u32) -> Option<TypeFlavor> {
+        self.extra(i).and_then(|e| e.flavor)
+    }
+
+    /// Heap bytes of each column and of the text arena, for memory measurements.
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn column_bytes(&self) -> [(&'static str, usize); 7] {
+        fn bytes<T>(column: &Vec<T>) -> usize {
+            column.capacity() * size_of::<T>()
+        }
+        [
+            ("head", bytes(&self.head)),
+            ("container", bytes(&self.container)),
+            ("kind", bytes(&self.kind)),
+            ("range", bytes(&self.range)),
+            ("definition", bytes(&self.definition)),
+            ("extras", bytes(&self.extras)),
+            ("text", self.text.capacity()),
+        ]
+    }
+
     fn intern(&mut self, s: &str) -> Span {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
         span
+    }
+
+    /// Records the extra fields of the symbol about to be pushed, if it has any.
+    fn push_extra(&mut self, bases: Span, flavor: Option<TypeFlavor>) {
+        if bases != Span::NONE || flavor.is_some() {
+            self.extras.push(SymExtra { sym: self.head.len() as u32, bases, flavor });
+        }
     }
 
     /// Appends a file's symbols; they stay contiguous. Returns the start index
@@ -500,36 +608,49 @@ impl SymTable {
     fn push(&mut self, symbols: &[StoredSymbol]) -> (u32, u64) {
         let start = self.head.len() as u32;
         let mut agg_mask = 0u64;
+        let mut containers = Containers::new();
         for s in symbols {
             let mask = char_mask(&s.name);
             agg_mask |= mask;
             let name = self.intern(&s.name);
             let container = match &s.container {
-                Some(c) => self.intern(c),
+                Some(c) => containers.span(c.as_str(), || self.intern(c)),
                 None => Span::NONE,
             };
             let bases = if s.bases.is_empty() { Span::NONE } else { self.intern(&s.bases.join("\0")) };
+            self.push_extra(bases, s.flavor);
             self.head.push(SymHead { mask, name });
             self.container.push(container);
             self.kind.push(s.kind);
             self.range.push(s.range);
             self.definition.push(s.definition);
-            self.bases.push(bases);
         }
         (start, agg_mask)
+    }
+
+    /// Appends a symbol whose strings are already in the arena; returns its mask.
+    fn push_spans(&mut self, s: SpanSymbol) -> u64 {
+        let mask = char_mask(s.name.get(&self.text));
+        self.push_extra(s.bases, s.flavor);
+        self.head.push(SymHead { mask, name: s.name });
+        self.container.push(s.container);
+        self.kind.push(s.kind);
+        self.range.push(s.range);
+        self.definition.push(s.definition);
+        mask
     }
 
     /// Whether `symbols` would flatten to exactly the range at `start`.
     fn same(&self, start: u32, len: u32, symbols: &[StoredSymbol]) -> bool {
         len as usize == symbols.len()
-            && symbols.iter().enumerate().all(|(k, s)| {
-                let i = start + k as u32;
-                self.name(i) == s.name
-                    && self.container(i) == s.container.as_deref()
-                    && self.kind(i) == s.kind
-                    && self.range(i) == s.range
-                    && self.definition(i) == s.definition
-                    && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
+            && self.symbols(start, len).zip(symbols).all(|(old, s)| {
+                old.name == s.name
+                    && old.container == s.container.as_deref()
+                    && old.kind == s.kind
+                    && old.range == s.range
+                    && old.definition == s.definition
+                    && old.flavor == s.flavor
+                    && old.bases.split('\0').filter(|b| !b.is_empty()).eq(s.bases.iter().map(String::as_str))
             })
     }
 
@@ -537,28 +658,44 @@ impl SymTable {
         self.dead_rows += len as usize;
     }
 
-    /// Rewrites the live rows in file order, reclaiming the space of replaced files.
-    /// `files` entries keep their range in sync; queries read rows, but persistence
-    /// and `FileEntry` accessors go through the entry.
-    fn compact(&mut self, rows: &mut [FileRow], files: &mut [Option<FileEntry>]) {
-        let mut text = String::with_capacity(self.text.len());
-        let mut head = Vec::with_capacity(self.head.len() - self.dead_rows);
-        let mut container = Vec::with_capacity(head.capacity());
-        let mut kind = Vec::with_capacity(head.capacity());
-        let mut range = Vec::with_capacity(head.capacity());
-        let mut definition = Vec::with_capacity(head.capacity());
-        let mut bases = Vec::with_capacity(head.capacity());
+    /// Builds a compacted copy of the live symbol rows alongside each file slot's new
+    /// `sym_start` without mutating `self`, so callers can run the copy under a read lock
+    /// and swap the result in under a brief write lock.
+    fn build_compacted(&self, rows: &[FileRow], shrink: bool) -> (Self, Vec<u32>) {
+        let live_count = self.head.len() - self.dead_rows;
+        let text_cap = if self.head.is_empty() {
+            0
+        } else if shrink {
+            ((self.text.len() as u128 * live_count as u128) / self.head.len() as u128) as usize
+        } else {
+            self.text.len()
+        };
+        let extras_cap = if self.head.is_empty() {
+            0
+        } else {
+            ((self.extras.len() as u128 * live_count as u128) / self.head.len() as u128) as usize
+        };
+        let mut text = String::with_capacity(text_cap);
+        let mut head = Vec::with_capacity(live_count);
+        let mut container = Vec::with_capacity(live_count);
+        let mut kind = Vec::with_capacity(live_count);
+        let mut range = Vec::with_capacity(live_count);
+        let mut definition = Vec::with_capacity(live_count);
+        let mut extras = Vec::with_capacity(extras_cap);
+        let mut starts = Vec::with_capacity(rows.len());
         let mut live = 0u32;
-        for (slot, row) in rows.iter_mut().enumerate() {
+        // The containers of the file being copied: old span to new.
+        let mut containers = Containers::new();
+        for row in rows {
             if !row.live {
-                row.sym_start = 0;
+                starts.push(0);
                 continue;
             }
             let (start, end) = (row.sym_start, row.sym_start + row.sym_len);
-            row.sym_start = live;
-            if let Some(e) = files.get_mut(slot).and_then(Option::as_mut) {
-                e.sym_start = live;
-            }
+            starts.push(live);
+            containers.clear();
+            // Per file: a replaced file's rows lie after those of later slots.
+            let mut file_extras = self.extras_from(start).iter().peekable();
             for i in start..end {
                 let name_span = self.head[i as usize].name;
                 let name = name_span.get(&self.text);
@@ -568,32 +705,44 @@ impl SymTable {
                 if container_span.start == u32::MAX {
                     container.push(Span::NONE);
                 } else {
-                    let c = container_span.get(&self.text);
-                    container.push(Span::of(&text, c));
-                    text.push_str(c);
+                    container.push(containers.span(container_span, || {
+                        let c = container_span.get(&self.text);
+                        let span = Span::of(&text, c);
+                        text.push_str(c);
+                        span
+                    }));
                 }
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
                 definition.push(self.definition[i as usize]);
-                let bases_span = self.bases[i as usize];
-                if bases_span.start == u32::MAX {
-                    bases.push(Span::NONE);
-                } else {
-                    let b = bases_span.get(&self.text);
-                    bases.push(Span::of(&text, b));
-                    text.push_str(b);
+                if let Some(&extra) = file_extras.next_if(|e| e.sym == i) {
+                    let bases = if extra.bases == Span::NONE {
+                        Span::NONE
+                    } else {
+                        let b = extra.bases.get(&self.text);
+                        let span = Span::of(&text, b);
+                        text.push_str(b);
+                        span
+                    };
+                    extras.push(SymExtra { sym: live, bases, ..extra });
                 }
                 live += 1;
             }
         }
-        self.head = head;
-        self.container = container;
-        self.kind = kind;
-        self.range = range;
-        self.definition = definition;
-        self.bases = bases;
-        self.text = text;
-        self.dead_rows = 0;
+        let mut compacted = Self { head, container, kind, range, definition, extras, text, dead_rows: 0 };
+        if shrink {
+            compacted.shrink();
+        }
+        (compacted, starts)
+    }
+
+    /// Rewrites the live rows in file order, reclaiming the space of replaced files.
+    /// `files` entries keep their range in sync; queries read rows, but persistence
+    /// and `FileEntry` accessors go through the entry.
+    fn compact(&mut self, rows: &mut [FileRow]) {
+        let (compacted, starts) = self.build_compacted(rows, false);
+        *self = compacted;
+        apply_sym_starts(rows, &starts);
     }
 
     fn shrink(&mut self) {
@@ -602,15 +751,38 @@ impl SymTable {
         self.kind.shrink_to_fit();
         self.range.shrink_to_fit();
         self.definition.shrink_to_fit();
-        self.bases.shrink_to_fit();
+        self.extras.shrink_to_fit();
         self.text.shrink_to_fit();
     }
+}
+
+fn apply_sym_starts(rows: &mut [FileRow], starts: &[u32]) {
+    for (start, row) in starts.iter().zip(rows.iter_mut()) {
+        row.sym_start = *start;
+    }
+}
+
+/// Pre-built compacted symbol table ready to install if [`IndexData::mutation_gen`] still matches.
+pub(crate) struct CompactedSyms {
+    syms: SymTable,
+    starts: Vec<u32>,
+}
+
+/// The slots of one exact basename: one file needs no list allocation.
+enum NameSlots {
+    One(u32),
+    Many(Vec<u32>),
 }
 
 #[derive(Default)]
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
-    by_path: HashMap<PathBuf, u32>,
+    by_path: HashMap<Arc<Path>, u32>,
+    /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
+    /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
+    /// The name itself is read from the file's hot row; a list is kept only for names
+    /// several files share.
+    by_name: HashMap<Box<str>, NameSlots>,
     /// Every folder holding an indexed file at any depth, keyed by its `rel` with a
     /// trailing `/`: its absolute path, the number of files below it, and its row in
     /// [`HotDirs`].
@@ -626,18 +798,104 @@ pub(crate) struct IndexData {
     pub symbol_count: u32,
     /// Files left out because a text arena had no room for them: the index is incomplete.
     pub skipped: u32,
+    /// Bumped whenever file slots or symbol ranges mutate, so off-write-lock symbol
+    /// compaction only swaps in its pre-built table when nothing changed meanwhile.
+    mutation_gen: u64,
     /// Full passes over `by_path` made to remove folders.
     #[cfg(test)]
-    pub key_scans: usize,
+    key_scans: std::sync::atomic::AtomicUsize,
 }
 
 impl IndexData {
+    #[cfg(test)]
+    pub(crate) fn key_scans(&self) -> usize {
+        self.key_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_key_scans(&self) {
+        self.key_scans.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn rel_of(&self, slot: u32) -> &str {
+        self.hot.rows[slot as usize].rel(&self.hot.text)
+    }
+
+    pub(crate) fn name_of(&self, slot: u32) -> &str {
+        rel_name(self.rel_of(slot))
+    }
+
+    pub(crate) fn dir_of(&self, slot: u32) -> &str {
+        rel_dir(self.rel_of(slot))
+    }
+
+    /// VCS-ignored flag of a live slot; dead rows keep `false`.
+    pub(crate) fn ignored_of(&self, slot: u32) -> bool {
+        self.hot.rows[slot as usize].ignored
+    }
+
+    /// Every live file with its slot and hot row, in slot order.
+    pub(crate) fn live(&self) -> impl Iterator<Item = (u32, &FileEntry, &FileRow)> + '_ {
+        self.files.iter().enumerate().filter_map(move |(slot, f)| {
+            let f = f.as_ref()?;
+            let row = self.hot.rows.get(slot)?;
+            row.live.then_some((slot as u32, f, row))
+        })
+    }
+
     pub(crate) fn get(&self, path: &Path) -> Option<&FileEntry> {
         self.by_path.get(path).and_then(|&i| self.files[i as usize].as_ref())
     }
 
     pub(crate) fn slot(&self, path: &Path) -> Option<u32> {
         self.by_path.get(path).copied()
+    }
+
+    pub(crate) fn slots_named(&self, name: &str) -> &[u32] {
+        match self.by_name.get(name) {
+            Some(NameSlots::One(slot)) => std::slice::from_ref(slot),
+            Some(NameSlots::Many(slots)) => slots,
+            None => &[],
+        }
+    }
+
+    fn add_name(&mut self, name: &str, slot: u32) {
+        match self.by_name.get_mut(name) {
+            Some(NameSlots::One(first)) => {
+                let first = *first;
+                self.by_name.insert(name.into(), NameSlots::Many(vec![first, slot]));
+            }
+            Some(NameSlots::Many(slots)) => slots.push(slot),
+            None => {
+                self.by_name.insert(name.into(), NameSlots::One(slot));
+            }
+        }
+    }
+
+    fn remove_name(&mut self, name: &str, slot: u32) {
+        match self.by_name.get_mut(name) {
+            Some(NameSlots::One(one)) => {
+                if *one == slot {
+                    self.by_name.remove(name);
+                }
+            }
+            Some(NameSlots::Many(slots)) => {
+                if let Some(pos) = slots.iter().position(|&s| s == slot) {
+                    slots.swap_remove(pos);
+                }
+                match slots.as_slice() {
+                    [one] => {
+                        let one = *one;
+                        self.by_name.insert(name.into(), NameSlots::One(one));
+                    }
+                    [] => {
+                        self.by_name.remove(name);
+                    }
+                    [_, ..] => {}
+                }
+            }
+            None => {}
+        }
     }
 
     /// Reserves the flat tables for a bulk warm-start hydration.
@@ -652,49 +910,62 @@ impl IndexData {
         self.syms.kind.reserve(symbols);
         self.syms.range.reserve(symbols);
         self.syms.definition.reserve(symbols);
-        self.syms.bases.reserve(symbols);
     }
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
     /// duplicate checks, ancestor walks or compaction checks.
+    ///
+    /// `text` becomes the symbol arena as it is, so no name is copied or allocated:
+    /// each entry comes with the numbers of its symbols, and `symbol` gives the spans
+    /// of one of them in `text`.
     pub(crate) fn load_bulk(
         &mut self,
-        entries: Vec<(FileEntry, Vec<StoredSymbol>)>,
+        entries: Vec<(NewFile, IndexRange<usize>)>,
+        text: String,
+        symbol: impl Fn(usize, &str) -> SpanSymbol,
         dirs: Vec<(Box<str>, PathBuf, u32)>,
     ) {
         self.files = Vec::with_capacity(entries.len());
         self.by_path = HashMap::with_capacity(entries.len());
+        self.by_name = HashMap::new();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
-        self.syms = SymTable::default();
+        self.syms = SymTable { text, ..Default::default() };
         self.dirs = HashMap::with_capacity(dirs.len());
         let symbols: usize = entries.iter().map(|(_, symbols)| symbols.len()).sum();
         self.reserve(entries.len(), symbols, dirs.len());
+        self.hot.text.reserve(entries.iter().map(|(f, _)| f.rel.len()).sum());
         self.symbol_count = 0;
-        for (slot, (mut entry, symbols)) in entries.into_iter().enumerate() {
-            let (sym_start, sym_mask) = self.syms.push(&symbols);
-            entry.sym_start = sym_start;
-            entry.sym_len = symbols.len() as u32;
-            self.symbol_count += entry.sym_len;
-            let rel = self.hot.append(&entry.rel);
+        for (slot, (f, symbols)) in entries.into_iter().enumerate() {
+            let sym_start = self.syms.head.len() as u32;
+            let sym_len = symbols.len() as u32;
+            let sym_mask = symbols.fold(0, |mask, i| {
+                let symbol = symbol(i, &self.syms.text);
+                mask | self.syms.push_spans(symbol)
+            });
+            self.symbol_count += sym_len;
+            let name_start = name_start_of(&f.rel) as u32;
+            let rel = self.hot.append(&f.rel);
             self.hot.set(
                 slot as u32,
                 FileRow {
                     rel,
-                    name_start: entry.name_start,
+                    name_start,
+                    name_start_chars: f.rel[..name_start as usize].chars().count() as u32,
                     sym_start,
-                    sym_len: entry.sym_len,
+                    sym_len,
                     sym_mask,
-                    rel_mask: entry.rel_mask,
-                    name_mask: entry.name_mask,
-                    dir_mask: char_mask(entry.dir()),
-                    ascii: entry.rel.is_ascii(),
+                    rel_mask: char_mask(&f.rel),
+                    name_mask: char_mask(f.name()),
+                    dir_mask: char_mask(rel_dir(&f.rel)),
+                    ascii: f.rel.is_ascii(),
                     live: true,
-                    ignored: entry.ignored,
+                    ignored: f.ignored,
                 },
             );
-            self.by_path.insert(entry.path.clone(), slot as u32);
-            self.files.push(Some(entry));
+            self.by_path.insert(f.entry.path.clone(), slot as u32);
+            self.add_name(f.name(), slot as u32);
+            self.files.push(Some(f.entry));
         }
         self.file_count = self.files.len() as u32;
         for (rel, path, count) in dirs {
@@ -702,16 +973,18 @@ impl IndexData {
             self.dirs.insert(rel, (path, count, row));
         }
         self.free.clear();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
     }
 
     /// The persisted form of a file, rebuilt from [`IndexData::syms`].
-    pub(crate) fn record(&self, e: &FileEntry) -> FileRecord {
+    pub(crate) fn record(&self, slot: u32) -> FileRecord {
+        let e = self.files[slot as usize].as_ref().expect("indexed slots are live");
         FileRecord {
             mtime: e.mtime,
             size: e.size,
             hash: e.hash,
             symbols: self
-                .symbols_of(e)
+                .symbols_of(slot)
                 .map(|s| StoredSymbol {
                     name: s.name.to_owned(),
                     kind: s.kind,
@@ -719,82 +992,91 @@ impl IndexData {
                     range: s.range,
                     definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 })
                 .collect(),
-            ignored: e.ignored,
+            ignored: self.hot.rows[slot as usize].ignored,
         }
     }
 
-    /// Refreshes on-disk metadata of an unchanged-content file in place and
-    /// returns its persisted record.
-    pub(crate) fn refresh_metadata(&mut self, path: &Path, mtime: u64, size: u64, ignored: bool) -> Option<FileRecord> {
-        let slot = *self.by_path.get(path)?;
-        let e = self.files[slot as usize].as_mut()?;
+    /// Refreshes on-disk metadata of an unchanged-content file in place without
+    /// rebuilding its persisted [`FileRecord`] under the write lock.
+    pub(crate) fn refresh_metadata_in_place(&mut self, path: &Path, mtime: u64, size: u64, ignored: bool) -> bool {
+        let Some(&slot) = self.by_path.get(path) else { return false };
+        let Some(e) = self.files[slot as usize].as_mut() else { return false };
         e.mtime = mtime;
         e.size = size;
-        e.ignored = ignored;
         self.hot.rows[slot as usize].ignored = ignored;
-        let e = self.files[slot as usize].as_ref()?;
-        Some(self.record(e))
+        true
     }
 
     /// The symbols of one file, in declaration order.
-    pub(crate) fn symbols_of<'a>(&'a self, e: &'a FileEntry) -> impl Iterator<Item = SymRef<'a>> + 'a {
-        let syms = &self.syms;
-        (e.sym_start..e.sym_start + e.sym_len).map(move |i| SymRef {
-            name: syms.name(i),
-            kind: syms.kind(i),
-            container: syms.container(i),
-            range: syms.range(i),
-            definition: syms.definition(i),
-            bases: syms.bases(i),
-        })
+    pub(crate) fn symbols_of(&self, slot: u32) -> impl Iterator<Item = SymRef<'_>> + '_ {
+        let (start, len) = {
+            let row = &self.hot.rows[slot as usize];
+            (row.sym_start, row.sym_len)
+        };
+        self.syms.symbols(start, len)
     }
 
     /// Adds or replaces a file. A file whose text doesn't fit an arena is left out, along
     /// with its previous version, and counted in `skipped`.
-    pub(crate) fn insert(&mut self, entry: FileEntry, symbols: Vec<StoredSymbol>) {
-        if !self.make_room(&entry, &symbols) {
+    pub(crate) fn insert(&mut self, f: NewFile, symbols: Vec<StoredSymbol>) {
+        self.insert_without_compact(f, symbols);
+        self.compact_if_needed();
+    }
+
+    /// Like [`Self::insert`], deferring opportunistic arena compaction until the end of a
+    /// bulk batch (arena-limit safety compaction inside `make_room` still runs immediately).
+    pub(crate) fn insert_without_compact(&mut self, f: NewFile, symbols: Vec<StoredSymbol>) {
+        if !self.make_room(&f, &symbols) {
             // The old version's text is reclaimable once it is gone.
-            let replaced = self.remove(&entry.path).is_some();
-            if !replaced || !self.make_room(&entry, &symbols) {
+            let replaced = self.remove_without_compact(&f.entry.path).is_some();
+            if !replaced || !self.make_room(&f, &symbols) {
                 if self.skipped == 0 {
                     tracing::warn!(
                         "index text storage is full; leaving out {} and any further file that doesn't fit",
-                        entry.path.display()
+                        f.entry.path.display()
                     );
                 } else {
-                    tracing::debug!("index text storage is full; leaving out {}", entry.path.display());
+                    tracing::debug!("index text storage is full; leaving out {}", f.entry.path.display());
                 }
                 self.skipped += 1;
                 return;
             }
         }
-        self.insert_fitting(entry, symbols);
+        self.insert_fitting(f, symbols);
     }
 
     /// Whether `entry` fits every text arena, compacting the ones that hold dead text
     /// and would otherwise overflow.
-    fn make_room(&mut self, entry: &FileEntry, symbols: &[StoredSymbol]) -> bool {
-        let old = self.by_path.get(&entry.path).and_then(|&slot| self.files[slot as usize].as_ref());
-        let file_text = match old {
-            Some(old) if old.rel == entry.rel => 0,
-            _ => entry.rel.len(),
+    fn make_room(&mut self, f: &NewFile, symbols: &[StoredSymbol]) -> bool {
+        let old_rel = self.slot(&f.entry.path).map(|slot| self.hot.rows[slot as usize].rel(&self.hot.text));
+        let file_text = match old_rel {
+            Some(old) if old == &*f.rel => 0,
+            _ => f.rel.len(),
         };
-        let symbol_text = match old {
-            Some(old) if self.syms.same(old.sym_start, old.sym_len, symbols) => 0,
+        let symbol_text = match self
+            .slot(&f.entry.path)
+            .map(|slot| (self.hot.rows[slot as usize].sym_start, self.hot.rows[slot as usize].sym_len))
+        {
+            Some((start, len)) if self.syms.same(start, len, symbols) => 0,
             _ => symbols.iter().map(symbol_text_len).sum(),
         };
-        let dir_text = if old.is_some() {
+        let dir_text = if old_rel.is_some() {
             0
         } else {
-            ancestors(entry).filter(|(rel, _)| !self.dirs.contains_key(*rel)).map(|(rel, _)| rel.len()).sum()
+            ancestors(&f.rel, &f.entry.path)
+                .filter(|(rel, _)| !self.dirs.contains_key(*rel))
+                .map(|(rel, _)| rel.len())
+                .sum()
         };
         if !fits(&self.hot.text, file_text) && self.hot.dead_text > 0 {
             self.hot.compact();
         }
         if !fits(&self.syms.text, symbol_text) && self.syms.dead_rows > 0 {
-            self.syms.compact(&mut self.hot.rows, &mut self.files);
+            self.syms.compact(&mut self.hot.rows);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
         }
         if !fits(&self.dirs_hot.text, dir_text) && self.dirs_hot.dead > 0 {
             self.dirs_hot.compact();
@@ -802,30 +1084,32 @@ impl IndexData {
         fits(&self.hot.text, file_text) && fits(&self.syms.text, symbol_text) && fits(&self.dirs_hot.text, dir_text)
     }
 
-    fn insert_fitting(&mut self, mut entry: FileEntry, symbols: Vec<StoredSymbol>) {
+    fn insert_fitting(&mut self, f: NewFile, symbols: Vec<StoredSymbol>) {
         let sym_len = symbols.len() as u32;
-        if let Some(&slot) = self.by_path.get(&entry.path) {
-            let old = self.files[slot as usize].as_ref().expect("indexed slots are live");
-            let old_len = old.sym_len;
+        if let Some(&slot) = self.by_path.get(&f.entry.path) {
+            let old_row = &self.hot.rows[slot as usize];
+            let old_len = old_row.sym_len;
             // Rescans and saves that re-parse to the same symbols reuse the range; a
             // same-path replacement then costs nothing in the symbol table.
-            let (sym_start, sym_mask) = if self.syms.same(old.sym_start, old_len, &symbols) {
-                (old.sym_start, self.hot.rows[slot as usize].sym_mask)
+            let (sym_start, sym_mask) = if self.syms.same(old_row.sym_start, old_len, &symbols) {
+                (old_row.sym_start, old_row.sym_mask)
             } else {
-                self.syms.free(old.sym_start, old_len);
+                self.syms.free(old_row.sym_start, old_len);
                 self.syms.push(&symbols)
             };
-            entry.sym_start = sym_start;
-            entry.sym_len = sym_len;
+            let old_rel = old_row.rel(&self.hot.text).to_owned();
+            let old_name = (rel_name(&old_rel) != f.name()).then(|| rel_name(&old_rel).to_owned());
             self.symbol_count = self.symbol_count - old_len + sym_len;
-            self.hot.update(slot, &entry, sym_mask);
-            self.files[slot as usize] = Some(entry);
-            self.compact_if_needed();
+            self.hot.update(slot, &f, (sym_start, sym_len), sym_mask);
+            if let Some(prev) = old_name {
+                self.remove_name(&prev, slot);
+                self.add_name(f.name(), slot);
+            }
+            self.files[slot as usize] = Some(f.entry);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
             return;
         }
         let (sym_start, sym_mask) = self.syms.push(&symbols);
-        entry.sym_start = sym_start;
-        entry.sym_len = sym_len;
         let slot = match self.free.pop() {
             Some(slot) => slot,
             None => {
@@ -833,28 +1117,30 @@ impl IndexData {
                 (self.files.len() - 1) as u32
             }
         };
-        let path = entry.path.clone();
-        let (name_start, name_mask, rel_mask) = (entry.name_start, entry.name_mask, entry.rel_mask);
-        let rel = self.hot.append(&entry.rel);
+        let path = f.entry.path.clone();
+        let name_start = name_start_of(&f.rel) as u32;
+        let rel = self.hot.append(&f.rel);
         self.hot.set(
             slot,
             FileRow {
                 rel,
                 name_start,
-                sym_start: entry.sym_start,
+                name_start_chars: f.rel[..name_start as usize].chars().count() as u32,
+                sym_start,
                 sym_len,
                 sym_mask,
-                rel_mask,
-                name_mask,
-                dir_mask: char_mask(&entry.rel[..name_start as usize]),
-                ascii: entry.rel.is_ascii(),
+                rel_mask: char_mask(&f.rel),
+                name_mask: char_mask(f.name()),
+                dir_mask: char_mask(rel_dir(&f.rel)),
+                ascii: f.rel.is_ascii(),
                 live: true,
-                ignored: entry.ignored,
+                ignored: f.ignored,
             },
         );
-        self.files[slot as usize] = Some(entry);
+        self.add_name(f.name(), slot);
+        self.files[slot as usize] = Some(f.entry);
         if let Some(e) = &self.files[slot as usize] {
-            for (rel, abs) in ancestors(e) {
+            for (rel, abs) in ancestors(self.hot.rows[slot as usize].rel(&self.hot.text), &e.path) {
                 if let Some(dir) = self.dirs.get_mut(rel) {
                     dir.1 += 1;
                 } else {
@@ -866,16 +1152,29 @@ impl IndexData {
         self.by_path.insert(path, slot);
         self.file_count += 1;
         self.symbol_count += sym_len;
-        self.compact_if_needed();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
     }
 
     pub(crate) fn remove(&mut self, path: &Path) -> Option<FileEntry> {
+        let old = self.remove_without_compact(path)?;
+        self.compact_if_needed();
+        Some(old)
+    }
+
+    /// Removes `path` without triggering opportunistic full-table compaction mid-batch.
+    pub(crate) fn remove_without_compact(&mut self, path: &Path) -> Option<FileEntry> {
         let slot = self.by_path.remove(path)?;
         let old = self.files[slot as usize].take()?;
+        let rel = self.hot.rows[slot as usize].rel(&self.hot.text).to_owned();
+        let (sym_start, sym_len) = {
+            let row = &self.hot.rows[slot as usize];
+            (row.sym_start, row.sym_len)
+        };
+        self.remove_name(rel_name(&rel), slot);
         self.free.push(slot);
         self.hot.remove(slot);
-        self.syms.free(old.sym_start, old.sym_len);
-        for (rel, _) in ancestors(&old) {
+        self.syms.free(sym_start, sym_len);
+        for (rel, _) in ancestors(&rel, &old.path) {
             let Some(dir) = self.dirs.get_mut(rel) else { continue };
             dir.1 -= 1;
             if dir.1 > 0 {
@@ -885,56 +1184,179 @@ impl IndexData {
             self.dirs_hot.remove(row, &mut self.dirs);
         }
         self.file_count -= 1;
-        self.symbol_count -= old.sym_len;
-        self.compact_if_needed();
+        self.symbol_count -= sym_len;
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         Some(old)
+    }
+
+    /// Collects every indexed file at or below any of `dirs` in a single read-only
+    /// pass over `by_path`, so callers can remove them in small write slices.
+    pub(crate) fn paths_in_trees(&self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        #[cfg(test)]
+        {
+            self.key_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // An atomic save often removes just one temporary path. Compare components
+        // once per file instead of hashing every ancestor up to the filesystem root.
+        if dirs.len() == 1 {
+            let dir = dirs.iter().next().unwrap();
+            self.by_path.keys().filter(|p| p.starts_with(dir)).map(|p| p.to_path_buf()).collect()
+        } else {
+            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect()
+        }
     }
 
     /// Removes every file at or below any of `dirs` in a single pass over the
     /// indexed paths; returns their paths.
+    #[cfg(test)]
     pub(crate) fn remove_trees(&mut self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
-        #[cfg(test)]
-        {
-            self.key_scans += 1;
-        }
-        let doomed: Vec<PathBuf> =
-            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
-        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+        self.paths_in_trees(dirs).into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
-    /// Reclaims the space of replaced/removed files once it dominates a table.
-    fn compact_if_needed(&mut self) {
+    /// Collects, in a single read-only pass over `by_path`, every indexed file below one of
+    /// `dirs` that `stale` accepts given its nearest such folder.
+    pub(crate) fn stale_paths_below(
+        &self,
+        dirs: &HashMap<&Path, u32>,
+        stale: impl Fn(&Path, &Path) -> bool,
+    ) -> Vec<PathBuf> {
+        #[cfg(test)]
+        {
+            self.key_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.by_path
+            .keys()
+            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
+            .map(|p| p.to_path_buf())
+            .collect()
+    }
+
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn compact_symbols(&mut self) {
+        self.syms.compact(&mut self.hot.rows);
+    }
+
+    /// Whether the symbol table should be compacted (`threshold`: only once dead rows dominate;
+    /// otherwise whenever any dead rows exist).
+    pub(crate) fn syms_need_compact(&self, threshold: bool) -> bool {
+        if threshold {
+            self.syms.dead_rows > 4096 && self.syms.dead_rows * 2 > self.syms.head.len()
+        } else {
+            self.syms.dead_rows > 0
+        }
+    }
+
+    /// Builds a compacted symbol table under a read lock together with the `mutation_gen`
+    /// it was built from.
+    pub(crate) fn build_compacted_syms(&self, shrink: bool) -> (u64, CompactedSyms) {
+        let (syms, starts) = self.syms.build_compacted(&self.hot.rows, shrink);
+        (self.mutation_gen, CompactedSyms { syms, starts })
+    }
+
+    /// Installs a pre-built compacted symbol table when `mutation_gen` still matches, returning
+    /// the replaced table so the caller can drop it outside the write lock (on mismatch, leaves
+    /// `compacted` untouched for the caller to drop outside the write lock).
+    pub(crate) fn install_compacted_syms(
+        &mut self,
+        expected_gen: u64,
+        compacted: &mut Option<CompactedSyms>,
+    ) -> Option<SymTable> {
+        if self.mutation_gen != expected_gen {
+            return None;
+        }
+        let CompactedSyms { syms, starts } = compacted.take()?;
+        let old = std::mem::replace(&mut self.syms, syms);
+        apply_sym_starts(&mut self.hot.rows, &starts);
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        Some(old)
+    }
+
+    /// Whether `hot` or `dirs_hot` should be compacted because dead bytes dominate.
+    pub(crate) fn text_arenas_need_compact(&self) -> bool {
+        (self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len())
+            || (self.dirs_hot.dead > 1 << 16 && self.dirs_hot.dead * 2 > self.dirs_hot.text.len())
+    }
+
+    /// Compacts `hot` and `dirs_hot` when dead bytes dominate them.
+    pub(crate) fn compact_text_arenas_if_needed(&mut self) {
         if self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len() {
             self.hot.compact();
-        }
-        if self.syms.dead_rows > 4096 && self.syms.dead_rows * 2 > self.syms.head.len() {
-            self.syms.compact(&mut self.hot.rows, &mut self.files);
         }
         if self.dirs_hot.dead > 1 << 16 && self.dirs_hot.dead * 2 > self.dirs_hot.text.len() {
             self.dirs_hot.compact();
         }
     }
 
-    /// Releases spare capacity (after large deletions).
-    pub(crate) fn shrink(&mut self) {
+    /// Reclaims the space of replaced/removed files once it dominates a table.
+    fn compact_if_needed(&mut self) {
+        self.compact_text_arenas_if_needed();
+        if self.syms_need_compact(true) {
+            self.syms.compact(&mut self.hot.rows);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn shrink_file_slots(&mut self) {
+        let before = self.files.len();
         while matches!(self.files.last(), Some(None)) {
             self.files.pop();
-            let last = self.files.len() as u32;
-            self.free.retain(|&s| s != last);
         }
+        let len = self.files.len() as u32;
+        self.free.retain(|&s| s < len);
         self.files.shrink_to_fit();
         self.hot.rows.truncate(self.files.len());
-        self.hot.shrink();
-        self.dirs_hot.shrink();
-        self.syms.compact(&mut self.hot.rows, &mut self.files);
-        self.syms.shrink();
         self.free.shrink_to_fit();
-        self.by_path.shrink_to_fit();
+        if self.files.len() != before {
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn shrink_hot_files(&mut self) {
+        self.hot.shrink();
+    }
+
+    pub(crate) fn shrink_dirs(&mut self) {
+        self.dirs_hot.shrink();
         self.dirs.shrink_to_fit();
     }
 
-    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.by_path.keys()
+    pub(crate) fn compact_syms_if_dead(&mut self) {
+        if self.syms.dead_rows > 0 {
+            self.syms.compact(&mut self.hot.rows);
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn shrink_syms(&mut self) {
+        self.syms.shrink();
+    }
+
+    pub(crate) fn shrink_by_path(&mut self) {
+        self.by_path.shrink_to_fit();
+    }
+
+    pub(crate) fn shrink_by_name(&mut self) {
+        for slots in self.by_name.values_mut() {
+            if let NameSlots::Many(slots) = slots {
+                slots.shrink_to_fit();
+            }
+        }
+        self.by_name.shrink_to_fit();
+    }
+
+    /// Releases spare capacity (after large deletions).
+    pub(crate) fn shrink(&mut self) {
+        self.shrink_file_slots();
+        self.shrink_hot_files();
+        self.shrink_dirs();
+        self.compact_syms_if_dead();
+        self.shrink_syms();
+        self.shrink_by_path();
+        self.shrink_by_name();
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.by_path.keys().map(Arc::as_ref)
     }
 }
 
@@ -943,16 +1365,28 @@ fn fits(arena: &str, extra: usize) -> bool {
     arena.len().saturating_add(extra) < arena_limit()
 }
 
-/// The bytes [`SymTable::push`] interns for `s`.
+/// The most bytes [`SymTable::push`] interns for `s`: its container may already be there.
 fn symbol_text_len(s: &StoredSymbol) -> usize {
     let bases = s.bases.iter().map(String::len).sum::<usize>() + s.bases.len().saturating_sub(1);
     s.name.len() + s.container.as_ref().map_or(0, String::len) + bases
 }
 
-/// The folders holding `e` (`rel` with a trailing `/`, absolute path), innermost first.
-fn ancestors(e: &FileEntry) -> impl Iterator<Item = (&str, &Path)> {
-    let mut rel = e.dir();
-    let mut abs = e.path.parent();
+fn name_start_of(rel: &str) -> usize {
+    rel.rfind('/').map_or(0, |i| i + 1)
+}
+
+fn rel_name(rel: &str) -> &str {
+    &rel[name_start_of(rel)..]
+}
+
+fn rel_dir(rel: &str) -> &str {
+    &rel[..name_start_of(rel)]
+}
+
+/// The folders holding the file `rel` at `path` (`rel` with a trailing `/`, absolute path), innermost first.
+fn ancestors<'a>(rel: &'a str, path: &'a Path) -> impl Iterator<Item = (&'a str, &'a Path)> {
+    let mut rel = rel_dir(rel);
+    let mut abs = path.parent();
     std::iter::from_fn(move || {
         let path = abs.filter(|_| !rel.is_empty())?;
         let here = rel;
@@ -966,7 +1400,7 @@ fn ancestors(e: &FileEntry) -> impl Iterator<Item = (&str, &Path)> {
 mod tests {
     use super::*;
 
-    fn entry(path: &str, symbols: usize) -> (FileEntry, Vec<StoredSymbol>) {
+    fn entry(path: &str, symbols: usize) -> (NewFile, Vec<StoredSymbol>) {
         let record = FileRecord {
             symbols: (0..symbols)
                 .map(|i| StoredSymbol {
@@ -976,11 +1410,12 @@ mod tests {
                     range: Range::default(),
                     definition: true,
                     bases: Vec::new(),
+                    flavor: None,
                 })
                 .collect(),
             ..Default::default()
         };
-        FileEntry::new(PathBuf::from("/r").join(path), path.to_owned(), record)
+        NewFile::new(PathBuf::from("/r").join(path), path.to_owned(), record)
     }
 
     fn path_set(paths: &[&str]) -> HashSet<PathBuf> {
@@ -1002,21 +1437,24 @@ mod tests {
                 continue;
             };
             let row = d.hot.row(slot).unwrap_or_else(|| panic!("slot {slot} has a row"));
-            assert_eq!(row.rel(d.hot.text()), &*e.rel);
-            assert_eq!(row.name(d.hot.text()), e.name());
-            assert_eq!(row.dir(d.hot.text()), e.dir());
-            assert_eq!(row.name_mask, char_mask(e.name()));
-            assert_eq!(row.rel_mask, char_mask(&e.rel));
-            assert_eq!(row.dir_mask, char_mask(e.dir()));
-            assert_eq!(row.ascii, e.rel.is_ascii());
-            assert_eq!(row.sym_start, e.sym_start);
-            assert_eq!(row.sym_len, e.sym_len);
-            assert_eq!(row.sym_mask, d.symbols_of(e).fold(0u64, |m, s| m | char_mask(s.name)));
+            let slot = slot as u32;
+            let rel = d.rel_of(slot);
+            assert!(e.path.ends_with(rel), "{rel} is the end of {}", e.path.display());
+            assert_eq!(row.name(d.hot.text()), d.name_of(slot));
+            assert_eq!(row.dir(d.hot.text()), d.dir_of(slot));
+            assert_eq!(row.name_mask, char_mask(d.name_of(slot)));
+            assert_eq!(row.rel_mask, char_mask(rel));
+            assert_eq!(row.dir_mask, char_mask(d.dir_of(slot)));
+            assert_eq!(row.ascii, rel.is_ascii());
+            assert_eq!(row.ignored, d.ignored_of(slot));
+            assert_eq!(row.sym_start, d.hot.rows[slot as usize].sym_start);
+            assert_eq!(row.sym_len, d.hot.rows[slot as usize].sym_len);
+            assert_eq!(row.sym_mask, d.symbols_of(slot).fold(0u64, |m, s| m | char_mask(s.name)));
             assert_eq!(d.syms.head.len(), d.syms.container.len());
             assert_eq!(d.syms.head.len(), d.syms.kind.len());
             assert_eq!(d.syms.head.len(), d.syms.range.len());
-            assert!(e.sym_len == 0 || (e.sym_start as usize) < d.syms.head.len());
-            assert!(e.sym_start + e.sym_len <= d.syms.head.len() as u32);
+            assert!(row.sym_len == 0 || (row.sym_start as usize) < d.syms.head.len());
+            assert!(row.sym_start + row.sym_len <= d.syms.head.len() as u32);
         }
         for (rel, (path, count, row)) in &d.dirs {
             let row = &d.dirs_hot.rows[*row as usize];
@@ -1029,7 +1467,20 @@ mod tests {
             assert_eq!(row.rel_mask, char_mask(trimmed));
         }
         assert_eq!(d.dirs.len(), d.dirs_hot.rows.len());
-        assert_eq!(d.symbol_count, d.files.iter().flatten().map(|e| e.sym_len).sum::<u32>());
+        assert_eq!(d.symbol_count, d.hot.rows.iter().filter(|r| r.live).map(|r| r.sym_len).sum::<u32>());
+        let mut expected_by_name: HashMap<&str, Vec<u32>> = HashMap::new();
+        for (slot, e) in d.files.iter().enumerate() {
+            if e.is_some() {
+                expected_by_name.entry(d.name_of(slot as u32)).or_default().push(slot as u32);
+            }
+        }
+        assert_eq!(d.by_name.len(), expected_by_name.len(), "by_name keys match live files");
+        for (name, mut want) in expected_by_name {
+            let mut got = d.slots_named(name).to_vec();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "by_name slots for {name}");
+        }
     }
 
     #[test]
@@ -1040,13 +1491,52 @@ mod tests {
         assert_consistent(&incremental);
 
         let mut bulk = IndexData::default();
-        bulk.load_bulk(vec![entry("a/b.rs", 2), entry("c.rs", 1)], vec![("a/".into(), PathBuf::from("/r/a"), 1)]);
+        let span = |start, len| Span { start, len };
+        let names = [span(0, 2), span(2, 2), span(4, 2)];
+        bulk.load_bulk(
+            vec![(entry("a/b.rs", 0).0, 0..2), (entry("c.rs", 0).0, 2..3)],
+            "s0s1s0".to_owned(),
+            |i, _| SpanSymbol {
+                name: names[i],
+                container: Span::NONE,
+                bases: Span::NONE,
+                kind: SymbolKind::Function,
+                range: Range::default(),
+                definition: true,
+                flavor: None,
+            },
+            vec![("a/".into(), PathBuf::from("/r/a"), 1)],
+        );
         assert_consistent(&bulk);
+        let record = |d: &IndexData| -> Vec<String> {
+            ["/r/a/b.rs", "/r/c.rs"].iter().map(|p| format!("{:?}", d.record(d.slot(Path::new(p)).unwrap()))).collect()
+        };
+        assert_eq!(record(&bulk), record(&incremental));
         assert_eq!((bulk.file_count, bulk.symbol_count), (2, 3));
         assert_eq!(bulk.hot.text(), incremental.hot.text());
         assert_eq!(bulk.files.len(), incremental.files.len());
         assert_eq!(bulk.slot(Path::new("/r/a/b.rs")), incremental.slot(Path::new("/r/a/b.rs")));
+        assert_eq!(bulk.slots_named("b.rs"), incremental.slots_named("b.rs"));
         assert_eq!(bulk.dirs["a/"].1, 1);
+    }
+
+    #[test]
+    fn slots_named_finds_duplicates_and_clears_removed_entries() {
+        let mut d = IndexData::default();
+        insert(&mut d, "pkg-a/SKILL.md", 0);
+        insert(&mut d, "pkg-b/SKILL.md", 0);
+        insert(&mut d, "pkg-a/README.md", 0);
+        assert_eq!(d.slots_named("SKILL.md").len(), 2);
+        assert_eq!(d.slots_named("README.md").len(), 1);
+        assert!(d.slots_named("missing.md").is_empty());
+
+        d.remove(Path::new("/r/pkg-a/SKILL.md"));
+        assert_eq!(d.slots_named("SKILL.md").len(), 1);
+        assert_consistent(&d);
+
+        d.remove(Path::new("/r/pkg-b/SKILL.md"));
+        assert!(d.slots_named("SKILL.md").is_empty());
+        assert_consistent(&d);
     }
 
     #[test]
@@ -1067,6 +1557,25 @@ mod tests {
         d.remove_trees(&path_set(&["/r/a"]));
         assert!(d.dirs.is_empty());
         assert_consistent(&d);
+    }
+
+    #[test]
+    fn remove_one_tree_matches_ancestor_lookup() {
+        let paths = ["a/x.rs", "a/b/y.rs", "ab/z.rs", "a-b/z.rs", "top.rs", "中文/a.rs"];
+        for dir in ["/r/a", "/r/a/", "/r/./a/b", "/r/top.rs", "/r/missing", "/r/中文", "/r"] {
+            let mut d = IndexData::default();
+            for path in paths {
+                insert(&mut d, path, 1);
+            }
+            let dirs = path_set(&[dir]);
+            let mut expected: Vec<_> =
+                d.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect();
+            let mut removed = d.remove_trees(&dirs);
+            expected.sort();
+            removed.sort();
+            assert_eq!(removed, expected, "{dir}");
+            assert_consistent(&d);
+        }
     }
 
     #[test]
@@ -1100,8 +1609,8 @@ mod tests {
         assert_consistent(&d);
         assert_eq!(d.remove_trees(&path_set(&["/r/a"])), vec![PathBuf::from("/r/a/b.rs")]);
         assert_eq!((d.file_count, d.symbol_count), (1, 0));
-        let e = d.get(Path::new("/r/d.rs")).unwrap();
-        assert_eq!((e.name(), e.dir()), ("d.rs", ""));
+        let slot = d.slot(Path::new("/r/d.rs")).unwrap();
+        assert_eq!((d.name_of(slot), d.dir_of(slot)), ("d.rs", ""));
         insert(&mut d, "e.rs", 1);
         insert(&mut d, "f.rs", 1);
         d.remove(Path::new("/r/e.rs"));
@@ -1123,7 +1632,7 @@ mod tests {
 
     fn insert_symbols(d: &mut IndexData, path: &str, symbols: Vec<StoredSymbol>) {
         let record = FileRecord { symbols, ..Default::default() };
-        let (e, s) = FileEntry::new(PathBuf::from("/r").join(path), path.to_owned(), record);
+        let (e, s) = NewFile::new(PathBuf::from("/r").join(path), path.to_owned(), record);
         d.insert(e, s);
     }
 
@@ -1135,6 +1644,7 @@ mod tests {
             range: Range::default(),
             definition: true,
             bases: Vec::new(),
+            flavor: None,
         }
     }
 
@@ -1148,8 +1658,7 @@ mod tests {
         assert_consistent(&d);
         assert_eq!(d.syms.head.len() as u32, d.symbol_count, "compaction drops dead symbol rows");
         let names = |d: &IndexData, p: &str| -> Vec<String> {
-            let e = d.get(Path::new(p)).unwrap();
-            d.record(e).symbols.into_iter().map(|s| s.name).collect()
+            d.record(d.slot(Path::new(p)).unwrap()).symbols.into_iter().map(|s| s.name).collect()
         };
         assert_eq!(names(&d, "/r/a.rs"), ["fresh"]);
         assert_eq!(names(&d, "/r/b/c.rs"), ["s0", "s1"]);
@@ -1203,9 +1712,136 @@ mod tests {
         // Space left by replaced files is reclaimed before a file is given up on.
         insert_symbols(&mut d, "c.rs", vec![symbol(&"a".repeat(40))]);
         insert_symbols(&mut d, "c.rs", vec![symbol(&"b".repeat(40))]);
-        assert_eq!(d.record(d.get(Path::new("/r/c.rs")).unwrap()).symbols[0].name, "b".repeat(40));
+        assert_eq!(d.record(d.slot(Path::new("/r/c.rs")).unwrap()).symbols[0].name, "b".repeat(40));
         assert_eq!((d.file_count, d.symbol_count, d.skipped), (1, 1, 2));
         assert_consistent(&d);
+    }
+
+    /// Containers that repeat, interleave, are empty or are absent, and every optional column.
+    fn members() -> Vec<StoredSymbol> {
+        let member = |name: &str, container: &str| StoredSymbol { container: Some(container.into()), ..symbol(name) };
+        vec![
+            StoredSymbol {
+                kind: SymbolKind::Class,
+                bases: vec!["Base".into(), "pkg.Other".into()],
+                flavor: Some(TypeFlavor::Object),
+                ..symbol("Outer")
+            },
+            member("load", "Outer"),
+            StoredSymbol { kind: SymbolKind::Class, ..member("Inner", "Outer") },
+            member("run", "Inner"),
+            StoredSymbol { definition: false, ..member("save", "Outer") },
+            member("orphan", ""),
+            symbol("free"),
+            StoredSymbol { flavor: Some(TypeFlavor::Object), ..symbol("Lone") },
+            StoredSymbol { bases: vec!["Ünit".into()], ..member("café", "Ünit") },
+            member("thé", "Ünit"),
+        ]
+    }
+
+    /// The arena bytes of `files` when each file holds a container once.
+    fn shared_len(files: &[&[StoredSymbol]]) -> usize {
+        files
+            .iter()
+            .map(|symbols| {
+                let containers: std::collections::BTreeSet<&str> =
+                    symbols.iter().filter_map(|s| s.container.as_deref()).collect();
+                let own: usize = symbols.iter().map(|s| s.name.len() + s.bases.join("\0").len()).sum();
+                own + containers.iter().map(|c| c.len()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// `d` after a warm start from the snapshot of it.
+    fn reloaded(d: &IndexData) -> IndexData {
+        let cache = tempfile::tempdir().unwrap();
+        let root = Path::new("/r");
+        let store = crate::store::Store::open(cache.path(), root, "fp").unwrap();
+        let filter = crate::filter::PathFilter::new(root, &Vec::new().into(), &[]);
+        assert_eq!(store.save_snapshot(d, &filter, std::time::SystemTime::now()), Ok(None));
+        let snapshot = store.load_snapshot().expect("snapshot");
+        let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
+        let mut loaded = IndexData::default();
+        snapshot.load_into(&mut loaded, files, root);
+        loaded
+    }
+
+    /// The loaded, compacted and inserted forms of one index, with the files each should hold.
+    fn each_stage(check: impl Fn(&str, &IndexData, &[(&str, &[StoredSymbol])])) {
+        let all = members();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        check("inserted", &d, &[("/r/a.rs", &all), ("/r/b.rs", &all)]);
+        let fewer = all[..5].to_vec();
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        d.shrink();
+        assert_eq!(d.syms.head.len(), 15, "compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        check("compacted", &d, &files);
+        let loaded = reloaded(&d);
+        check("loaded", &loaded, &files);
+        let mut compacted = loaded;
+        insert_symbols(&mut compacted, "c.rs", all.clone());
+        compacted.remove(Path::new("/r/c.rs"));
+        compacted.shrink();
+        check("loaded and compacted", &compacted, &files);
+    }
+
+    fn assert_reads_back(stage: &str, d: &IndexData, files: &[(&str, &[StoredSymbol])]) {
+        for (path, symbols) in files {
+            let read = d.record(d.slot(Path::new(path)).unwrap()).symbols;
+            assert_eq!(format!("{read:?}"), format!("{symbols:?}"), "{stage} {path}");
+        }
+    }
+
+    #[test]
+    fn symbols_read_back_as_they_were_stored() {
+        each_stage(|stage, d, files| {
+            assert_reads_back(stage, d, files);
+            assert_consistent(d);
+        });
+    }
+
+    #[test]
+    fn a_change_of_only_a_flavor_or_only_a_base_is_stored() {
+        let mut d = IndexData::default();
+        let mut symbols = members();
+        insert_symbols(&mut d, "a.rs", symbols.clone());
+        type Change = fn(&mut [StoredSymbol]);
+        let changes: [(&str, Change); 4] = [
+            ("flavor changed", |s| s[7].flavor = Some(TypeFlavor::Abstract)),
+            ("flavor removed", |s| s[7].flavor = None),
+            ("base changed", |s| s[0].bases[1] = "pkg.Else".into()),
+            ("bases removed", |s| s[0].bases.clear()),
+        ];
+        for (stage, change) in changes {
+            change(&mut symbols);
+            insert_symbols(&mut d, "a.rs", symbols.clone());
+            assert_reads_back(stage, &d, &[("/r/a.rs", &symbols)]);
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_reads_back_before_compaction() {
+        let all = members();
+        let fewer = all[..5].to_vec();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        assert_eq!(d.syms.head.len(), 25, "not compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        assert_reads_back("replaced", &d, &files);
+        assert_reads_back("loaded", &reloaded(&d), &files);
+    }
+
+    #[test]
+    fn a_file_holds_each_container_once() {
+        each_stage(|stage, d, files| {
+            let symbols: Vec<&[StoredSymbol]> = files.iter().map(|(_, symbols)| *symbols).collect();
+            assert_eq!(d.syms.text.len(), shared_len(&symbols), "{stage}");
+        });
     }
 
     #[test]
@@ -1228,5 +1864,27 @@ mod tests {
         insert(&mut d, "a/five.rs", 2);
         assert_consistent(&d);
         assert_eq!(d.file_count, 2);
+    }
+
+    #[test]
+    fn shrink_file_slots_trims_trailing_empty_slots_and_preserves_middle_free_slots() {
+        let mut d = IndexData::default();
+        for i in 0..10 {
+            insert(&mut d, &format!("f{i}.rs"), 1);
+        }
+        // Remove a middle slot (2) and all trailing slots (6..10).
+        assert!(d.remove(Path::new("/r/f2.rs")).is_some());
+        for i in 6..10 {
+            assert!(d.remove(Path::new(&format!("/r/f{i}.rs"))).is_some());
+        }
+        d.shrink_file_slots();
+        assert_eq!(d.files.len(), 6);
+        assert_eq!(d.hot.rows.len(), 6);
+        assert_eq!(d.free, vec![2]);
+        assert_consistent(&d);
+        // Re-inserting reuses slot 2 without out-of-bounds free indices.
+        insert(&mut d, "reused.rs", 2);
+        assert_eq!(d.slot(Path::new("/r/reused.rs")), Some(2));
+        assert_consistent(&d);
     }
 }

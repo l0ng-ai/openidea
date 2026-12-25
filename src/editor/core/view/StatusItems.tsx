@@ -19,19 +19,22 @@ import {
   fileIconName,
   revealHorizontally,
 } from "@/ui";
-import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
+import { notifications, projectItemMenu, useEditorNavigation, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
+  bytecodeOf,
+  bytecodePackage,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
   invalidateVirtualDocument,
   untitledTitle,
+  virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -56,11 +59,11 @@ const NO_SYMBOLS: OutlineItem[] = [];
  * editor slot reports a status. Switching to a file that is still loading (or
  * replacing a preview tab) would otherwise leave the bar without a path.
  */
-function useActiveTabPath(): string | null {
+function useActiveTabInput() {
   return useTabs((s) => {
     const pane = s.panes[s.activePane];
     const tab = pane?.tabs.find((t) => t.id === pane.active);
-    return tab && isTextInput(tab.input) ? tab.input.path : null;
+    return tab?.input ?? null;
   });
 }
 
@@ -73,7 +76,8 @@ function useCaretSymbols(path: string | null, outline: readonly OutlineItem[] | 
   return useEditorStatus(
     useShallow((s) => {
       const st = s.status;
-      if (!st || st.path !== path) return null;
+      // The active editor may show the file under another spelling of its path (a symlink).
+      if (!st || (st.path !== path && (!path || useDocMeta.getState()[path]?.doc !== st.doc))) return null;
       return outline ? symbolChain(outline, st.line, st.col) : NO_SYMBOLS;
     }),
   );
@@ -124,6 +128,16 @@ function pathCrumbs(
       { label: file, icon: fileIconName(file), title: revision.path },
     ];
   }
+  // Show Bytecode's javap output: the class's package, then the document.
+  const bytecode = bytecodeOf(path);
+  if (bytecode) {
+    const pkg = bytecodePackage(bytecode.binaryName);
+    const file = virtualName(path);
+    return [
+      ...(pkg ? [{ label: pkg, icon: "package", title: pkg }] : []),
+      { label: file, icon: fileIconName(file), title: bytecode.classFile },
+    ];
+  }
   const target = dir ? path : dirname(path);
   const segments: Crumb[] = [];
   if (project && target !== project.root && !target.startsWith(project.root + "/")) project = null;
@@ -133,22 +147,10 @@ function pathCrumbs(
     segments.push({ label, icon: "folder", title: target, nav: { kind: "dir", path: target, label } });
   }
   if (project && target !== project.root && target.startsWith(project.root + "/")) {
-    // Every directory from the root to the file, eliding the middle of deep paths.
-    const dirs = relativePath(project.root, target).split("/");
-    const shown = dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
-    let consumed = 0;
-    for (const label of shown) {
-      if (label === "…") {
-        consumed = dirs.length - 2;
-        segments.push({
-          label,
-          title: dirs.join("/"),
-          run: () => void executeAction("navigate.selectIn", { path: target }),
-        });
-        continue;
-      }
-      consumed += 1;
-      const at = `${project.root}/${dirs.slice(0, consumed).join("/")}`;
+    // Every directory from the root to the file; the strip scrolls when they don't fit.
+    let at = project.root;
+    for (const label of relativePath(project.root, target).split("/")) {
+      at = `${at}/${label}`;
       segments.push({
         label,
         icon: "folder",
@@ -332,11 +334,12 @@ function CrumbNav({
  */
 export function Breadcrumbs({ className, inStatusBar = false }: { className?: string; inStatusBar?: boolean }) {
   const statusPath = useEditorStatus((s) => s.status?.path ?? null);
-  const activeTabPath = useActiveTabPath();
+  const active = useActiveTabInput();
+  const trail = useEditorNavigation((s) => s.trail);
   // The project view's node wins while the tree is the user's context (IDEA's bar
   // follows it, e.g. a folder selected there), then the editor's file.
   const lead = useProjectViewLead((s) => s.lead);
-  const path = lead?.path ?? activeTabPath ?? statusPath;
+  const path = lead?.path ?? active?.path ?? statusPath;
   const currentProject = useProject((s) => s.project);
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
@@ -354,7 +357,9 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  if (path) {
+  if (!lead && trail && trail.inputKey === active?.key) {
+    segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
+  } else if (path) {
     segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
@@ -362,7 +367,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
       for (const item of chain.filter((it, i) => i > 0 || it.name !== stem))
         segments.push({
           label: item.name,
-          icon: `symbol-${badgeKind(item.kind)}`,
+          icon: `symbol-${badgeKind(item.kind, path, item.flavor)}`,
           title: item.detail ?? item.name,
           nav: { kind: "symbol", path, label: item.name, item },
         });
@@ -400,14 +405,18 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
-  let chain = useCaretSymbols(path, outline);
+  const [outlinedPath, setOutlinedPath] = useState<string | null>(null);
+  if (outline?.length && outlinedPath !== path) setOutlinedPath(path);
+  const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
+  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
   const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
-  if (!shown || prefs.placement !== position || !chain.length) return null;
+  const hasOutline = !!outline?.length || outlinedPath === path;
+  if (!shown || prefs.placement !== position || !hasOutline) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()
@@ -468,20 +477,37 @@ export function CodeBreadcrumbs({
   );
 }
 
-export function CaretStatus() {
-  const status = useEditorStatus((s) => s.status);
-  if (!status) return null;
+function caretText(status: EditorStatus | null): string {
+  if (!status) return "";
   let text = `${status.line + 1}:${status.col + 1}`;
   if (status.carets > 1) text = `${status.carets} carets`;
   else if (status.selectedChars)
     text += ` (${status.selectedChars} chars${status.selectedLines ? `, ${status.selectedLines} line break${status.selectedLines > 1 ? "s" : ""}` : ""})`;
+  return text;
+}
+
+/** Updates its text from the status store directly: caret moves must not re-render the widget. */
+export function CaretStatus() {
+  const visible = useEditorStatus((s) => s.status !== null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const update = (status: EditorStatus | null) => {
+      const el = textRef.current;
+      const text = caretText(status);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    update(useEditorStatus.getState().status);
+    return useEditorStatus.subscribe((s) => update(s.status));
+  }, [visible]);
+  if (!visible) return null;
   return (
     <BarButton
       tooltip="Go to Line:Column"
       shortcut={shortcutLabel("navigate.gotoLine")}
       onClick={() => useGotoLine.setState({ open: true })}
     >
-      {text}
+      <span ref={textRef} />
     </BarButton>
   );
 }
@@ -706,7 +732,7 @@ export function IndentStatus() {
   const widths = [...new Set(insertSpaces ? [2, 4, 8, tabSize] : [2, 4, 8])].sort((a, b) => a - b);
   const label = insertSpaces ? spaces(tabSize) : tabs;
   const set = (indent: { tabSize: number; insertSpaces: boolean }) =>
-    editorController().manager.get(meta.path)?.setIndent(indent);
+    editorController().manager.setIndent(meta.path, indent);
   const choice = (id: string, text: string, indent: { tabSize: number; insertSpaces: boolean }) => ({
     id,
     label: text,

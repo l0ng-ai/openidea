@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useRemote } from "@/platform/remote";
 import type { Field, GeneratorInfo } from "@/bindings";
 import { NewProjectDialog, NewProjectOverlay, showNewProject } from "../NewProject";
 
@@ -8,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   taken: vi.fn(),
   create: vi.fn(),
   open: vi.fn(),
+  remote: vi.fn(),
+  pick: vi.fn(),
   detect: vi.fn(),
   tauri: false,
   xcodeIcon: vi.fn(),
@@ -123,9 +126,17 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
+vi.mock("@/workbench/projectWindow", async (original) => ({
+  ...(await original<typeof import("@/workbench/projectWindow")>()),
+  openRemoteProject: mocks.remote,
+}));
+vi.mock("@/platform/choosePath", async (original) => ({
+  ...(await original<typeof import("@/platform/choosePath")>()),
+  choosePath: mocks.pick,
+}));
 vi.mock("../windows", async (original) => ({
   ...(await original<typeof import("../windows")>()),
-  openProjectInWindow: mocks.open,
+  openProjectWithPolicy: mocks.open,
 }));
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -147,6 +158,39 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("creates and opens an empty project on the connected WSL host without changing the local location", async () => {
+    const target = { kind: "wsl" as const, distro: "Debian" };
+    const root = "/home/test/work/current";
+    const previous = useRemote.getState().session;
+    useRemote.setState({ session: { target, root, os: "linux", host: "Debian", commands: ["scaffold_create"] } });
+    localStorage.setItem("openidea.newProject.location", "C:/Work");
+    mocks.tauri = true;
+    mocks.xcodeIcon.mockResolvedValue("data:image/png;base64,AAAA");
+    mocks.pick.mockResolvedValue("/tmp/work");
+    mocks.create.mockImplementation(() => ok("/tmp/work/untitled2"));
+    try {
+      render(<NewProjectDialog onClose={() => {}} />);
+      expect(await screen.findByLabelText("Location:")).toHaveValue("/home/test/work");
+      fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "C:/Work" } });
+      expect(createButton()).toBeDisabled();
+      fireEvent.click(await screen.findByRole("button", { name: "Browse…" }));
+      await waitFor(() => expect(screen.getByLabelText("Location:")).toHaveValue("/tmp/work"));
+      await waitFor(() => expect(nameInput()).toHaveValue("untitled2"));
+      fireEvent.click(createButton());
+      await waitFor(() => expect(mocks.remote).toHaveBeenCalledWith(target, "/tmp/work/untitled2"));
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({ generator: "empty", location: "/tmp/work" }),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(mocks.open).not.toHaveBeenCalled();
+      expect(localStorage.getItem("openidea.newProject.location")).toBe("C:/Work");
+    } finally {
+      mocks.tauri = false;
+      useRemote.setState({ session: previous });
+    }
   });
 
   it("creates a module inside the current project without opening another project or initializing Git", async () => {
@@ -222,7 +266,7 @@ describe("File › New Project… name and location", () => {
     fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/elsewhere" } });
     await waitFor(() => expect(createButton()).toBeEnabled());
     fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.open).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith("/work/projects/untitled2"));
     expect(localStorage.getItem("openidea.newProject.location")).toBe("/elsewhere");
   });
 
@@ -470,5 +514,51 @@ describe("File › New Project… Xcode Project", () => {
     expect(await screen.findByLabelText("Organization Identifier:")).toHaveValue("org.last");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByRole("option", { name: "Framework" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("the wizard with one generator (a solution's Add New Project…)", () => {
+  const solutionField: Field = {
+    ...text("solution", "Create solution", "true"),
+    kind: { type: "checkbox" },
+  };
+  const preset = { title: "Add New Project", generator: "dotnet-new", values: { solution: "existing", sdk: "" } };
+  beforeEach(() => {
+    localStorage.clear();
+    mocks.freeName.mockImplementation(() => ok("untitled"));
+    mocks.taken.mockImplementation(() => ok(false));
+    mocks.options.mockImplementation(() =>
+      ok([choiceField("template", "Template:", [["classlib", "Class Library"]], "classlib"), solutionField]),
+    );
+    mocks.create.mockImplementation(() => ok("/work/shop/Lib"));
+  });
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("shows only that generator's open fields and sends the fixed ones", async () => {
+    const onCreated = vi.fn(async () => {});
+    render(<NewProjectDialog preset={preset} location="/work/shop" onClose={() => {}} onCreated={onCreated} />);
+    expect(screen.getByRole("dialog", { name: "Add New Project" })).toBeTruthy();
+    await screen.findByText("Class Library");
+    expect(screen.queryByRole("listbox", { name: "Generators" })).toBeNull();
+    for (const label of ["Create solution", "Create Git repository"])
+      expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    expect(screen.queryByText("SDK version:")).toBeNull();
+
+    fireEvent.change(nameInput(), { target: { value: "Lib" } });
+    await waitFor(() => expect(createButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createButton());
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("/work/shop/Lib"));
+    expect(mocks.create.mock.calls[0]![0]).toEqual({
+      generator: "dotnet-new",
+      location: "/work/shop",
+      name: "Lib",
+      git: false,
+      values: { template: "classlib", solution: "existing", sdk: "" },
+    });
+    // The next New Project does not start in the solution's folder.
+    expect(localStorage.getItem("openidea.newProject.location")).toBeNull();
   });
 });

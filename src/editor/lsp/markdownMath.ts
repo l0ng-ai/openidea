@@ -73,11 +73,13 @@ function matchInlineDollar(src: string, protectedDollar: RegExp): { end: number;
 }
 
 /**
- * Real `\[ ... \]` math is padded with whitespace and never nests another `\[`: with
- * `strictBrackets`, others are text. Servers such as basedpyright escape the literal brackets of
- * a signature in hover Markdown (`str(x\[, encoding\])`, #7454).
+ * Real `\[ ... \]` and `\( ... \)` math is padded with whitespace and never nests another opener:
+ * with `strictBrackets`, others are text. Servers escape literal delimiters into hover Markdown
+ * prose: basedpyright the brackets of a signature (`str(x\[, encoding\])`, #7454) and the Roslyn
+ * LSP the parens of a doc summary (`\(true or false\)` around `<see langword>`, #12015).
  */
-const isPaddedBracketMath = (text: string) => /^\s/.test(text) && /\s$/.test(text) && !text.includes("\\[");
+const isPaddedMath = (text: string, opener: "\\[" | "\\(") =>
+  /^\s/.test(text) && /\s$/.test(text) && !text.includes(opener);
 
 /** Matches inline `$$...$$`, `$...$`, `\(...\)`, or `\[...\]` starting at index 0 of `src`. */
 function matchInlineMath(
@@ -107,6 +109,7 @@ function matchInlineMath(
     const close = findClosingDelimiter(src, 2, "\\)");
     if (close > 2) {
       const text = src.slice(2, close);
+      if (strictBrackets && !isPaddedMath(text, "\\(")) return null;
       if (text.trim()) return { raw: src.slice(0, close + 2), text, display: false };
     }
     return null;
@@ -115,7 +118,7 @@ function matchInlineMath(
     const close = findClosingDelimiter(src, 2, "\\]");
     if (close > 2 && src[close + 2] !== "(") {
       const text = src.slice(2, close);
-      if (strictBrackets && !isPaddedBracketMath(text)) return null;
+      if (strictBrackets && !isPaddedMath(text, "\\[")) return null;
       if (text.trim()) return { raw: src.slice(0, close + 2), text, display: true };
     }
     return null;
@@ -131,7 +134,7 @@ const BLOCK_BRACKET_SINGLE = /^ {0,3}\\\[((?:\\[\s\S]|[^\\\n]|\\(?!\]))+?)\\\][ 
 function matchBlockMath(src: string, strictBrackets = false): { raw: string; text: string } | null {
   for (const re of [BLOCK_DOLLAR_MULTI, BLOCK_DOLLAR_SINGLE, BLOCK_BRACKET_MULTI, BLOCK_BRACKET_SINGLE]) {
     const m = re.exec(src);
-    if (m && m[1]!.trim() && (!strictBrackets || re !== BLOCK_BRACKET_SINGLE || isPaddedBracketMath(m[1]!)))
+    if (m && m[1]!.trim() && (!strictBrackets || re !== BLOCK_BRACKET_SINGLE || isPaddedMath(m[1]!, "\\[")))
       return { raw: m[0], text: m[1]! };
   }
   return null;
@@ -164,8 +167,15 @@ export function* inlineMathSpans(src: string, protectedDollar = PROTECTED_INLINE
   }
 }
 
-/** `strictBrackets`: single-line `\[...\]` is math only when padded (LSP hovers, see `isPaddedBracketMath`). */
-export function mathExtension({ strictBrackets = false }: { strictBrackets?: boolean } = {}): MarkedExtension {
+/** `strictBrackets`: single-line `\(...\)`/`\[...\]` is math only when padded (LSP hovers, see `isPaddedMath`). */
+export function mathExtension({
+  strictBrackets = false,
+  blockStarts = true,
+}: {
+  strictBrackets?: boolean;
+  /** False only when the complete input has no block-math delimiters. Inline and fenced math stay enabled. */
+  blockStarts?: boolean;
+} = {}): MarkedExtension {
   return {
     hooks: {
       emStrongMask(src) {
@@ -183,6 +193,7 @@ export function mathExtension({ strictBrackets = false }: { strictBrackets?: boo
         name: "blockMath",
         level: "block",
         start(src) {
+          if (!blockStarts) return undefined;
           const m = /\n {0,3}(?:\$\$|\\\[)/.exec(src);
           return m ? m.index : undefined;
         },

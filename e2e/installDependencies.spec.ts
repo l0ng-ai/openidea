@@ -1,9 +1,10 @@
 /**
- * Install dependencies from the Project view's context menu of a package manifest. The host is
+ * Install dependencies from the context menus of a package manifest (Project view, editor, editor
+ * tab). The host is
  * stubbed at the IPC layer: the spec checks the menu and the exact command it starts, and where.
  */
 import type { Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, openFromTree, stubDesktop, test } from "./fixtures";
 
 const SHOTS = process.env.E2E_SHOTS;
 const ROOT = "/dev/acme-api";
@@ -19,7 +20,7 @@ async function seed(page: Page, paths: string[]) {
     for (const path of paths) {
       const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : null;
       if (dir) await projectFs(root).createDir(`${root}/${dir}`);
-      await projectFs(root).createFile(`${root}/${path}`);
+      await projectFs(root).createFileBytes(`${root}/${path}`, new TextEncoder().encode("{}\n"));
     }
   }, paths);
 }
@@ -129,6 +130,39 @@ for (const [file, label] of [
     await openMenu(page, file);
     await expect(page.getByRole("menuitem", { name: label, exact: true })).toHaveCount(1);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${file}-menu.png`, animations: "disabled" });
+  });
+
+test("package.json installs from the editor's context menu", async ({ workbench: page }) => {
+  await seed(page, ["package.json"]);
+  const editor = await openFromTree(page, "package.json");
+  await editor.locator(".cm-content").click({ button: "right" });
+  const item = page.getByRole("menuitem", { name: "Install Node.js Dependencies" });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/package-json-editor-menu.png`, animations: "disabled" });
+  await stubHost(page, { files: ["package.json", "pnpm-lock.yaml"], existing: [`${ROOT}/package.json`] });
+  await item.click();
+  await expect.poll(() => runs(page)).toEqual([`pnpm install @ ${ROOT}`]);
+});
+
+for (const [file, label] of [
+  ["package.json", "Install Node.js Dependencies"],
+  ["composer.json", "Composer Install"],
+  ["requirements.txt", "Install Python Dependencies"],
+  ["pyproject.toml", "Install Python Dependencies"],
+  ["App.csproj", "Restore .NET Project"],
+  ["go.mod", "Download Go Modules"],
+  ["Podfile", "Pod Install"],
+] as const)
+  test(`${file} has its install item once in the editor and editor tab menus`, async ({ workbench: page }) => {
+    await seed(page, [file]);
+    const editor = await openFromTree(page, file);
+    const item = page.getByRole("menuitem", { name: label, exact: true });
+    await editor.locator(".cm-content").click({ button: "right" });
+    await expect(item).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(item).toHaveCount(0);
+    await page.getByRole("tab", { name: file, exact: true }).click({ button: "right" });
+    await expect(item).toHaveCount(1);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${file}-tab-menu.png`, animations: "disabled" });
   });
 
 test("other files have no install item", async ({ workbench: page }) => {

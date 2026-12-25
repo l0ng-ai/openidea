@@ -1,3 +1,4 @@
+import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import {
   useEffect,
@@ -28,7 +29,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar, RemoteProjectCorner } from "@/workbench/ProjectBadge";
+import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -78,16 +79,17 @@ export function ProjectBadge({
   missing?: boolean;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = Boolean(parseRemoteLocation(path));
+  const remote = parseRemoteLocation(path);
   return (
     <span
       className={clsx(styles.tile, remote && styles.tileRemote, missing && styles.tileMissing, className)}
       style={tabColorVars(name, tabColorOverride(path))}
       data-remote-badge={remote ? "" : undefined}
+      data-remote-kind={remote?.target.kind}
       aria-hidden
     >
       <ProjectAvatar name={name} root={path} />
-      {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
+      {remote && <RemoteProjectCorner kind={remote.target.kind} className={styles.remoteCorner} />}
     </span>
   );
 }
@@ -109,7 +111,7 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local project
- * Change Project Icon… (with Reset Project Icon once it has one). Also an open project's menu.
+ * Change Project Icon… (with Reset Project Icon once it has one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [
@@ -120,6 +122,31 @@ export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "nam
   if (hasCustomProjectIcon(project.path))
     items.push({ id: "resetIcon", label: "Reset Project Icon", run: () => void resetProjectIcon(project.path) });
   return items;
+}
+
+/** Show in Finder/Explorer (a local project only) and Copy Path. */
+function projectFileMenu(project: Pick<RecentProject, "path">): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (!parseRemoteLocation(project.path)) {
+    items.push({
+      id: "reveal",
+      label: showInFileManagerLabel(),
+      icon: "external-link",
+      run: () => void revealInFileManager(project.path, null).catch(() => undefined),
+    });
+  }
+  items.push({
+    id: "copy",
+    label: "Copy Path",
+    icon: "copy",
+    run: () => void writeClipboardText(project.path).catch(() => undefined),
+  });
+  return items;
+}
+
+/** An open project's menu: its folder actions, colour and icon. */
+export function openProjectMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
+  return [...projectFileMenu(project), { kind: "separator" }, ...projectAppearanceMenu(project)];
 }
 
 /** The tooltip of a recent project whose folder is gone. */
@@ -158,9 +185,33 @@ function moveToGroupMenu(project: RecentProject): MenuItem {
   return { label: "Move to Group", icon: "folder", submenu };
 }
 
+/** Open All Projects in Group: each project whose folder still exists, in its own window. */
+async function openAllInGroup(group: RecentProjectGroup) {
+  const missing = new Set(
+    useRecent
+      .getState()
+      .projects.filter((p) => p.missing)
+      .map((p) => p.path),
+  );
+  for (const path of group.paths.filter((p) => !missing.has(p))) {
+    // oxlint-disable-next-line no-await-in-loop -- windows open one after another, in the group's order
+    await executeAction("file.openInNewWindow", path);
+  }
+}
+
 /** A project group's actions. */
 export function groupMenu(group: RecentProjectGroup): MenuItem[] {
   return [
+    ...(group.paths.length
+      ? ([
+          {
+            label: "Open All Projects in Group",
+            icon: "folder-open",
+            run: () => void openAllInGroup(group),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     {
       label: "Rename Group…",
       icon: "edit",
@@ -187,7 +238,7 @@ export function groupMenu(group: RecentProjectGroup): MenuItem[] {
 export function recentMenu(project: RecentProject, onOpened?: () => void, onRemove?: () => void): MenuItem[] {
   // A remote project has no local folder.
   const remote = parseRemoteLocation(project.path);
-  const items: MenuItem[] = [
+  return [
     {
       id: "open",
       label: "Open",
@@ -205,18 +256,7 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
               .catch(() => undefined),
         }
       : { kind: "action", action: "file.openInNewWindow", arg: project.path, label: "Open in New Window" },
-    {
-      id: "reveal",
-      label: showInFileManagerLabel(),
-      icon: "external-link",
-      run: () => void revealInFileManager(project.path, null).catch(() => undefined),
-    },
-    {
-      id: "copy",
-      label: "Copy Path",
-      icon: "copy",
-      run: () => void writeClipboardText(project.path).catch(() => undefined),
-    },
+    ...projectFileMenu(project),
     { kind: "separator" },
     ...projectAppearanceMenu(project),
     { kind: "separator" },
@@ -230,7 +270,6 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
       run: () => void askRemoveRecent(project, onRemove),
     },
   ];
-  return remote ? items.filter((i) => !("id" in i && i.id === "reveal")) : items;
 }
 
 function relativeTime(ms: number | null): string | null {
@@ -269,6 +308,7 @@ function RecentRow({
             indices={m.nameMatch}
             tone={active ? "accent" : "strong"}
           />
+          {m.remote && <RemoteKindTag kind={m.remote.kind} label={m.remote.kindLabel} />}
           {m.project.branch && (
             <span className={styles.branch}>
               <Icon name="branch" size={11} />

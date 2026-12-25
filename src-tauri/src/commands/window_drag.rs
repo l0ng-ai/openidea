@@ -52,6 +52,15 @@ fn primary_mouse_button_down() -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000 != 0 }
 }
 
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_pointer_over_other(window: WebviewWindow) -> IdeResult<bool> {
+    #[cfg(target_os = "linux")]
+    let window = window.gtk_window().map_err(|error| IdeError::internal(error.to_string()))?;
+    Ok(ide_drag_out::pointer_over_other_window(&window)?)
+}
+
 /// Drags `paths` (local files and folders) out of `window` while the primary mouse button is
 /// still down, so the app they are dropped on copies them (#2867). Resolves when the drag ends,
 /// with whether a target took the files.
@@ -110,6 +119,7 @@ pub struct RemoteDragItem {
 
 enum ResolvedRemoteDrag {
     SshSession(Arc<ide_ssh::Session>),
+    IrohConnection(ide_pair::Connection),
     Connection { remote: Arc<ide_remote::RemoteService>, connection: ide_ssh::FsConnection },
 }
 
@@ -225,7 +235,7 @@ pub async fn window_drag_remote_files(
     source: RemoteDragSource,
     items: Vec<RemoteDragItem>,
 ) -> IdeResult<bool> {
-    let items = dedupe_remote_items(items);
+    let mut items = dedupe_remote_items(items);
     let promised: Vec<ide_drag_out::PromiseItem> =
         items.iter().map(|item| ide_drag_out::PromiseItem { name: item.name.clone(), is_dir: item.is_dir }).collect();
     let promised = ide_drag_out::validate_promise_items(promised)?;
@@ -235,10 +245,16 @@ pub async fn window_drag_remote_files(
             let label = AppState::owner_window(window.label());
             let conn =
                 state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
-            let session = conn
-                .ssh_session()
-                .ok_or_else(|| IdeError::unavailable("Dragging remote files out is only supported over SSH"))?;
-            ResolvedRemoteDrag::SshSession(session)
+            if let Some(session) = conn.ssh_session() {
+                for item in &mut items {
+                    item.path = crate::remote_dev::sftp_path(&item.path, &conn.os);
+                }
+                ResolvedRemoteDrag::SshSession(session)
+            } else if let Some(iroh) = conn.iroh_connection() {
+                ResolvedRemoteDrag::IrohConnection(iroh)
+            } else {
+                return Err(IdeError::unavailable("Dragging remote files out is only supported over SSH and P2P"));
+            }
         }
         RemoteDragSource::Connection { connection } => {
             ResolvedRemoteDrag::Connection { remote: state.remote.clone(), connection }
@@ -263,6 +279,19 @@ pub async fn window_drag_remote_files(
             match &*resolved {
                 ResolvedRemoteDrag::SshSession(session) => {
                     let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
+                    let res = ide_remote::service::download_entry_to(
+                        &fs,
+                        &item.path,
+                        &dest,
+                        &transfer.cancel,
+                        &mut on_progress,
+                    )
+                    .await;
+                    fs.close().await;
+                    res
+                }
+                ResolvedRemoteDrag::IrohConnection(iroh) => {
+                    let fs = crate::remote_iroh::open_fs_for_connection(iroh.clone()).await?;
                     let res = ide_remote::service::download_entry_to(
                         &fs,
                         &item.path,
@@ -319,7 +348,7 @@ pub async fn window_drag_remote_files(
     Ok(matches!(done_rx.await, Ok(ide_drag_out::Outcome::Dropped)))
 }
 
-ide_command::desktop_domain!(window_start_drag, window_drag_files, window_drag_remote_files);
+ide_command::desktop_domain!(window_start_drag, window_pointer_over_other, window_drag_files, window_drag_remote_files);
 
 #[cfg(test)]
 mod tests {

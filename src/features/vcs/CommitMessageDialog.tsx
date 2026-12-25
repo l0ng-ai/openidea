@@ -2,7 +2,9 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import type { ApplyCommitOptions, ApplyCommitReview } from "@/bindings";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
+import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
+import { proseInputProps } from "@/platform/ime";
 import { useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, T } from "@/ui";
 import { CommitAuthorFields } from "./CommitAuthorFields";
@@ -162,6 +164,7 @@ function MessageDialog({
 }) {
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
+  const touch = useFormFactor((s) => s.touch);
   const [message, setMessage] = useState(initial);
   const editor = useProject((s) => s.settings?.editor);
   const { family, size } = resolveMonoFont(undefined, editor);
@@ -190,6 +193,7 @@ function MessageDialog({
           id={id}
           ref={field}
           data-autofocus
+          {...proseInputProps(touch, { desktopSpellCheck: true })}
           className={`${styles.textarea} ${messageStyles.editor}`}
           style={{
             fontFamily: family,

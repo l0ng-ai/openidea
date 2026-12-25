@@ -25,7 +25,17 @@ import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
+import {
+  beginGitWork,
+  conflictedFiles,
+  currentRepo,
+  freezeLocalChanges,
+  refreshNow,
+  repoName,
+  repoOf,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -78,7 +88,7 @@ export function errorMessage(e: unknown): string {
 }
 
 /** Feedback for an explicit Git command stays visible when background VCS notifications are muted. */
-function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "group" | "userInitiated">) {
+export function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "group" | "userInitiated">) {
   // Hook output (linters, test runners) is often coloured; a balloon shows it as plain text.
   notifications().notify({
     ...n,
@@ -86,6 +96,16 @@ function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "group" | 
     group: "vcs",
     userInitiated: true,
   });
+}
+
+/** Outcome of an operation that runs one repository after another. */
+export function completedText(completed: readonly string[]): string {
+  const repositories = completed.join(", ");
+  return completed.length ? tx`Completed in ${repositories}.` : "";
+}
+
+export function stoppedText(name: string, completed: readonly string[]): string {
+  return [tx`Stopped in ${name}.`, completedText(completed)].filter(Boolean).join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -134,10 +154,10 @@ export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOpti
   }
 }
 
-/** Saves all documents so git sees the editor contents. */
-export async function saveAll() {
+/** Saves all documents so git sees the editor contents, and adds the paths it wrote to `written`. */
+export async function saveAll(written?: Set<string>): Promise<void> {
   try {
-    await saveDiffWindows();
+    await saveDiffWindows(written);
   } catch (error) {
     notify({
       level: "error",
@@ -147,7 +167,7 @@ export async function saveAll() {
     throw error;
   }
   try {
-    await maybeEditorService()?.saveAll();
+    await maybeEditorService()?.saveAll({ written });
   } catch {
     // Saving is best effort; git then works on what is on disk.
   }
@@ -164,6 +184,7 @@ export function startShelfBatch(targets: readonly (string | null)[], enabled = t
     let error: string | null = null;
     await runOp("Restore shelved changes", () => call(commands.vcsFinishShelfBatch(batch, [...roots])), {
       refresh: false,
+      errorActions: (message) => savedChangesActions([message]),
       onError: async (message) => {
         error = message;
         if (!(await stoppedOnConflicts())) return false;
@@ -281,6 +302,25 @@ export function notifyPushResults(outcomes: readonly RepoPushOutcome[], showRepo
   notify({ level: "info", key: "vcs.remote", title, body: lines.join("\n") || undefined });
 }
 
+/**
+ * Changes put aside around an operation that could not be brought back (the backend names where
+ * they wait): an action that shows them, as IDEA's "Local changes were not restored" does.
+ */
+export function savedChangesActions(messages: readonly string[]): Array<{ label: string; run: () => void }> {
+  const project = useProject.getState().project;
+  const show = (label: string, action: string) => ({
+    label,
+    run: () => {
+      if (useProject.getState().project === project) void executeAction(action);
+    },
+  });
+  if (messages.some((m) => m.includes("uncommitted changes were saved to the shelf")))
+    return [show("Show Shelf", "vcs.showShelf")];
+  if (messages.some((m) => m.includes("uncommitted changes were saved to the Git stash")))
+    return [show("Show Stash", "vcs.showStashes")];
+  return [];
+}
+
 export function gitConsoleNotificationAction() {
   const project = useProject.getState().project;
   return {
@@ -338,6 +378,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
   };
   activeRemote = { taskId, cancel };
   useVcs.setState({ remoteBusy: progressTitle });
+  const thaw = isUpdate(first) ? freezeLocalChanges() : null;
   const task = (message: string | null, fraction: number | null, done: boolean) =>
     upsertTaskSoon({ id: taskId, title: progressTitle, message, fraction, done, cancel });
   task(detail ?? null, null, false);
@@ -602,6 +643,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
         if (cancelRequested || useProject.getState().project !== project)
           throw new IpcError({ kind: "cancelled", message: "cancelled" });
         const actions = [
+          ...savedChangesActions(remaining.map(({ error }) => errorMessage(error))),
           ...(partial || isFetch ? [gitConsoleNotificationAction()] : []),
           ...(help ? [help.action] : []),
         ];
@@ -666,16 +708,20 @@ export async function runRemoteRound<Op extends RemoteOp>(
     logConsole(cancelled ? "info" : "err", cancelled ? `${doneTitle} cancelled` : message);
     // The user asked for it: the progress balloon just goes away.
     if (cancelled) notifications().expire?.("vcs.remote");
-    else
+    else {
+      const actions = savedChangesActions([message]);
       notify({
         level: "error",
         key: "vcs.remote",
         title: `${doneTitle} failed`,
         body: message,
+        actions: actions.length ? actions : undefined,
       });
+    }
     return null;
   } finally {
     await shelfBatch.finish();
+    thaw?.();
     task(null, 1, true);
     if (activeRemote?.taskId === taskId) {
       activeRemote = null;

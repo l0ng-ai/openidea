@@ -11,7 +11,7 @@ pub mod output;
 pub mod framing {
     use crate::output::trim_line_end as trim_line;
     use std::io::{Error, ErrorKind};
-    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite};
 
     /// Upper bound for one message body; anything larger is treated as a corrupt stream.
     pub const MAX_MESSAGE_LEN: usize = 256 * 1024 * 1024;
@@ -54,13 +54,19 @@ pub mod framing {
             let nuls = line.iter().take_while(|&&b| b == 0).count();
             line.drain(..nuls);
             if line.last() != Some(&b'\n') {
+                if !saw_any && header(&line).is_none() {
+                    on_noise(trim_line(&line));
+                    if n as u64 >= MAX_HEADER_LINE {
+                        return match discard_until_newline(reader, line.len()).await? {
+                            true => continue,
+                            false => Ok(None),
+                        };
+                    }
+                    // Output without a final newline, then EOF (`pause` waiting for a key).
+                    return Ok(None);
+                }
                 if n as u64 >= MAX_HEADER_LINE {
                     return Err(Error::new(ErrorKind::InvalidData, "header line too long"));
-                }
-                if !saw_any && header(&line).is_none() {
-                    // Output without a final newline, then EOF (`pause` waiting for a key).
-                    on_noise(trim_line(&line));
-                    return Ok(None);
                 }
                 return Err(Error::new(ErrorKind::UnexpectedEof, "EOF inside message header"));
             }
@@ -103,6 +109,30 @@ pub mod framing {
         Ok(Some(body))
     }
 
+    /// Consumes the rest of a long noise line after a `prefix_len`-byte prefix was already reported.
+    async fn discard_until_newline<R: AsyncBufRead + Unpin>(
+        reader: &mut R,
+        prefix_len: usize,
+    ) -> std::io::Result<bool> {
+        let mut chunk = Vec::with_capacity(4096);
+        let mut total = prefix_len;
+        loop {
+            chunk.clear();
+            let budget = MAX_MESSAGE_LEN.saturating_sub(total).min(4096);
+            if budget == 0 {
+                return Err(Error::new(ErrorKind::InvalidData, "noise line too long"));
+            }
+            let n = reader.take(budget as u64).read_until(b'\n', &mut chunk).await?;
+            if n == 0 {
+                return Ok(false);
+            }
+            total += n;
+            if chunk.last() == Some(&b'\n') {
+                return Ok(true);
+            }
+        }
+    }
+
     /// `name: value` with a header-like name (a token, no spaces), else `None`.
     fn header(line: &[u8]) -> Option<(&str, &str)> {
         let text = std::str::from_utf8(trim_line(line)).ok()?;
@@ -113,12 +143,7 @@ pub mod framing {
 
     /// Writes one framed message and flushes once.
     pub async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        let mut buf = Vec::with_capacity(header.len() + body.len());
-        buf.extend_from_slice(header.as_bytes());
-        buf.extend_from_slice(body);
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::ContentLength.write(writer, body, None).await
     }
 
     /// Reads one newline-terminated message, skipping blank lines.
@@ -142,11 +167,7 @@ pub mod framing {
 
     /// Writes one message followed by `\n` and flushes once.
     pub async fn write_line_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let mut buf = Vec::with_capacity(body.len() + 1);
-        buf.extend_from_slice(body);
-        buf.push(b'\n');
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::Lines.write(writer, body, None).await
     }
 }
 
@@ -154,9 +175,9 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -238,6 +259,9 @@ pub trait Handler: Send + Sync + 'static {
     /// Called once the response to a `method` request is queued: what it sends follows the response.
     fn after_response(&self, _method: &str) {}
 
+    /// Called once the connection has closed, after its last notification.
+    fn on_closed(&self) {}
+
     /// Adjusts every message from the peer (responses included) before it is dispatched, e.g.
     /// to repair values the peer spells more loosely than the types that read them accept.
     fn normalize_incoming(&self, _message: &mut Value) {}
@@ -256,12 +280,56 @@ impl Handler for NoopHandler {
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
 
 enum Outgoing {
+    /// A request or a notification.
     Message(Vec<u8>),
+    Reply(Vec<u8>),
     Flush(oneshot::Sender<()>),
 }
 
+// Charge at least one slot per frame, and more for large replies. This bounds both
+// the number of pending events and their bytes while allowing one maximum-size frame.
+const SLOT_BYTES: usize = 64 * 1024;
+const WRITE_SLOTS: usize = framing::MAX_MESSAGE_LEN / SLOT_BYTES;
+
+/// Largest reply a bounded peer writes ahead of larger ones.
+const SMALL_REPLY: usize = SLOT_BYTES;
+/// How many bytes of small replies may pass a waiting large one before it is written.
+const MAX_OVERTAKEN: usize = 1024 * 1024;
+
+type Queued = (Outgoing, Option<tokio::sync::OwnedSemaphorePermit>);
+
+/// Frames of a bounded peer that wait for the writer. Replies answer concurrent requests, so
+/// they have no order among themselves and a small one may pass large ones. Nothing passes a
+/// notification, a request or a flush, and those pass nothing.
+#[derive(Default)]
+struct WriteQueue {
+    frames: VecDeque<Queued>,
+    /// Bytes that passed the large reply at the front.
+    overtaken: usize,
+}
+
+impl WriteQueue {
+    fn pop(&mut self) -> Option<Queued> {
+        if self.overtaken < MAX_OVERTAKEN {
+            let replies = self.frames.iter().map_while(|(frame, _)| match frame {
+                Outgoing::Reply(body) => Some(body.len()),
+                _ => None,
+            });
+            if let Some((at, len)) = replies.enumerate().find(|&(_, len)| len <= SMALL_REPLY)
+                && at > 0
+            {
+                self.overtaken += len;
+                return self.frames.remove(at);
+            }
+        }
+        self.overtaken = 0;
+        self.frames.pop_front()
+    }
+}
+
 struct Inner {
-    out: mpsc::UnboundedSender<Outgoing>,
+    out: mpsc::UnboundedSender<Queued>,
+    write_slots: Option<Arc<tokio::sync::Semaphore>>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
     trace_payloads: bool,
@@ -271,7 +339,8 @@ struct Inner {
     closed: watch::Sender<Option<Option<i32>>>,
     /// Fired by [`Peer::kill`]; stops tasks and kills the child.
     kill: CancellationToken,
-    pid: Option<u32>,
+    /// Shared PID slot (`0` = none). Updated live when an in-process shim owns the child.
+    pid: Arc<AtomicU32>,
     /// Fired when the reader task has stopped (EOF, error or kill).
     reader_done: CancellationToken,
     /// Fired once the child process has exited and been reaped (after [`Peer::kill`],
@@ -288,13 +357,36 @@ impl Inner {
         }
     }
 
-    fn send_value(&self, value: &Value) -> Result<(), RpcError> {
+    fn send_body(&self, body: Vec<u8>) -> Result<(), RpcError> {
+        self.send(body, Outgoing::Message)
+    }
+
+    fn send(&self, body: Vec<u8>, frame: fn(Vec<u8>) -> Outgoing) -> Result<(), RpcError> {
         if self.transport_closed.load(Ordering::Acquire) {
             return Err(RpcError::Closed);
         }
-        let body = serde_json::to_vec(value).map_err(|e| RpcError::Protocol(e.to_string()))?;
         self.trace_message("-->", &body);
-        self.out.send(Outgoing::Message(body)).map_err(|_| RpcError::Closed)
+        self.enqueue(frame(body))
+    }
+
+    fn enqueue(&self, frame: Outgoing) -> Result<(), RpcError> {
+        let permit = if let Some(slots) = &self.write_slots {
+            let count = match &frame {
+                Outgoing::Message(body) | Outgoing::Reply(body) => body.len().div_ceil(SLOT_BYTES),
+                Outgoing::Flush(_) => 1,
+            };
+            // Called from synchronous event sinks. Never wait for a slow client or
+            // silently drop part of its ordered event stream.
+            let Ok(permit) = slots.clone().try_acquire_many_owned(count as u32) else {
+                tracing::warn!("jsonrpc outbound queue full, disconnecting slow client");
+                self.kill.cancel();
+                return Err(RpcError::Closed);
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        self.out.send((frame, permit)).map_err(|_| RpcError::Closed)
     }
 
     /// Fails every in-flight request and refuses new ones.
@@ -347,16 +439,60 @@ impl Framing {
         }
     }
 
-    async fn write<W: AsyncWrite + Unpin>(self, writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        match self {
-            Framing::ContentLength => framing::write_message(writer, body).await,
-            Framing::Lines => framing::write_line_message(writer, body).await,
+    async fn write<W: AsyncWrite + Unpin>(
+        self,
+        writer: &mut W,
+        body: &[u8],
+        write_timeout: Option<std::time::Duration>,
+    ) -> std::io::Result<()> {
+        use std::io::IoSlice;
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::timeout;
+
+        let (header, trailer): (String, &[u8]) = match self {
+            Framing::ContentLength => (format!("Content-Length: {}\r\n\r\n", body.len()), b""),
+            Framing::Lines => (String::new(), b"\n"),
+        };
+        let parts = [header.as_bytes(), body, trailer];
+        // Without vectored writes each part would go out on its own (a syscall, a packet or a
+        // blocking task apiece), so those writers get the frame in one buffer.
+        let joined = (!writer.is_write_vectored()).then(|| parts.concat());
+        let mut slices = match &joined {
+            Some(frame) => [frame.as_slice(), &[], &[]],
+            None => parts,
+        }
+        .map(IoSlice::new);
+        let mut remaining = &mut slices[..];
+        IoSlice::advance_slices(&mut remaining, 0);
+        // A large frame can take many timeout intervals on a slow link.
+        while !remaining.is_empty() {
+            let write = writer.write_vectored(remaining);
+            let n = match write_timeout {
+                Some(limit) => timeout(limit, write).await??,
+                None => write.await?,
+            };
+            if n == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut remaining, n);
+        }
+        match write_timeout {
+            Some(limit) => timeout(limit, writer.flush()).await?,
+            None => writer.flush().await,
         }
     }
 }
 
 /// How long a process that exited is given for its last output to be read.
 const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A notification whose JSON-RPC body is already serialized.
+///
+/// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
+/// and enqueue later with [`Peer::send_prepared`].
+pub struct PreparedNotify {
+    body: Vec<u8>,
+}
 
 /// A connected JSON-RPC peer. Cloning shares the connection.
 #[derive(Clone)]
@@ -444,10 +580,10 @@ impl Peer {
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("child stdin unavailable"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("child stdout unavailable"))?;
         let stderr = child.stderr.take();
-        let pid = child.id();
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
 
         let on_output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_stderr);
-        let peer = Self::start(stdout, stdin, handler, false, pid, framing, Some(on_output.clone()));
+        let peer = Self::start(stdout, stdin, handler, false, true, pid, framing, Some(on_output.clone()), None);
 
         let stderr_task = stderr.map(|stderr| {
             let name = command.to_owned();
@@ -501,7 +637,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, None)
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            None,
+        )
     }
 
     /// Like [`Peer::connect`], with diagnostics from a launcher sharing the stdout stream.
@@ -515,7 +661,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, Some(Arc::new(on_output)))
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            Some(Arc::new(on_output)),
+            None,
+        )
     }
 
     /// [`connect`](Self::connect) with the given wire framing.
@@ -524,7 +680,23 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, framing, None)
+        Self::start(reader, writer, handler, true, false, Arc::new(AtomicU32::new(0)), framing, None, None)
+    }
+
+    /// [`connect_framed`](Self::connect_framed) reporting the PID of a child process managed
+    /// outside this peer (for example, by an in-process protocol shim).
+    pub fn connect_framed_with_pid<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        framing: Framing,
+        pid: Arc<AtomicU32>,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(reader, writer, handler, true, false, pid, framing, None, None)
     }
 
     /// [`Peer::connect`] over streams served by `child` (a server reached over a socket
@@ -541,19 +713,49 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let peer = Self::start(reader, writer, handler, true, child.id(), Framing::ContentLength, None);
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
+        let peer = Self::start(reader, writer, handler, true, true, pid, Framing::ContentLength, None, None);
         peer.supervise(child, None);
         peer
     }
 
+    /// Persistent server connection. Disconnect if its outbound queue fills or
+    /// a write or flush makes no progress for `write_timeout`. A small reply doesn't wait
+    /// for large replies queued before it; everything else is written in order.
+    pub fn connect_bounded<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        write_timeout: std::time::Duration,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            Some(write_timeout),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn start<R, W>(
         reader: R,
         mut writer: W,
         handler: Arc<dyn Handler>,
         close_on_eof: bool,
-        pid: Option<u32>,
+        supervised: bool,
+        pid: Arc<AtomicU32>,
         framing: Framing,
         on_noise: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        write_timeout: Option<std::time::Duration>,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -563,6 +765,7 @@ impl Peer {
         let (closed, _) = watch::channel(None);
         let inner = Arc::new(Inner {
             out: out_tx,
+            write_slots: write_timeout.map(|_| Arc::new(tokio::sync::Semaphore::new(WRITE_SLOTS))),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             trace_payloads: handler.trace_payloads(),
@@ -573,32 +776,59 @@ impl Peer {
             reader_done: CancellationToken::new(),
             exited: CancellationToken::new(),
         });
-        if pid.is_none() {
+        if !supervised {
             inner.exited.cancel();
         }
 
-        // Writer: a single task drains the queue so messages never interleave.
+        // Writer: a single task drains the queue so messages never interleave. A frame can't be
+        // interrupted, so a reply still waits for the one being written.
         {
             let kill = inner.kill.clone();
             let weak = Arc::downgrade(&inner);
             tokio::spawn(async move {
+                let mut queue = WriteQueue::default();
                 loop {
-                    let body = tokio::select! {
-                        body = out_rx.recv() => body,
-                        _ = kill.cancelled() => None,
-                    };
-                    let body = match body {
-                        Some(Outgoing::Message(body)) => body,
-                        Some(Outgoing::Flush(done)) => {
+                    if queue.frames.is_empty() {
+                        let frame = tokio::select! {
+                            frame = out_rx.recv() => frame,
+                            _ = kill.cancelled() => None,
+                        };
+                        let Some(frame) = frame else { break };
+                        queue.frames.push_back(frame);
+                    } else if kill.is_cancelled() {
+                        break;
+                    }
+                    // Other peers never have more than one frame here: they write in queue order.
+                    if write_timeout.is_some() {
+                        while let Ok(frame) = out_rx.try_recv() {
+                            queue.frames.push_back(frame);
+                        }
+                    }
+                    let Some((frame, _permit)) = queue.pop() else { break };
+                    let body = match frame {
+                        Outgoing::Message(body) | Outgoing::Reply(body) => body,
+                        Outgoing::Flush(done) => {
                             let _ = done.send(());
                             continue;
                         }
-                        None => break,
                     };
-                    if let Err(e) = framing.write(&mut writer, &body).await {
+                    let write = framing.write(&mut writer, &body, write_timeout);
+                    let result = if write_timeout.is_some() {
+                        tokio::select! {
+                            _ = kill.cancelled() => return,
+                            result = write => result,
+                        }
+                    } else {
+                        write.await
+                    };
+                    if let Err(e) = result {
                         tracing::debug!("jsonrpc write failed: {e}");
                         if let Some(inner) = weak.upgrade() {
                             inner.close_transport();
+                        }
+                        if write_timeout.is_some() {
+                            kill.cancel();
+                            return;
                         }
                         break;
                     }
@@ -638,6 +868,7 @@ impl Peer {
                             }
                         }
                     }
+                    handler.on_closed();
                 })
                 .expect("spawn jsonrpc notification thread");
         }
@@ -714,17 +945,14 @@ impl Peer {
         if cancel.as_ref().is_some_and(|t| t.is_cancelled()) {
             return Err(RpcError::Cancelled);
         }
-        let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = call_body(Some(id), method, &params)?;
+        drop(params);
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().insert(id, tx);
         let mut guard = PendingGuard { inner: &self.inner, id, armed: true };
 
-        let mut msg = json!({ "jsonrpc": "2.0", "id": id, "method": method });
-        if !params.is_null() {
-            msg["params"] = params;
-        }
-        if let Err(e) = self.inner.send_value(&msg) {
+        if let Err(e) = self.inner.send_body(body) {
             guard.armed = false;
             self.inner.pending.lock().remove(&id);
             return Err(e);
@@ -745,18 +973,25 @@ impl Peer {
     }
 
     pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<(), RpcError> {
-        let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
-        let mut msg = json!({ "jsonrpc": "2.0", "method": method });
-        if !params.is_null() {
-            msg["params"] = params;
-        }
-        self.inner.send_value(&msg)
+        self.send_prepared(Self::prepare_notify(method, params)?)
+    }
+
+    /// Serializes a notification. Call this outside locks that must stay short;
+    /// then [`Self::send_prepared`] enqueues the bytes without serialising again.
+    pub fn prepare_notify<P: Serialize>(method: &str, params: P) -> Result<PreparedNotify, RpcError> {
+        Ok(PreparedNotify { body: call_body(None, method, &params)? })
+    }
+
+    /// Enqueues a notification prepared by [`Self::prepare_notify`]. Does not wait
+    /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
+    pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
+        self.inner.send_body(prepared.body)
     }
 
     /// Waits until previously queued messages have been written.
     pub async fn flush(&self) -> Result<(), RpcError> {
         let (tx, rx) = oneshot::channel();
-        self.inner.out.send(Outgoing::Flush(tx)).map_err(|_| RpcError::Closed)?;
+        self.inner.enqueue(Outgoing::Flush(tx))?;
         rx.await.map_err(|_| RpcError::Closed)
     }
 
@@ -769,14 +1004,24 @@ impl Peer {
         }
     }
 
+    /// Whether a sender that can wait should send now: `false` while the bounded outbound queue
+    /// is half used, which leaves the other half to what cannot wait. A closed connection has
+    /// room, so that what waits for it is dropped instead of kept.
+    pub fn has_write_room(&self) -> bool {
+        self.inner.transport_closed.load(Ordering::Acquire)
+            || self.inner.kill.is_cancelled()
+            || self.inner.write_slots.as_ref().is_none_or(|slots| slots.available_permits() > WRITE_SLOTS / 2)
+    }
+
     /// Whether the transport is gone (requests fail with [`RpcError::Closed`]).
     pub fn is_closed(&self) -> bool {
         self.inner.transport_closed.load(Ordering::Acquire)
     }
 
-    /// OS process id when this peer owns a child process.
+    /// OS process id when this peer owns (or wraps) a local child process.
     pub fn pid(&self) -> Option<u32> {
-        self.inner.pid
+        let pid = self.inner.pid.load(Ordering::Acquire);
+        (pid != 0).then_some(pid)
     }
 
     /// Kills the child process (if any) and tears down the connection.
@@ -804,11 +1049,56 @@ struct PendingGuard<'a> {
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         if self.armed && self.inner.pending.lock().remove(&self.id).is_some() {
-            let _ = self
-                .inner
-                .send_value(&json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": self.id } }));
+            let _ = call_body(None, "$/cancelRequest", &json!({ "id": self.id }))
+                .and_then(|body| self.inner.send_body(body));
         }
     }
+}
+
+/// Writes `f32` widened, as `Value` holds it: `0.1f32` goes out as `0.10000000149011612`.
+struct Wire;
+
+impl serde_json::ser::Formatter for Wire {
+    fn write_f32<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()> {
+        serde_json::ser::CompactFormatter.write_f64(writer, value.into())
+    }
+}
+
+/// Appends `value` as JSON straight from its `Serialize` impl, without a `Value` tree in between.
+fn append_json<T: Serialize + ?Sized>(body: &mut Vec<u8>, value: &T) -> Result<(), RpcError> {
+    let mut serializer = serde_json::Serializer::with_formatter(body, Wire);
+    value.serialize(&mut serializer).map_err(|e| RpcError::Protocol(e.to_string()))
+}
+
+/// The body of a request (with `id`) or a notification. `params` is left out when it is `null`.
+fn call_body<P: Serialize + ?Sized>(id: Option<i64>, method: &str, params: &P) -> Result<Vec<u8>, RpcError> {
+    let mut body = Vec::with_capacity(128);
+    body.extend_from_slice(br#"{"jsonrpc":"2.0""#);
+    if let Some(id) = id {
+        body.extend_from_slice(format!(r#","id":{id}"#).as_bytes());
+    }
+    body.extend_from_slice(br#","method":"#);
+    append_json(&mut body, method)?;
+    let without_params = body.len();
+    body.extend_from_slice(br#","params":"#);
+    let params_at = body.len();
+    append_json(&mut body, params)?;
+    if body[params_at..] == *b"null" {
+        body.truncate(without_params);
+    }
+    body.push(b'}');
+    Ok(body)
+}
+
+/// The body of the response to request `id`; `member` is `result` or `error`.
+fn reply_body(id: &Value, member: &str, value: &Value) -> Result<Vec<u8>, RpcError> {
+    let mut body = Vec::with_capacity(128);
+    body.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);
+    append_json(&mut body, id)?;
+    body.extend_from_slice(format!(r#","{member}":"#).as_bytes());
+    append_json(&mut body, value)?;
+    body.push(b'}');
+    Ok(body)
 }
 
 fn parse_id(id: &Value) -> Option<i64> {
@@ -837,20 +1127,21 @@ async fn handle_request(
     let h = handler.clone();
     let result = tokio::task::spawn_blocking(move || h.on_request_raw(&m, params, &raw)).await;
     let reply = match result {
-        Ok(Ok(result)) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Ok(Ok(result)) => reply_body(&id, "result", &result),
         Ok(Err((code, message, data))) => {
             let mut error = json!({ "code": code, "message": message });
             if let Some(data) = data {
                 error["data"] = data;
             }
-            json!({ "jsonrpc": "2.0", "id": id, "error": error })
+            reply_body(&id, "error", &error)
         }
-        Err(_) => json!({
-            "jsonrpc": "2.0", "id": id,
-            "error": { "code": codes::INTERNAL_ERROR, "message": format!("handler for {method} panicked") }
-        }),
+        Err(_) => reply_body(
+            &id,
+            "error",
+            &json!({ "code": codes::INTERNAL_ERROR, "message": format!("handler for {method} panicked") }),
+        ),
     };
-    if inner.send_value(&reply).is_ok() {
+    if reply.and_then(|body| inner.send(body, Outgoing::Reply)).is_ok() {
         handler.after_response(&method);
     }
 }

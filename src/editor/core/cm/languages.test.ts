@@ -1,12 +1,24 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
+import {
+  LanguageDescription,
+  ensureSyntaxTree,
+  foldable,
+  highlightingFor,
+  indentUnit,
+  syntaxHighlighting,
+  type Language,
+} from "@codemirror/language";
 import { describe, expect, it } from "vitest";
-import { getIndentation } from "@codemirror/language";
+import { IndentContext, getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
-import { logWarning } from "./highlight";
+import { registerLanguageMode } from "@/editor/api";
+import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
+import { completedSyntaxState } from "@/test/syntax";
+import { parsedState } from "@/test/parsedState";
+import { logWarning, openideaHighlightStyle, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
 describe("language modes", () => {
@@ -62,6 +74,50 @@ describe("language modes", () => {
     ]);
   });
 
+  it.each([
+    ["CSS", "/tmp/a.css", ".used-class { font-style: italic; }"],
+    ["HTML", "/tmp/a.html", '<style>.used-class { font-style: italic; }</style><p style="font-style: italic"></p>'],
+    ["Vue", "/tmp/a.vue", "<template><p></p></template>\n<style scoped>.used-class { font-style: italic; }</style>"],
+    ["Vue", "/tmp/b.vue", '<style lang="scss">.used-class { font-style: italic; }</style>'],
+    ["Svelte", "/tmp/a.svelte", "<p></p>\n<style>.used-class { font-style: italic; }</style>"],
+  ])("colours CSS in %s (%s) as in a .css file (#11390)", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.tagName, class: "tag" },
+        { tag: t.attributeName, class: "attribute" },
+        { tag: t.attributeValue, class: "value" },
+        { tag: [t.propertyName, t.atom, t.className], class: "stock" },
+      ]),
+      (from, to, cls) => {
+        const text = doc.slice(from, to);
+        if (["used-class", "font-style", "italic"].includes(text)) found.push(`${cls}:${text}`);
+      },
+    );
+    const css = ["tag:used-class", "attribute:font-style", "value:italic"];
+    expect(found).toEqual(name === "HTML" ? [...css, "attribute:font-style", "value:italic"] : css);
+  });
+
+  it.each([
+    ["HTML", "/tmp/a.html", "<script>this.a?.b</script>"],
+    ["Vue", "/tmp/a.vue", '<script setup lang="ts">this.a?.b</script>'],
+    ["Svelte", "/tmp/a.svelte", "<script>this.a?.b</script>"],
+  ])("colours a script in %s as in a .js file", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.derefOperator, class: "deref" },
+      ]),
+      (from, to, cls) => found.push(`${cls}:${doc.slice(from, to)}`),
+    );
+    expect(found).toEqual(["keyword:this", "deref:.", "deref:?."]);
+  });
+
   it("colours SQL quoted identifiers as names, not strings", async () => {
     const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
     const doc = `INSERT INTO "public"."t" ("name") VALUES ('a''b', E'x\\\\ny')`;
@@ -97,7 +153,7 @@ describe("language modes", () => {
       ")",
       ";",
     ].join("\n");
-    const state = EditorState.create({ doc, extensions: [support!.language] });
+    const state = parsedState({ doc, extensions: [support!.language] });
     ensureSyntaxTree(state, doc.length, 1000);
     // The `IN (...)` subquery folds from the line that opens the parentheses to the matching close.
     const inLine = state.doc.line(3);
@@ -110,7 +166,7 @@ describe("language modes", () => {
     expect(state.doc.lineAt(existsFold.from).text.trim()).toBe("AND EXISTS (");
     expect(state.doc.lineAt(existsFold.to).text.trim()).toBe(")");
     // A plain one-line value list (`VALUES (…)`) is not folded.
-    const valuesState = EditorState.create({
+    const valuesState = parsedState({
       doc: "INSERT INTO t VALUES (1, 2, 3);",
       extensions: [support!.language],
     });
@@ -122,7 +178,7 @@ describe("language modes", () => {
   it("folds the SELECT part of a statement", async () => {
     const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
     // A standalone multi-line SELECT folds as a whole from its first line.
-    const selectState = EditorState.create({
+    const selectState = parsedState({
       doc: "SELECT x, y\nFROM s\nWHERE z > 1;",
       extensions: [support!.language],
     });
@@ -132,7 +188,7 @@ describe("language modes", () => {
     expect(selectState.doc.lineAt(selectFold.to).text.trim()).toBe("WHERE z > 1;");
 
     // An `INSERT ... SELECT` folds only the SELECT part, keeping the INSERT header visible.
-    const insertState = EditorState.create({
+    const insertState = parsedState({
       doc: "INSERT INTO t (a, b)\nSELECT x, y\nFROM s\nWHERE z > 1;",
       extensions: [support!.language],
     });
@@ -143,13 +199,45 @@ describe("language modes", () => {
     expect(foldable(insertState, insertState.doc.line(1).from, insertState.doc.line(1).to)).toBeNull();
 
     // A SELECT inside a subquery is not the statement's own: only its parentheses fold.
-    const updateState = EditorState.create({
+    const updateState = parsedState({
       doc: "UPDATE t\nSET a = 1\nWHERE id IN (SELECT id\n  FROM s);",
       extensions: [support!.language],
     });
     ensureSyntaxTree(updateState, updateState.doc.length, 1000);
     const subquery = foldable(updateState, updateState.doc.line(3).from, updateState.doc.line(3).to)!;
     expect(updateState.sliceDoc(subquery.from, subquery.to)).toBe("SELECT id\n  FROM s");
+  });
+
+  it("colours PHP attribute names as Metadata and leaves their arguments alone", async () => {
+    const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
+    const source = "<?php #[ORM\\Column(length: 50), Id] class A {}";
+    const found: Array<[string, string]> = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.annotation, class: "meta" },
+        { tag: t.namespace, class: "namespace" },
+        { tag: t.number, class: "number" },
+        { tag: [t.punctuation, t.operator], class: "punct" },
+      ]),
+      // A tag set twice (inherited and own) repeats its class.
+      (from, to, style) => found.push([source.slice(from, to), [...new Set(style.split(" "))].join(" ")]),
+    );
+    expect(found).toEqual([
+      ["#[", "meta"],
+      ["ORM", "meta"],
+      ["\\", "meta"],
+      ["Column", "meta"],
+      ["(", "punct"],
+      [":", "punct"],
+      ["50", "number"],
+      [")", "punct"],
+      [",", "punct"],
+      ["Id", "meta"],
+      ["]", "meta"],
+      ["{", "punct"],
+      ["}", "punct"],
+    ]);
   });
 
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
@@ -173,29 +261,48 @@ describe("language modes", () => {
     ]);
   });
 
-  it("parses YAML into large tree buffers and highlights mappings after comment lines", async () => {
-    await Promise.all(
-      ["/p/application.yml", "/p/compose.yaml"].map(async (path) => {
-        const support = await loadSupport(findLanguageDescription("YAML", path)!);
-        // @lezer/yaml can invert a node's range on a tree buffer boundary; one buffer avoids it.
-        expect((support!.language.parser as unknown as { bufferLength: number }).bufferLength).toBe(1 << 16);
-      }),
-    );
+  it.each([
+    ["a long sequence", 20_000, (length: number) => Array.from({ length }, (_, i) => `- item${i}\n`).join("")],
+    // Distinct single-character keys pack four nodes into every two characters.
+    [
+      "a dense flow mapping",
+      5_000,
+      (length: number) => `{${Array.from({ length }, (_, i) => String.fromCharCode(0x4e00 + i)).join(",")}}`,
+    ],
+  ] as const)("traverses every YAML literal in %s", async (_, count, source) => {
+    const support = await loadSupport(findLanguageDescription("YAML", "/p/compose.yaml")!);
+    const cursor = support!.language.parser.parse(source(count)).cursor();
+    let visits = 0;
+    let literals = 0;
+    while (cursor.next()) {
+      // A wrapped TreeBuffer index can make next() revisit the same nodes forever.
+      if (++visits > 5 * count) throw new Error("YAML tree traversal did not finish");
+      if (cursor.type?.name === "Literal") literals++;
+    }
+    expect(literals).toBe(count);
+  });
+
+  it("highlights YAML mappings after comment lines across the default buffer boundary", async () => {
     const support = await loadSupport(findLanguageDescription("YAML", "/p/application.yml")!);
-    const source = "spring:\n  datasource:\n  # driver: a\n  # url: b\n    driver: c # d\n    url: e\n";
+    // Put the mapping on the default 1024-character buffer boundary (#1489).
+    const source = `spring:\n  datasource:\n  # driver: a\n  # url: b\n    driver: c # d\n    url: ${"e".repeat(966)}\n`;
     const found: Array<[string, string]> = [];
     highlightTree(
       support!.language.parser.parse(source),
       tagHighlighter([
         { tag: t.lineComment, class: "comment" },
-        { tag: t.definition(t.propertyName), class: "key" },
+        { tag: t.keyword, class: "key" },
       ]),
       (from, to, style) => found.push([source.slice(from, to), style]),
     );
-    expect(found.filter(([, style]) => style === "comment").map(([text]) => text)).toEqual([
-      "# driver: a",
-      "# url: b",
-      "# d",
+    expect(found).toEqual([
+      ["spring", "key"],
+      ["datasource", "key"],
+      ["# driver: a", "comment"],
+      ["# url: b", "comment"],
+      ["driver", "key"],
+      ["# d", "comment"],
+      ["url", "key"],
     ]);
   });
 
@@ -249,6 +356,103 @@ describe("language modes", () => {
     ]);
   });
 
+  it("highlights the levels of .NET, Serilog and Monolog lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/storage/logs/laravel.log")!);
+    const doc = [
+      "fail: Shop.Api[0]",
+      "      warn: not a header",
+      "00:50:27 dbug: Shop.Api[0] info",
+      "[00:50:27 WRN] slow",
+      "2026-12-24 00:50:27.789 +03:00 [INF] up",
+      "[2026-12-24 00:50:27] local.EMERGENCY: down",
+      "see local.ERROR: and [INF]",
+    ].join("\n");
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+    ]);
+    const highlighted: [string, string][] = [];
+    highlightTree(support!.language.parser.parse(doc), highlighter, (from, to, style) => {
+      highlighted.push([doc.slice(from, to), style]);
+    });
+    expect(highlighted).toEqual([
+      ["fail", "error"],
+      ["dbug", "dim"],
+      ["WRN", "warn"],
+      ["INF", "info"],
+      ["EMERGENCY", "error"],
+    ]);
+  });
+
+  it("highlights the keys and the level of JSON log lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/var/log/api.log")!);
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+      { tag: t.propertyName, class: "key" },
+      { tag: t.attributeValue, class: "text" },
+      { tag: t.bool, class: "bool" },
+    ]);
+    const tokens = (line: string) => {
+      const highlighted: [string, string][] = [];
+      highlightTree(support!.language.parser.parse(line), highlighter, (from, to, style) => {
+        highlighted.push([line.slice(from, to), style]);
+      });
+      return highlighted;
+    };
+
+    expect(tokens('{"level":"error","msg":"no \\"level\\": \\"info\\" here","ok":false}')).toEqual([
+      ['"level"', "key"],
+      ['"error"', "error"],
+      ['"msg"', "key"],
+      ['"no \\"level\\": \\"info\\" here"', "text"],
+      ['"ok"', "key"],
+      ["false", "bool"],
+    ]);
+    // The level after other fields, spaced, in any case, under the names the console knows.
+    expect(tokens('{ "msg": "slow, ERROR", "log.level" : "WARN" }')).toEqual([
+      ['"msg"', "key"],
+      ['"slow, ERROR"', "text"],
+      ['"log.level"', "key"],
+      ['"WARN"', "warn"],
+    ]);
+    expect(tokens('api-1 | {"@level":"Debug"}')).toEqual([
+      ['"@level"', "key"],
+      ['"Debug"', "dim"],
+    ]);
+    // One field per line, and a second level in a nested object.
+    expect(tokens('  "severity": "info",')).toEqual([
+      ['"severity"', "key"],
+      ['"info"', "info"],
+    ]);
+    expect(tokens('{"lvl":"info","cause":{"level":"fatal"}}')).toEqual([
+      ['"lvl"', "key"],
+      ['"info"', "info"],
+      ['"cause"', "key"],
+      ['"level"', "key"],
+      ['"fatal"', "error"],
+    ]);
+    // Other keys, values that only start like a level, and quoted text in prose are not levels.
+    expect(tokens('{"loglevel":"error","level":"errors","level":30,"tags":["level","error"]}')).toEqual([
+      ['"loglevel"', "key"],
+      ['"error"', "text"],
+      ['"level"', "key"],
+      ['"errors"', "text"],
+      ['"level"', "key"],
+      ['"tags"', "key"],
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+    expect(tokens('cannot open "level": "error"')).toEqual([
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+  });
+
   it("assigns highlight tags to AsciiDoc syntax", async () => {
     const support = await loadSupport(findLanguageDescription("AsciiDoc", "/docs/guide.adoc")!);
     const doc = [
@@ -291,7 +495,7 @@ describe("language modes", () => {
   it("recognizes reStructuredText files and highlights their syntax", async () => {
     expect(findLanguageDescription("reStructuredText", "/docs/index.rst")?.name).toBe("reStructuredText");
     const support = await loadSupport(findLanguageDescription("reStructuredText", "/docs/index.rst")!);
-    const state = EditorState.create({ extensions: support!.language });
+    const state = parsedState({ extensions: support!.language });
     expect(state.languageDataAt("commentTokens", 0)).toEqual([{ line: ".." }]);
     const doc = [
       "=====",
@@ -580,7 +784,7 @@ describe("language modes", () => {
       "int h();",
       "}",
     ].join("\n");
-    const state = EditorState.create({ doc, extensions: [support!, EditorState.tabSize.of(2)] });
+    const state = parsedState({ doc, extensions: [support!, EditorState.tabSize.of(2)] });
     const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
     expect([2, 3, 4, 5, 6, 7, 9, 10, 12, 13].map(indent)).toEqual([0, 2, 0, 0, 0, 2, 0, 0, 0, 0]);
   });
@@ -589,7 +793,7 @@ describe("language modes", () => {
     const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
     const enter = (doc: string, at = doc.length) => {
       const view = new EditorView({
-        state: EditorState.create({
+        state: parsedState({
           doc,
           selection: EditorSelection.cursor(at),
           extensions: [support!],
@@ -622,6 +826,139 @@ describe("language modes", () => {
     expect(enter("@interface Foo {")).toBe("@interface Foo {\n  ");
   });
 
+  it("continues an unfinished field or constant declaration on an indented line after Enter", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const enter = (doc: string) => {
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: doc.length }), doc.length);
+    };
+    // A member's initializer continues one level deeper, as a local variable's does in a method body.
+    expect(enter("class A {\n    void f() {\n        String s =")).toBe(12);
+    expect(enter("class A {\n    private final Map<String, Integer> m =")).toBe(8);
+    expect(enter('class A {\n    String s = "a" +')).toBe(8);
+    expect(enter("class A {\n    Runnable r = () ->")).toBe(8);
+    expect(enter("interface I {\n    int X = 1 +")).toBe(8);
+    expect(enter("enum E {\n    A;\n    int x = a +")).toBe(8);
+    expect(enter("record R(int a) {\n    static int x = a +")).toBe(8);
+    // A finished declaration, a block opened in the initializer and an annotation keep their own indentation.
+    expect(enter("class A {\n    int x = 1;")).toBe(4);
+    expect(enter('class A {\n    static final String S = "a"\n            + "b";')).toBe(4);
+    expect(enter("class A {\n    Runnable r = () -> {")).toBe(8);
+    expect(enter("class A {\n    int[] a = {")).toBe(8);
+    expect(enter("class A {\n    @Override")).toBe(4);
+    expect(enter("class A {\n    @Override\n")).toBe(4);
+    // Mid-file, with members and the closing brace after the caret.
+    const mid = "class A {\n    Map<String, Integer> m =\n    int y;\n}";
+    const midState = parsedState({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
+    const at = mid.indexOf("=") + 1;
+    expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
+    // Two block comments do not hide the code between them.
+    expect(enter("class A {\n    @A /* note */\n    int x = /* units */")).toBe(8);
+    // A long run of slashes after an annotation is one line comment, not a backtracking trap.
+    const started = performance.now();
+    expect(enter(`class A {\n    @Deprecated\n    ${"/".repeat(40)}\n    int x =`)).toBe(8);
+    expect(performance.now() - started).toBeLessThan(500);
+    // A text block's content, closed or not, keeps the stock indentation.
+    const reindent = (doc: string, line: number) => {
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(state, state.doc.line(line).from);
+    };
+    const breakAt = (doc: string, pos: number) => {
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    expect(enter('class A {\n    String s = """\n        abc')).toBe(4);
+    expect(reindent('class A {\n    String s = """\n        abc\n', 4)).toBe(4);
+    expect(enter('interface I {\n    String S = """\n        ab')).toBe(4);
+    expect(enter('class A {\n    Supplier<String> s = () -> """\n        ab')).toBe(4);
+    expect(enter('class A {\n    String s = """')).toBe(4);
+    const open = 'class A {\n    String s = """;\n    int y;\n}';
+    expect(breakAt(open, open.indexOf('""";') + 3)).toBe(4);
+    const sql = 'class A {\n    // language=sql\n    String s = """\n        select x\n        """;\n}';
+    expect(breakAt(sql, sql.indexOf("select x") + 8)).toBe(4);
+    expect(reindent(sql, 4)).toBe(4);
+    expect(enter('class A {\n    // language=sql\n    String s = """\n        select x')).toBe(4);
+    const closed = 'class A {\n    String s = """\n        abcdef\n        """;\n}';
+    for (const pos of [closed.indexOf('"""') + 3, closed.indexOf("def"), closed.lastIndexOf('"""')])
+      expect(breakAt(closed, pos), String(pos)).toBe(4);
+    expect([3, 4].map((line) => reindent(closed, line))).toEqual([4, 4]);
+    // After the closing quotes the declaration continues as usual.
+    expect(breakAt(closed, closed.lastIndexOf(";"))).toBe(8);
+    expect(enter('class A {\n    String s = """\n        a\n        """ +')).toBe(8);
+    const block = 'class A {\n    String s = """\n    abcdef\n    """;\n}';
+    const view = new EditorView({
+      state: parsedState({
+        doc: block,
+        selection: EditorSelection.cursor(block.indexOf("def")),
+        extensions: [support!, indentUnit.of("    ")],
+      }),
+      parent: document.body,
+    });
+    insertNewlineAndIndent(view);
+    expect(view.state.doc.toString()).toBe('class A {\n    String s = """\n    abc\n    def\n    """;\n}');
+    view.destroy();
+  });
+
+  it("leaves the next member's line to the body when a declaration misses its semicolon", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const lines = (doc: string, from: number, to: number) => {
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const out: (number | null)[] = [];
+      for (let n = from; n <= to; n++) out.push(getIndentation(state, state.doc.line(n).from));
+      return out;
+    };
+    expect(lines("class A {\n    int x = 1\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    int y;\n    @Override\n    void f() {}\n}", 3, 6)).toEqual([
+      4, 4, 4, 0,
+    ]);
+    expect(lines("class A {\n    int x =\n}", 3, 3)).toEqual([0]);
+    expect(lines("interface I {\n    int X = 1\n    int Y = 2;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("interface I {\n    int X =\n}", 3, 3)).toEqual([0]);
+    expect(lines("enum E {\n    A;\n    int x = 1\n    int y;\n}", 4, 5)).toEqual([4, 0]);
+    expect(lines("record R(int a) {\n    static int x = 1\n    static int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    void f() {\n    }\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = (1 + ;\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = foo(;\n    int y;\n    void g() {}\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    // next\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    /** d */\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    // An initializer's `{` on a line of its own stays at the member's column.
+    expect(lines("class A {\n    int[] b =\n    {\n        1\n    };\n}", 3, 3)).toEqual([4]);
+    // The declaration's own continuation lines still continue.
+    expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
+    const breakAt = (doc: string, pos: number) => {
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    const one = "class A {\n    int x = 1\n    int y;\n}";
+    expect(breakAt(one, one.indexOf("1") + 1)).toBe(8);
+    const plus = "class A {\n    String s = a +\n    void f() {}\n}";
+    expect(breakAt(plus, plus.indexOf("+") + 1)).toBe(8);
+  });
+
+  it("keeps an annotated member's lines at the member's indentation", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const doc = [
+      "class A {",
+      "    @Autowired",
+      "    private Foo foo;",
+      "    @Id",
+      "    Foo bar;",
+      '    @Value("x") // note',
+      "    static final int Y = 1;",
+      "    @Override",
+      "",
+      "    private Foo baz;",
+      "}",
+      "interface I {",
+      "    @Deprecated",
+      "    int X = 1;",
+      "}",
+    ].join("\n");
+    const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
+    const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
+    expect([3, 5, 7, 9, 10, 14].map(indent)).toEqual([4, 4, 4, 4, 4, 4]);
+  });
+
   it("colours `this`, `super` and Rust's `self` as keywords", async () => {
     const highlighter = tagHighlighter([
       { tag: t.keyword, class: "keyword" },
@@ -649,6 +986,22 @@ describe("language modes", () => {
         ).toEqual(expected.map((word) => [word, "keyword"]));
       }),
     );
+  });
+
+  it("tags Rust's macros and `self` for their own RustRover colours", async () => {
+    const support = await loadSupport(findLanguageDescription("Rust", "/p/a.rs")!);
+    const doc = 'impl A { fn m(&self) { println!("{}", self.a); std::vec![1]; let b = !true; } }';
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: rustMacro, class: "macro" },
+        { tag: rustSelf, class: "self" },
+      ]),
+      (from, to, style) => found.push(`${doc.slice(from, to)}:${style}`),
+    );
+    // Macro arguments are token trees to the grammar: `self` there takes no colour of its own.
+    expect(found).toEqual(["self:self", "println:macro", "!:macro", "vec:macro", "!:macro"]);
   });
 
   it("leaves Java statement labels uncoloured, unlike JavaScript's", async () => {
@@ -764,6 +1117,42 @@ describe("language modes", () => {
     ]);
   });
 
+  it("colours Go nil, true and false with the keyword colour, not identifiers", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = [
+      "package main",
+      "var Nothing = nil",
+      "func f() {",
+      "  x := nil",
+      "  y := true",
+      "  z := false",
+      "  println(x, y, z, Nothing)",
+      "}",
+      "",
+    ].join("\n");
+    const view = new EditorView({
+      parent: document.body,
+      state: completedSyntaxState(
+        parsedState({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
+      ),
+    });
+    try {
+      const literal = highlightingFor(view.state, [t.null])!;
+      const variable = highlightingFor(view.state, [t.variableName])!;
+      expect(literal).toBe(highlightingFor(view.state, [t.bool]));
+      expect(literal).not.toBe(variable);
+      const texts = (cls: string) =>
+        [...view.contentDOM.querySelectorAll(`.${CSS.escape(cls)}`)].map((el) => el.textContent);
+      expect(texts(literal)).toEqual(["nil", "nil", "true", "false"]);
+      const rules = openideaHighlightStyle.module?.getRules() ?? "";
+      const rule = (cls: string) => rules.split("\n").find((line) => line.startsWith(`.${cls} `)) ?? "";
+      expect(rule(literal)).toContain("var(--syn-keyword");
+      expect(rule(variable)).not.toContain("--syn-keyword");
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("colours TOML keys as keywords in files, lock files and ```toml code blocks", async () => {
     await Promise.all(
       ["/p/Cargo.toml", "/p/uv.lock"].map(async (path) => {
@@ -849,6 +1238,60 @@ describe("language modes", () => {
     ]);
   });
 
+  it("honours backslash escapes in properties keys and at the end of a value", async () => {
+    const support = await loadSupport(findLanguageDescription("Properties files", "/p/app.properties")!);
+    const source = [
+      // `Properties.store` escapes `:` and `=` in keys.
+      "http\\://example.com\\=1=home",
+      // An escaped backslash before the separator does not escape it.
+      "a\\\\=b",
+      // An escaped backslash ends the value; an odd one continues it.
+      "dir=C:\\\\",
+      "next=1",
+      "odd=a\\\\\\",
+      "  b",
+      "last=\\",
+      "  \\\\",
+      "z=2",
+      // An escaped `#` starts a key, not a comment; a comment never continues.
+      "\\#k=v",
+      "# note\\",
+      "y=3",
+    ].join("\n");
+    expect(highlightProperties(support!.language, source)).toEqual([
+      ["http\\://example.com\\=1", "keyword"],
+      ["=", "operator"],
+      ["home", "string"],
+      ["a\\\\", "keyword"],
+      ["=", "operator"],
+      ["b", "string"],
+      ["dir", "keyword"],
+      ["=", "operator"],
+      ["C:\\\\", "string"],
+      ["next", "keyword"],
+      ["=", "operator"],
+      ["1", "string"],
+      ["odd", "keyword"],
+      ["=", "operator"],
+      ["a\\\\\\", "string"],
+      ["  b", "string"],
+      ["last", "keyword"],
+      ["=", "operator"],
+      ["\\", "string"],
+      ["  \\\\", "string"],
+      ["z", "keyword"],
+      ["=", "operator"],
+      ["2", "string"],
+      ["\\#k", "keyword"],
+      ["=", "operator"],
+      ["v", "string"],
+      ["# note\\", "comment"],
+      ["y", "keyword"],
+      ["=", "operator"],
+      ["3", "string"],
+    ]);
+  });
+
   it("colours properties keys in ```ini and ```properties code blocks", async () => {
     await Promise.all(
       ["ini", "properties"].map(async (info) => {
@@ -920,6 +1363,37 @@ describe("language modes", () => {
   });
 });
 
+describe("JSON comment tokens", () => {
+  it.each([
+    ["package.json", true],
+    ["settings.JSON", true],
+    ["events.jsonl", false],
+    ["events.ndjson", false],
+    ["bundle.json.map", false],
+    ["composer.lock", false],
+  ])("scopes the comment commands for %s", async (basename, allowsComments) => {
+    const path = `/p/${basename}`;
+    const support = await loadSupport(findLanguageDescription("JSON", path)!);
+    const tokens = commentTokens(
+      {
+        id: "json",
+        name: "JSON",
+        extensions: ["json"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      },
+      "json",
+      path,
+    );
+    const state = parsedState({ doc: "{}", extensions: [support!, tokens] });
+    expect(state.languageDataAt("commentTokens", 0)).toEqual(
+      allowsComments ? [{ line: "//", block: { open: "/*", close: "*/" } }] : [],
+    );
+  });
+});
+
 describe("Slint indentation", () => {
   it("indents element blocks by their braces under the C highlighting mode", async () => {
     const support = await loadSupport(findLanguageDescription("C", "/p/app.slint")!);
@@ -934,7 +1408,7 @@ describe("Slint indentation", () => {
     });
     const enter = (doc: string, at = doc.length) => {
       const view = new EditorView({
-        state: EditorState.create({
+        state: parsedState({
           doc,
           selection: EditorSelection.cursor(at),
           extensions: [support!, slint, indentUnit.of("    ")],
@@ -957,5 +1431,30 @@ describe("Slint indentation", () => {
     expect(enter(`${app}\n    Text {\n    }\n    Rectangle {`)).toBe(
       `${app}\n    Text {\n    }\n    Rectangle {\n        `,
     );
+  });
+});
+
+describe("language mode cache", () => {
+  it("keeps the HTTP client mode for .http files after a Markdown http block", async () => {
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const block = fencedCodeMode("http")!.language;
+      if (block instanceof LanguageDescription) await block.load();
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/requests.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("gives .http files the HTTP client mode when it registers after one was loaded", async () => {
+    await loadSupport(findLanguageDescription("HTTP", "/p/a.http")!);
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/b.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
   });
 });

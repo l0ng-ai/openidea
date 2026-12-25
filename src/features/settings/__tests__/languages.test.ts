@@ -16,6 +16,13 @@ import { tildify } from "../languages/components";
 import { validateSettings } from "../model/schema";
 
 describe("languages settings", () => {
+  it("refreshes Unity by default for existing settings and keeps an explicit opt-out", () => {
+    expect(validateSettings({ languages: { swift: { xcode: "" } } }).languages.unity.refreshOnSave).toBe(true);
+    expect(validateSettings({ languages: { unity: { refreshOnSave: false } } }).languages.unity.refreshOnSave).toBe(
+      false,
+    );
+  });
+
   it("defaults and normalises malformed values", () => {
     expect(validateLanguages(undefined)).toEqual(DEFAULT_LANGUAGES);
     expect(validateLanguages({ pluginFormatters: { sql: "example.formatter", text: 42 } }).pluginFormatters).toEqual({
@@ -47,7 +54,10 @@ describe("languages settings", () => {
     expect(v.go.gofumpt).toBe(true);
     expect(DEFAULT_LANGUAGES.go.gofumpt).toBe(false);
     expect(validateLanguages({ go: { gofumpt: "yes" } }).go.gofumpt).toBe(false);
-    expect(v.typescript.version).toBe("bundled");
+    expect(v.typescript.version).toBe("auto");
+    expect(validateLanguages({ typescript: { version: "bundled" } }).typescript.version).toBe("bundled");
+    expect(validateLanguages({ typescript: { version: "workspace" } }).typescript.version).toBe("workspace");
+    expect(validateLanguages({ typescript: { version: "/opt/ts/lib" } }).typescript.version).toBe("/opt/ts/lib");
     expect(v.java.jdtlsVmArgs).toBe("-Xmx2g");
     expect(v.java.jdk).toBe("");
     expect(v.java.jdtlsJdk).toBe("/opt/jdk-25");
@@ -57,6 +67,7 @@ describe("languages settings", () => {
       userSettings: "",
       toolchains: "",
       localRepository: "",
+      autoDiscover: true,
       unlinkedProjects: [],
       linkedProjects: [],
       daemon: false,
@@ -70,6 +81,7 @@ describe("languages settings", () => {
       runTestsUsing: "ide",
     });
     expect(validateSettings({}).languages).toEqual(DEFAULT_LANGUAGES);
+    expect(validateLanguages({ java: { maven: { autoDiscover: false } } }).java.maven.autoDiscover).toBe(false);
     expect(validateLanguages({ java: { maven: { threads: 4 } } }).java.maven.threads).toBe("");
   });
 
@@ -143,12 +155,27 @@ describe("languages settings", () => {
       languageLevel: "",
       includePaths: [],
       stubs: [],
+      composerJson: "",
       phpstanConfig: "",
+      pintConfig: "",
+      formatter: "auto",
     });
+    expect(validateLanguages({ php: { composerJson: " www/local/composer.json " } }).php.composerJson).toBe(
+      "www/local/composer.json",
+    );
+    expect(validateLanguages({ php: { composerJson: 3 } }).php.composerJson).toBe("");
     expect(validateLanguages({ php: { phpstanConfig: " build/phpstan.neon " } }).php.phpstanConfig).toBe(
       "build/phpstan.neon",
     );
     expect(validateLanguages({ php: { phpstanConfig: 3 } }).php.phpstanConfig).toBe("");
+    expect(validateLanguages({ php: { pintConfig: " build/pint.json " } }).php.pintConfig).toBe("build/pint.json");
+    expect(validateLanguages({ php: { pintConfig: 3 } }).php.pintConfig).toBe("");
+    for (const formatter of ["auto", "phpCsFixer", "pint", "languageServer"]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe(formatter);
+    }
+    for (const formatter of ["tidy", "Pint", 1, null]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe("auto");
+    }
     const lists = validateLanguages({ php: { includePaths: [" ../platform ", "", 3, "../platform"], stubs: "redis" } });
     expect(lists.php.includePaths).toEqual(["../platform"]);
     expect(lists.php.stubs).toEqual([]);
@@ -252,6 +279,15 @@ describe("languages settings", () => {
     expect(validateLanguages({}).markdown.previewFontSize).toBeNull();
     expect(validateLanguages({ markdown: { previewFontSize: 90 } }).markdown.previewFontSize).toBe(72);
     expect(validateLanguages({ markdown: { previewFontSize: "x" } }).markdown.previewFontSize).toBeNull();
+  });
+
+  it("defaults Markdown defaultViewMode to remember and accepts fixed modes", () => {
+    expect(validateLanguages({}).markdown.defaultViewMode).toBe("remember");
+    expect(validateLanguages({ markdown: { defaultViewMode: "preview" } }).markdown.defaultViewMode).toBe("preview");
+    expect(validateLanguages({ markdown: { defaultViewMode: "live" } }).markdown.defaultViewMode).toBe("live");
+    expect(validateLanguages({ markdown: { defaultViewMode: "split" } }).markdown.defaultViewMode).toBe("split");
+    expect(validateLanguages({ markdown: { defaultViewMode: "editor" } }).markdown.defaultViewMode).toBe("editor");
+    expect(validateLanguages({ markdown: { defaultViewMode: "other" } }).markdown.defaultViewMode).toBe("remember");
   });
 
   it("defaults Markdown preview to side by side and accepts a stacked layout", () => {
@@ -413,6 +449,7 @@ describe("language pages", () => {
     const langs = tree.find((n) => n.title === "Languages & Frameworks")!;
     expect(langs.children.map((n) => n.title)).toEqual([
       ".NET",
+      "Android",
       "Flutter",
       "Go",
       "Java",
@@ -429,6 +466,7 @@ describe("language pages", () => {
       "Rust",
       "Swift",
       "TypeScript",
+      "Unity",
       "Zig",
     ]);
   });
@@ -441,6 +479,7 @@ describe("language pages", () => {
       "All Interpreters",
       "Dependencies",
       "Docstrings",
+      "External Documentation",
       "Testing",
       "Profiler",
       "Ruff",
@@ -450,6 +489,7 @@ describe("language pages", () => {
       "python.interpreters",
       "python.interpreter",
       "python.docstrings",
+      "python.externalDocumentation",
       "python.testing",
       "python.profiler",
       "python.ruff",

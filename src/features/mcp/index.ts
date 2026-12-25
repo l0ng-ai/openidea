@@ -1,10 +1,10 @@
 /** Window snapshots used by the built-in MCP tools. */
 import { activeEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
-import { commands, call, onIdeEvent, ideEventsReady } from "@/platform/ipc";
+import { commands, call, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
-import { registerOverlay, registerStatusItem } from "@/workbench/contributions";
+import { editorService, registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { BackgroundStatus } from "./BackgroundStatus";
 import { McpConfirmHost } from "./ConfirmDialog";
 import { denyAll, dropConfirm, handleMcpRequest } from "./requests";
@@ -22,6 +22,7 @@ export function activate(): () => void {
   const offRequests = onIdeEvent("mcpRequest", (e) => void handleMcpRequest(e.id, e.request));
   const offClosed = onIdeEvent("mcpRequestClosed", (e) => dropConfirm(e.id));
   const ready = () => {
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     if (project && project.trusted !== false)
       void ideEventsReady()
@@ -30,11 +31,13 @@ export function activate(): () => void {
   };
   const unload = () => {
     denyAll();
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     if (project && project.trusted !== false) void call(commands.mcpUiReady(false)).catch(() => {});
   };
   ready();
   window.addEventListener("beforeunload", unload);
+  const editors = editorService();
   let lastPaths: string | undefined;
   let lastEditor: string | undefined;
   let disposed = false;
@@ -42,20 +45,27 @@ export function activate(): () => void {
   const report = () => {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     // Restricted Mode refuses these commands; the trust change below reschedules the report.
     if (!project || project.trusted === false) return;
     const paths = openEditorPaths();
-    const editor = activeEditor();
+    const active = activeEditor();
+    const editor = active
+      ? { path: active.ctx.path, state: active.view.state }
+      : editors.activeInput?.()?.kind === "agent-session"
+        ? editors.lastTextEditor?.()
+        : null;
     const focused = document.hasFocus();
-    const selection = editor?.view.state.selection.main;
-    const doc = editor?.view.state.doc;
+    const selection = editor?.state.selection.main;
+    const doc = editor?.state.doc;
     const start = doc && selection ? doc.lineAt(selection.from) : null;
     const end = doc && selection ? doc.lineAt(selection.to) : null;
     const current =
       editor && selection && start && end
         ? {
-            path: editor.ctx.path,
+            path: editor.path,
+            ...(!active && { agentFallback: true }),
             selection: {
               start: { line: start.number - 1, col: selection.from - start.from },
               end: { line: end.number - 1, col: selection.to - end.from },
@@ -84,10 +94,12 @@ export function activate(): () => void {
     }
   };
   const schedule = () => {
+    if (!isTauri()) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(report, 300);
   };
   schedule();
+  const offTabs = editors.onOpenTabsChange?.(schedule);
   const offRegistry = useEditorRegistry.subscribe(schedule);
   const offEvents = onEditorEvent(schedule);
   const offProject = useProject.subscribe((s, prev) => {
@@ -119,6 +131,7 @@ export function activate(): () => void {
     offRequests();
     offClosed();
     window.removeEventListener("beforeunload", unload);
+    offTabs?.();
     offRegistry();
     offEvents();
     offRemote();

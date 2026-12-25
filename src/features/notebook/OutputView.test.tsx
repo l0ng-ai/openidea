@@ -43,7 +43,7 @@ describe("notebook Markdown preview", () => {
     const click = createEvent.click(link);
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(true);
-    expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
+    expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs", { allowHandlers: true });
   });
 
   it("keeps the rendered preview across snapshots with equal attachments", () => {

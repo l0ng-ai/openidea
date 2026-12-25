@@ -17,6 +17,7 @@ import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { installInclusionSync } from "./inclusionSync";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
@@ -34,7 +35,16 @@ import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
-import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import {
+  DIFF_KIND,
+  diffInput,
+  diffTitle,
+  diffWindowShows,
+  loadSide,
+  openDiff,
+  type DiffData,
+  type DiffSide,
+} from "./diffInput";
 import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
@@ -46,6 +56,8 @@ const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.Diff
 const OPEN_SOURCE = "openidea://diff/open-source";
 /** Opens a diff in an editor tab of the project window (IDEA's "Show Diff in Editor Tab"). */
 const OPEN_DIFF = "openidea://diff/open-diff";
+/** The diff this window now shows, for the project window's changes trees to select its file. */
+const SHOWN_DIFF = "openidea://diff/shown";
 const LAUNCH_EVENT = "openidea://launch";
 
 const useDiff = create<{
@@ -110,9 +122,9 @@ export function activateDiffWindow(parent: string): () => void {
     pending = next.catch(() => {});
     return next;
   };
-  const save = async () => {
-    await saveStagedDocuments();
-    await documents.save();
+  const save = async (written?: Set<string>, keepDiskChanges = false) => {
+    await saveStagedDocuments(written);
+    await documents.save(written, keepDiskChanges);
   };
   const showDiff = async (data: DiffData) => {
     try {
@@ -123,6 +135,8 @@ export function activateDiffWindow(parent: string): () => void {
     if (disposed) return;
     useDiff.setState({ data, error: null });
     showCaption(diffCaption(data));
+    const { chain: _chain, ...shown } = data;
+    void emitTo(parent, SHOWN_DIFF, shown).catch(() => {});
   };
   provideEditorService({
     openFile: (path, options) => openSource(parent, path, options),
@@ -134,15 +148,15 @@ export function activateDiffWindow(parent: string): () => void {
     },
     activePath: () => null,
     activeCursor: () => null,
-    saveAll: save,
+    saveAll: (opts) => save(opts?.written),
   });
   const unregisterSave = registerAction({
     id: "file.save",
     title: "Save All",
     category: "File",
-    run: async () => {
+    run: async ({ arg }) => {
       try {
-        await save();
+        await save(undefined, (arg as { skipUntitled?: unknown } | undefined)?.skipUntitled === true);
       } catch (error) {
         showError(tx("Could not save diff"), error instanceof Error ? error.message : String(error));
       }
@@ -216,7 +230,9 @@ export function activateDiffWindow(parent: string): () => void {
       flushSync(() => useDiff.setState({ closing: true }));
       await enqueue(async () => {
         try {
-          if (documents.dirty() && useProject.getState().settings?.files?.autoSave === false) {
+          // Decided before the prompt: the answer is about this save, whatever the settings become meanwhile.
+          const autoSave = useProject.getState().settings?.files?.autoSave !== false;
+          if (documents.dirty() && !autoSave) {
             const answer = await ask({
               title: tx("Save local changes?"),
               body: tx("Save the files edited in this diff before closing."),
@@ -227,7 +243,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await documents.saveAndHandOff(parent, save);
+          await documents.saveAndHandOff(parent, autoSave, saveStagedDocuments);
           await documents.dispose();
           closed = true;
         } catch (error) {
@@ -341,6 +357,7 @@ export function installDiffEditorHost(): () => void {
       }
     })
     .then(keep);
+  void native.listen<DiffData>(SHOWN_DIFF, ({ payload }) => diffWindowShows(payload)).then(keep);
   void native
     .listen<DiffData>(OPEN_DIFF, ({ payload }) => {
       if (!projectFolder(useProject.getState().project, payload.path)) return;
@@ -353,14 +370,14 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window; outside Tauri, `fallback` runs instead.
+/** Opens one diff in a window of this project window; without desktop windows, `fallback` runs instead.
  * Resolves once the window is on its way (the caller may dismiss a diff dialog it replaces). */
 export async function showDiffWindow(data: DiffData, fallback: () => void): Promise<boolean> {
-  if (!isTauri()) {
+  if (!isTauri() || hasMachineRoute()) {
     fallback();
     return true;
   }
-  const launch = toDiffLaunch(data);
+  const launch = await toDiffLaunch(data);
   return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
     .then(() => true)
     .catch((error) => {
@@ -369,16 +386,25 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
     });
 }
 
-function toDiffLaunch(data: DiffData): DiffLaunch {
+async function toDiffLaunch(data: DiffData): Promise<DiffLaunch> {
+  // Standalone windows receive self-contained text for agent snapshots.
+  const snapshot = async (side: DiffSide): Promise<DiffLaunch["left"]> =>
+    side.type === "agentBase" ? { type: "text", label: side.label, text: await loadSide(data.path, side) } : side;
+  const [left, middle, right, chain] = await Promise.all([
+    snapshot(data.left),
+    data.middle && snapshot(data.middle),
+    snapshot(data.right),
+    data.chain && Promise.all(data.chain.map(toDiffLaunch)),
+  ]);
   return {
     path: data.path,
-    left: data.left,
-    middle: data.middle,
-    right: data.right,
+    left,
+    middle,
+    right,
     line: data.line,
     lineSide: data.lineSide,
     col: data.col,
-    chain: data.chain?.map(toDiffLaunch),
+    chain,
   };
 }
 

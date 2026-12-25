@@ -81,6 +81,7 @@
                 "group": "Tools",
                 "pages": [
                   "en/guide/vcs",
+                  "en/guide/perforce",
                   "en/guide/github",
                   "en/guide/terminal",
                   "en/guide/database",
@@ -98,6 +99,8 @@
                 "group": "Remote development",
                 "pages": [
                   "en/guide/remote/ssh",
+                  "en/guide/remote/p2p",
+                  "en/guide/remote/mobile",
                   "en/guide/remote/server",
                   "en/guide/remote/containers",
                   "en/guide/web-server"
@@ -106,6 +109,10 @@
               {
                 "group": "Customize",
                 "pages": ["en/guide/settings", "en/guide/keymap", "en/guide/themes", "en/guide/locale"]
+              },
+              {
+                "group": "Account",
+                "pages": ["en/guide/account", "en/policies/privacy", "en/policies/reviews"]
               },
               {
                 "group": "Reference",
@@ -139,7 +146,10 @@
                   "en/languages/csharp",
                   "en/languages/rust",
                   "en/languages/swift",
-                  "en/languages/sql"
+                  "en/languages/android",
+                  "en/languages/sql",
+                  "en/languages/wgsl",
+                  "en/languages/asm"
                 ]
               },
               {
@@ -157,7 +167,7 @@
             "groups": [
               {
                 "group": "Get started",
-                "pages": ["en/plugins/index", "en/plugins/quickstart"]
+                "pages": ["en/plugins/overview", "en/plugins/quickstart", "plugins"]
               },
               {
                 "group": "Concepts",
@@ -311,6 +321,7 @@
                 "group": "工具",
                 "pages": [
                   "zh/guide/vcs",
+                  "zh/guide/perforce",
                   "zh/guide/github",
                   "zh/guide/terminal",
                   "zh/guide/database",
@@ -328,6 +339,8 @@
                 "group": "远程开发",
                 "pages": [
                   "zh/guide/remote/ssh",
+                  "zh/guide/remote/p2p",
+                  "zh/guide/remote/mobile",
                   "zh/guide/remote/server",
                   "zh/guide/remote/containers",
                   "zh/guide/web-server"
@@ -336,6 +349,10 @@
               {
                 "group": "定制",
                 "pages": ["zh/guide/settings", "zh/guide/keymap", "zh/guide/themes", "zh/guide/locale"]
+              },
+              {
+                "group": "账户",
+                "pages": ["zh/guide/account", "zh/policies/privacy", "zh/policies/reviews"]
               },
               {
                 "group": "参考",
@@ -369,7 +386,10 @@
                   "zh/languages/csharp",
                   "zh/languages/rust",
                   "zh/languages/swift",
-                  "zh/languages/sql"
+                  "zh/languages/android",
+                  "zh/languages/sql",
+                  "zh/languages/wgsl",
+                  "zh/languages/asm"
                 ]
               },
               {
@@ -387,7 +407,7 @@
             "groups": [
               {
                 "group": "开始",
-                "pages": ["zh/plugins/index", "zh/plugins/quickstart"]
+                "pages": ["zh/plugins/overview", "zh/plugins/quickstart", "zh/plugins"]
               },
               {
                 "group": "概念",
@@ -484,8 +504,8 @@
   "redirects": [
     { "source": "/en/plugins", "destination": "/plugins" },
     { "source": "/zh/home", "destination": "/zh" },
-    { "source": "/en/plugins/examples", "destination": "/en/plugins/index" },
-    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" }
+    { "source": "/en/plugins/examples", "destination": "/en/plugins/overview" },
+    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/overview" }
   ],
   "footer": {
     "socials": {

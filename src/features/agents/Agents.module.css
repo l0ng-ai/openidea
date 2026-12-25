@@ -344,6 +344,10 @@
 .external > .row {
   flex: none;
 }
+.external > .row:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
 
 /* Keep the import list height stable while filtering. */
 .chooser {
@@ -351,6 +355,14 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4) 0;
+}
+/* Scope on the left, sort on the right; the filter below them spans the dialog. */
+.chooserControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
 }
 .chooserList {
   height: 312px;
@@ -383,6 +395,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-subtle);
+}
+.chooserBranch {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  min-width: 0;
+  max-width: 35%;
+  color: var(--fg-subtle);
+}
+.chooserBranch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chooserHint {
   color: var(--fg-muted);

@@ -1,4 +1,5 @@
 import { parseArgs, formatArgs } from "@/platform/commandLine";
+import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
@@ -265,6 +266,14 @@ function bunDapLaunch(rc: RunConfig, cwd: string): LaunchConfig {
   return out;
 }
 
+/**
+ * A directory target as `go` reads it from the module folder: `cmd/server` alone names an import
+ * path (`package cmd/server is not in std`), `./cmd/server` the folder.
+ */
+function goTarget(scope: string | undefined, target: string): string {
+  return scope === "directory" && !target.startsWith(".") && !isAbsolutePath(target) ? `./${target}` : target;
+}
+
 function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
   const out = base(rc, "delve", cwd);
   const p = rc.params;
@@ -299,7 +308,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       dlvCwd: module,
       ...(p.scope === "file" ? { __goFiles: target.split("|").map((f) => join(module, f.trim())) } : {}),
       __goToolArgs: toolArgs,
-      ...(p.scope === "file" ? {} : { __goTargets: [target] }),
+      ...(p.scope === "file" ? {} : { __goTargets: [goTarget(p.scope, target)] }),
       __goBuildDir: module,
       __goExecutable: resolveCommand(rc.command, module),
       __goUseTags: p.useTags !== "false",
@@ -341,7 +350,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       /^-(?:test\.)?(run|skip|bench|benchtime|count|timeout|parallel|cpu|list|fuzz|fuzztime|fuzzminimizetime)(?:=(.*))?$/.exec(
         a,
       );
-    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|v)(?:=|$)/.test(a)) {
+    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|artifacts|v)(?:=|$)/.test(a)) {
       testFlags.push(a.startsWith("-test.") ? a : a.replace(/^-/, "-test."));
     } else if (selection) {
       const value = selection[2] ?? rest[++i];
@@ -421,6 +430,15 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     // Zig under CodeLLDB: without a source language, evaluation stays LLDB's own
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
+  }
+  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio);
+  // `null` for a build directory found without profiles, which gets the default toolchain's file.
+  const toolchain = rc.params?.cmakeToolchain ?? (rc.id.startsWith("cmake:") ? null : undefined);
+  if (toolchain !== undefined) {
+    out.extraJson = JSON.stringify({
+      ...(out.extraJson ? JSON.parse(out.extraJson) : {}),
+      __cmakeToolchain: toolchain,
+    });
   }
   return out;
 }
@@ -558,7 +576,7 @@ export function launchConfigFor(
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: parseArgs(rc.params.programArgs?.trim() ? rc.params.programArgs : rc.params.profileArgs || ""),
+      args: dotnetLaunchArgs(rc.params, hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

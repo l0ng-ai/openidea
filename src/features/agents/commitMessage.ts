@@ -2,7 +2,7 @@
  * Generate Commit Message with Agent: the coding agent the user works with reads the
  * changes about to be committed and writes their message. It runs as a short task that
  * is deleted once the message is in the commit field, and asks the agent not to keep the
- * session in its own history.
+ * session in its own history. A provider chosen in the settings is asked directly instead.
  */
 import type {
   AgentConfigChoice,
@@ -15,11 +15,24 @@ import type {
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeCommitService, notifications, type NotificationService } from "@/workbench/contributions";
+import { commitModelOf, commitProviderOf, workflowSettings } from "@/platform/workflowSettings";
+import {
+  maybeCommitService,
+  notifications,
+  type CommitMessageTarget,
+  type NotificationService,
+} from "@/workbench/contributions";
 import { REGISTRY_PAGE, isBusy } from "./model";
 import { modeIcon, modeOption } from "./composerModel";
-import { cancelTask, deleteTask, draftConfig, runQuietly, useAgents, type Draft } from "./store";
+import {
+  cancelTask,
+  deleteTask,
+  denyPendingPermissions,
+  draftConfig,
+  runQuietly,
+  useAgents,
+  type Draft,
+} from "./store";
 
 const PATCH_BUDGET = 48_000;
 const FILE_BUDGET = 8_000;
@@ -123,7 +136,7 @@ export interface CommitAgent {
 }
 
 /** The model of `options` as a choice for a new task, when it is one the agent offers. */
-function modelChoice(options: readonly AgentConfigOption[]): AgentConfigChoice[] {
+export function modelChoice(options: readonly AgentConfigOption[]): AgentConfigChoice[] {
   const model = options.find((o) => o.category === "model");
   return model?.current && model.values.some((v) => v.value === model.current)
     ? [{ id: model.id, value: model.current }]
@@ -227,8 +240,17 @@ function preferredModel(
 /** Resolves when the task's turn ends; rejects when it can't produce an answer. */
 function turnEnd(task: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    const denied = new Set<number>();
     const off = useAgents.subscribe(check);
-    const timer = setTimeout(() => settle(tx("The agent did not answer in time")), TIMEOUT_MS);
+    const timer = setTimeout(
+      () =>
+        settle(
+          useAgents.getState().tasks.get(task)?.status === "needsInput"
+            ? tx("The agent asked for permission to continue")
+            : tx("The agent did not answer in time"),
+        ),
+      TIMEOUT_MS,
+    );
     function settle(error?: string) {
       off();
       clearTimeout(timer);
@@ -240,13 +262,17 @@ function turnEnd(task: string): Promise<void> {
       if (!current) return settle(tx("The agent task was removed"));
       switch (current.status) {
         case "ready":
-          return settle();
+          return settle(current.interrupted ? tx("The agent stopped") : undefined);
         case "failed":
           return settle(current.error ?? tx("The agent stopped"));
         case "limited":
           return settle(tx("The agent's usage limit was reached"));
         case "needsInput":
-          return settle(tx("The agent asked for permission to continue"));
+          // Nobody sees this task: refuse what it asks for and let it answer without.
+          void denyPendingPermissions(task, denied).then((asksPerson) => {
+            if (asksPerson) settle(tx("The agent asked for permission to continue"));
+          });
+          return;
         case "archived":
           return settle(tx("The agent task was archived"));
       }
@@ -281,32 +307,18 @@ function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "key" | "g
 let running = false;
 
 /** Asks the agent for the message of the commit being prepared and puts it in the commit field. */
-export async function generateCommitMessage(): Promise<void> {
+export async function generateCommitMessage(target?: CommitMessageTarget): Promise<void> {
   if (running) return;
   running = true;
   try {
-    await generate();
+    await generate(target ?? maybeCommitService());
   } finally {
     running = false;
   }
 }
 
-async function generate(): Promise<void> {
-  const service = maybeCommitService();
-  if (!service) return;
-  let changes;
-  try {
-    changes = await service.changes();
-  } catch (e) {
-    notify({ level: "error", title: "Couldn't read the changes", body: e instanceof Error ? e.message : String(e) });
-    return;
-  }
-  if (!changes) return;
-  if (!changes.patch.trim()) {
-    notify({ level: "info", title: "No changes to describe", body: "Include changes in the commit first." });
-    return;
-  }
-  const { commit } = workflowSettings().vcs;
+/** The agent to ask, or `null` after telling the user that there is none. */
+function agentFor(commit: CommitAgentPreference): CommitAgent | null {
   const { tasks, providers, draft, modelCatalogs } = useAgents.getState();
   const agent = pickAgent(tasks.values(), providers, draft, commit, modelCatalogs);
   if (!agent) {
@@ -316,16 +328,18 @@ async function generate(): Promise<void> {
       body: "Set one up in Settings › Agents. Agents don't run in projects you haven't trusted.",
       actions: [{ label: "Open Settings", run: () => void executeAction("file.settings", REGISTRY_PAGE) }],
     });
-    return;
   }
+  return agent;
+}
 
-  const subjects = await recentSubjects(changes.roots[0]);
-  const prompt = commitMessagePrompt(
-    changes.patch,
-    commit.limitSubject ? commit.subjectLimit : 72,
-    subjects,
-    commit.agentInstructions,
-  );
+/** One request to the provider's model, without an agent or a task. */
+function askProvider(service: string, model: string, prompt: string): Promise<string> {
+  const { id, protocol } = commitModelOf(model);
+  return call(commands.agentCompletePrompt(service, id, protocol, prompt));
+}
+
+/** The agent's reply, from a short task that is removed again. */
+async function askAgent(agent: CommitAgent, prompt: string): Promise<string> {
   let task: AgentTask | undefined;
   let release = () => {};
   try {
@@ -347,7 +361,46 @@ async function generate(): Promise<void> {
       tasks: s.tasks.has(created.id) ? s.tasks : new Map(s.tasks).set(created.id, created),
     }));
     await turnEnd(created.id);
-    const message = commitMessageOf(replyOf(await call(commands.agentEntries(created.id, null))));
+    return replyOf(await call(commands.agentEntries(created.id, null)));
+  } finally {
+    if (task) {
+      const status = useAgents.getState().tasks.get(task.id)?.status;
+      if (status && isBusy(status)) await cancelTask(task.id).catch(() => {});
+      await deleteTask(task.id, false).catch(() => {});
+    }
+    release();
+  }
+}
+
+async function generate(service: CommitMessageTarget | undefined): Promise<void> {
+  if (!service) return;
+  let changes;
+  try {
+    changes = await service.changes();
+  } catch (e) {
+    notify({ level: "error", title: "Couldn't read the changes", body: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  if (!changes) return;
+  if (!changes.patch.trim()) {
+    notify({ level: "info", title: "No changes to describe", body: "Include changes in the commit first." });
+    return;
+  }
+  const { commit } = workflowSettings().vcs;
+  const provider = commitProviderOf(commit.agent);
+  const agent = provider === null ? agentFor(commit) : null;
+  if (provider === null && !agent) return;
+
+  const subjects = await recentSubjects(changes.roots[0]);
+  const prompt = commitMessagePrompt(
+    changes.patch,
+    commit.limitSubject ? commit.subjectLimit : 72,
+    subjects,
+    commit.agentInstructions,
+  );
+  try {
+    const reply = agent ? await askAgent(agent, prompt) : await askProvider(provider!, commit.agentModel, prompt);
+    const message = commitMessageOf(reply);
     if (!message) throw new Error(tx("The agent did not reply with a commit message"));
     // The files may have been edited since without touching the draft: the message must
     // still describe what would be committed.
@@ -370,12 +423,5 @@ async function generate(): Promise<void> {
       title: "Couldn't generate the commit message",
       body: e instanceof Error ? e.message : String(e),
     });
-  } finally {
-    if (task) {
-      const status = useAgents.getState().tasks.get(task.id)?.status;
-      if (status && isBusy(status)) await cancelTask(task.id).catch(() => {});
-      await deleteTask(task.id, false).catch(() => {});
-    }
-    release();
   }
 }

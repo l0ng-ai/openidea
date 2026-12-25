@@ -14,7 +14,8 @@
 //! first `<source>` (whose path may be another machine's; the importer relocates it).
 //! Lines repeated under `<methods>` are skipped so their hits don't count twice.
 
-use crate::Accumulator;
+use crate::{Accumulator, MAX_LINE_BRANCHES};
+use ide_core::{IdeError, IdeResult};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::path::{Path, PathBuf};
@@ -31,7 +32,9 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
 fn conditions(text: &str) -> Option<(u32, u32)> {
     let (_, rest) = text.split_once('(')?;
     let (covered, total) = rest.trim_end_matches(')').split_once('/')?;
-    Some((covered.trim().parse().ok()?, total.trim().parse().ok()?))
+    let covered = covered.trim().parse::<u32>().ok()?;
+    let total = total.trim().parse::<u32>().ok()?;
+    (covered <= total && total <= MAX_LINE_BRANCHES).then_some((covered, total))
 }
 
 /// `sources` pairs each `<source>` with whether it exists here (asked once: another
@@ -50,38 +53,48 @@ fn resolve(filename: &str, sources: &[(PathBuf, bool)], base: &Path) -> PathBuf 
 }
 
 /// Relative sources (and filenames without sources) resolve against `base`.
-pub(crate) fn parse(xml: &str, base: &Path) -> Result<Accumulator, quick_xml::Error> {
+pub(crate) fn parse(xml: &str, base: &Path) -> IdeResult<Accumulator> {
     let mut acc = Accumulator::default();
     parse_into(xml, base, &mut acc)?;
     Ok(acc)
 }
 
 /// Like [`parse`], merging into the data of other reports.
-pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> Result<(), quick_xml::Error> {
+pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> IdeResult<()> {
     let mut reader = Reader::from_str(xml);
     let mut sources: Vec<(PathBuf, bool)> = Vec::new();
     let mut source: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut in_methods = false;
+    let mut depth = 0usize;
     loop {
-        match reader.read_event()? {
+        match crate::report_event(&mut reader, &mut depth)? {
             Event::Start(e) if e.name().as_ref() == "methods" => in_methods = true,
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
                 "source" => source = Some(String::new()),
                 "class" => {
                     let path = resolve(&attr(&e, "filename").unwrap_or_default(), &sources, base);
-                    acc.file(&path);
+                    acc.declare_file(&path)?;
                     file = Some(path);
                 }
                 "line" if !in_methods => {
                     let Some(path) = &file else { continue };
                     let Some(number) = attr(&e, "number").and_then(|n| n.parse::<u32>().ok()) else { continue };
                     let line = number.saturating_sub(1);
-                    acc.line(path, line, attr(&e, "hits").and_then(|h| h.parse().ok()).unwrap_or(0));
                     // coverlet writes `True`.
-                    if attr(&e, "branch").is_some_and(|b| b.eq_ignore_ascii_case("true"))
-                        && let Some((covered, total)) = attr(&e, "condition-coverage").as_deref().and_then(conditions)
-                    {
+                    let branches = if attr(&e, "branch").is_some_and(|b| b.eq_ignore_ascii_case("true")) {
+                        match attr(&e, "condition-coverage") {
+                            Some(text) if text.contains('(') => {
+                                Some(conditions(&text).ok_or_else(|| IdeError::invalid(crate::INCOMPLETE))?)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    acc.charge(1 + branches.map_or(0, |(_, total)| u64::from(total)))?;
+                    acc.line(path, line, attr(&e, "hits").and_then(|h| h.parse().ok()).unwrap_or(0));
+                    if let Some((covered, total)) = branches {
                         acc.has_branches = true;
                         for i in 0..total {
                             acc.branch(path, line, i.to_string(), i < covered);
@@ -128,6 +141,60 @@ pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_core::error::ErrorKind;
+
+    fn report_with_conditions(conditions: &str) -> String {
+        format!(
+            r#"<coverage><packages><package name="p"><classes><class filename="m.py"><lines>
+                <line number="2" hits="5" branch="true" condition-coverage="{conditions}"/>
+            </lines></class></classes></package></packages></coverage>"#
+        )
+    }
+
+    #[test]
+    fn reads_all_lines_with_hundreds_of_branches() {
+        let mut xml = String::from(r#"<coverage><packages><package name="p"><classes><class filename="m.py"><lines>"#);
+        for n in 1..=32 {
+            xml.push_str(&format!(
+                r#"<line number="{n}" hits="{n}" branch="true" condition-coverage="75% (600/800)"/>"#
+            ));
+        }
+        xml.push_str("</lines></class></classes></package></packages></coverage>");
+        let suite = parse(&xml, Path::new("/p")).unwrap().finish("Cobertura");
+        assert!(suite.has_branches);
+        assert_eq!(suite.files.len(), 1);
+        let file = &suite.files[0];
+        assert_eq!((file.lines_total, file.lines_covered), (32, 32));
+        assert_eq!((file.branches_total, file.branches_covered), (32 * 800, 32 * 600));
+        for (n, line) in (1..).zip(&file.lines) {
+            assert_eq!((line.line, line.hits, line.branches_total, line.branches_covered), (n - 1, n, 800, 600));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_branch_counts() {
+        for conditions in ["3% (3/2)", "0% (0/65536)", "0% (0/4000000000)"] {
+            let xml = report_with_conditions(conditions);
+            let mut acc = Accumulator::default();
+            let err = parse_into(&xml, Path::new("/p"), &mut acc).unwrap_err();
+            assert_eq!(err.message, crate::INCOMPLETE);
+        }
+    }
+
+    #[test]
+    fn shares_budget_across_reports_without_partial_updates() {
+        let mut acc = Accumulator { limit: 5, ..Default::default() };
+        let xml = report_with_conditions("50% (1/2)");
+        let base = Path::new("/p");
+        parse_into(&xml, base, &mut acc).unwrap();
+        let err = parse_into(&xml, base, &mut acc).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(acc.spent, 5);
+        let suite = acc.finish("Cobertura");
+        assert!(suite.has_branches);
+        let line = &suite.files[0].lines[0];
+        assert_eq!((line.hits, line.branches_total, line.branches_covered), (5, 2, 1));
+    }
 
     #[test]
     fn reads_lines_branches_and_skips_method_lines() {

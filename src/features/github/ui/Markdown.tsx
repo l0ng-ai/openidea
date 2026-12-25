@@ -18,7 +18,7 @@ export interface MarkdownProps {
 }
 
 export function Markdown({ text, emptyText, className }: MarkdownProps) {
-  const html = useMarkupHtml({ kind: "markdown", value: text });
+  const html = useMarkupHtml({ kind: "markdown", value: text }, false);
   if (!text.trim())
     return emptyText ? (
       <div className={clsx(styles.markdownEmpty, className)}>

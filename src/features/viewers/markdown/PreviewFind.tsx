@@ -3,6 +3,7 @@ import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
 import {
   bindingsFor,
+  isFindStroke,
   keyboardDispatchSuspended,
   normalizeBinding,
   registerKeyClaim,
@@ -94,16 +95,21 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (!matchesFindBinding("find.inFile", stroke)) return;
-      if (inPreview || (previewOnly && ownsPreviewPane(pane, target))) return "open";
+      if (!inPreview && !(previewOnly && ownsPreviewPane(pane, target))) return;
+      if (isFindStroke(stroke)) return "open";
+      if (matchesFindBinding("find.replaceInFile", stroke)) return "ignoreReplace";
     };
-    const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
+    const off = registerKeyClaim((event, stroke) => {
+      const action = actionFor(event, stroke);
+      return !!action && action !== "ignoreReplace";
+    });
     const keydown = (event: KeyboardEvent) => {
       if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
       const action = actionFor(event, strokeOf(event));
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
+      if (action === "ignoreReplace") return;
       if (action === "close") {
         close(pane);
       } else if (action === "open") {
@@ -196,6 +202,6 @@ function ownsPreviewPane(host: HTMLElement, target: Node) {
   );
 }
 
-function matchesFindBinding(action: "find.inFile" | "find.next" | "find.previous", stroke: string) {
+function matchesFindBinding(action: "find.replaceInFile" | "find.next" | "find.previous", stroke: string) {
   return bindingsFor(action).some((binding) => normalizeBinding(binding) === stroke);
 }

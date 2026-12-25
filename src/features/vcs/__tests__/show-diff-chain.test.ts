@@ -3,7 +3,10 @@ import type { FileStatus, Settings } from "@/bindings";
 import { getAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
+import { resolveMenuItems } from "@/ui/Menu";
 import { registerVcsActions } from "../actions";
+import { nodeMenu } from "../CommitView";
+import { buildChangeTree } from "../changes";
 import { useVcs } from "../store";
 import { useCommit } from "../commitStore";
 import { initialChangelists, useChangelists } from "../changelists";
@@ -196,6 +199,17 @@ it("opens a changelist-node selection of several changed files as one diff chain
   expect(data.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
 });
 
+it("opens the changelist chain in the preview tab so Next File reuses it (#11358)", async () => {
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"] });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  // Next File steps through the chain in a preview tab (DiffEditor's openDiff with
+  // { preview: true }): the first diff must start in that same slot, like a single
+  // file's Show Diff, or it stays open behind the preview.
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
+});
+
 it("opens the front diff window from the modal Local Changes selection (⌘D)", async () => {
   modal();
   setContext("activeToolWindow", "git");
@@ -263,6 +277,24 @@ it("Compare with Local opens selected files as a chain in the front window under
     left: { rev: "def456" },
     right: { type: "worktree" },
   });
+});
+
+it("Compare with Local opens the chain in the preview tab without the modal interface (#11358)", async () => {
+  useProject.setState({ settings: null });
+  const change: LogChange = {
+    path: "b.ts",
+    repo: "/repo",
+    oldPath: null,
+    kind: "modified",
+    before: null,
+    after: "abc123",
+    statsFrom: "p",
+    statsTo: "c",
+    diff: { path: "/repo/b.ts", left: { type: "rev", rev: "p" }, right: { type: "rev", rev: "c" } },
+  };
+  await compareChangesWithLocal([change, { ...change, path: "z.ts", after: "def456" }]);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
 });
 
 it("keeps the hunk's line when Show Diff opens the front window (gutter popup)", async () => {
@@ -347,5 +379,41 @@ describe("a guessed file without local changes", () => {
     await getAction("vcs.showDiffInNewWindow")!.run({ arg: "/repo/clean.ts", ctx: { vcsAvailable: true } });
     expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/clean.ts" });
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["Show Diff", "Show Diff in New Window"])("%s in the Commit window's menu", (label) => {
+  const tree = () => {
+    const files = [status("src/a.ts"), status("src/b.ts"), status("docs/a.md")];
+    useVcs.setState({ status: files, byPath: new Map(files.map((f) => [f.path, f])) });
+    setContext("vcsAvailable", true);
+    // The open menu has the focus: the Commit window is not the active one.
+    active.path = "/repo/open.ts";
+    return buildChangeTree(files, "/repo", true);
+  };
+  const run = async (...folders: string[]) => {
+    const roots = tree();
+    const nodes = folders.map((path) => roots[0]!.children!.find((n) => n.path === path)!);
+    const item = resolveMenuItems(nodeMenu(nodes, ["/repo"], { roots })).find(
+      (i) => i.kind !== "separator" && "label" in i && i.label === label,
+    ) as { disabled?: boolean; run: () => void };
+    expect(item.disabled ?? false).toBe(false);
+    item.run();
+    await vi.waitFor(() => expect(opened.mock.calls.length + separateWindow.mock.calls.length).toBe(1));
+    expect(opened).toHaveBeenCalledTimes(label === "Show Diff" ? 1 : 0);
+    return (opened.mock.calls[0]?.[0].data ?? separateWindow.mock.calls[0]![0]) as DiffData;
+  };
+
+  it("opens every change of a folder", async () => {
+    expect((await run("/repo/src")).chain?.map((d) => d.path)).toEqual(["/repo/src/a.ts", "/repo/src/b.ts"]);
+  });
+
+  it("opens the only change of a folder", async () => {
+    expect((await run("/repo/docs")).path).toBe("/repo/docs/a.md");
+  });
+
+  it("follows the tree's order for several folders", async () => {
+    const { chain } = await run("/repo/src", "/repo/docs");
+    expect(chain?.map((d) => d.path)).toEqual(["/repo/docs/a.md", "/repo/src/a.ts", "/repo/src/b.ts"]);
   });
 });

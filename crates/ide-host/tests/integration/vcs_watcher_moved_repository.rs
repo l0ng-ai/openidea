@@ -24,7 +24,7 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moving_a_repository_into_the_project_registers_it() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     git_init(&root);
     // Prepared outside the project, as a restored or moved folder would be.
@@ -42,4 +42,27 @@ async fn moving_a_repository_into_the_project_registers_it() {
         project.repos().roots().iter().any(|r| r.ends_with("moved"))
     })
     .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn symlinking_and_removing_a_repository_updates_project_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("workspace");
+    let external = base.join("external");
+    std::fs::create_dir_all(&root).unwrap();
+    git_init(&external);
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    assert!(project.repos().is_empty());
+
+    let link = root.join("linked");
+    std::os::unix::fs::symlink(&external, &link).unwrap();
+    wait_until("the symlinked repository to be registered", || project.repos().roots() == vec![link.clone()]).await;
+
+    std::fs::remove_file(&link).unwrap();
+    wait_until("the removed symlinked repository to be unregistered", || project.repos().is_empty()).await;
 }

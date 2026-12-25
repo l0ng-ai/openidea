@@ -175,6 +175,7 @@ impl ConsoleSession {
         request: &CancellationToken,
         schema: Option<&str>,
         pinned: bool,
+        force_cursor: bool,
     ) -> IdeResult<Option<QueryResult>> {
         let cancel = self.retired.child_token();
         let mut slot = tokio::select! {
@@ -190,8 +191,19 @@ impl ConsoleSession {
             ));
         }
         let schema = schema.filter(|s| !s.is_empty());
+        let driver = pool.driver();
+        // A verified SQLite metadata PRAGMA reads on a pooled cursor while the console holds no
+        // session. The finite-paging path keeps opening a session for PRAGMA as before.
+        let pooled_pragma = force_cursor && crate::conn::sqlite_read_only_pragma(statement);
+        // All-rows chunks need the pooled cursor path; never run the statement on a console
+        // session first and only then discover it cannot continue there.
+        if force_cursor && (pinned || slot.open.is_some() || (needs_session(statement, driver) && !pooled_pragma)) {
+            return Err(IdeError::invalid(
+                "All rows cannot continue in a console session. Use a finite page or close the session.",
+            ));
+        }
         if slot.open.is_none() {
-            if !pinned && !needs_session(statement, pool.driver()) {
+            if !pinned && (!needs_session(statement, driver) || pooled_pragma) {
                 return Ok(None);
             }
             slot.open = Some(tokio::select! {

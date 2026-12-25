@@ -1,6 +1,10 @@
 import type { AgentEntry, AgentQuestion } from "@/bindings";
+import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
 import { useTx } from "@/platform/i18n";
-import { Button, Checkbox, Icon, Input, Radio, T, Tabs } from "@/ui";
+import { useAgentSettings } from "@/platform/agentSettings";
+import { useFormFactor } from "@/platform/formFactor";
+import { isImeKey, proseInputProps } from "@/platform/ime";
+import { Button, Checkbox, Icon, Radio, T, Tabs } from "@/ui";
 import clsx from "clsx";
 import {
   useEffect,
@@ -9,10 +13,12 @@ import {
   useRef,
   useState,
   type FocusEventHandler,
+  type ReactNode,
   type Ref,
   type RefObject,
 } from "react";
-import { FormCard } from "../FormCard";
+import { FormCard, UrlElicitationCard } from "../FormCard";
+import { Markdown } from "../Markdown";
 import styles from "../Session.module.css";
 import {
   asksInCard,
@@ -22,25 +28,55 @@ import {
   permissionResult,
   type PermissionEntry,
 } from "../permission";
-import { answerQuestion, respond } from "../store";
+import { answerQuestion, openTask, respond } from "../store";
+import { sendKeyAction } from "../Composer";
 import { Fold } from "./Folds";
 import { providerName, type RowTask, shortTitle } from "./shared";
+
+export type SubmitDecision = (value: string | null) => Promise<void>;
+
+/** A comparison or other secondary view must not bypass live review on a phone. */
+function ReviewTask({ task, entry }: { task: RowTask; entry: PermissionEntry | AsyncQuestionEntry }) {
+  const review = () => {
+    const request: TaskTarget["request"] =
+      entry.type === "permission" ? { type: "permission", id: entry.id } : { type: "question", id: entry.id };
+    useActiveWorkspace.setState({ target: { task: task.id, request } });
+    openTask(task.id);
+  };
+  return (
+    <Button icon="toolwindow-agents" onClick={review}>
+      Open Agent Task
+    </Button>
+  );
+}
 
 /**
  * The answers to an open permission request. A request without options (some agents send
  * none) can still be cancelled, so the agent doesn't wait for an answer it can't get.
  */
-function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: PermissionEntry; className?: string }) {
+function PermissionAnswers({
+  task,
+  entry,
+  className,
+  onReply,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  className?: string;
+  onReply?: SubmitDecision;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
+  const phone = useActiveWorkspace((s) => !!s.current);
+  if (phone && !onReply) return <ReviewTask task={task} entry={entry} />;
   const { command } = permissionDetails(entry);
   const answer = (option: string | null) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError(null);
-    void respond(task.id, entry.id, option)
+    void (onReply ? onReply(option) : respond(task.id, entry.id, option))
       .catch((e: unknown) => setError(String(e)))
       .finally(() => {
         pending.current = false;
@@ -100,12 +136,14 @@ export function QuestionRecord({
   regionRef,
   onFocusCapture,
   onBlurCapture,
+  onDiagramDrawn,
 }: {
   task: RowTask;
   entry: PermissionEntry | AsyncQuestionEntry;
   regionRef?: Ref<HTMLDivElement>;
   onFocusCapture?: FocusEventHandler<HTMLDivElement>;
   onBlurCapture?: FocusEventHandler<HTMLDivElement>;
+  onDiagramDrawn?: () => void;
 }) {
   const tx = useTx();
   const chosen = entry.chosen ?? "";
@@ -189,10 +227,11 @@ export function QuestionRecord({
         : `${countLabel} · ${fields.map((field) => field.title.trim()).join(", ")}`;
       expandedSummary = countLabel;
     }
-  } else if (fallbackTitle) {
-    items = [{ text: fallbackTitle }];
-    needsFold = fallbackTitle.includes("\n") || fallbackTitle.length > SHORT_QUESTION_CHARS;
-    collapsedSummary = collapseWhitespace(fallbackTitle);
+  } else if (fallbackTitle || (entry.type === "permission" && entry.urlElicitation)) {
+    const text = fallbackTitle || (entry.type === "permission" ? (entry.urlElicitation?.url ?? "") : "");
+    items = [{ text }];
+    needsFold = text.includes("\n") || text.length > SHORT_QUESTION_CHARS;
+    collapsedSummary = collapseWhitespace(text);
     expandedSummary = tx("Question");
   }
 
@@ -221,7 +260,18 @@ export function QuestionRecord({
             }
           >
             <div className={styles.questionRecordContext}>
-              {leadMessage && <div className={styles.questionRecordPrompt}>{leadMessage}</div>}
+              {leadMessage && (
+                <div className={styles.questionRecordPrompt}>
+                  <Markdown
+                    text={leadMessage}
+                    cwd={task.cwd}
+                    projectRoot={task.projectRoot}
+                    isolation={task.isolation}
+                    sessionKey={task.id}
+                    onDiagramDrawn={onDiagramDrawn}
+                  />
+                </div>
+              )}
               {items.map((item, i) => {
                 const showHeader = !!item.header && (items.length > 1 || !!leadMessage);
                 const showPrompt = !showHeader || item.text !== item.header;
@@ -229,14 +279,36 @@ export function QuestionRecord({
                   // oxlint-disable-next-line react/no-array-index-key -- question/field wording can repeat; position is identity
                   <div key={i} className={styles.questionRecordContextItem}>
                     {showHeader && <span className={styles.questionRecordContextHeader}>{item.header}</span>}
-                    {showPrompt && <span className={styles.questionRecordPrompt}>{item.text}</span>}
+                    {showPrompt && (
+                      <div className={styles.questionRecordPrompt}>
+                        <Markdown
+                          text={item.text}
+                          cwd={task.cwd}
+                          projectRoot={task.projectRoot}
+                          isolation={task.isolation}
+                          sessionKey={task.id}
+                          onDiagramDrawn={onDiagramDrawn}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           </Fold>
         ) : (
-          items[0] && <span className={styles.questionRecordInlinePrompt}>{items[0].text}</span>
+          items[0] && (
+            <div className={styles.questionRecordInlinePrompt}>
+              <Markdown
+                text={items[0].text}
+                cwd={task.cwd}
+                projectRoot={task.projectRoot}
+                isolation={task.isolation}
+                sessionKey={task.id}
+                onDiagramDrawn={onDiagramDrawn}
+              />
+            </div>
+          )
         )}
         <span className={clsx(styles.questionRecordAnswer, !answered && styles.questionRecordDismissed)}>
           {answerText}
@@ -247,7 +319,19 @@ export function QuestionRecord({
 }
 
 /** A single inline decision, reduced to a compact record after it is answered. */
-export function PermissionLine({ task, entry }: { task: RowTask; entry: PermissionEntry }) {
+export function PermissionLine({
+  task,
+  entry,
+  onDiagramDrawn,
+  onReply,
+  children,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  onDiagramDrawn?: () => void;
+  onReply?: SubmitDecision;
+  children?: ReactNode;
+}) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
@@ -263,6 +347,7 @@ export function PermissionLine({ task, entry }: { task: RowTask; entry: Permissi
         regionRef={ref}
         task={task}
         entry={entry}
+        onDiagramDrawn={onDiagramDrawn}
         onFocusCapture={() => {
           hadFocus.current = true;
         }}
@@ -305,7 +390,11 @@ export function PermissionLine({ task, entry }: { task: RowTask; entry: Permissi
             ) : (
               <span className={styles.permissionDetail}>{shortTitle(task, detail)}</span>
             )}
-            {!asksInCard(entry) && <PermissionAnswers task={task} entry={entry} className={styles.permissionAnswers} />}
+            {entry.reason && <span className={styles.permissionDetail}>{entry.reason}</span>}
+            {children}
+            {!asksInCard(entry) && (
+              <PermissionAnswers task={task} entry={entry} className={styles.permissionAnswers} onReply={onReply} />
+            )}
           </>
         )}
       </div>
@@ -342,6 +431,7 @@ export function QuestionCard({
   entries: AgentEntry[] | null;
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }) {
+  const phone = useActiveWorkspace((s) => !!s.current);
   useEffect(() => {
     const open = new Set(
       entries
@@ -357,11 +447,14 @@ export function QuestionCard({
   const entry =
     entries?.find(
       (candidate): candidate is PermissionEntry =>
-        candidate.type === "permission" && !candidate.chosen && !!candidate.form,
+        candidate.type === "permission" && !candidate.chosen && (!!candidate.form || !!candidate.urlElicitation),
     ) ??
     entries?.find((candidate): candidate is AsyncQuestionEntry => candidate.type === "question" && !candidate.chosen);
+  if (entry && phone) return <ReviewTask task={task} entry={entry} />;
   if (entry?.type === "permission" && entry.form)
     return <FormCard key={entry.id} task={task} entry={entry} form={entry.form} />;
+  if (entry?.type === "permission" && entry.urlElicitation)
+    return <UrlElicitationCard key={entry.id} task={task} entry={entry} elicitation={entry.urlElicitation} />;
   return entry?.questions ? (
     <QuestionForm
       key={`${entry.type}:${entry.id}`}
@@ -380,6 +473,8 @@ export function QuestionForm({
   questions,
   drafts,
   pinned = false,
+  onDiagramDrawn,
+  onReply,
 }: {
   task: RowTask;
   entry: PermissionEntry | AsyncQuestionEntry;
@@ -387,8 +482,14 @@ export function QuestionForm({
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
   /** Above the composer rather than in the conversation. */
   pinned?: boolean;
+  onDiagramDrawn?: () => void;
+  onReply?: SubmitDecision;
 }) {
   const cacheKey = `${entry.type}:${entry.id}`;
+  const phone = useActiveWorkspace((s) => !!s.current);
+  const touch = useFormFactor((s) => s.touch);
+  const tx = useTx();
+  const { sendWith } = useAgentSettings();
   const [answers, setAnswers] = useState<QuestionAnswer[]>(
     () =>
       drafts.current.get(cacheKey) ??
@@ -415,14 +516,17 @@ export function QuestionForm({
     focusPanel.current = false;
     panelRef.current?.focus();
   }, [position]);
+  if (phone && !onReply) return <ReviewTask task={task} entry={entry} />;
   const send = (option: string) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError(null);
-    const sent =
-      entry.type === "question"
-        ? answerQuestion(task.id, entry.id, option === "reject" ? null : option)
+    const value = entry.type === "question" && option === "reject" ? null : option;
+    const sent = onReply
+      ? onReply(value)
+      : entry.type === "question"
+        ? answerQuestion(task.id, entry.id, value)
         : respond(task.id, entry.id, option);
     void sent
       .catch((error: unknown) => setError(String(error)))
@@ -482,8 +586,10 @@ export function QuestionForm({
         if (complete) submit();
       }}
       onKeyDown={(event) => {
-        const typing = event.target instanceof HTMLInputElement && event.target.type === "text";
-        if (event.key === "Escape") send("reject");
+        const typing =
+          event.target instanceof HTMLTextAreaElement ||
+          (event.target instanceof HTMLInputElement && event.target.type === "text");
+        if (event.key === "Escape" && !onReply) send("reject");
         else if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
           event.preventDefault();
           chooseByNumber(Number(event.key));
@@ -571,13 +677,20 @@ export function QuestionForm({
               tabIndex={multiple && current ? 0 : -1}
               className={clsx(styles.questionPanel, !current && styles.questionPanelHidden)}
             >
-              <fieldset className={styles.question} disabled={busy}>
-                <legend className={styles.questionText}>
+              <fieldset className={styles.question} disabled={busy} aria-labelledby={questionId("prompt", index)}>
+                <div id={questionId("prompt", index)} className={styles.questionPrompt}>
                   {!multiple && item.question.header && (
                     <span className={styles.questionTag}>{item.question.header}</span>
                   )}
-                  {item.question.question}
-                </legend>
+                  <Markdown
+                    text={item.question.question}
+                    cwd={task.cwd}
+                    projectRoot={task.projectRoot}
+                    isolation={task.isolation}
+                    sessionKey={task.id}
+                    onDiagramDrawn={onDiagramDrawn}
+                  />
+                </div>
                 <div className={clsx(styles.questionBody, hasPreviews && styles.questionBodyWithPreview)}>
                   <div className={styles.questionChoices}>
                     {choices.map((choice, choiceIndex) => {
@@ -613,19 +726,35 @@ export function QuestionForm({
                       );
                     })}
                     {item.other !== null && (
-                      <Input
-                        autoFocus={entry.type === "permission" || item.question.options.length > 0}
-                        className={clsx(item.question.options.length > 0 && styles.questionOther)}
-                        value={item.other}
-                        placeholder="Type your answer"
-                        onChange={(event) => update(item, { ...item, other: event.target.value })}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape" && item.other) {
-                            event.stopPropagation();
-                            update(item, { ...item, other: "" });
-                          }
-                        }}
-                      />
+                      <div
+                        // A hidden copy of the text sizes the field: measuring it in JS collapses it and moves the scroll.
+                        className={clsx(
+                          styles.questionAnswer,
+                          item.question.options.length > 0 && styles.questionOther,
+                        )}
+                        data-value={item.other}
+                      >
+                        <textarea
+                          rows={1}
+                          {...proseInputProps(touch, {
+                            enterKeyHint: sendWith === "enter" ? "send" : "enter",
+                          })}
+                          autoFocus={(!onReply && entry.type === "permission") || item.question.options.length > 0}
+                          value={item.other}
+                          placeholder={tx("Type your answer")}
+                          onChange={(event) => update(item, { ...item, other: event.target.value })}
+                          onKeyDown={(event) => {
+                            // The chat's send key submits; any other Enter is a new line.
+                            if (!isImeKey(event.nativeEvent) && sendKeyAction(event, sendWith, "queue")) {
+                              event.preventDefault();
+                              event.currentTarget.form?.requestSubmit();
+                            } else if (event.key === "Escape" && item.other) {
+                              event.stopPropagation();
+                              update(item, { ...item, other: "" });
+                            }
+                          }}
+                        />
+                      </div>
                     )}
                   </div>
                   {hasPreviews && (
@@ -682,7 +811,7 @@ export function QuestionForm({
           </div>
         )}
         <Button type="submit" variant="primary" disabled={busy || !complete}>
-          Submit
+          {onReply ? <T>Send Answer</T> : <T>Submit</T>}
         </Button>
       </div>
     </form>

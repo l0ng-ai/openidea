@@ -6,23 +6,46 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
-import { usePlatform } from "@/platform/platformInfo";
+import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
-import { ZOOM_LIMITS } from "@/platform/zoom";
+import {
+  applyPhoneZoom,
+  isPhoneZoomClient,
+  loadPhoneZoom,
+  PHONE_ZOOM_STEPS,
+  savePhoneZoom,
+  ZOOM_LIMITS,
+} from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
-import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
-import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
+import { NOTIFICATION_GROUPS, projectMutedNotifications, restoreInProject } from "@/workbench/notificationStore";
 import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
+import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsFormFor } from "../components/context";
+import {
+  HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
+  MOUSE_WHEEL_SPEED,
   PROJECT_COLOR_STRENGTH,
+  RECENT_PROJECTS_LIMIT,
+  TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
   type BackgroundImageFill,
@@ -38,23 +61,39 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
+import { readAppIcon } from "../appIcon";
+import { appIconChanged, bundledLogo, useCustomAppIcon } from "@/platform/appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
-import { BUILTIN_THEMES, useContributedIconThemes, useContributedSchemes } from "@/platform/themes";
+import {
+  BUILTIN_THEMES,
+  useContributedIconThemes,
+  useContributedSchemes,
+  useContributedThemes,
+} from "@/platform/themes";
 import {
   currentThemeChoice,
   originDetail,
+  prefersLight,
   previewTheme,
+  resolveThemeChoice,
   schemeSelectOptions,
+  subscribeScheme,
   themeSelectOptions,
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
-import { selectPage } from "../model/staging";
+import { selectPage, stagedOnly, stageInProject, useSettingsDialog } from "../model/staging";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type GlassSettingsValid,
+  type MutedNotificationValid,
+} from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -77,6 +116,7 @@ function Indented({ children }: { children: ReactNode }) {
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
 function ThemeRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
   const [sync, setSync] = useSetting<boolean>("appearance.syncWithOs");
   const [light, setLight] = useSetting<ConcreteTheme>("appearance.preferredLightTheme");
@@ -119,7 +159,7 @@ function ThemeRow() {
         value={shown}
         options={themeSelectOptions(choices, shown)}
         onChange={setTheme}
-        onPreview={preview}
+        onPreview={phone ? undefined : preview}
         aria-label="Theme"
         className={styles.themeSelect}
         disabled={sync}
@@ -246,7 +286,38 @@ const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300].filte
   (z) => z >= ZOOM_LIMITS.min && z <= ZOOM_LIMITS.max,
 );
 
+function PhoneZoomRow() {
+  const { pageId, scope } = usePageContext();
+  const phoneZoom = useSettingsFormFor(pageId, scope).useExternal<number>(
+    "phone.zoom",
+    loadPhoneZoom(),
+    async (value) => applyPhoneZoom(savePhoneZoom(value)),
+  );
+  const zoom = phoneZoom.value;
+  const options = (
+    PHONE_ZOOM_STEPS.includes(zoom as (typeof PHONE_ZOOM_STEPS)[number])
+      ? [...PHONE_ZOOM_STEPS]
+      : [...PHONE_ZOOM_STEPS, zoom].sort((a, b) => a - b)
+  ).map((z) => ({
+    value: String(z),
+    label: `${z}%`,
+  }));
+  return (
+    <Row label="Zoom">
+      <Select value={String(zoom)} options={options} onChange={(v) => phoneZoom.set(Number(v))} aria-label="Zoom" />
+      <span className={styles.note}>
+        <T>Applies to this device only.</T>
+      </span>
+    </Row>
+  );
+}
+
 function ZoomRow() {
+  if (isPhoneZoomClient()) return <PhoneZoomRow />;
+  return <DesktopZoomRow />;
+}
+
+function DesktopZoomRow() {
   const [zoom, setZoom] = useSetting<number>("appearance.zoom");
   const options = (ZOOMS.includes(zoom) ? ZOOMS : [...ZOOMS, zoom].sort((a, b) => a - b)).map((z) => ({
     value: String(z),
@@ -382,18 +453,81 @@ function ProjectColorsOption() {
             onChange={setStrength}
           />
         </Row>
+        <BoundToggle k="appearance.projectColorFullWidth" label="Use full-width project color" disabled={!on} />
       </Indented>
     </>
   );
 }
 
+/**
+ * The sticky folders switch and the most folders the stack holds.
+ */
+function TreeStickyOption() {
+  const [on, setOn] = useSetting<boolean>("appearance.treeStickyScroll");
+  const [maxRows, setMaxRows] = useSetting<number>("appearance.treeStickyScrollMaxRows");
+  const id = useId();
+  return (
+    <>
+      <Toggle
+        label="Show sticky folders while scrolling"
+        hint="Folders that contain the top row stay pinned in the Project view"
+        checked={on}
+        onChange={setOn}
+      />
+      <Indented>
+        <Row label="Maximum number of folders" htmlFor={id} disabled={!on}>
+          <NumberInput
+            id={id}
+            value={maxRows}
+            min={TREE_STICKY_MAX_ROWS.min}
+            max={TREE_STICKY_MAX_ROWS.max}
+            integer
+            disabled={!on}
+            aria-label="Maximum number of folders"
+            onChange={setMaxRows}
+          />
+        </Row>
+      </Indented>
+    </>
+  );
+}
+
+/** The project window switchers side by side: the top tab row and the left sidebar rail. */
+function ProjectWindowToggles() {
+  return (
+    <Grid
+      left={<BoundToggle k="appearance.showProjectTabs" label="Show project window tabs" />}
+      right={<BoundToggle k="appearance.showProjectWindowRail" label="Show open project windows in the sidebar" />}
+    />
+  );
+}
+
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
+    />
+  );
+}
+
 function UiOptionsGrid() {
+  const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
   return (
     <Grid
       left={
         <>
           <BoundToggle k="appearance.compactMode" label="Compact mode" hint="UI elements take up less screen space" />
           <BoundToggle k="appearance.fullPathInTitle" label="Always show full path in window header" />
+          <BoundToggle
+            k="appearance.projectTabsFitNames"
+            label="Size project tabs to their names"
+            hint="Project tabs of a window group no longer share the row equally"
+          />
           <ProjectColorsOption />
         </>
       }
@@ -409,7 +543,9 @@ function UiOptionsGrid() {
             label="Use smaller indents in trees"
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
+          <TreeStickyOption />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
+          {supportsMnemonics && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
             k="appearance.mainMenuAlt"
             label="Open main menu with a lone Alt press"
@@ -421,16 +557,51 @@ function UiOptionsGrid() {
   );
 }
 
+/** Smooth scrolling's hint; on Wayland WebKitGTK 2.54+ animates wheel scrolling itself and ignores the setting. */
+export function smoothScrollingHint(wayland: boolean, webkitVersion: string | null): string {
+  if (wayland && webkitGtkAtLeast(webkitVersion, 2, 54))
+    return "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.";
+  return "Animates each mouse wheel step. Turn it off if scrolling stutters";
+}
+
 /** Linux (with desktop) only: WebKitGTK's wheel animation */
 function SmoothScrollingRow() {
   const linux = usePlatform((s) => s.os === "linux");
+  const wayland = usePlatform((s) => s.wayland);
+  const webkitVersion = usePlatform((s) => s.webkitVersion);
   if (!isTauri() || !linux) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint="Animates each mouse wheel step. Turn it off if scrolling stutters"
+      hint={smoothScrollingHint(wayland, webkitVersion)}
     />
+  );
+}
+
+/** macOS desktop only: the native side scales the wheel steps before the page sees them. */
+export function MouseWheelSpeedRow() {
+  const macos = usePlatform((s) => s.os === "macos");
+  const [speed, setSpeed] = useSetting<number>("appearance.mouseWheelSpeed");
+  const id = useId();
+  if (!isTauri() || !macos) return null;
+  return (
+    <Row
+      label="Mouse wheel scrolling speed"
+      hint="How far each wheel step scrolls. Trackpad and Magic Mouse scrolling doesn't change"
+      htmlFor={id}
+    >
+      <NumberInput
+        id={id}
+        value={speed}
+        min={MOUSE_WHEEL_SPEED.min}
+        max={MOUSE_WHEEL_SPEED.max}
+        integer
+        unit="%"
+        aria-label="Mouse wheel scrolling speed"
+        onChange={setSpeed}
+      />
+    </Row>
   );
 }
 
@@ -491,27 +662,91 @@ const ANCHOR_OPTIONS: SelectOption<BackgroundImageAnchor>[] = [
   { value: "bottom-right", label: "Bottom right" },
 ];
 
+const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: string }[] = [
+  { value: "surfaces", label: "Editor and tool windows" },
+  { value: "window", label: "Entire window" },
+];
+
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
+
+const BACKGROUND_IMAGE = "appearance.backgroundImage";
+
+/** Whether the project's settings file has its own background image: `null` if it can't be read, `undefined` until then. */
+function useProjectHasImage(enabled: boolean): boolean | null | undefined {
+  // Replaced when another window writes settings.
+  const base = useSettingsDialog((s) => s.base);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const know = (has: boolean | null) =>
+      live && useSettingsDialog.setState((s) => ({ projectHas: { ...s.projectHas, [BACKGROUND_IMAGE]: has } }));
+    call(commands.settingsProjectHas(BACKGROUND_IMAGE)).then(know, (e: unknown) => {
+      console.warn("cannot read the project's settings", e);
+      know(null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [enabled, base]);
+  return useSettingsDialog((s) => s.projectHas[BACKGROUND_IMAGE]);
+}
+
+/** The background image being edited: this project's own while "This project only" is on, else the global one. */
+function useBackgroundImageSetting() {
+  const { pageId } = usePageContext();
+  const [global, setGlobal] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "global");
+  const [project, setProject] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "project");
+  const staged = useSettingsDialog((s) => stagedOnly(s, "project", BACKGROUND_IMAGE));
+  const newProjects = useSettingsDialog((s) => s.newProjects);
+  const hasProject = useProject((s) => !!s.project);
+  // A remote window keeps Appearance in this computer's global settings (CLIENT_SETTINGS_KEYS).
+  const remote = useRemote((s) => s.session !== null);
+  const available = hasProject && !newProjects && !remote && isTauri();
+  const saved = useProjectHasImage(available);
+  const loading = available && saved === undefined;
+  const projectOnly = available && (staged === undefined ? saved === true : staged !== null);
+  const bg = projectOnly || loading ? project : global;
+  return {
+    bg,
+    set: (patch: Partial<BackgroundImageValid>) => {
+      // Not known yet which of the two an edit belongs to.
+      if (!loading) (projectOnly ? setProject : setGlobal)({ ...bg, ...patch });
+    },
+    projectOnly,
+    /** `undefined` where a project can't have its own image; `null` while its settings aren't known. */
+    setProjectOnly: !available
+      ? undefined
+      : saved == null
+        ? null
+        : (on: boolean) => stageInProject(pageId, BACKGROUND_IMAGE, on, saved),
+  };
+}
 
 /** Appearance › Background Image: an image shown through the project window. */
 function BackgroundImageRows() {
-  const [bg, setBg] = useSetting<BackgroundImageValid>("appearance.backgroundImage");
-  const set = (patch: Partial<BackgroundImageValid>) => setBg({ ...bg, ...patch });
+  const { bg, set, projectOnly, setProjectOnly } = useBackgroundImageSetting();
+  // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
+  const themeId = useStagedThemeChoice();
+  const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
+  const fromTheme = !bg.path && !!theme?.backgroundImage;
+  const image = effectiveBackgroundImage(bg, theme?.backgroundImage);
   const id = useId();
   const tr = useTx();
   const [preview, setPreview] = useState<{ path: string; url?: string; error?: string } | null>(null);
   useEffect(() => {
-    if (!bg.path || !isTauri()) return;
+    const path = image.path;
+    if (!path || !isTauri()) return;
     let live = true;
-    call(commands.fsReadImage(bg.path)).then(
-      (url) => live && setPreview({ path: bg.path, url }),
-      (e: unknown) => live && setPreview({ path: bg.path, error: e instanceof Error ? e.message : String(e) }),
+    call(commands.fsReadImage(path)).then(
+      (url) => live && setPreview({ path, url }),
+      (e: unknown) => live && setPreview({ path, error: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       live = false;
     };
-  }, [bg.path]);
-  const shown = preview?.path === bg.path ? preview : null;
+  }, [image.path]);
+  const shown = preview?.path === image.path ? preview : null;
+  const name = theme?.label ?? "";
   const browse = async () => {
     const { open } = await import("@/platform/dialog");
     const picked = await open({
@@ -523,15 +758,20 @@ function BackgroundImageRows() {
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (path) set({ path });
   };
-  const off = !bg.path;
+  const off = !image.path;
+  const hint = shown?.error
+    ? tr`Cannot load the image: ${shown.error}`
+    : fromTheme
+      ? tr("Choose an image to use your own instead")
+      : undefined;
   return (
     <>
-      <Row label="Image" htmlFor={id} hint={shown?.error ? tr`Cannot load the image: ${shown.error}` : undefined}>
+      <Row label="Image" htmlFor={id} hint={hint}>
         <Input
           id={id}
           className={styles.pathInput}
           value={bg.path}
-          placeholder={tr("None")}
+          placeholder={fromTheme ? tr`From the theme ${name}` : tr("None")}
           onChange={(e) => set({ path: e.target.value })}
         />
         <IconButton
@@ -544,37 +784,196 @@ function BackgroundImageRows() {
         />
         {shown?.url && <img className={styles.backgroundPreview} src={shown.url} alt="" />}
       </Row>
+      {setProjectOnly !== undefined && (
+        <Toggle
+          label="This project only"
+          hint="Kept in the project's .openidea/settings.toml. Other projects show the global image."
+          checked={projectOnly}
+          disabled={setProjectOnly === null}
+          onChange={(on) => setProjectOnly?.(on)}
+        />
+      )}
       <Indented>
         <Row label="Opacity">
           <NumberInput
-            value={bg.opacity}
+            value={image.opacity}
             min={0}
             max={100}
             integer
             unit="%"
-            disabled={off}
+            disabled={off || fromTheme}
             aria-label="Opacity"
             onChange={(opacity) => set({ opacity })}
           />
         </Row>
         <Row label="Fill">
           <Select
-            value={bg.fill}
+            value={image.fill}
             options={FILL_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(fill) => set({ fill })}
             aria-label="Fill"
           />
         </Row>
         <Row label="Anchor">
           <Select
-            value={bg.anchor}
+            value={image.anchor}
             options={ANCHOR_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(anchor) => set({ anchor })}
             aria-label="Anchor"
           />
         </Row>
+        <Row label="Apply to">
+          <Select
+            value={bg.scope}
+            options={SCOPE_OPTIONS}
+            disabled={off}
+            onChange={(scope) => set({ scope })}
+            aria-label="Apply to"
+          />
+        </Row>
+      </Indented>
+      <GlassRows disabled={off} />
+    </>
+  );
+}
+
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
+  const wayland = usePlatform((s) => s.wayland);
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const custom = useCustomAppIcon();
+  const [error, setError] = useState<string>();
+  const tr = useTx();
+  const change = async (file: File | null) => {
+    try {
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      appIconChanged(icon && icon.preview);
+      setError(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const hint =
+    error ??
+    (wayland
+      ? "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon"
+      : "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed");
+  return (
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? bundledLogo} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
+  );
+}
+
+/** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
+function useStagedThemeChoice() {
+  const [theme] = useSetting<string>("appearance.theme");
+  const [syncWithOs] = useSetting<boolean>("appearance.syncWithOs");
+  const [preferredLightTheme] = useSetting<string>("appearance.preferredLightTheme");
+  const [preferredDarkTheme] = useSetting<string>("appearance.preferredDarkTheme");
+  const systemLight = useSyncExternalStore(subscribeScheme, prefersLight, () => false);
+  return resolveThemeChoice({ theme, syncWithOs, preferredLightTheme, preferredDarkTheme }, systemLight);
+}
+
+/** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
+function GlassRows({ disabled }: { disabled: boolean }) {
+  // Unset (`null`), the selected theme's glass applies; the first edit makes it the user's own.
+  const [own, setGlass] = useSetting<GlassSettingsValid | null>("appearance.glass");
+  const themeId = useStagedThemeChoice();
+  const themeGlass = useContributedThemes((s) => s.themes.find((t) => t.id === themeId)?.glass);
+  const glass = effectiveGlass(own, themeGlass);
+  const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
+  const off = disabled || !glass.enabled;
+  const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
+    <Row label={label}>
+      <NumberInput
+        value={value}
+        min={min}
+        max={max}
+        integer
+        unit="%"
+        disabled={off}
+        aria-label={label}
+        onChange={apply}
+      />
+    </Row>
+  );
+  return (
+    <>
+      <Toggle
+        label="Glass surfaces"
+        hint={
+          disabled && themeGlass?.enabled
+            ? "The theme uses glass surfaces: choose an image to show them"
+            : "Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        }
+        checked={glass.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Indented>
+        {percent("Surface opacity", glass.uiSolidity, 0, 100, (uiSolidity) => set({ uiSolidity }))}
+        {percent("Popup opacity", glass.popupSolidity, 0, 100, (popupSolidity) => set({ popupSolidity }))}
+        <Row label="Blur">
+          <NumberInput
+            value={glass.blur}
+            min={0}
+            max={40}
+            integer
+            unit="px"
+            disabled={off}
+            aria-label="Blur"
+            onChange={(blur) => set({ blur })}
+          />
+        </Row>
+        {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
+        {themeGlass && own && (
+          <div>
+            <Button
+              size="small"
+              onClick={(e) => {
+                // The button goes away: keep focus in the group, on the Glass surfaces checkbox above it.
+                const group = e.currentTarget.parentElement?.parentElement;
+                group?.previousElementSibling?.querySelector<HTMLInputElement>("input")?.focus();
+                setGlass(null);
+              }}
+            >
+              Use theme defaults
+            </Button>
+          </div>
+        )}
       </Indented>
     </>
   );
@@ -611,6 +1010,11 @@ function ToolWindowsGrid() {
             label="Hide open tool windows on shortcut"
             hint="Off, a shortcut focuses an unfocused tool window before hiding it"
           />
+          <BoundToggle
+            k="appearance.toolWindowOpenIn"
+            label="Choose where tool windows open"
+            hint="Adds Open In to a stripe button's menu; off, a tool window opens where its button is"
+          />
         </>
       }
     />
@@ -641,6 +1045,19 @@ function OpenProjectInRow() {
         ))}
       </div>
     </Row>
+  );
+}
+
+/** Desktops (Spaces) are a macOS feature; the backend ignores the setting elsewhere. */
+function CycleWindowsOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.cycleWindowsOnCurrentDesktop"
+      label="Switch only between windows on the current desktop"
+      hint="Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
+    />
   );
 }
 
@@ -820,6 +1237,28 @@ function IdleSaveRow() {
   );
 }
 
+function RecentProjectsLimitRow() {
+  const [limit, setLimit] = useSetting<number>("general.recentProjectsLimit");
+  const matched = useLabelMatch("Keep recent projects");
+  return (
+    <div className={clsx(styles.fontRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <SearchLabel text="Keep recent projects" />
+      <span className={styles.idleDuration}>
+        <NumberInput
+          value={limit}
+          onChange={setLimit}
+          {...RECENT_PROJECTS_LIMIT}
+          integer
+          aria-label="Recent projects limit"
+        />
+        <span className={clsx(limit !== 0 && styles.disabled)}>
+          <T>0 = the default of 30</T>
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function FileSynchronizationRow() {
   const labelId = useId();
   return (
@@ -895,8 +1334,34 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
   { value: "none", label: "No popup" },
 ];
 
+/** Notifications muted in the open project: kept outside the settings files, restored on Apply like the rest. */
+function useProjectMuted() {
+  const { pageId, scope } = usePageContext();
+  const root = useProject((s) => s.project?.root);
+  const saved = projectMutedNotifications(root);
+  return useSettingsFormFor(pageId, scope).useExternal("mutedInProject", saved, async (kept) => {
+    if (!root) return kept;
+    const ids = new Set(kept.map((m) => m.id));
+    return restoreInProject(root, new Set(saved.filter((m) => !ids.has(m.id)).map((m) => m.id)));
+  });
+}
+
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
+  const [muted, setMuted] = useSetting<MutedNotificationValid[]>("notifications.muted");
+  const projectMuted = useProjectMuted();
+  const mutedRows = [
+    ...muted.map((entry) => ({
+      entry,
+      scope: "Global",
+      restore: () => setMuted(muted.filter((x) => x.id !== entry.id)),
+    })),
+    ...projectMuted.value.map((entry) => ({
+      entry,
+      scope: "This project",
+      restore: () => projectMuted.set(projectMuted.value.filter((x) => x.id !== entry.id)),
+    })),
+  ];
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -912,40 +1377,62 @@ function NotificationGroups() {
   };
 
   return (
-    <div className={styles.notificationGroups}>
-      <List
-        className={styles.notificationList}
-        aria-label={tx("Notification groups")}
-        items={NOTIFICATION_GROUPS}
-        getKey={(group) => group.id}
-        activeIndex={index}
-        onActiveChange={(index) => setSelection({ query, index })}
-        renderItem={(group) => (
-          <span title={tx(group.title)} className={styles.notificationGroupLabel}>
-            <SearchLabel text={group.title} />
-          </span>
-        )}
-      />
-      <section className={styles.notificationDetails} aria-label={tx(title)}>
-        <h3 className={styles.notificationTitle}>
-          <SearchLabel text={title} />
-        </h3>
-        <Row label="Popup type" className={styles.notificationPopupRow}>
-          <Select<NotificationDisplay>
-            value={value.display}
-            options={DISPLAY_OPTIONS}
-            onChange={(display) => update({ display })}
-            aria-label={tx`${txPart(title)} popup type`}
-          />
-        </Row>
-        <Checkbox
-          checked={value.log}
-          onChange={(log) => update({ log })}
-          label={<SearchLabel text="Show in tool window" />}
-          aria-label={tx`Show ${txPart(title)} in tool window`}
+    <>
+      <div className={styles.notificationGroups}>
+        <List
+          className={styles.notificationList}
+          aria-label={tx("Notification groups")}
+          items={NOTIFICATION_GROUPS}
+          getKey={(group) => group.id}
+          activeIndex={index}
+          onActiveChange={(index) => setSelection({ query, index })}
+          renderItem={(group) => (
+            <span title={tx(group.title)} className={styles.notificationGroupLabel}>
+              <SearchLabel text={group.title} />
+            </span>
+          )}
         />
-      </section>
-    </div>
+        <section className={styles.notificationDetails} aria-label={tx(title)}>
+          <h3 className={styles.notificationTitle}>
+            <SearchLabel text={title} />
+          </h3>
+          <Row label="Popup type" className={styles.notificationPopupRow}>
+            <Select<NotificationDisplay>
+              value={value.display}
+              options={DISPLAY_OPTIONS}
+              onChange={(display) => update({ display })}
+              aria-label={tx`${txPart(title)} popup type`}
+            />
+          </Row>
+          <Checkbox
+            checked={value.log}
+            onChange={(log) => update({ log })}
+            label={<SearchLabel text="Show in tool window" />}
+            aria-label={tx`Show ${txPart(title)} in tool window`}
+          />
+        </section>
+      </div>
+      {mutedRows.length > 0 && (
+        <section className={styles.mutedNotifications} aria-label={tx("Muted notifications")}>
+          <h4 className={styles.notificationTitle}>
+            <T>Muted notifications</T>
+          </h4>
+          <ul className={styles.mutedNotificationList}>
+            {mutedRows.map(({ entry, scope, restore }) => (
+              <li key={`${scope}:${entry.id}`} className={styles.mutedNotificationRow}>
+                <span className={styles.mutedNotificationId} title={entry.id}>
+                  {entry.verbatim ? entry.title : tx(entry.title)}
+                </span>
+                <span className={styles.mutedNotificationScope}>{tx(scope)}</span>
+                <Button size="small" onClick={restore}>
+                  <T>Restore</T>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 
@@ -994,6 +1481,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: ["UI font size", "Size", "font family", "fallback font"],
             component: CustomFontRow,
           },
+          {
+            kind: "custom",
+            label: "App icon",
+            keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
+            component: AppIconRow,
+          },
         ],
       },
       {
@@ -1002,7 +1495,20 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           {
             kind: "custom",
             label: "Image",
-            keywords: ["Background image", "wallpaper", "Opacity", "Fill", "Anchor", "Scale", "Tile"],
+            keywords: [
+              "Background image",
+              "wallpaper",
+              "This project only",
+              "Opacity",
+              "Fill",
+              "Anchor",
+              "Scale",
+              "Tile",
+              "Glass surfaces",
+              "translucent",
+              "blur",
+              "Saturation",
+            ],
             component: BackgroundImageRows,
           },
         ],
@@ -1031,6 +1537,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         options: [
           { kind: "toggle", key: "appearance.showMainToolbar", label: "Show main toolbar" },
           { kind: "toggle", key: "appearance.showStatusBar", label: "Show status bar" },
+          {
+            kind: "custom",
+            label: "Show project window tabs",
+            keywords: ["Show open project windows in the sidebar"],
+            component: ProjectWindowToggles,
+          },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
           {
             kind: "custom",
@@ -1045,10 +1557,14 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",
+              "Use full-width project color",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
+              "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
+              "Show sticky folders while scrolling",
+              "Maximum number of folders",
             ],
             component: UiOptionsGrid,
           },
@@ -1057,6 +1573,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Smooth scrolling",
             keywords: ["mouse wheel", "scroll animation"],
             component: SmoothScrollingRow,
+          },
+          {
+            kind: "custom",
+            label: "Mouse wheel scrolling speed",
+            keywords: ["scroll speed", "scroll sensitivity"],
+            component: MouseWheelSpeedRow,
           },
           {
             kind: "custom",
@@ -1084,6 +1606,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Widescreen tool window layout",
               "Remember size for each tool window",
               "Hide open tool windows on shortcut",
+              "Choose where tool windows open",
               "stripes",
             ],
             component: ToolWindowsGrid,
@@ -1141,7 +1664,21 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "System Settings",
     group: APPEARANCE_GROUP,
     order: 1,
-    keywords: ["general", "startup", "exit", "quit", "save", "local history", "welcome", "editor tabs"],
+    keywords: [
+      "general",
+      "startup",
+      "exit",
+      "quit",
+      "save",
+      "local history",
+      "welcome",
+      "editor tabs",
+      "hibernate",
+      "memory",
+      "network",
+      "privacy",
+      "offline",
+    ],
     sections: [
       {
         options: [{ kind: "toggle", key: "general.confirmExit", label: "Confirm before exiting the IDE" }],
@@ -1152,9 +1689,20 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           { kind: "toggle", key: "general.reopenLastProject", label: "Reopen projects on startup" },
           {
             kind: "custom",
+            label: "Keep recent projects",
+            keywords: ["recent projects", "limit", "welcome"],
+            component: RecentProjectsLimitRow,
+          },
+          {
+            kind: "custom",
             label: "Open project in",
             keywords: ["New window", "Current window", "Ask"],
             component: OpenProjectInRow,
+          },
+          {
+            kind: "custom",
+            label: "Switch only between windows on the current desktop",
+            component: CycleWindowsOption,
           },
           { kind: "custom", label: "Default directory", component: DefaultDirectoryRow },
         ],
@@ -1178,6 +1726,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Synchronization",
             keywords: ["Synchronize external changes when switching to the IDE window"],
             component: FileSynchronizationRow,
+          },
+        ],
+      },
+      {
+        title: "Network",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.blockBackgroundRequests",
+            label: "Block background network requests",
+            hint: "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
           },
         ],
       },
@@ -1219,16 +1778,36 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",
             key: "general.closeTabsWithWindow",
             label: "Close all editor tabs when the window closes",
             hint: "Files left open are not restored the next time that project or a standalone file is opened.",
+          },
+        ],
+      },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.hibernateInactiveTabs",
+            label: "Hibernate inactive project tabs",
+            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.",
+            children: [
+              {
+                kind: "number",
+                key: "general.hibernateInactiveTabsMinutes",
+                label: "After not being focused for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
           },
         ],
       },
@@ -1287,6 +1866,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.systemNotifications",
             label: "Enable system notifications",
+          },
+          {
+            kind: "toggle",
+            key: "notifications.flashTaskbarOnAgentRequest",
+            label: "Flash the taskbar or Dock icon when an agent waits for an answer",
           },
         ],
       },

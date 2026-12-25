@@ -64,7 +64,7 @@ fn setup() -> Setup {
 
 fn setup_granting(grant_outer: bool) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (outer, external) = (base.join("outer"), base.join("external"));
     let inner = outer.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
@@ -204,7 +204,7 @@ fn watch_paths_refuses_what_the_plugin_may_not_read_or_already_gets() {
         assert!(err.contains("fs.read"), "{err}");
     }
     let err = s.watch("outer", &[&s.external.join("missing.yml")]).unwrap_err();
-    assert!(err.contains("no such file"), "{err}");
+    assert!(err.starts_with("invalid:") && err.contains("no such file"), "{err}");
     let many: Vec<PathBuf> = (0..33).map(|_| s.external.join("Taskfile.yml")).collect();
     let err = s.watch("outer", &many.iter().map(PathBuf::as_path).collect::<Vec<_>>()).unwrap_err();
     assert!(err.contains("at most 32"), "{err}");

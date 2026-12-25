@@ -16,8 +16,17 @@ import type {
   SymbolMatch,
   WorkspaceSymbol,
 } from "@/platform/ipc";
-import type { SearchCategory, EndpointEntry, SettingsSearchEntry } from "@/workbench/contributions";
+import type {
+  DatabaseSearchObject,
+  SearchCategory,
+  EndpointEntry,
+  SettingsSearchEntry,
+} from "@/workbench/contributions";
+import { isClassFile } from "@/platform/classFiles";
+import { archiveDiskPath } from "@/platform/fileManager";
+import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { calculatorItem } from "./calculator";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
 import {
@@ -29,6 +38,7 @@ import {
   fileItem,
   folderItem,
   matchActions,
+  matchDatabaseObjects,
   matchOutsideFiles,
   matchSettings,
   mergeActionResults,
@@ -49,8 +59,11 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
+  /** Files of the External Libraries, archives and folders, for "Include non-project items". */
+  findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
+  databaseObjects?(): Promise<DatabaseSearchObject[]>;
   findSymbols(query: string, filter: SymbolFilter, limit: number): Promise<SymbolMatch[]>;
   /** Optional language-server symbols; rejects with `unavailable` when no server. */
   workspaceSymbols?(request: RequestId, query: string): Promise<WorkspaceSymbol[]>;
@@ -107,7 +120,11 @@ export function sectionLimit(tab: SeTab, section: SectionId, extra: number): num
   return isCustomTab(section) ? Math.min(200, limit) : limit;
 }
 
-const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["endpoints", "actions", "text"]);
+/** Files by score, a file before a directory of the same score (IDEA's Go to File). */
+const byScore = (a: { m: FileMatch; folder: boolean }, b: { m: FileMatch; folder: boolean }) =>
+  b.m.score - a.m.score || Number(a.folder) - Number(b.folder);
+
+const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["calculator", "endpoints", "actions", "text"]);
 
 export class SeController {
   private gen = 0;
@@ -138,6 +155,11 @@ export class SeController {
         this.signatures.delete(id);
       }
     this.notify();
+  }
+
+  /** External Libraries changed: Files with non-project items lists their archives. */
+  invalidateLibraryFiles() {
+    this.signatures.delete("files");
   }
 
   invalidateFiles() {
@@ -185,6 +207,7 @@ export class SeController {
       this.cancelSection(id);
       const prev = directoriesOnly || isCustomTab(id) ? undefined : this.sections.get(id);
       this.sections.set(id, {
+        stale: !!prev?.items.length,
         items: prev?.items ?? [],
         hasMore: prev?.hasMore ?? false,
         loading: true,
@@ -341,6 +364,11 @@ export class SeController {
           this.set(id, gen, items, false, false);
           break;
         }
+        case "calculator": {
+          const item = calculatorItem(text);
+          this.set(id, gen, item ? [item] : [], false, false);
+          break;
+        }
         case "files": {
           const scope = this.scopeFilter(req);
           const filter = req.filter;
@@ -363,27 +391,60 @@ export class SeController {
             const merged =
               dirs.length || outside.length
                 ? [...fetched.map((m) => ({ m, folder: false })), ...dirs.map((m) => ({ m, folder: true }))].sort(
-                    (a, b) => b.m.score - a.m.score || Number(a.folder) - Number(b.folder),
+                    byScore,
                   )
                 : fetched.map((m) => ({ m, folder: false }));
             return keep ? merged.filter(({ m }) => keep(m.path)) : merged;
           };
-          let matches = await search(text);
+          type Match = { m: FileMatch; folder: boolean; archive?: string };
+          const show = (all: Match[], loading: boolean) =>
+            this.set(
+              id,
+              gen,
+              all
+                .slice(0, limit)
+                .map(({ m, folder, archive }) =>
+                  folder ? folderItem(m) : { ...fileItem(m, q.line, q.col), ...(archive ? { archive } : {}) },
+                ),
+              all.length > limit,
+              loading,
+            );
+          const libraries = req.includeNonProject && !q.directoriesOnly && this.deps.findLibraryFiles;
+          // Project files show at once; library archives may still be read in the background.
+          const withLibraries = async (query: string, matches: Match[]): Promise<Match[]> => {
+            if (!libraries || !query || !this.isLive(id, gen)) return matches;
+            show(matches, true);
+            const found = await libraries.call(this.deps, query, want).catch((): FileMatch[] => []);
+            // A library folder may be part of the project, such as a virtualenv that is not excluded.
+            const listed = new Set(matches.map((e) => e.m.path));
+            const library: Match[] = found
+              .filter((m) => !listed.has(m.path) && (!keep || keep(m.path)))
+              .map((m) => {
+                const disk = archiveDiskPath(m.path);
+                return { m, folder: false, ...(disk === m.path ? {} : { archive: basename(disk) }) };
+              });
+            // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
+            const isClass = (e: Match) => isClassFile(e.m.path);
+            return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));
+          };
+          let matches = await withLibraries(text, await search(text));
           const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
-          if (bare !== null && this.isLive(id, gen)) matches = await search(bare);
-          this.set(
-            id,
-            gen,
-            matches.slice(0, limit).map(({ m, folder }) => (folder ? folderItem(m) : fileItem(m, q.line, q.col))),
-            matches.length > limit,
-            false,
-          );
+          if (bare !== null && this.isLive(id, gen)) matches = await withLibraries(bare, await search(bare));
+          show(matches, false);
           break;
         }
         case "classes":
         case "symbols":
           await this.startSymbols(id, gen, text, limit, req);
           break;
+        case "database": {
+          const skip = this.scopeFilter(req) || req.filter?.excludedLanguages?.includes("sql");
+          const objects = skip ? [] : await this.deps.databaseObjects?.();
+          if (!this.isLive(id, gen)) return;
+          const hits = matchDatabaseObjects(objects ?? [], text);
+          this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);
+          break;
+        }
         case "endpoints":
           await this.startEndpoints(id, gen, text, limit, req);
           break;

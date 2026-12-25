@@ -1,15 +1,19 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
+  NotebookCell,
   NotebookCellDoc,
+  NotebookEditAck,
   NotebookSnapshot,
   NotebookEdit,
   NotebookOutputEvent,
   Sdk,
   RequestId,
 } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
 import { object, OutputReducer } from "./outputs";
@@ -91,15 +95,20 @@ export interface CellReveal {
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
-  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  /** What is shown: the cell's text (default), or the cell itself, selected without editing it. */
   target?: "cell";
+  /** Whether showing it takes keyboard focus (default); false keeps focus where it is, as in Structure selection. */
+  focus?: boolean;
   /** The only editor to act on it; every one when absent. */
   view?: NotebookView;
   seq: number;
 }
 
+/** A cell's text with the line ends its editor counts positions in. */
+export const editorLines = (text: string) => text.replace(/\r\n?/g, "\n");
+
 /** Offset `pos` of `text` as a reveal position: 0-based line and UTF-16 column. */
-function positionOf(text: string, pos: number): { line: number; col: number } {
+export function positionOf(text: string, pos: number): { line: number; col: number } {
   const before = text.slice(0, pos);
   const lineStart = before.lastIndexOf("\n") + 1;
   return { line: before.split("\n").length - 1, col: pos - lineStart };
@@ -132,6 +141,57 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
+function isNotebookSnapshot(result: NotebookSnapshot | NotebookEditAck): result is NotebookSnapshot {
+  return Array.isArray((result as NotebookSnapshot).cells);
+}
+
+const adjacent = ({ cells }: NotebookSnapshot, a: string, b: string) =>
+  Math.abs(cells.findIndex((cell) => cell.id === a) - cells.findIndex((cell) => cell.id === b)) === 1;
+
+/** Cell ids survive insertions and deletions elsewhere. A cell moved if it crossed
+ * another surviving cell, even if its absolute index stayed the same. */
+function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  if (!pending.length) return false;
+  const positions = new Map(before.cells.map((cell, index) => [cell.id, index]));
+  const changed = (id: string | null) => {
+    if (id === null) return false;
+    const from = positions.get(id);
+    const to = after.cells.findIndex((cell) => cell.id === id);
+    if (from === undefined || to < 0 || JSON.stringify(before.cells[from]) !== JSON.stringify(after.cells[to]))
+      return true;
+    return after.cells.some((cell, index) => {
+      const previous = positions.get(cell.id);
+      if (previous === undefined) return false;
+      return (previous < from && index > to) || (previous > from && index < to);
+    });
+  };
+  return pending.some(({ edit }) => {
+    if (edit.type === "undo" || edit.type === "redo") return true;
+    if (edit.type === "insertCell") return changed(edit.after);
+    if (edit.type === "mergeCells" && (changed(edit.with) || !adjacent(after, edit.cell, edit.with))) return true;
+    return changed(edit.cell) || (edit.type === "moveCell" && changed(edit.before));
+  });
+}
+
+// Kernel output, counts and timing can change while the user types.
+function conflictsWithRebase(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  const strip = ({ outputs: _outputs, executionCount: _count, metadata, ...content }: NotebookCell) => {
+    const { execution: _timing, ...rest } = object(metadata);
+    return { ...content, metadata: rest };
+  };
+  const changed = (id: string) => {
+    const stale = before.cells.find((entry) => entry.id === id);
+    const fresh = after.cells.find((entry) => entry.id === id);
+    return !stale || !fresh || JSON.stringify(strip(stale)) !== JSON.stringify(strip(fresh));
+  };
+  // The edits that carry the text of a cell.
+  return pending.some(
+    ({ edit }) =>
+      ((edit.type === "setSource" || edit.type === "splitCell" || edit.type === "mergeCells") && changed(edit.cell)) ||
+      (edit.type === "mergeCells" && (changed(edit.with) || !adjacent(after, edit.cell, edit.with))),
+  );
+}
+
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
 export class NotebookSession {
   private state: NotebookViewState = {
@@ -153,6 +213,8 @@ export class NotebookSession {
   private listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
+  private reloading = Promise.resolve();
+  private reloadConflict: "disk" | "rebase" | null = null;
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -171,6 +233,8 @@ export class NotebookSession {
   private revealSeq = 0;
   // EditorState contains selection and syntax state, but deliberately no local history.
   readonly editors = new Map<string, EditorState>();
+  /** The mounted editors of each cell (split panes show several), the one used last at the end. */
+  private views = new Map<string, Set<EditorView>>();
   readonly markdownEditing = new Set<string>();
   /** Cells folded to one line, source and outputs (view state, not saved in the notebook). */
   readonly collapsedCells = new Set<string>();
@@ -179,6 +243,8 @@ export class NotebookSession {
    * to the run recorded in the cell's metadata.
    */
   readonly replies = new Map<string, { date: unknown; ok: boolean }>();
+  /** Cells whose output this session stopped forwarding. Not written into the notebook. */
+  readonly truncated = new Set<string>();
   /** Code cells whose outputs alone are folded. */
   readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
@@ -211,8 +277,8 @@ export class NotebookSession {
     this.listeners.forEach((listener) => listener());
     notifyEditorDocumentChanged();
   }
-  report(error: unknown) {
-    this.reportOperation(error, "other");
+  report(error: unknown, owner: ErrorOwner = "other") {
+    this.reportOperation(error, owner);
   }
   private reportOperation(error: unknown, owner: ErrorOwner) {
     // UI promise catches and operations waiting on flush re-report the same
@@ -253,6 +319,51 @@ export class NotebookSession {
     this.syncCellDocs(snapshot);
   }
   /**
+   * A source edit acknowledges version flags only. Keep the cells and outputs already
+   * on screen, unless the version jumped because a cell ran and Channel events may
+   * still be in flight — then refetch so those outputs are not dropped.
+   */
+  private async acceptEdit(result: NotebookSnapshot | NotebookEditAck, edit: Pending["edit"]) {
+    if (isNotebookSnapshot(result)) {
+      this.accept(result);
+      return;
+    }
+    const current = this.state.snapshot;
+    if (!current || this.disposed) return;
+    if (result.version > current.version + 1) {
+      this.accept(await this.backend.get(current.id));
+      return;
+    }
+    const source = edit.type === "setSource" ? edit : null;
+    const cells = source
+      ? current.cells.map((cell) => (cell.id === source.cell ? { ...cell, source: source.source } : cell))
+      : current.cells;
+    if (result.version < this.authoritativeVersion) {
+      this.publish({
+        snapshot: {
+          ...current,
+          cells,
+          dirty: current.dirty || result.dirty,
+          canUndo: result.canUndo,
+          canRedo: result.canRedo,
+        },
+      });
+      this.syncCellDocs(this.state.snapshot!);
+      return;
+    }
+    this.authoritativeVersion = result.version;
+    const snapshot = {
+      ...current,
+      cells,
+      version: Math.max(current.version, result.version),
+      dirty: result.dirty,
+      canUndo: result.canUndo,
+      canRedo: result.canRedo,
+    };
+    this.publish({ snapshot });
+    this.syncCellDocs(snapshot);
+  }
+  /**
    * The backend gives cells their documents as it applies edits; fetch them when the code
    * cells change. The ids alone are not enough: the backend also hands a cell a new
    * `DocId` when its servers open the notebook again (a restarted language server, a
@@ -284,7 +395,7 @@ export class NotebookSession {
     cell: string,
     selection?: { line: number; col: number },
     align: CellReveal["align"] = "start",
-    options?: Pick<CellReveal, "target" | "view">,
+    options?: Pick<CellReveal, "target" | "view" | "focus">,
   ) {
     this.selectedCell = cell;
     this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
@@ -343,7 +454,7 @@ export class NotebookSession {
       const paths = new Set([this.path, snapshot.path]);
       const offFiles = onIdeEvent("fsChanged", (event) => {
         if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
-          void this.reloadExternal();
+          this.reloading = this.reloading.then(() => this.reloadExternal());
       });
       this.stopEvents = () => {
         offKernel();
@@ -366,16 +477,17 @@ export class NotebookSession {
    */
   private async reloadExternal() {
     const snapshot = this.state.snapshot;
-    if (!snapshot || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
-    try {
-      const reloaded = await this.backend.reloadExternal(snapshot.id);
-      if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
-      this.editors.clear();
-      this.output.reset();
-      this.accept(reloaded);
-    } catch {
-      // A closed or retired notebook has nothing to take; Reload from Disk still works.
-    }
+    if (!snapshot || this.disposed || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    const reloaded = await this.backend.reloadExternal(snapshot.id).catch(() => null);
+    if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+    // Check the whole queue before sending any edits. Keep local editor state (including
+    // the selection) for the drafts still overlaid on the incoming snapshot.
+    this.reloadConflict = conflictsWithReload(snapshot, reloaded, this.pending) ? "disk" : null;
+    const drafts = new Set(this.pendingSources().map(({ cell }) => cell));
+    for (const id of this.editors.keys()) if (!drafts.has(id)) this.editors.delete(id);
+    this.output.reset();
+    this.accept(reloaded);
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.
@@ -404,17 +516,30 @@ export class NotebookSession {
   }
   pendingSources() {
     const sources = new Map<string, string>();
-    for (const { edit } of this.pending) if (edit.type === "setSource") sources.set(edit.cell, edit.source);
-    return [...sources].map(([cell, source]) => ({ cell, source }));
+    /** Text split off the start of a cell, which later edits of the cell do not carry. */
+    const above = new Map<string, string>();
+    for (const { edit } of this.pending) {
+      if (edit.type === "setSource" || edit.type === "mergeCells") sources.set(edit.cell, edit.source);
+      else if (edit.type === "splitCell") {
+        sources.set(edit.cell, edit.below);
+        above.set(edit.cell, `${above.get(edit.cell) ?? ""}${edit.above}\n`);
+      }
+    }
+    return [...sources].map(([cell, source]) => ({ cell, source: (above.get(cell) ?? "") + source }));
   }
 
   /** Pending source is overlaid, never replaced by an older IPC response. */
   cells() {
-    const cells = this.state.snapshot?.cells ?? [];
+    // A cell being merged into its neighbour is gone: text typed there would have no cell to go to.
+    const merged = new Set(this.pending.map(({ edit }) => (edit.type === "mergeCells" ? edit.with : null)));
+    const cells = (this.state.snapshot?.cells ?? []).filter((cell) => !merged.has(cell.id));
     return cells.map((cell) => {
       let source = cell.source;
-      for (const item of this.pending)
-        if (item.edit.type === "setSource" && item.edit.cell === cell.id) source = item.edit.source;
+      for (const { edit } of this.pending) {
+        if ((edit.type === "setSource" || edit.type === "mergeCells") && edit.cell === cell.id) source = edit.source;
+        // What is typed next goes into the lower part, also before the backend answers.
+        else if (edit.type === "splitCell" && edit.cell === cell.id) source = edit.below;
+      }
       return source === cell.source ? cell : { ...cell, source };
     });
   }
@@ -442,10 +567,14 @@ export class NotebookSession {
   private inflight: Pending | null = null;
   private pump(): Promise<void> {
     if (this.pumping) return this.pumping;
-    this.pumping = Promise.resolve()
+    this.pumping = this.reloading
       .then(async () => {
         while (this.pending.length && !this.disposed) {
           const item = this.pending[0]!;
+          if (this.reloadConflict)
+            throw new Error(
+              tx("A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk."),
+            );
           this.inflight = item;
           let snapshot = this.state.snapshot!;
           if (!item.committed) {
@@ -457,7 +586,8 @@ export class NotebookSession {
                   : // oxlint-disable-next-line no-await-in-loop -- queued edits commit in order against the snapshot accepted by the previous edit.
                     await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             } catch (error) {
               if (
                 !(error instanceof IpcError) ||
@@ -466,15 +596,18 @@ export class NotebookSession {
                 item.edit.type === "redo"
               )
                 throw error;
+              const stale = snapshot;
               // oxlint-disable-next-line no-await-in-loop -- out-of-sync recovery refetches the snapshot before rebasing; the queue stays blocked meanwhile.
               snapshot = await this.backend.get(snapshot.id);
+              // The refetch advances the base of every queued draft, including later cells.
+              if (conflictsWithRebase(stale, snapshot, this.pending)) this.reloadConflict = "rebase";
               this.accept(snapshot);
-              // Semantic stable-id rebase, once. Missing/deleted targets remain pending
-              // with an actionable backend error rather than silently dropping user intent.
+              if (this.reloadConflict) continue;
               // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             }
           }
           this.pending.shift();
@@ -529,8 +662,27 @@ export class NotebookSession {
     if (focused && before !== undefined && after !== undefined && this.showsEditor(focused))
       this.reveal(focused, caretAfterHistory(before, after, head), "auto");
   }
+  /** Records that `view` shows `cell`, and is the editor of the cell in use when `used`. */
+  addView(cell: string, view: EditorView, used: boolean) {
+    const views = [...(this.views.get(cell) ?? [])].filter((other) => other !== view);
+    this.views.set(cell, new Set(used ? [...views, view] : [view, ...views]));
+  }
+  removeView(cell: string, view: EditorView) {
+    this.views.get(cell)?.delete(view);
+  }
+  /** The mounted editor of the cell that was used last. */
+  viewOf(cell: string): EditorView | undefined {
+    return [...(this.views.get(cell) ?? [])].at(-1);
+  }
+  /** The caret in the cell's text; null when no editor has shown that text. */
+  caret(cell: string): number | null {
+    const state = this.viewOf(cell)?.state ?? this.editors.get(cell);
+    const source = this.cells().find((c) => c.id === cell)?.source;
+    if (!state || source === undefined || state.doc.toString() !== editorLines(source)) return null;
+    return state.selection.main.head;
+  }
   /** Whether the cell shows a CodeMirror editor the reveal can move the caret into. */
-  private showsEditor(cell: string): boolean {
+  showsEditor(cell: string): boolean {
     const found = this.state.snapshot?.cells.find((c) => c.id === cell);
     return !!found && (found.cellType === "code" || this.markdownEditing.has(cell));
   }
@@ -552,7 +704,8 @@ export class NotebookSession {
     });
     return this.refreshing;
   }
-  execute(cells?: string[]): Promise<void> {
+  /** Runs `cells`: ids, or the code cells it picks once queued edits are committed; every code cell by default. */
+  execute(cells: string[] | ((cells: NotebookCell[]) => NotebookCell[]) = (all) => all): Promise<void> {
     if (this.state.running || this.state.frozen || this.disposed)
       return Promise.reject(new Error("Notebook is busy or closing."));
     this.publish({ running: true });
@@ -563,7 +716,11 @@ export class NotebookSession {
       await this.flush();
       if (this.state.frozen || this.executionCancelled || generation !== this.generation) return;
       const snapshot = this.state.snapshot!;
-      const ids = cells ?? snapshot.cells.filter((cell) => cell.cellType === "code").map((cell) => cell.id);
+      const ids = Array.isArray(cells)
+        ? cells
+        : cells(snapshot.cells)
+            .filter((cell) => cell.cellType === "code")
+            .map((cell) => cell.id);
       if (!ids.length) return;
       const request = nextRequestId();
       this.request = request;
@@ -576,10 +733,13 @@ export class NotebookSession {
       let overflow = false;
       channel.onmessage = (event) => {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
-        // Read here, not from the bounded buffer below: a flood must not hide which cell runs.
+        // Read here, not from the bounded buffer below: a flood must not hide which cell runs
+        // or that its output was truncated.
+        if (event.kind === "output_truncated") this.truncated.add(event.cell);
         if (event.kind === "execution_timing") {
           const { key, date, status } = object(event.content);
           if (key === "iopub.status.busy") {
+            this.truncated.delete(event.cell);
             executing = { cell: event.cell, since: Date.now() };
             queued = new Set([...queued].filter((id) => id !== event.cell));
           } else if (key === "shell.execute_reply") {
@@ -683,6 +843,9 @@ export class NotebookSession {
     if (!this.state.snapshot) return;
     try {
       await this.flush();
+    } catch (error) {
+      // Keep the draft dirty so closing can still offer Discard. Save will reject it again.
+      if (!this.reloadConflict) throw error;
     } finally {
       await this.drain();
     }
@@ -698,8 +861,11 @@ export class NotebookSession {
       if (this.pumping) await this.pumping.catch(() => {});
       const snapshot = this.state.snapshot;
       if (!snapshot) return;
-      const reloaded = await this.backend.reload(snapshot.id);
+      // A conflicting rebase can be another window's unsaved edit. Only our draft is disposable.
+      const reloaded =
+        this.reloadConflict === "rebase" ? await this.backend.get(snapshot.id) : await this.backend.reload(snapshot.id);
       this.pending = [];
+      this.reloadConflict = null;
       this.blocked = false;
       this.editors.clear();
       this.output.reset();

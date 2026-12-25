@@ -13,8 +13,13 @@
 //! built-in registry (built-in definitions win on id clashes): see
 //! [`crate::LanguageRegistry::attach_plugins`]. A server or debugger whose
 //! program is not granted is left out; the language itself still works.
+//!
+//! `[[contributes.languageServers]]` (API 1.24) adds a server to languages the
+//! plugin doesn't define: one `[[language-servers]]` entry plus `languages`,
+//! the ids it serves. The registry appends them after each definition's own
+//! servers, which keep precedence on name clashes.
 
-use crate::{LanguageConfig, ProgramPin};
+use crate::{LanguageConfig, LanguageServerConfig, ProgramPin};
 use ide_extension::{Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, decode};
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -23,15 +28,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const POINT_ID: &str = "languages";
+pub const SERVERS_POINT_ID: &str = "languageServers";
+/// At most this many language ids per contributed server, like providers.
+const MAX_LANGUAGES: usize = 64;
 
 /// Decides whether a plugin may start a program: the approved file for a
 /// granted `process:` capability, or `None`.
 pub type ProcessPolicy = dyn Fn(&str, &Capability) -> Option<ProgramPin> + Send + Sync;
 
-/// Languages of enabled plugins, in commit order.
+/// One contributed server: (seq, plugin, server, language ids).
+type ServerEntry = (u64, String, LanguageServerConfig, Vec<String>);
+
+/// Languages of enabled plugins, in commit order, and their contributed
+/// `languageServers` entries.
 #[derive(Default)]
 pub struct PluginLanguages {
     items: RwLock<Vec<(u64, String, LanguageConfig)>>,
+    /// `languageServers` entries.
+    servers: RwLock<Vec<ServerEntry>>,
     seq: AtomicU64,
     revision: AtomicU64,
     policy: RwLock<Option<Arc<ProcessPolicy>>>,
@@ -76,6 +90,10 @@ impl PluginLanguages {
     /// program is granted are pinned to the approved file, the others are
     /// left out.
     pub fn effective(&self) -> Vec<LanguageConfig> {
+        self.effective_for(|_| true)
+    }
+
+    pub(crate) fn effective_for(&self, enabled: impl Fn(&str) -> bool) -> Vec<LanguageConfig> {
         let policy = self.policy.read().clone();
         let pin = |plugin: &str, program: &str| {
             policy.as_ref().and_then(|p| p(plugin, &Capability::Process(program.to_owned())))
@@ -83,6 +101,7 @@ impl PluginLanguages {
         self.items
             .read()
             .iter()
+            .filter(|(_, plugin, _)| enabled(plugin))
             .map(|(_, plugin, cfg)| {
                 let mut cfg = cfg.clone();
                 cfg.language_servers.retain_mut(|s| {
@@ -112,6 +131,58 @@ impl PluginLanguages {
             }
         })
     }
+
+    /// `(plugin, server, language ids)` triples of every contributed server.
+    pub fn servers_with_owners(&self) -> Vec<(String, LanguageServerConfig, Vec<String>)> {
+        self.servers.read().iter().map(|(_, p, s, l)| (p.clone(), s.clone(), l.clone())).collect()
+    }
+
+    /// The granted servers of enabled plugins, pinned to the approved file;
+    /// a server whose program is not granted is left out.
+    pub fn effective_servers_for(&self, enabled: impl Fn(&str) -> bool) -> Vec<(LanguageServerConfig, Vec<String>)> {
+        let policy = self.policy.read().clone();
+        self.servers
+            .read()
+            .iter()
+            .filter(|(_, plugin, _, _)| enabled(plugin))
+            .filter_map(|(_, plugin, server, languages)| {
+                let pin = policy.as_ref().and_then(|p| p(plugin, &Capability::Process(server.command.clone())))?;
+                let mut server = server.clone();
+                server.pinned = Some(pin);
+                Some((server, languages.clone()))
+            })
+            .collect()
+    }
+
+    /// Adds a server for `languages` until the returned handle is dropped; a
+    /// plugin can't contribute the same server name twice.
+    pub fn add_server(
+        self: &Arc<Self>,
+        plugin: String,
+        server: LanguageServerConfig,
+        languages: Vec<String>,
+    ) -> Result<Disposable, String> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut items = self.servers.write();
+            if items.iter().any(|(_, p, s, _)| p == &plugin && s.name == server.name) {
+                return Err(format!("language server {:?} is contributed twice", server.name));
+            }
+            let mut languages: Vec<String> =
+                languages.into_iter().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
+            languages.sort();
+            languages.dedup();
+            items.push((seq, plugin, server, languages));
+        }
+        self.revision.fetch_add(1, Ordering::Release);
+        let weak = Arc::downgrade(self);
+        Ok(Disposable::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.servers.write().retain(|(s, _, _, _)| *s != seq);
+                this.revision.fetch_add(1, Ordering::Release);
+            }
+        }))
+    }
 }
 
 pub struct LanguagesPoint {
@@ -122,6 +193,44 @@ impl LanguagesPoint {
     pub fn new(store: Arc<PluginLanguages>) -> Self {
         Self { store }
     }
+}
+
+/// `[[contributes.languageServers]]`: a server for languages the plugin
+/// doesn't define, one `[[language-servers]]` entry plus `languages`.
+pub struct LanguageServersPoint {
+    store: Arc<PluginLanguages>,
+}
+
+impl LanguageServersPoint {
+    pub fn new(store: Arc<PluginLanguages>) -> Self {
+        Self { store }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ServerDecl {
+    #[serde(flatten)]
+    pub server: LanguageServerConfig,
+    /// The ids of the languages the server serves (1–64).
+    pub languages: Vec<String>,
+}
+
+/// Parses and checks one `languageServers` declaration.
+pub fn parse_server_declaration(decl: &ServerDecl) -> Result<(LanguageServerConfig, Vec<String>), String> {
+    if decl.server.name.trim().is_empty() {
+        return Err("language server `name` must not be empty".into());
+    }
+    if decl.server.command.trim().is_empty() {
+        return Err(format!("language server {:?}: `command` must not be empty", decl.server.name));
+    }
+    let mut languages: Vec<String> =
+        decl.languages.iter().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
+    languages.sort();
+    languages.dedup();
+    if languages.is_empty() || languages.len() > MAX_LANGUAGES {
+        return Err(format!("language server {:?}: 1-{MAX_LANGUAGES} languages", decl.server.name));
+    }
+    Ok((decl.server.clone(), languages))
 }
 
 #[derive(Deserialize)]
@@ -192,6 +301,28 @@ impl ExtensionPoint for LanguagesPoint {
             prepared = prepared.capability(cap);
         }
         Ok(prepared)
+    }
+}
+
+impl ExtensionPoint for LanguageServersPoint {
+    fn id(&self) -> &'static str {
+        SERVERS_POINT_ID
+    }
+
+    fn placement(&self) -> Placement {
+        Placement::Workspace
+    }
+
+    fn prepare(&self, pkg: &Package, decl: toml::Value) -> Result<Prepared, String> {
+        pkg.manifest.needs_api("contributes.languageServers", 24)?;
+        let decl: ServerDecl = decode(SERVERS_POINT_ID, decl)?;
+        let (server, languages) = parse_server_declaration(&decl)?;
+        let cap = Capability::Process(server.command.clone());
+        let (store, plugin, label) =
+            (self.store.clone(), pkg.id().to_owned(), format!("{} for {}", server.name, languages.join(", ")));
+        Ok(Prepared::new(label, move || store.add_server(plugin, server, languages))
+            .capability(cap)
+            .key(decl.server.name))
     }
 }
 
@@ -305,6 +436,109 @@ mod tests {
         drop(_sol);
         assert_eq!(project.detect(Path::new("a.sol"), None), LanguageId::plain_text());
         assert!(base.get(&LanguageId::new("solidity")).is_none());
+    }
+
+    #[test]
+    fn language_servers_point_validates_and_requires_api_1_24() {
+        let manifest = |contributes: &str| {
+            Package::new(
+                Manifest::parse(&format!(
+                    "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.24\"\n{contributes}"
+                ))
+                .unwrap(),
+                PathBuf::new(),
+            )
+        };
+        let decl = |name: &str, command: &str, languages: &str| {
+            format!(
+                "[[contributes.languageServers]]\nname = \"{name}\"\ncommand = \"{command}\"\nlanguages = {languages}\n"
+            )
+        };
+        let store = PluginLanguages::new();
+        let reg = ExtensionRegistry::new();
+        reg.register(Arc::new(LanguageServersPoint::new(store.clone()))).unwrap();
+
+        // Older engines are refused: `languageServers` is new in API 1.24.
+        let old = Package::new(
+            Manifest::parse(
+                "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n\
+                 [[contributes.languageServers]]\nname = \"s\"\ncommand = \"c\"\nlanguages = [\"x\"]",
+            )
+            .unwrap(),
+            PathBuf::new(),
+        );
+        let err = reg.prepare(&old).unwrap_err();
+        assert!(err.contains("new in plugin API 1.24"), "{err}");
+
+        // Valid entry: needs the `process:` capability, lands in the store.
+        let set = reg.prepare(&manifest(&decl("meta", "metals", "[\"yaml\", \"Yaml\"]"))).unwrap();
+        assert_eq!(set.capabilities, [Capability::Process("metals".into())]);
+        reg.commit(set).unwrap();
+        assert_eq!(store.servers_with_owners()[0].1.name, "meta");
+        assert_eq!(store.servers_with_owners()[0].2, ["yaml"], "ids are lowercased, sorted and deduped");
+        reg.dispose_plugin("p");
+        assert!(store.servers_with_owners().is_empty());
+
+        // Bad entries: empty name or command, no languages, too many.
+        let bad = |d: &str| reg.prepare(&manifest(d)).unwrap_err();
+        assert!(bad(&decl("", "c", "[\"x\"]")).contains("`name` must not be empty"));
+        assert!(bad(&decl("s", " ", "[\"x\"]")).contains("`command` must not be empty"));
+        assert!(bad(&decl("s", "c", "[]")).contains("1-64 languages"));
+        let many = (0..65).map(|i| format!("\"l{i}\"")).collect::<Vec<_>>().join(", ");
+        assert!(bad(&decl("s", "c", &format!["[{many}]"])).contains("1-64 languages"));
+
+        // parse_server_declaration normalises ids the same way.
+        let parsed: ServerDecl =
+            toml::from_str("name = \"n\"\ncommand = \"c\"\nlanguages = [\"Zig\", \"zig\"]").unwrap();
+        assert_eq!(parse_server_declaration(&parsed).unwrap().1, ["zig"]);
+    }
+
+    #[test]
+    fn registry_appends_contributed_servers_after_the_definitions_own() {
+        use crate::LanguageRegistry;
+        use ide_core::LanguageId;
+
+        let base = LanguageRegistry::load(None).unwrap();
+        let store = PluginLanguages::new();
+        base.attach_plugins(store.clone());
+        let project = base.fork();
+        let yaml = LanguageId::new("yaml");
+        assert!(!project.get(&yaml).unwrap().language_servers.is_empty(), "yaml has its own servers");
+
+        // A base entry straight from TOML: every defaulted field filled in.
+        let base_cfg = || toml::from_str::<LanguageServerConfig>("name = \"x\"\ncommand = \"x\"").unwrap();
+        let server = |name: &str, command: &str| LanguageServerConfig {
+            name: name.into(),
+            command: command.into(),
+            ..base_cfg()
+        };
+        // Ungranted commands are left out: no server contributes anything.
+        let _ungranted = store.add_server("acme".into(), server("meta", "metals"), vec!["yaml".into()]);
+        assert!(!project.get(&yaml).unwrap().language_servers.iter().any(|s| s.name == "meta"));
+        drop(_ungranted);
+
+        // Grant `metals`; a name clash with the definition's own server, and a fresh one.
+        let pin = ProgramPin { path: "/opt/metals".into(), hash: "h".into() };
+        let granted = pin.clone();
+        store.set_process_policy(Arc::new(move |plugin, cap| {
+            (plugin == "acme" && *cap == Capability::Process("metals".into())).then(|| granted.clone())
+        }));
+        let _keep = store.add_server("acme".into(), server("yaml-language-server", "acme-yaml"), vec!["yaml".into()]);
+        let _keep2 = store.add_server("acme".into(), server("meta", "metals"), vec!["Yaml".into(), "toml".into()]);
+
+        let yaml_servers = project.get(&yaml).unwrap().language_servers.clone();
+        assert!(yaml_servers.iter().all(|s| s.command != "acme-yaml"), "the definition's own server wins on clashes");
+        let meta = yaml_servers.iter().find(|s| s.name == "meta").unwrap();
+        assert_eq!(meta.pinned.as_ref(), Some(&pin), "the granted command is pinned");
+        assert!(project.get(&LanguageId::new("toml")).unwrap().language_servers.iter().any(|s| s.name == "meta"));
+
+        // Enabled toggle: disabled plugins contribute nothing.
+        let filtered = base.fork_for_plugins(|id| id != "acme");
+        assert!(filtered.get(&yaml).unwrap().language_servers.iter().all(|s| s.name != "meta"));
+
+        // Removing the contribution drops the server again.
+        drop((_keep, _keep2));
+        assert!(project.get(&yaml).unwrap().language_servers.iter().all(|s| s.name != "meta"));
     }
 
     #[test]

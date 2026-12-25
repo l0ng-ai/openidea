@@ -1,5 +1,6 @@
 //! Pure translations between `codex app-server` (v2) messages and ACP.
 
+use super::powershell;
 use serde_json::{Map, Value, json};
 
 /// Tool output sent per update; longer output keeps its tail (the timeline keeps no more).
@@ -10,28 +11,34 @@ pub(super) const MAX_OUTPUT: usize = 64 * 1024;
 pub(super) enum Mode {
     ReadOnly,
     Ask,
+    /// Workspace access: the workspace sandbox, and the user answers requests to leave it.
     Auto,
+    /// Workspace access whose requests to leave the sandbox Codex's reviewer agent answers.
+    AutoReview,
     FullAccess,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::FullAccess];
+    pub const ALL: [Mode; 5] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::AutoReview, Mode::FullAccess];
 
     pub fn id(self) -> &'static str {
         match self {
             Mode::ReadOnly => "read-only",
             Mode::Ask => "ask",
             Mode::Auto => "auto",
+            Mode::AutoReview => "auto-review",
             Mode::FullAccess => "full-access",
         }
     }
 
-    fn name(self) -> &'static str {
+    /// The names IntelliJ IDEA gives Codex's modes.
+    pub fn name(self) -> &'static str {
         match self {
-            Mode::ReadOnly => "Read Only",
+            Mode::ReadOnly => "Read-only",
             Mode::Ask => "Ask",
-            Mode::Auto => "Auto",
-            Mode::FullAccess => "Full Access",
+            Mode::Auto => "Workspace access",
+            Mode::AutoReview => "Auto review",
+            Mode::FullAccess => "Full access",
         }
     }
 
@@ -40,6 +47,7 @@ impl Mode {
             Mode::ReadOnly => "Reads files; asks before editing or running anything that writes",
             Mode::Ask => "Edits in the workspace; asks before running commands it doesn't trust",
             Mode::Auto => "Edits and runs commands in the workspace; asks to go beyond it",
+            Mode::AutoReview => "A reviewer agent answers requests to go beyond the workspace instead of you",
             Mode::FullAccess => "Edits and runs anything, with network access, without asking",
         }
     }
@@ -51,7 +59,7 @@ impl Mode {
     /// `approvalPolicy` (`AskForApproval`).
     pub fn approval_policy(self) -> &'static str {
         match self {
-            Mode::ReadOnly | Mode::Auto => "on-request",
+            Mode::ReadOnly | Mode::Auto | Mode::AutoReview => "on-request",
             Mode::Ask => "untrusted",
             Mode::FullAccess => "never",
         }
@@ -61,7 +69,7 @@ impl Mode {
     pub fn sandbox_mode(self) -> &'static str {
         match self {
             Mode::ReadOnly => "read-only",
-            Mode::Ask | Mode::Auto => "workspace-write",
+            Mode::Ask | Mode::Auto | Mode::AutoReview => "workspace-write",
             Mode::FullAccess => "danger-full-access",
         }
     }
@@ -70,19 +78,77 @@ impl Mode {
     pub fn sandbox_policy(self) -> Value {
         match self {
             Mode::ReadOnly => json!({ "type": "readOnly" }),
-            Mode::Ask | Mode::Auto => json!({ "type": "workspaceWrite" }),
+            Mode::Ask | Mode::Auto | Mode::AutoReview => json!({ "type": "workspaceWrite" }),
             Mode::FullAccess => json!({ "type": "dangerFullAccess" }),
         }
     }
 
-    /// The preset closest to what a thread runs with (`approvalPolicy`, `sandbox` policy).
-    pub fn of(approval: &Value, sandbox: &Value) -> Mode {
+    /// `approvalsReviewer`: who answers the requests this mode asks about. Full access asks
+    /// about nothing, so it leaves the thread's reviewer as it is.
+    pub fn approvals_reviewer(self) -> Option<&'static str> {
+        match self {
+            Mode::AutoReview => Some("auto_review"),
+            Mode::ReadOnly | Mode::Ask | Mode::Auto => Some("user"),
+            Mode::FullAccess => None,
+        }
+    }
+
+    /// The preset closest to what a thread runs with (`approvalPolicy`, `sandbox` policy,
+    /// `approvalsReviewer`, where `guardian_subagent` is the older name of `auto_review`).
+    pub fn of(approval: &Value, sandbox: &Value, reviewer: Option<&str>) -> Mode {
         match sandbox.get("type").and_then(Value::as_str) {
             Some("readOnly") => Mode::ReadOnly,
             Some("dangerFullAccess" | "externalSandbox") => Mode::FullAccess,
             _ if approval.as_str() == Some("untrusted") => Mode::Ask,
+            _ if approval.as_str() == Some("on-request")
+                && matches!(reviewer, Some("auto_review" | "guardian_subagent")) =>
+            {
+                Mode::AutoReview
+            }
             _ => Mode::Auto,
         }
+    }
+}
+
+/// What `configRequirements/read` allows: enterprise or locally managed requirements
+/// restricting the session's settings. `None` lists mean the dimension is unrestricted;
+/// a `Requirements` of `None` (the whole reply missing) means everything is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Requirements {
+    /// `SandboxMode` values (`Mode::sandbox_mode`), or all when `None`.
+    pub sandbox_modes: Option<Vec<String>>,
+    /// `AskForApproval` values (`Mode::approval_policy`), or all when `None`.
+    pub approval_policies: Option<Vec<String>>,
+}
+
+impl Requirements {
+    /// From a `configRequirements/read` result.
+    pub fn of(result: &Value) -> Requirements {
+        fn list(v: &Value, key: &str) -> Option<Vec<String>> {
+            let list = v.get(key)?.as_array()?;
+            Some(list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        }
+        let requirements = result.get("requirements").unwrap_or(&Value::Null);
+        Requirements {
+            sandbox_modes: list(requirements, "allowedSandboxModes"),
+            approval_policies: list(requirements, "allowedApprovalPolicies"),
+        }
+    }
+
+    /// Whether a mode's sandbox and approval are both allowed (an empty list allows nothing,
+    /// but filtering must never leave the picker without modes).
+    pub fn allows(&self, mode: Mode) -> bool {
+        let listed = |allowed: &Option<Vec<String>>, value: &str| {
+            allowed.as_ref().is_none_or(|list| list.iter().any(|a| a == value))
+        };
+        listed(&self.sandbox_modes, mode.sandbox_mode()) && listed(&self.approval_policies, mode.approval_policy())
+    }
+
+    /// The modes the requirements allow, in `Mode::ALL` order; when nothing is allowed, all
+    /// of them, so the picker is never left empty and a session keeps its mode.
+    pub fn allowed_modes(&self) -> Vec<Mode> {
+        let allowed: Vec<Mode> = Mode::ALL.iter().copied().filter(|m| self.allows(*m)).collect();
+        if allowed.is_empty() { Mode::ALL.to_vec() } else { allowed }
     }
 }
 
@@ -159,6 +225,8 @@ pub(super) struct Settings {
     /// No choice preserves the runtime's default; false explicitly selects Standard.
     pub fast_override: Option<bool>,
     pub mode: Mode,
+    /// The thread reported its `approvalsReviewer`, so its app-server takes the field.
+    pub reports_reviewer: bool,
     /// Codex's Default/Plan collaboration mode. It is sent with each turn because it is
     /// part of the turn contract rather than the sandbox permission mode above.
     pub collaboration_mode: String,
@@ -170,6 +238,7 @@ pub(super) struct Settings {
 impl Settings {
     /// From a `thread/start`, `thread/resume` or `thread/fork` result.
     pub fn of(result: &Value, models: &[ModelInfo]) -> Settings {
+        let reviewer = result.get("approvalsReviewer").and_then(Value::as_str);
         let reported = str_of(result, "model").unwrap_or_default();
         let model = models
             .iter()
@@ -188,7 +257,9 @@ impl Settings {
             mode: Mode::of(
                 result.get("approvalPolicy").unwrap_or(&Value::Null),
                 result.get("sandbox").unwrap_or(&Value::Null),
+                reviewer,
             ),
+            reports_reviewer: reviewer.is_some(),
             collaboration_mode: result
                 .pointer("/collaborationMode/mode")
                 .and_then(Value::as_str)
@@ -210,13 +281,26 @@ impl Settings {
         }
     }
 
+    /// `approvalsReviewer` to send with a turn or fork. An app-server that never reported one
+    /// predates the field: it only gets it for Auto review and otherwise keeps its own default.
+    pub fn approvals_reviewer(&self) -> Option<&'static str> {
+        self.mode.approvals_reviewer().filter(|r| self.reports_reviewer || *r != "user")
+    }
+
     /// The slug to send as `model`.
     pub fn model_slug(&self, models: &[ModelInfo]) -> String {
         models.iter().find(|m| m.id == self.model).map_or_else(|| self.model.clone(), |m| m.model.clone())
     }
 
-    /// Applies `session/set_config_option`; `Err` names what is wrong.
-    pub fn set(&mut self, models: &[ModelInfo], option: &str, value: &str) -> Result<(), String> {
+    /// Applies `session/set_config_option`; `Err` names what is wrong. Modes
+    /// `requirements` does not allow are rejected.
+    pub fn set_allowed(
+        &mut self,
+        models: &[ModelInfo],
+        option: &str,
+        value: &str,
+        requirements: Option<&Requirements>,
+    ) -> Result<(), String> {
         match option {
             MODEL => {
                 if !models.iter().any(|m| m.id == value) && value != self.model {
@@ -242,7 +326,15 @@ impl Settings {
                     _ => return Err(format!("unknown Fast mode {value}")),
                 });
             }
-            MODE => self.mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?,
+            MODE => {
+                let mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?;
+                if let Some(r) = requirements
+                    && !r.allows(mode)
+                {
+                    return Err(format!("mode {value} is not allowed here"));
+                }
+                self.mode = mode;
+            }
             COLLABORATION_MODE => {
                 if !matches!(value, DEFAULT_COLLABORATION_MODE | PLAN_COLLABORATION_MODE) {
                     return Err(format!("unknown collaboration mode {value}"));
@@ -253,6 +345,27 @@ impl Settings {
             _ => return Err(format!("unknown setting {option}")),
         }
         Ok(())
+    }
+
+    /// Runs `model`, which codex doesn't list: the previous model's effort isn't known to fit it.
+    pub fn set_unlisted_model(&mut self, model: &str) {
+        self.model = model.to_owned();
+        self.effort = None;
+    }
+
+    /// Replaces a mode the requirements forbid with the closest allowed one: the most permissive
+    /// of the stricter modes, else the strictest of the more permissive ones. A fallback never
+    /// hands approvals to the reviewer agent. The mode stays when nothing is allowed at all
+    /// (an empty picker would be worse than a rejected turn).
+    pub fn fit_mode(&mut self, requirements: &Requirements) {
+        if requirements.allows(self.mode) {
+            return;
+        }
+        let at = Mode::ALL.iter().position(|m| *m == self.mode).unwrap_or(0);
+        let closest = Mode::ALL[..at].iter().rev().chain(&Mode::ALL[at + 1..]);
+        if let Some(mode) = closest.copied().find(|m| *m != Mode::AutoReview && requirements.allows(*m)) {
+            self.mode = mode;
+        }
     }
 
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
@@ -275,12 +388,45 @@ pub(super) const COLLABORATION_MODE: &str = "collaboration_mode";
 pub(super) const DEFAULT_COLLABORATION_MODE: &str = "default";
 pub(super) const PLAN_COLLABORATION_MODE: &str = "plan";
 
+/// Reshapes a `config/read` result into what [`Settings::of`] reads, so discovery offers
+/// the model, effort and mode new tasks actually run with instead of catalog defaults
+/// (what Claude's `get_settings` does): the config file speaks `model_reasoning_effort`
+/// kebab-case, a thread result spells it `reasoningEffort` and a sandbox object. Nulls
+/// and empty strings mean unset and are dropped.
+pub(super) fn config_as_thread_result(config: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (key, renamed) in [
+        ("model", "model"),
+        ("model_reasoning_effort", "reasoningEffort"),
+        ("service_tier", "serviceTier"),
+        ("approval_policy", "approvalPolicy"),
+        ("approvals_reviewer", "approvalsReviewer"),
+    ] {
+        if let Some(value) = config.get(key).filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty())) {
+            out.insert(renamed.to_owned(), value.clone());
+        }
+    }
+    if let Some(mode) = config.get("sandbox_mode").and_then(Value::as_str).filter(|mode| !mode.is_empty()) {
+        out.insert(
+            "sandbox".into(),
+            json!({ "type": match mode {
+                "read-only" => "readOnly",
+                "workspace-write" => "workspaceWrite",
+                "danger-full-access" => "dangerFullAccess",
+                other => other,
+            } }),
+        );
+    }
+    Value::Object(out)
+}
+
 fn is_fast_tier(tier: &str) -> bool {
     matches!(tier, "fast" | "priority")
 }
 
-/// ACP `configOptions`: model, its supported settings and session modes.
-pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
+/// ACP `configOptions`: model, its supported settings and session modes. `requirements`
+/// drops modes the codex baseline forbids; without any allowed, all are offered.
+pub(super) fn config_options_allowed(models: &[ModelInfo], s: &Settings, requirements: Option<&Requirements>) -> Value {
     let mut model_values: Vec<Value> = models
         .iter()
         .filter(|m| !m.hidden || m.id == s.model)
@@ -316,9 +462,15 @@ pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
             "options": [select_value("false", "Standard", None), select_value("true", "Fast", None)],
         }));
     }
+    let modes: Vec<Value> = requirements
+        .map(|r| r.allowed_modes())
+        .unwrap_or_else(|| Mode::ALL.to_vec())
+        .into_iter()
+        .map(|m| select_value(m.id(), m.name(), Some(m.description())))
+        .collect();
     out.push(json!({
         "id": MODE, "name": "Mode", "category": "mode", "type": "select", "currentValue": s.mode.id(),
-        "options": Mode::ALL.iter().map(|m| select_value(m.id(), m.name(), Some(m.description()))).collect::<Vec<_>>(),
+        "options": modes,
     }));
     out.push(json!({
         "id": COLLABORATION_MODE,
@@ -412,8 +564,13 @@ pub(super) fn user_input(prompt: &Value) -> Vec<Value> {
             "resource" => {
                 let r = b.get("resource")?;
                 let path = crate::images::uri_path(r.get("uri").and_then(Value::as_str).unwrap_or_default());
-                let text = r.get("text").and_then(Value::as_str)?;
-                Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                    Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                } else if !path.is_empty() {
+                    Some(json!({ "type": "text", "text": path }))
+                } else {
+                    None
+                }
             }
             "resource_link" => {
                 Some(json!({ "type": "text", "text": crate::images::uri_path(b.get("uri")?.as_str()?) }))
@@ -543,7 +700,44 @@ pub(super) fn tool_call(item: &Value, done: bool, cwd: Option<&str>, output: Opt
     call.insert("title".into(), json!(title));
     call.insert("kind".into(), json!(kind));
     call.insert("status".into(), json!(tool_status(item, done)));
+    if ty == "contextCompaction" {
+        call.insert("_meta".into(), json!({ "openidea": { "compaction": {} } }));
+    } else if let Some(attribution) = codex_tool_attribution(ty, item) {
+        call.insert("_meta".into(), json!({ "openidea": { "attribution": attribution } }));
+    }
     Some(Value::Object(call))
+}
+
+fn codex_tool_attribution(ty: &str, item: &Value) -> Option<Value> {
+    match ty {
+        "mcpToolCall" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or_default();
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
+            Some(json!({
+                "rawName": format!("mcp__{server}__{tool}"),
+                "category": "mcp",
+                "mcpServer": server,
+                "mcpTool": tool,
+                "confidence": "observed",
+            }))
+        }
+        "commandExecution" | "fileChange" | "webSearch" | "imageView" | "imageGeneration" => Some(json!({
+            "rawName": ty,
+            "category": "builtin",
+            "confidence": "observed",
+        })),
+        "collabAgentToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "subagent",
+            "confidence": "observed",
+        })),
+        "dynamicToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "other",
+            "confidence": "observed",
+        })),
+        _ => None,
+    }
 }
 
 fn image_content(image: &crate::model::AgentImage) -> Value {
@@ -562,6 +756,18 @@ fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
         return Some(crate::model::AgentImage { mime_type: image.media_type().into(), ..image });
     }
     crate::images::from_file(std::path::Path::new(item.get("savedPath")?.as_str()?))
+}
+
+/// Ends the compaction `id` left open by a turn that ended with `status` and maybe an `error`.
+pub(super) fn compaction_end(id: &str, status: Option<&str>, error: Option<&Value>) -> Value {
+    let stopped = status == Some("interrupted");
+    let ended = if status == Some("completed") && error.is_none() { "completed" } else { "failed" };
+    let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": ended,
+        "_meta": { "openidea": { "compaction": { "stopped": stopped } } } });
+    if let Some(error) = error.filter(|_| !stopped) {
+        update["content"] = json!([text_content(&error_message(error))]);
+    }
+    update
 }
 
 /// The output of a running command, as a `tool_call_update`.
@@ -606,8 +812,15 @@ fn command_title(item: &Value, cwd: Option<&str>) -> (String, &'static str, Vec<
         [one] => one.get("command").and_then(Value::as_str),
         _ => None,
     };
-    let command = command.or_else(|| item.get("command").and_then(Value::as_str)).unwrap_or_default();
-    (command.to_owned(), "execute", Vec::new())
+    let line = item.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Codex classifies few of the commands it runs in PowerShell.
+    if actions.iter().all(|a| ty(a) == "unknown")
+        && let Some(script) = crate::powershell_script(line)
+        && let Some(title) = powershell::title(&script, cwd)
+    {
+        return title;
+    }
+    (command.unwrap_or(line).to_owned(), "execute", Vec::new())
 }
 
 fn file_change_title(changes: &[Value], cwd: Option<&str>) -> (String, &'static str) {
@@ -643,7 +856,12 @@ fn file_diff(change: &Value) -> Option<Value> {
             (change.pointer("/kind/move_path").and_then(Value::as_str).unwrap_or(path), old, new)
         }
     };
-    Some(json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
+    let mut item = json!({ "type": "diff", "path": path, "oldText": old, "newText": new });
+    match change.pointer("/kind/type").and_then(Value::as_str) {
+        Some("add" | "delete") => item["wholeFile"] = json!(true),
+        _ => item["unifiedDiff"] = json!(diff),
+    }
+    Some(item)
 }
 
 /// The old and new text a unified diff's hunks cover (context included).
@@ -700,7 +918,8 @@ fn display_path(path: &str, cwd: Option<&str>) -> String {
         .to_owned()
 }
 
-/// `turn/plan/updated` as an ACP `plan`.
+/// `turn/plan/updated` as an ACP `plan`, with the explanation (the goal the steps work
+/// toward) when the model gave one.
 pub(super) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params
         .get("plan")
@@ -716,7 +935,13 @@ pub(super) fn plan(params: &Value) -> Value {
             json!({ "content": s.get("step").and_then(Value::as_str).unwrap_or_default(), "priority": "medium", "status": status })
         })
         .collect();
-    json!({ "sessionUpdate": "plan", "entries": entries })
+    let mut update = json!({ "sessionUpdate": "plan", "entries": entries });
+    if let Some(explanation) =
+        params.get("explanation").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        update["explanation"] = json!(explanation);
+    }
+    update
 }
 
 /// `thread/tokenUsage/updated` as an ACP `usage_update`: what the last request put in
@@ -726,6 +951,15 @@ pub(super) fn usage(params: &Value) -> Option<Value> {
     let used = usage.pointer("/last/totalTokens")?.as_u64()?;
     let size = usage.get("modelContextWindow")?.as_u64().filter(|s| *s > 0)?;
     Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+}
+
+/// The `total` or `last` input, cached and output tokens of a `thread/tokenUsage/updated`.
+pub(super) fn token_counts(params: &Value, which: &str) -> Option<[u64; 3]> {
+    let counts = params.get("tokenUsage")?.get(which)?;
+    Some(
+        ["inputTokens", "cachedInputTokens", "outputTokens"]
+            .map(|k| counts.get(k).and_then(Value::as_u64).unwrap_or(0)),
+    )
 }
 
 /// A thread name from the model's reply to the naming prompt: its first line, without
@@ -992,6 +1226,11 @@ pub(super) fn history(thread: &Value, cwd: Option<&str>) -> Vec<Value> {
                         out.push(chunk("agent_thought_chunk", &text));
                     }
                 }
+                // When it ran isn't kept: announced as already over, it shows no duration.
+                Some("contextCompaction") => out.extend(tool_call(item, true, cwd, None).map(|mut call| {
+                    call["sessionUpdate"] = json!("tool_call");
+                    call
+                })),
                 _ => {
                     if let Some(call) = tool_call(item, false, cwd, None) {
                         out.push(call);

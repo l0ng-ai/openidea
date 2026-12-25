@@ -1,4 +1,5 @@
 .root {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -70,4 +71,21 @@
 .status {
   color: var(--fg-secondary);
   padding: var(--space-3);
+}
+/* The find bar over the pane it searches. */
+.findRow {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--bg-editor-inline, var(--bg-elev));
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+}
+.findRow > * {
+  min-width: 0;
+}
+.findRow > * > * {
+  border-bottom: none;
+}
+.findRow > [data-pane="1"] {
+  border-inline: 1px solid var(--border);
 }

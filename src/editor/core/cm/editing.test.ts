@@ -15,6 +15,7 @@ import {
   commentLine,
   completeStatement,
   cycleCase,
+  cycleCaseText,
   deleteLine,
   duplicateEntireLines,
   joinLines,
@@ -25,6 +26,7 @@ import {
   toggleCase,
   transpose,
   unselectOccurrence,
+  toggleCaseText,
 } from "./editing";
 import { batchLanguage, commentTokens, findLanguageDescription, loadSupport } from "./languages";
 import { toggleCaret } from "./multiCaret";
@@ -32,6 +34,7 @@ import { restructuredtextLanguage } from "./restructuredtext";
 import { commentBlock, enterInLineComment, lineCommentStyle } from "./comments";
 import { languages } from "@codemirror/language-data";
 import { java } from "@codemirror/lang-java";
+import { javascript as javascriptLanguage } from "@codemirror/lang-javascript";
 
 /** Brace languages in miniature: one unit deeper after a line ending in `{`. */
 const javascript = () =>
@@ -157,12 +160,15 @@ describe("join lines", () => {
 
 describe("join lines after an end-of-line comment", async () => {
   const load = async (name: string) => (await loadSupport(languages.find((l) => l.name === name)!))!;
-  const [ts, python, sql, lua, ruby] = await Promise.all([
+  const [ts, python, sql, lua, ruby, markdown, cpp, php] = await Promise.all([
     load("TypeScript"),
     load("Python"),
     load("SQL"),
     load("Lua"),
     load("Ruby"),
+    load("Markdown"),
+    load("C++"),
+    load("PHP"),
   ]);
   // Ruby's block comment comes from its language definition, as in the editor.
   const rubyDefinition = commentTokens({
@@ -208,6 +214,10 @@ describe("join lines after an end-of-line comment", async () => {
 
   it("still merges a line comment into the comment above it", () => {
     expect(joined("|a(); // one\n// two", ts)).toBe("a(); // one| two");
+    expect(joined("|x = 1  # one\n# two", python)).toBe("x = 1  # one| two");
+    expect(joined("|-- one\n-- two", sql)).toBe("-- one| two");
+    // `#` is PHP's second line comment token.
+    expect(joined("<?php\n|$a = 1; # one\n# two", php)).toBe("<?php\n$a = 1; # one| two");
   });
 
   it("handles every comment of a selection", () => {
@@ -216,6 +226,17 @@ describe("join lines after an end-of-line comment", async () => {
     expect(joined("[x = 1  # one\ny = 2  # two\nz = 3]", python)).toBe("[x = 1 y = 2 z = 3  # one  # two]");
     // The last line's own comment stays where it is; the moved ones follow it.
     expect(joined("[x = 1  # one\ny = 2  # two]", python)).toBe("[x = 1 y = 2  # two  # one]");
+  });
+
+  it.each([
+    ["a Markdown issue reference", markdown, "|Fixed in #123 and\n#456 too", "Fixed in #123 and| #456 too"],
+    ["a C preprocessor directive", cpp, "|#define A 1\n#define B 2", "#define A 1| #define B 2"],
+    ["a string with a hash", python, '|label = "Item #"\n# note', 'label = "Item #"| # note'],
+    ["a string with dashes", sql, "|select 'a -- b';\n-- note", "select 'a -- b';| -- note"],
+    ["a string with slashes", ts, '|const sep = " // ";\n// note', 'const sep = " // ";| // note'],
+    ["a block comment", ts, "|a(); /* one */\n// two", "a(); /* one */| // two"],
+  ])("keeps the next line's marker when only %s precedes it", (_name, ext, text, expected) => {
+    expect(joined(text, ext)).toBe(expected);
   });
 });
 
@@ -263,10 +284,53 @@ describe("toggle case", () => {
     expect(v.state.doc.toString()).toBe("FOOBAR");
   });
 
+  it("ignores the hex digits of escapes when choosing the direction (#10293)", () => {
+    for (const escape of ["\\u00AF", "\\xFF"]) {
+      const v = make(`"abc${escape}"`, javascriptLanguage());
+      v.dispatch({ selection: EditorSelection.range(0, v.state.doc.length) });
+      ensureSyntaxTree(v.state, v.state.doc.length);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"ABC${escape}"`);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"abc${escape}"`);
+    }
+  });
+
+  it("keeps the full selection when case conversion changes its length", () => {
+    const v = make("one [straße] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [STRASSE] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [strasse] two");
+  });
+
+  it("preserves a backward selection when the replacement grows", () => {
+    const v = make("straße");
+    v.dispatch({ selection: EditorSelection.range(6, 0) });
+    toggleCase(v);
+    expect(v.state.selection.main.anchor).toBe(7);
+    expect(v.state.selection.main.head).toBe(0);
+  });
+
   it("selects the word at the caret without a selection", () => {
     const v = make("one tw|o three");
     toggleCase(v);
     expect(show(v)).toBe("one [TWO] three");
+  });
+
+  it("returns false without changing the editor state when there is no word at the caret", () => {
+    const v = make("one | two");
+    const before = v.state;
+    expect(toggleCase(v)).toBe(false);
+    expect(v.state).toBe(before);
+  });
+
+  it("toggles a word just once for multiple carets and maps the other selections", () => {
+    const v = make("s|tr|aße w|orld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[STRASSE] [WORLD]");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("s|tr|aße w|orld");
   });
 
   it("decides once for all carets", () => {
@@ -274,15 +338,44 @@ describe("toggle case", () => {
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("abc def");
   });
+
+  it("toggles the union when a caret's word overlaps a selection", () => {
+    const v = make("h|e[llo wo]rld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[HELLO WO]rld");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("h|e[llo wo]rld");
+  });
 });
 
 describe("cycle case", () => {
+  it("changes the case of a text field's text like the editor's", () => {
+    expect(toggleCaseText("exampleUserName")).toBe("exampleusername");
+    expect(toggleCaseText("example")).toBe("EXAMPLE");
+    expect(cycleCaseText("exampleUserName")).toBe("ExampleUserName");
+    expect(cycleCaseText("  example_user_name ")).toBe("  EXAMPLE_USER_NAME ");
+    expect(cycleCaseText("  ")).toBeNull();
+    expect(cycleCaseText("cafe\u0301Name")).toBe("Cafe\u0301Name");
+  });
+
   it("cycles the identifier at the caret and keeps it selected", () => {
     const v = make("int myVar|Name = 1;");
     cycleCase(v);
     expect(show(v)).toBe("int [MyVarName] = 1;");
     cycleCase(v);
     expect(show(v)).toBe("int [my_var_name] = 1;");
+  });
+
+  it("cycles an identifier with supplementary-plane letters as a whole", () => {
+    const v = make("𠮷my|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[𠮷my_var] = 1;");
+  });
+
+  it("cycles an identifier with a combining mark as a whole", () => {
+    const v = make("cafe\u0301My|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[Cafe\u0301MyVar] = 1;");
   });
 
   it("cycles the identifier the caret just left", () => {
@@ -307,6 +400,18 @@ describe("cycle case", () => {
     const v = make("let n = a - b|;");
     cycleCase(v);
     expect(show(v)).toBe("let n = a - [B];");
+  });
+
+  it("cycles an identifier only once when two carets share it", () => {
+    const v = make("f|oo|_bar a|-name");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR] [aName]");
+  });
+
+  it("cycles an identifier once when a selection is inside a caret's identifier", () => {
+    const v = make("[fo]o_b|ar");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR]");
   });
 
   it("moves each caret to the next style", () => {
@@ -402,6 +507,17 @@ describe("transpose", () => {
     expect(transpose(v)).toBe(true);
     expect(show(v)).toBe("acb|ed|f");
     expect(v.state.selection.ranges.map((r) => r.head)).toEqual([3, 5]);
+  });
+
+  it.each([
+    ["😀|a|b", "ab|😀|", "abx😀x"],
+    ["a|b|𠮷", "b𠮷|a|", "b𠮷xax"],
+  ])("keeps carets on code point boundaries after overlapping swaps in %s", (before, after, typed) => {
+    const v = make(before);
+    expect(transpose(v)).toBe(true);
+    expect(show(v)).toBe(after);
+    v.dispatch(v.state.replaceSelection("x"));
+    expect(v.state.doc.toString()).toBe(typed);
   });
 
   it("rotates selected texts from descending selection end and selects each replacement", () => {
@@ -611,6 +727,15 @@ describe("multiple carets", () => {
     expect(v.state.selection.main.head).toBe(0);
   });
 
+  it("keeps the main caret when removing a caret before or after it", () => {
+    const start = EditorSelection.create(
+      [EditorSelection.cursor(1), EditorSelection.cursor(5), EditorSelection.cursor(9)],
+      1,
+    );
+    expect(toggleCaret(start, 1, 1).main.head).toBe(5);
+    expect(toggleCaret(start, 9, 9).main.head).toBe(5);
+  });
+
   it("⌥⇧click toggles a caret", () => {
     const start = EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(5)]);
     expect(toggleCaret(start, 3, 3).ranges.map((r) => r.head)).toEqual([1, 3, 5]);
@@ -619,6 +744,21 @@ describe("multiple carets", () => {
     expect(toggleCaret(EditorSelection.single(0), 2, 4).ranges.map((r) => [r.from, r.to])).toEqual([
       [0, 0],
       [2, 4],
+    ]);
+  });
+
+  it("⌥⇧click on an existing caret removes it", () => {
+    const start = EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(4, 9)], 1);
+    // The selection and its caret disappear together; other carets remain.
+    expect(toggleCaret(start, 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[0, 0]]);
+    expect(toggleCaret(start, 0, 0).ranges.map((r) => [r.anchor, r.head])).toEqual([[4, 9]]);
+    // With a single range, clicking its caret collapses the selection instead.
+    expect(toggleCaret(EditorSelection.single(4, 9), 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[9, 9]]);
+    // A caret added strictly inside the selection is dropped by CodeMirror's
+    // selection normalization, so that click leaves the selection untouched.
+    expect(toggleCaret(start, 6, 6).ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
+      [4, 9],
     ]);
   });
 });
@@ -776,6 +916,132 @@ describe("Enter after a case label", async () => {
   });
 });
 
+describe("YAML indentation", async () => {
+  const yaml = (await loadSupport(findLanguageDescription("YAML", "test.yaml")!))!;
+
+  it.each([
+    ["person:|", "person:\n  |"],
+    ["数据库:|", "数据库:\n  |"],
+    ['"server:port":|', '"server:port":\n  |'],
+    ["items:\n  - - name:|", "items:\n  - - name:\n        |"],
+    ["server: # config\n  database:|", "server: # config\n  database:\n    |"],
+    ["person: # name|", "person: # name\n  |"],
+    ["person:\n  address:|", "person:\n  address:\n    |"],
+    ["person:\n  address:\n    - addr1:|", "person:\n  address:\n    - addr1:\n        |"],
+    ["server:|\n  port: 8080", "server:\n  |\n  port: 8080"],
+    ["server: # config|\n    port: 8080", "server: # config\n    |\n    port: 8080"],
+    ["a:\n  b:|\n  # note\n    c: 1", "a:\n  b:\n    |\n  # note\n    c: 1"],
+    ["items:|\n- a", "items:\n|\n- a"],
+    ["items:|\n  - a", "items:\n  |\n  - a"],
+    ["server:|\nport: 1", "server:\n  |\nport: 1"],
+  ])("indents after an empty YAML key in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["name: test|", "name: test\n|"],
+    ["server: null|", "server: null\n|"],
+    ["server: {}|", "server: {}\n|"],
+    ["message: 'hello:'|", "message: 'hello:'\n|"],
+    ["person:\n  name: test|", "person:\n  name: test\n  |"],
+    ['message: "hello:"|', 'message: "hello:"\n|'],
+    ["url: https://example.com:8080|", "url: https://example.com:8080\n|"],
+    ["server: # config\n  port: 8080|", "server: # config\n  port: 8080\n  |"],
+    [
+      "server: # config\n  database:\n# db\n    port: 3306|",
+      "server: # config\n  database:\n# db\n    port: 3306\n    |",
+    ],
+  ])("keeps indentation after a YAML key with a value in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["server:| localhost", "server:\n|localhost"],
+    ["---|", "---\n|"],
+  ])("preserves CodeMirror's default YAML indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["{key:|", "{key:\n |"],
+    ["config: {key:|", "config: {key:\n         |"],
+    ["config: {key: value,|", "config: {key: value,\n         |"],
+    ["config: {key: value}|", "config: {key: value}\n|"],
+  ])("preserves YAML flow mapping indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  // Insert literal YAML directly because make() treats brackets and pipes as selection markers.
+  it.each([
+    ["server: []", ""],
+    ["key: |", "  "],
+    ["key: >", "  "],
+    ["description: |-", "  "],
+    ["description: >-", "  "],
+    ["server: # config\n  description: |", "    "],
+    ["server: # config\n  description: >", "    "],
+  ])("preserves indentation after a YAML sequence or block scalar header in %s", (text, indent) => {
+    const v = make("", yaml);
+    v.dispatch({
+      changes: { from: 0, insert: text },
+      selection: { anchor: text.length },
+    });
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(`${text}\n${indent}|`);
+  });
+
+  it("respects a four-space indent unit", () => {
+    const v = make("spring:\n    datasource:|", [yaml, indentUnit.of("    ")]);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe("spring:\n    datasource:\n        |");
+  });
+
+  it.each([
+    // Standalone comments
+    ["# config|", "# config\n|"],
+    ["server:\n  # config|", "server:\n  # config\n  |"],
+    ["server:\n  # database:|", "server:\n  # database:\n  |"],
+
+    // Nested comments
+    [
+      "server: # config\n  database: # db\n    port: 3306|",
+      "server: # config\n  database: # db\n    port: 3306\n    |",
+    ],
+
+    // Consecutive comments
+    ["server:\n  # first\n  # second\n  port: 8080|", "server:\n  # first\n  # second\n  port: 8080\n  |"],
+
+    // Multiple sibling keys
+    ["server: # config\n  host: localhost\n  port: 8080|", "server: # config\n  host: localhost\n  port: 8080\n  |"],
+
+    // Inline comments after a value
+    ["server: 8080 # port:|", "server: 8080 # port:\n|"],
+    ["server: # config\n  port: 8080 # port|", "server: # config\n  port: 8080 # port\n  |"],
+
+    // Hash inside a quoted string
+    ['message: "hello # world:"|', 'message: "hello # world:"\n|'],
+
+    // Empty keys with trailing whitespace
+    ["server:   |", "server:   \n  |"],
+    ["server:   # config|", "server:   # config\n  |"],
+
+    // List items with comments
+    ["items:\n  - name: # user|", "items:\n  - name: # user\n      |"],
+  ])("handles YAML comments and whitespace in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+});
+
 describe("Kotlin continuation indentation", async () => {
   const kt = (await loadSupport(languages.find((l) => l.name === "Kotlin")!))!;
   const ext = [kt, indentUnit.of("    ")];
@@ -854,6 +1120,19 @@ describe("complete current statement", () => {
     const v = make('class A {\n  void f() {\n    String a = "1"|\n    g();\n  }\n}\n', java());
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
+  });
+
+  it("completes a Python method header and a collection entry in one undo step", () => {
+    const v = make("class A:\n  def paint|", history());
+    completeStatement("python")(v);
+    expect(show(v)).toBe("class A:\n  def paint(self):\n    |");
+    undo(v);
+    expect(show(v)).toBe("class A:\n  def paint|");
+    const w = make("d = {\n  key|\n}", history());
+    completeStatement("python")(w);
+    expect(show(w)).toBe("d = {\n  key: |\n}");
+    undo(w);
+    expect(show(w)).toBe("d = {\n  key|\n}");
   });
 });
 
@@ -1010,6 +1289,35 @@ describe("toggle comment where the tokens depend on the syntax context", () => {
     expect(show(v)).toBe(wrap("[</div>]"));
   });
 
+  it.each(["XML", "HTML"])("uncomments separate single and multiline comments in %s", async (name) => {
+    const ext = await languages.find((l) => l.name === name)!.load();
+    const v = make(
+      `[<!--            <activation>-->
+
+            <!-- <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation> -->
+]<next/>`,
+      ext,
+    );
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe(`            <activation>
+
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+<next/>`);
+  });
+
+  it("comments only live XML lines between existing comments", async () => {
+    const xml = await languages.find((l) => l.name === "XML")!.load();
+    const v = make("[<!-- a -->\n  <b/>\n<!-- c -->]", xml);
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("<!-- a -->\n  <!-- <b/> -->\n<!-- c -->");
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("a\n  <b/>\nc");
+  });
+
   it("takes a block comment back out in a language with no line comment", async () => {
     const html = await languages.find((l) => l.name === "HTML")!.load();
     const v = make("<section>\n  |<p>hi</p>\n</section>", html);
@@ -1026,6 +1334,48 @@ describe("toggle comment where the tokens depend on the syntax context", () => {
     expect(v.state.doc.toString()).toContain("{/* <b>x</b>\n    <i>y</i> */}");
     commentBlock(v);
     expect(v.state.doc.toString()).toBe("const a = (\n  <div>\n    <b>x</b>\n    <i>y</i>\n  </div>\n);");
+  });
+});
+
+describe("block comment around a JSX element used as a value", () => {
+  it.each([
+    ["in parentheses", "const a = ([<b>x</b>]);", "const a = (/* <b>x</b> */);"],
+    ["on lines of its own", "return (\n  [<b>\n    x\n  </b>]\n);", "return (\n  /* <b>\n    x\n  </b> */\n);"],
+    ["a fragment", "const a = ([<><b/></>]);", "const a = (/* <><b/></> */);"],
+    ["an argument", "render([<App/>], root);", "render(/* <App/> */, root);"],
+    ["after &&", "const a = <p>{on && [<b/>]}</p>;", "const a = <p>{on && /* <b/> */}</p>;"],
+    ["an attribute value", "const a = <Foo icon={[<b/>]} />;", "const a = <Foo icon={/* <b/> */} />;"],
+    ["two branches", "const a = on ? [<b/>] : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["a value and a child", "const a = [<b/>], c = <p>[<i/>]</p>;", "const a = /* <b/> */, c = <p>{/* <i/> */}</p>;"],
+    ["a child", "const a = (<p>[<b/>]</p>);", "const a = (<p>{/* <b/> */}</p>);"],
+    ["a child of a fragment", "const a = (<>[<b/>]</>);", "const a = (<>{/* <b/> */}</>);"],
+  ])("comments and uncomments %s", async (_, text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    const original = v.state.doc.toString();
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+    ensureSyntaxTree(v.state, v.state.doc.length, 5000);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(original);
+  });
+
+  it.each([
+    ["const a = on ? /* [<b/>] */ : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["const a = <p>{/* [<b/>] */}</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+    ["const a = <p>[{/* <b/> */}]</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+  ])("leaves a selection that is a comment already: %s", async (text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+  });
+
+  it("puts an empty comment before the element at the caret", async () => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make("const a = (|<b/>);", tsx);
+    commentBlock(v);
+    expect(show(v)).toBe("const a = (/* | */<b/>);");
   });
 });
 

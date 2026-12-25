@@ -227,7 +227,7 @@ pub fn is_added(home: &Path) -> bool {
 /// Whether `home` lies in a folder registered with [`add_jdk_root`].
 pub fn is_downloaded(home: &Path) -> bool {
     let roots = EXTRA_ROOTS.lock().unwrap_or_else(|e| e.into_inner());
-    roots.iter().any(|r| home.starts_with(r) || dunce::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
+    roots.iter().any(|r| home.starts_with(r) || ide_core::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
 }
 
 /// JDK homes in the usual install locations (macOS `JavaVirtualMachines`,
@@ -553,6 +553,16 @@ pub fn configure_jdtls(
         if let Some(libs) = cfg.settings.as_ref().and_then(|s| s.pointer("/java/project/referencedLibraries")) {
             key.push_str(&format!("-libs-{}", text_key(&libs.to_string())));
         }
+        // Buildship can read the persisted Java home before applying new Gradle preferences.
+        if let Some(home) = cfg
+            .settings
+            .as_ref()
+            .and_then(|s| s.pointer("/java/import/gradle/java/home"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            key.push_str(&format!("-gradle-jvm-{}", text_key(home)));
+        }
         let dir = data_dir.join("lsp").join("jdtls").join(key);
         cfg.args.extend(["-data".to_owned(), dir.to_string_lossy().into_owned()]);
     }
@@ -576,7 +586,7 @@ pub fn configure_jdtls(
     // accepts the same file.
     set_jvm_property(&mut cfg.args, ZIP64_LENIENCY);
     let managed = language_server_runtimes_dir(data_dir);
-    let managed = dunce::canonicalize(&managed).unwrap_or(managed);
+    let managed = ide_core::canonicalize(&managed).unwrap_or(managed);
     let mut excluded_jdks = Vec::new();
     let project_jdks: Vec<_> = project_jdk
         .into_iter()
@@ -720,8 +730,52 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
 /// Java version a Maven / Gradle module targets: the compiler plugin's `<release>`,
 /// `<maven.compiler.release|source|target>`, else `<java.version>` (which reaches the compiler
 /// through a parent such as spring-boot-starter-parent), Gradle toolchains
-/// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`.
+/// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`. A module that sets none inherits
+/// it: from the local Maven parent it names, or from the Gradle build one folder up.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
+    let mut dir = module_dir.to_path_buf();
+    // Bounded: a broken pair of poms can name each other as parents.
+    for _ in 0..16 {
+        if let Some(version) = own_java_version(&dir) {
+            return Some(version);
+        }
+        dir = parent_build(&dir)?;
+    }
+    None
+}
+
+/// The directory of the local build `module` takes its settings from.
+fn parent_build(module: &Path) -> Option<PathBuf> {
+    let read = |file: &Path| std::fs::read_to_string(file).ok();
+    if let Some(pom) = read(&module.join("pom.xml")) {
+        let block = |text: &str| Some(text.split_once("<parent>")?.1.split_once("</parent>")?.0.to_owned());
+        let declared = block(&pom)?;
+        let mut file = match xml_value(&declared, "relativePath") {
+            // Empty: Maven takes the parent from the repository only.
+            Some(path) if path.is_empty() => return None,
+            Some(path) => module.join(path),
+            None if declared.contains("<relativePath") => return None,
+            None => module.join("../pom.xml"),
+        };
+        if file.is_dir() {
+            file.push("pom.xml");
+        }
+        let file = ide_core::canonicalize(&file).ok()?;
+        // `spring-boot-starter-parent` from the repository isn't the pom that happens to be there.
+        let found = read(&file)?;
+        let own = found.replacen(&block(&found).unwrap_or_default(), "", 1);
+        return (xml_value(&own, "artifactId") == xml_value(&declared, "artifactId"))
+            .then(|| file.parent().map(Path::to_path_buf))
+            .flatten();
+    }
+    let parent = module.parent()?;
+    let gradle = |dir: &Path, names: &[&str]| names.iter().any(|n| dir.join(n).is_file());
+    (gradle(module, &["build.gradle.kts", "build.gradle"])
+        && gradle(parent, &["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]))
+    .then(|| parent.to_path_buf())
+}
+
+fn own_java_version(module_dir: &Path) -> Option<u32> {
     let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
     if let Some(pom) = read("pom.xml") {
         for tag in
@@ -865,7 +919,7 @@ mod tests {
         zip.finish().unwrap();
         let jdk = jdk_at(&home).expect("JDK 6 has no release file");
         assert_eq!(jdk.major, 6);
-        assert_eq!(jdk.home, dunce::canonicalize(&home).unwrap());
+        assert_eq!(jdk.home, ide_core::canonicalize(&home).unwrap());
     }
 
     fn test_jdk(root: &Path, major: u32, name: &str) -> Jdk {
@@ -881,8 +935,62 @@ mod tests {
         // `jdk_at` reports the canonical home; `configure_jdtls` writes it to
         // JAVA_HOME, so tests compare against the same real path (macOS
         // /var→/private/var, Windows 8.3 short names).
-        let home = dunce::canonicalize(home).unwrap();
+        let home = ide_core::canonicalize(home).unwrap();
         Jdk { major, home }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gradle_import_workspace_follows_the_effective_jvm() {
+        use ide_core::settings::{GradleDistribution, Settings};
+
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        std::fs::write(root.join("build.gradle"), "plugins { id 'java' }").unwrap();
+        let eight = test_jdk(root, 8, "jdk8");
+        let latest = test_jdk(root, 25, "jdk25");
+        let link = root.join("gradle");
+        let switch = |version: &str| {
+            let home = root.join(format!("gradle-{version}"));
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::create_dir_all(home.join("lib")).unwrap();
+            std::fs::write(home.join("bin/gradle"), "").unwrap();
+            std::fs::write(home.join(format!("lib/gradle-launcher-{version}.jar")), "").unwrap();
+            if link.exists() {
+                std::fs::remove_file(&link).unwrap();
+            }
+            std::os::unix::fs::symlink(home, &link).unwrap();
+        };
+        let workspace = |jdk: &Jdk, override_jvm: Option<&Jdk>, custom: bool| {
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            if custom {
+                cfg.args = vec!["-data".into(), "/custom".into()];
+            }
+            let mut settings = Settings::default();
+            settings.languages.java.jdk = jdk.home.display().to_string();
+            let gradle = &mut settings.languages.java.gradle;
+            gradle.distribution = GradleDistribution::Local;
+            gradle.home = link.display().to_string();
+            if let Some(jvm) = override_jvm {
+                gradle.jvm = jvm.home.display().to_string();
+            }
+            crate::apply::configure_gradle_runtime(&mut cfg, root, root, &settings);
+            assert_eq!(
+                cfg.settings.as_ref().unwrap()["java"]["import"]["gradle"]["java"]["home"],
+                json!(override_jvm.unwrap_or(jdk).home)
+            );
+            configure_jdtls(&mut cfg, root, root, &[], Some(jdk), None, 25, &[], None);
+            cfg.args.windows(2).find(|a| a[0] == "-data").unwrap()[1].clone()
+        };
+
+        switch("8.14.7");
+        let old = workspace(&eight, None, false);
+        switch("9.9.4");
+        let new = workspace(&latest, None, false);
+        assert_ne!(old, new, "Buildship retains the previous Java home in the workspace");
+        assert_eq!(new, workspace(&latest, None, false));
+        assert_eq!(new, workspace(&eight, Some(&latest), false));
+        assert_eq!(workspace(&latest, None, true), "/custom");
     }
 
     #[test]
@@ -1337,7 +1445,7 @@ echo 'openjdk version 1.8'
         configure_jdtls(&mut plain, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
         let data = |c: &LanguageServerConfig| c.args[c.args.iter().position(|a| a == "-data").unwrap() + 1].clone();
         assert_ne!(data(&cfg), data(&plain), "a separate workspace, so everything is rebuilt with the agent");
-        let patched = Path::new("/managed/lombok-1.18.48-openidea.3.jar");
+        let patched = Path::new("/managed/lombok-1.18.48-openidea.4.jar");
         let mut fixed = jdtls();
         configure_jdtls(
             &mut fixed,
@@ -1361,7 +1469,7 @@ echo 'openjdk version 1.8'
             None,
             JDTLS_MIN_JAVA,
             &[],
-            Some(Path::new("/managed/lombok-1.18.48-openidea.2.jar")),
+            Some(Path::new("/managed/lombok-1.18.48-openidea.3.jar")),
         );
         assert_ne!(
             data(&previous),
@@ -1524,8 +1632,8 @@ echo 'openjdk version 1.8'
         std::fs::write(bundle.join("bin").join(crate::exe("java")), "").unwrap();
         add_jdk_root(&tmp.path().join("jdks"));
         let found = rescan_jdks();
-        let home = dunce::canonicalize(&home).unwrap();
-        let bundle = dunce::canonicalize(&bundle).unwrap();
+        let home = ide_core::canonicalize(&home).unwrap();
+        let bundle = ide_core::canonicalize(&bundle).unwrap();
         assert!(found.iter().any(|j| j.home == home && j.major == 25), "{found:?}");
         assert!(found.iter().any(|j| j.home == bundle && j.major == 21), "{found:?}");
         assert!(is_downloaded(&home) && !is_downloaded(Path::new("/elsewhere")));
@@ -1540,7 +1648,7 @@ echo 'openjdk version 1.8'
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.9\"\nIMPLEMENTOR=\"Acme\"\n").unwrap();
         std::fs::write(home.join("bin").join(crate::exe("java")), "").unwrap();
-        let home = dunce::canonicalize(&home).unwrap();
+        let home = ide_core::canonicalize(&home).unwrap();
         set_added_jdks([bundle.clone()]);
         assert!(installed_jdks().iter().any(|j| j.home == home && j.major == 17));
         assert!(is_added(&home));
@@ -1656,6 +1764,93 @@ echo 'openjdk version 1.8'
     }
 
     #[test]
+    fn project_java_version_inherits_from_the_parent_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>shop-parent</artifactId><properties><maven.compiler.source>17</maven.compiler.source></properties></project>",
+        )
+        .unwrap();
+        let module = root.join("shop-web");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId></parent><artifactId>shop-web</artifactId></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(17));
+
+        // A parent from elsewhere (spring-boot-starter-parent) is not the pom one folder up.
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+
+        // Nor when the pom above has that same parent itself, or the module asks for the repository's.
+        let above = std::fs::read_to_string(root.join("pom.xml")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            above.replacen(
+                "<project>",
+                "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent>",
+                1,
+            ),
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId><relativePath/></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+
+        // `relativePath` says where the parent is; poms naming each other end the search.
+        let nested = root.join("services/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId><relativePath>../../pom.xml</relativePath></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&nested), Some(17));
+        let (a, b) = (root.join("a"), root.join("b"));
+        for (dir, id, parent) in [(&a, "a", "b"), (&b, "b", "a")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(
+                dir.join("pom.xml"),
+                format!("<project><parent><artifactId>{parent}</artifactId><relativePath>../{parent}</relativePath></parent><artifactId>{id}</artifactId></project>"),
+            )
+            .unwrap();
+        }
+        assert_eq!(project_java_version(&a), None);
+
+        // A module that sets its own version keeps it.
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId></parent><properties><java.version>21</java.version></properties></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(21));
+
+        // A Gradle subproject takes the toolchain of the build above it.
+        let gradle = tmp.path().join("gradle");
+        let app = gradle.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(gradle.join("settings.gradle.kts"), "include(\"app\")").unwrap();
+        std::fs::write(
+            gradle.join("build.gradle.kts"),
+            "java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }",
+        )
+        .unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "plugins { java }").unwrap();
+        assert_eq!(project_java_version(&app), Some(21));
+    }
+
+    #[test]
     fn project_java_versions() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1750,7 +1945,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.20.1",
+        "1.23.0",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }
@@ -1772,6 +1967,16 @@ pub fn junit_runner_jar(data_dir: &Path) -> Option<PathBuf> {
         "junit-runner",
         "1.0.0",
         include_bytes!("../../../java/junit-runner/openidea-junit-runner.jar"),
+    )
+}
+
+/// Extracts the Android preview host helper (`java/android-preview`) into the application's data directory.
+pub fn android_preview_jar(data_dir: &Path) -> Option<PathBuf> {
+    install_bundle(
+        data_dir,
+        "android-preview",
+        "1.0.0",
+        include_bytes!("../../../java/android-preview/openidea-android-preview.jar"),
     )
 }
 
@@ -1878,7 +2083,7 @@ pub fn jvm_inspect_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "jvm-inspect",
-        "1.2.0",
+        "1.3.0",
         include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"),
     )
 }
@@ -1974,7 +2179,7 @@ mod usages_bundle_tests {
             std::fs::write(dir.path().join(name), b"old").unwrap();
         }
         let jar = super::jvm_inspect_bundle(dir.path()).unwrap();
-        assert_eq!(jar, dir.path().join("jvm-inspect-1.2.0.jar"));
+        assert_eq!(jar, dir.path().join("jvm-inspect-1.3.0.jar"));
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"));
         assert!(!dir.path().join("jvm-inspect-0.9.0.jar").exists());
         assert_eq!(std::fs::read(dir.path().join("java-usages-1.7.0.jar")).unwrap(), b"old");
@@ -1987,5 +2192,16 @@ mod usages_bundle_tests {
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn android_preview_jar_installs_and_matches_embedded_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = super::android_preview_jar(dir.path()).unwrap();
+        assert_eq!(jar, dir.path().join("android-preview-1.0.0.jar"));
+        assert_eq!(
+            std::fs::read(&jar).unwrap(),
+            include_bytes!("../../../java/android-preview/openidea-android-preview.jar")
+        );
     }
 }

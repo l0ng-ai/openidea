@@ -1,7 +1,7 @@
 use crate::common;
 
 use ide_core::{ChangeSet, RequestId, TextChange};
-use ide_host::{Host, ops};
+use ide_host::{Host, ops, ops::project::WorkspaceCreated};
 use ide_workspace::workspace::Workspace;
 use std::{
     sync::{Arc, Mutex},
@@ -16,7 +16,7 @@ async fn java_launch_builds_the_owning_workspace_reactor() {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let config_dir = base.join("config");
     let primary = base.join("primary");
     let sibling = base.join("spring");
@@ -41,11 +41,11 @@ async fn java_launch_builds_the_owning_workspace_reactor() {
 set -eu
 printf '%s\n' "$*" >> calls
 mkdir -p app/target/classes
-case " $* " in *" test-compile "*) mkdir -p app/target/test-classes;; esac
+case " $* " in *" process-test-classes "*) mkdir -p app/target/test-classes;; esac
 scope=runtime
 for arg in "$@"; do
   case "$arg" in
-    -Dmdep.includeScope=*) scope="${arg#*=}";;
+    -DincludeScope=*) scope="${arg#*=}";;
   esac
 done
 for arg in "$@"; do
@@ -93,9 +93,9 @@ done
             "main",
             module,
             test,
-            false,
             BuildPolicy::Make,
             RequestId::next(),
+            false,
             channel,
         )
         .await
@@ -129,7 +129,7 @@ done
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn linked_projects_share_navigation_but_keep_files_repositories_and_run_directories() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let roots = vec![base.join("frontend"), base.join("backend")];
     for (index, root) in roots.iter().enumerate() {
         std::fs::create_dir(root).unwrap();
@@ -219,7 +219,7 @@ async fn linked_projects_share_navigation_but_keep_files_repositories_and_run_di
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_attached_inside_the_root_is_searched_and_indexed_once() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("app");
     // `.wt/feature` is its own repository, which the outer one ignores; `lib` is not ignored.
     let (ignored, covered) = (root.join(".wt/feature"), root.join("lib"));
@@ -273,7 +273,7 @@ async fn a_project_attached_inside_the_root_is_searched_and_indexed_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn python_effective_interpreter_falls_back_to_the_primary_project() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let primary = base.join("primary");
     let venv_python =
         if cfg!(windows) { primary.join(".venv/Scripts/python.exe") } else { primary.join(".venv/bin/python") };
@@ -323,7 +323,7 @@ async fn python_effective_interpreter_falls_back_to_the_primary_project() {
 async fn php_language_level_follows_the_member_of_the_file() {
     use ide_sdk::php::{PhpLanguageLevel, PhpLevelSource};
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (api, legacy) = (base.join("api"), base.join("legacy"));
     for (member, composer) in [
         (&api, r#"{"require": {"php": "^7.4"}}"#),
@@ -363,7 +363,7 @@ async fn php_language_level_follows_the_member_of_the_file() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn build_tool_availability_follows_workspace_members_and_trust() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let members: Vec<_> = ["first", "second"].into_iter().map(|name| base.join(name)).collect();
     for member in &members {
         std::fs::create_dir(member).unwrap();
@@ -394,7 +394,7 @@ async fn build_tool_availability_follows_workspace_members_and_trust() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attach_and_detach_preserve_the_primary_project_session() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let roots = vec![base.join("primary"), base.join("other")];
     for root in &roots {
         std::fs::create_dir(root).unwrap();
@@ -517,7 +517,7 @@ async fn attach_and_detach_preserve_the_primary_project_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attached() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let primary = base.join("primary");
     let moved_to = base.join("sapp");
     let gone = moved_to.join("sapp");
@@ -548,4 +548,231 @@ async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attache
     ops::project::save_workspace(&host, "main", "primary", vec![primary.clone()]).unwrap();
     ops::project::attach_workspace(&host, "main", &moved_to).unwrap();
     assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary, moved_to]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_create_without_replace_keeps_the_protocol_five_path_or_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("shop");
+    let legacy = || ops::project::workspace_create(&host, root.clone(), "Shop".into(), vec![], None);
+    let result = legacy().await.unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), serde_json::to_value(ide_core::IpcPath(root.clone())).unwrap());
+    assert_eq!(legacy().await.unwrap_err().message, "This folder already contains a workspace");
+    let exists = create(&host, &root, "Shop", &[], false).await.unwrap();
+    assert_eq!(serde_json::to_value(exists).unwrap()["workspace"]["name"], "Shop");
+}
+
+/// Creates at `path` with the New Workspace command.
+async fn create(
+    host: &Arc<Host>,
+    path: &std::path::Path,
+    name: &str,
+    projects: &[&std::path::PathBuf],
+    replace: bool,
+) -> ide_core::IdeResult<WorkspaceCreated> {
+    let projects = projects.iter().map(|p| p.to_path_buf()).collect();
+    ops::project::workspace_create(host, path.to_path_buf(), name.into(), projects, Some(replace)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let [storefront, billing, notifications] = ["storefront", "billing", "notifications"].map(|name| {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    for path in [&storefront, &billing] {
+        host.trust.decide(path, true, false).unwrap();
+    }
+    let root = base.join("shop");
+    let file = root.join(ide_workspace::workspace::FILE);
+
+    let created = create(&host, &root, "Shop", &[&storefront, &billing], false).await.unwrap();
+    assert_eq!(created, WorkspaceCreated::Created(root.clone().into()));
+    let stored = std::fs::read(&file).unwrap();
+    let workspace = Workspace::load(&root).unwrap().unwrap();
+
+    // The second create names what is there and leaves the file alone.
+    let exists = |open| WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open };
+    assert_eq!(create(&host, &root, "Other", &[&notifications], false).await.unwrap(), exists(false));
+    assert_eq!(std::fs::read(&file).unwrap(), stored);
+
+    // A window has it: replacing would change the workspace under that window.
+    host.trust.decide(&notifications, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    assert_eq!(create(&host, &root, "Other", &[&notifications], true).await.unwrap(), exists(true));
+    assert_eq!(std::fs::read(&file).unwrap(), stored);
+    host.close_project("main");
+
+    let replaced = create(&host, &root, "Other", &[&storefront, &notifications], true).await.unwrap();
+    assert_eq!(replaced, WorkspaceCreated::Created(root.clone().into()));
+    let workspace = Workspace::load(&root).unwrap().unwrap();
+    assert_eq!((workspace.name.as_str(), workspace.projects), ("Other", vec![storefront, notifications]));
+    assert!(billing.is_dir());
+
+    // Removed between the question and the answer: created as new.
+    std::fs::remove_file(&file).unwrap();
+    create(&host, &root, "Again", &[], true).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().name, "Again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_workspace_takes_only_trusted_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let [trusted, undecided, restricted] = ["trusted", "undecided", "restricted"].map(|name| {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    host.trust.decide(&trusted, true, false).unwrap();
+    host.trust.decide(&restricted, false, false).unwrap();
+    let root = base.join("workspace");
+
+    for project in [&undecided, &restricted] {
+        // `None`: a client that does not know `replace`.
+        for replace in [Some(false), Some(true), None] {
+            let projects = vec![trusted.clone(), project.clone()];
+            let error = ops::project::workspace_create(&host, root.clone(), "W".into(), projects, replace);
+            assert_eq!(error.await.unwrap_err().message, "Trust the project before attaching it");
+            assert!(!root.exists(), "nothing is written");
+        }
+    }
+    let missing = base.join("missing");
+    let error = create(&host, &root, "W", &[&trusted, &missing], false).await.unwrap_err();
+    assert_eq!(error.message, format!("Project folder does not exist: {}", missing.display()));
+
+    create(&host, &root, "W", &[&trusted], false).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [trusted]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_workspace_requires_trust_only_for_the_projects_it_gains() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let (kept, added) = (base.join("kept"), base.join("added"));
+    for path in [&kept, &added] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("workspace");
+    Workspace::save(&root, "W", vec![kept.clone()], true).unwrap();
+    host.trust.decide(&root, true, false).unwrap();
+
+    let error = create(&host, &root, "W", &[&kept, &added], true).await.unwrap_err();
+    assert_eq!(error.message, "Trust the project before attaching it");
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&kept));
+
+    host.trust.decide(&added, true, false).unwrap();
+    create(&host, &root, "W", &[&kept, &added], true).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [kept, added]);
+}
+
+/// An agent or a phone can hold the workspace with no window showing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workspace_held_without_a_window_is_replaced_and_refreshed() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let (old, new) = (base.join("old"), base.join("new"));
+    for path in [&old, &new] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("member.txt"), "").unwrap();
+    }
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("workspace");
+    Workspace::save(&root, "W", vec![old.clone()], true).unwrap();
+    for path in [&root, &old, &new] {
+        host.trust.decide(path, true, false).unwrap();
+    }
+    let project = host.open_project("main", &root).unwrap();
+    let held = host.retain_project(&project);
+    host.close_project("main");
+    let indexed = |member: &std::path::Path| {
+        assert!(project.index.wait_idle(Duration::from_secs(10)));
+        project.index.find_files("member.txt", 10).iter().map(|f| f.path.starts_with(member)).collect::<Vec<_>>()
+    };
+    assert_eq!(indexed(&old), [true]);
+
+    let created = create(&host, &root, "W", &[&new], true).await.unwrap();
+    assert_eq!(created, WorkspaceCreated::Created(root.into()));
+    assert_eq!(indexed(&new), [true]);
+    host.close_project(&held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_never_replaces_attachments_or_an_unreadable_workspace_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let (root, other) = (base.join("primary"), base.join("other"));
+    for path in [&root, &other] {
+        std::fs::create_dir(path).unwrap();
+    }
+    Workspace::attach(&root, "Primary", vec![root.clone(), other.clone()]).unwrap();
+    let file = root.join(ide_workspace::workspace::FILE);
+    let attached = std::fs::read_to_string(&file).unwrap();
+    for (stored, message) in [
+        (attached.as_str(), "This folder is a project with attached projects."),
+        (r#"{"version": 1,"#, "Cannot read the workspace file "),
+        (r#"{"version": 2, "name": "Newer", "projects": []}"#, "Unsupported workspace version"),
+    ] {
+        std::fs::write(&file, stored).unwrap();
+        for replace in [false, true] {
+            let error = create(&host, &root, "New", &[&other], replace).await.unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), stored);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn display_name_matches_project_info_across_project_and_workspace_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let (primary, other, third, container) =
+        (base.join("primary"), base.join("other"), base.join("third"), base.join("container"));
+    for dir in [&primary, &other, &third] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let host = Host::new(common::host_config(&base));
+    for dir in [&primary, &other, &third] {
+        host.trust.decide(dir, true, false).unwrap();
+    }
+
+    // Plain folder project.
+    let project = host.open_project("main", &primary).unwrap();
+    assert_eq!(ops::project::display_name(&project), "primary");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    // Custom project name via rename.
+    ops::project::rename(&host, "main", "Core App").unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    // Attached workspace with 2 and 3 members (including custom member name).
+    ide_workspace::SettingsStore::load(&base.join("config"), Some(&other))
+        .set(ide_workspace::SettingsScope::Project, "general.projectName", serde_json::json!("Companion"))
+        .unwrap();
+    ops::project::attach_workspace(&host, "main", &other).unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App, Companion");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    ops::project::attach_workspace(&host, "main", &third).unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App, Companion...");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+    host.close_project("main");
+
+    // Container workspace.
+    Workspace::save(&container, "Full Stack", vec![primary.clone(), other.clone()], true).unwrap();
+    host.trust.decide(&container, true, false).unwrap();
+    let ws_project = host.open_project("main", &container).unwrap();
+    assert_eq!(ops::project::display_name(&ws_project), "Full Stack");
+    assert_eq!(ops::project::display_name(&ws_project), ops::project::info(&ws_project).display_name);
+    host.close_project("main");
 }
