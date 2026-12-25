@@ -81,7 +81,7 @@ import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import { canDrop, type DbObjectRef } from "./objects";
+import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatted } from "./sql/format";
@@ -1907,8 +1907,15 @@ export function consoleSource(path: string): string | null {
   return s.sources.length === 1 ? (s.sources[0]!.id ?? null) : null;
 }
 
+function lacksConsole(id: string): boolean {
+  if (runsSql(sourceById(id)?.driver)) return false;
+  notifications().notify({ level: "info", title: "MongoDB data sources have no query console yet" });
+  return true;
+}
+
 /** Opens (creating it on first use) the query console of data source `id`, switched to `schema` if given. */
 export async function openConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const path = await call(commands.dbConsolePath(id));
     if (!(await rebindConsole(path, id))) return;
@@ -1934,6 +1941,7 @@ export async function openConsoleFile(id: string, path: string, schema?: string)
 
 /** Creates and opens another query console of data source `id` (DataGrip's New › Query Console). */
 export async function newConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const before = new Set(await consoleFiles(id));
     const after = await call(commands.dbConsoles(id, true));
