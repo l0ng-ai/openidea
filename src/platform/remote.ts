@@ -86,12 +86,47 @@ export function encodeArgs(args: unknown): { json: string; channels: Map<number,
   return { json: JSON.stringify(plain), channels };
 }
 
-export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+/** Runs `cmd` on a server through the desktop command `via`, which takes `target` too. */
+async function invokeVia(
+  via: string,
+  target: Record<string, unknown>,
+  cmd: string,
+  args?: InvokeArgs,
+  options?: InvokeOptions,
+) {
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
-  const result = await invokeLocal<string>("remote_invoke", { cmd, args: json, onChannel }, options);
-  const value = JSON.parse(result);
+  return JSON.parse(await invokeLocal<string>(via, { ...target, cmd, args: json, onChannel }, options));
+}
+
+/** Keep in step with `NEW_PROJECT_COMMANDS` in `remote_dev.rs`. */
+const NEW_PROJECT_COMMANDS = new Set([
+  "cancel_request",
+  "scaffold_catalog",
+  "scaffold_create",
+  "scaffold_free_name",
+  "scaffold_options",
+  "scaffold_requirements",
+  "scaffold_target_taken",
+  "sdk_detect",
+]);
+
+/**
+ * Runs the New Project window's commands in WSL distribution `distro`, or on this machine again
+ * (`null`). Only for that window: it has no remote session whose route this would replace.
+ */
+export function routeNewProject(distro: string | null) {
+  setInvokeRoute(
+    distro === null
+      ? null
+      : (cmd, args, options) =>
+          NEW_PROJECT_COMMANDS.has(cmd) ? invokeVia("remote_new_project_invoke", { distro }, cmd, args, options) : null,
+  );
+}
+
+export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  const value = await invokeVia("remote_invoke", {}, cmd, args, options);
   // Released servers predating independent Gradle builds return a single build.
   if (BUILD_MODEL_COMMANDS.has(cmd) && value?.gradle && !Array.isArray(value.gradle)) {
     value.gradle = [value.gradle];

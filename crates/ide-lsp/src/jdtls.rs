@@ -228,6 +228,20 @@ pub(crate) fn source_paths_removed(
         && crate::handler::all_settings(next).pointer("/java/project/sourcePaths").is_none()
 }
 
+pub(crate) fn maven_settings_changed(
+    current: &ide_language::LanguageServerConfig,
+    next: &ide_language::LanguageServerConfig,
+) -> bool {
+    if current.name != SERVER {
+        return false;
+    }
+    let before = crate::handler::all_settings(current);
+    let after = crate::handler::all_settings(next);
+    ["/java/maven/updateSnapshots", "/java/maven/downloadSources", "/java/configuration/maven/userSettings"]
+        .iter()
+        .any(|path| before.pointer(path) != after.pointer(path))
+}
+
 pub(crate) fn source_trigger(root: &Path, paths: &[Value]) -> Option<PathBuf> {
     for path in paths.iter().filter_map(Value::as_str) {
         // Runs can start jdtls without an editor. Invisible-project import still
@@ -2053,6 +2067,36 @@ mod tests {
         let initial = other.clone();
         configure_source_paths(&mut other, Some(vec!["custom".into()]));
         assert_eq!(other, initial);
+    }
+
+    #[test]
+    fn maven_settings_change_requires_restart() {
+        let mut current = java_config();
+        current.settings = Some(json!({
+            "java": {
+                "maven": { "downloadSources": false, "updateSnapshots": false },
+                "configuration": { "maven": { "userSettings": "/a/settings.xml" } }
+            }
+        }));
+        let unchanged = current.clone();
+        assert!(!maven_settings_changed(&current, &unchanged));
+
+        let mut snapshots = current.clone();
+        snapshots.settings.as_mut().unwrap()["java"]["maven"]["updateSnapshots"] = json!(true);
+        assert!(maven_settings_changed(&current, &snapshots));
+
+        let mut sources = current.clone();
+        sources.settings.as_mut().unwrap()["java"]["maven"]["downloadSources"] = json!(true);
+        assert!(maven_settings_changed(&current, &sources));
+
+        let mut user_settings = current.clone();
+        user_settings.settings.as_mut().unwrap()["java"]["configuration"]["maven"]["userSettings"] =
+            json!("/b/settings.xml");
+        assert!(maven_settings_changed(&current, &user_settings));
+
+        current.name = "other".into();
+        snapshots.name = "other".into();
+        assert!(!maven_settings_changed(&current, &snapshots));
     }
 
     #[test]
