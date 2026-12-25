@@ -328,6 +328,14 @@ export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter
 export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
 export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
 
+/** Django template block tags that are unclosed, stray or out of place (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_CLOSE_TAG_PRODUCER = "django-close-tag";
+export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
+
+/** Django template one-line comments with an unpaired `{#` or `#}` (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
+export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -774,6 +782,26 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_CLOSE_TAG_INSPECTION,
+    suppressId: "DjangoCloseTag",
+    producer: DJANGO_CLOSE_TAG_PRODUCER,
+    name: "Mismatched opening and closing tags",
+    group: "Django",
+    description:
+      "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_BROKEN_LINE_COMMENT_INSPECTION,
+    suppressId: "DjangoBrokenLineComment",
+    producer: DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
+    name: "Broken line comment",
+    group: "Django",
+    description:
+      "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
     defaultLevel: "warning",
   },
 ];

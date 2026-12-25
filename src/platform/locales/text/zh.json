@@ -16233,5 +16233,14 @@
   "assigned variable": "赋值变量",
   "loop object": "循环对象",
   "loop property": "循环属性",
-  "loop counter": "循环计数器"
+  "loop counter": "循环计数器",
+  "Mismatched opening and closing tags": "不匹配的起始标记和结束标记",
+  "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.": "报告 Django 模板中缺少匹配结束标签的块标签、没有起始标签的结束标签，以及不在接受它们的块中的中间标签（如 {% else %} 或 {% empty %}）。未知的自定义标签以及 {% comment %} 和 {% verbatim %} 块的内容不作提示。",
+  "Broken line comment": "中断的行注释",
+  "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.": "报告 Django 模板中在同一行内以 {# 开始但没有以 #} 结束的单行注释，或没有起始 {# 的结束 #}。{% comment %} 和 {% verbatim %} 块的内容不作提示。",
+  "No closing tag for '{name}' opening tag": "'{name}' 起始标签没有对应的结束标签",
+  "Closing tag without an opening tag": "只有结束标签，没有起始标签",
+  "No opening tag for '{name}'": "'{name}' 没有起始标签",
+  "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
+  "End comment #} without starting {#": "结束注释 #} 没有起始 {#"
 }

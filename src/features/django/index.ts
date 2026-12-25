@@ -23,6 +23,7 @@ import {
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { forgetTemplateLibraries } from "./templatetags";
 import { urlInspectionExtension } from "./urlInspections";
@@ -168,6 +169,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "django.templateVariables",
       extensions: djangoTemplateVariableCompletionExtension,
+    }),
+    registerEditorContribution({
+      id: "django.templateSyntaxInspections",
+      extensions: templateSyntaxInspectionExtension,
     }),
   ];
   if (useProject.getState().project) void checkProject();

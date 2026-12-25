@@ -156,3 +156,17 @@ it("carries the method first argument assignment inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the Django close tag and broken line comment inspections over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoCloseTagInspection" enabled="false" level="WARNING" enabled_by_default="false" />' +
+    '<inspection_tool class="DjangoBrokenLineCommentInspection" enabled="true" level="ERROR" enabled_by_default="true" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-close-tag": { enabled: false, severity: "warning" },
+    "builtin:django-broken-line-comment": { enabled: true, severity: "error" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
