@@ -1266,6 +1266,14 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
+/** Shows the newest commits of the current filters, without loading those before the loaded ones. */
+export async function goToLogTop(id = useGitLog.getState().shownLog): Promise<void> {
+  setViewState(id, { seek: null });
+  await reloadLog({}, id);
+  const first = logState(id).commits[0];
+  if (first && useGitLog.getState().shownLog === id) selectCommit(commitKey(first), true);
+}
+
 /** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
 const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
 
