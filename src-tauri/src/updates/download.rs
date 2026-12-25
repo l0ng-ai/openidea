@@ -1,6 +1,7 @@
 //! Resumable update downloads for the existing install-and-restart flow.
 
 use ide_core::{IdeError, IdeResult};
+use ide_tools::mirror::Candidate;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use std::path::{Path, PathBuf};
@@ -101,6 +102,75 @@ pub(crate) async fn fetch(
 
         return Err(IdeError::unavailable(format!("update download failed with HTTP {status}")));
     }
+}
+
+/// Downloads the package and checks it with `verify`, which returns its bytes. A checkpoint that
+/// mixes two downloads starts over; a host that delivers something else (a mirror's error page, a
+/// stale copy) gives way to the next candidate.
+pub(crate) async fn fetch_verified<T, F: Future<Output = IdeResult<T>>>(
+    client: &Client,
+    mut candidates: Vec<Candidate>,
+    path: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+    verify: impl Fn(PathBuf) -> F,
+) -> IdeResult<T> {
+    let mut attempt = 0;
+    loop {
+        let (served, outcome) = fetch_any(client, &candidates, path, &mut progress).await?;
+        let error = match verify(path.to_owned()).await {
+            Ok(package) => return Ok(package),
+            Err(error) => error,
+        };
+        if outcome.resumed && attempt < 2 {
+            tracing::warn!(%error, "discarding a mixed update checkpoint");
+            tokio::fs::remove_file(path).await?;
+            attempt += 1;
+            continue;
+        }
+        if outcome.total.is_none() && attempt < 2 {
+            tracing::warn!("an update response of unknown length failed verification; resuming");
+            attempt += 1;
+            continue;
+        }
+        if let Some(mirror) = &candidates[served].mirror {
+            ide_tools::mirror::report(mirror, false);
+        }
+        let last = served + 1 == candidates.len();
+        if !last || outcome.resumed || outcome.total.is_some() {
+            tokio::fs::remove_file(path).await?;
+        }
+        if last {
+            return Err(error);
+        }
+        tracing::warn!(url = %candidates[served].url, %error, "discarding an update package that failed verification");
+        candidates.drain(..=served);
+        attempt = 0;
+    }
+}
+
+/// [`fetch`] from each candidate in turn until one delivers, with its index; a partial file one
+/// leaves is resumed by the next. Mirrors that fail move behind the others for later downloads.
+async fn fetch_any(
+    client: &Client,
+    candidates: &[Candidate],
+    path: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> IdeResult<(usize, Outcome)> {
+    let mut failures = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let result = fetch(client, &candidate.url, path, &mut progress).await;
+        if let Some(mirror) = &candidate.mirror {
+            ide_tools::mirror::report(mirror, result.is_ok());
+        }
+        match result {
+            Ok(outcome) => return Ok((index, outcome)),
+            Err(error) => {
+                tracing::warn!(url = %candidate.url, %error, "update download failed");
+                failures.push((candidate, error.message));
+            }
+        }
+    }
+    Err(IdeError::unavailable(crate::commands::window::failure_summary(&failures)))
 }
 
 /// Downloads a full response beside the existing partial file. The old bytes
@@ -242,6 +312,70 @@ mod tests {
         }
         response.push_str("\r\n");
         response.into_bytes().into_iter().chain(body.iter().copied()).collect()
+    }
+
+    /// A rejected candidate falls through to the next; when all fail, each is named.
+    #[tokio::test]
+    async fn the_package_comes_from_the_first_candidate_that_delivers() {
+        let client = ide_http::client::shared().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.part");
+        let (limited, first) = serve(http("429 Too Many Requests", &[("Content-Length", "0")], b""));
+        let (working, second) = serve(http("200 OK", &[("Content-Length", "4")], b"abcd"));
+        let candidates = [
+            Candidate { url: limited, mirror: None },
+            Candidate { url: working, mirror: Some("http://127.0.0.1:9/".into()) },
+        ];
+        let (served, outcome) = fetch_any(&client, &candidates, &path, |_, _| {}).await.unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!((served, outcome), (1, Outcome { resumed: false, total: Some(4) }));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"abcd");
+
+        let (limited, first) = serve(http("429 Too Many Requests", &[("Content-Length", "0")], b""));
+        let (missing, second) = serve(http("404 Not Found", &[("Content-Length", "0")], b""));
+        let candidates = [Candidate { url: limited, mirror: None }, Candidate { url: missing, mirror: None }];
+        let error = fetch_any(&client, &candidates, &dir.path().join("other.part"), |_, _| {}).await.unwrap_err();
+        first.join().unwrap();
+        second.join().unwrap();
+        let parts: Vec<_> = error.message.split("; ").collect();
+        assert_eq!(parts.len(), 2, "{}", error.message);
+        assert!(
+            parts[0].starts_with("127.0.0.1:") && parts[0].ends_with("HTTP 429 Too Many Requests"),
+            "{}",
+            error.message
+        );
+        assert!(parts[1].ends_with("HTTP 404 Not Found"), "{}", error.message);
+    }
+
+    /// A mirror that answers with something else (its error page) gives way to the next candidate.
+    #[tokio::test]
+    async fn a_package_that_fails_verification_comes_from_the_next_candidate() {
+        let client = ide_http::client::shared().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.part");
+        let verify = |path: PathBuf| async move {
+            let bytes = tokio::fs::read(path).await?;
+            if bytes == b"abcd" { Ok(bytes) } else { Err(IdeError::internal("signature mismatch")) }
+        };
+        let (page, first) = serve(http("200 OK", &[("Content-Length", "6")], b"<html>"));
+        let (working, second) = serve(http("200 OK", &[("Content-Length", "4")], b"abcd"));
+        let candidates = vec![
+            Candidate { url: page, mirror: Some("http://127.0.0.1:7/".into()) },
+            Candidate { url: working, mirror: None },
+        ];
+        let bytes = fetch_verified(&client, candidates, &path, |_, _| {}, verify).await.unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(bytes, b"abcd");
+
+        let (page, only) = serve(http("200 OK", &[("Content-Length", "6")], b"<html>"));
+        let candidates = vec![Candidate { url: page, mirror: None }];
+        let other = dir.path().join("other.part");
+        let error = fetch_verified(&client, candidates, &other, |_, _| {}, verify).await.unwrap_err();
+        only.join().unwrap();
+        assert!(error.message.contains("signature mismatch"), "{}", error.message);
+        assert!(!other.exists(), "a rejected package is not kept");
     }
 
     /// Drops a body early, then resumes from the bytes already on disk.

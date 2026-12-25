@@ -37,14 +37,14 @@ pub fn run(identifier: &str) -> Option<i32> {
     })
 }
 
-/// The desktop entry starts `openidea` and `openidea --new-window` by name, so the command
-/// installed in `~/.local/bin` receives them when it shadows the packaged `/usr/bin/openidea`.
-/// Those launches, the bare one only when no terminal is attached, go to the app itself.
+/// The desktop entry starts `openidea`, `openidea --new-window` and `openidea <link>` by name, so the
+/// command installed in `~/.local/bin` receives them when it shadows the packaged `/usr/bin/openidea`.
+/// Those launches, the bare one and a link only when no terminal is attached, go to the app itself.
 #[cfg(any(target_os = "linux", test))]
 fn desktop_entry_launch(args: &[String], terminal: bool) -> bool {
     match args {
         [] => !terminal,
-        [flag] => flag == "--new-window",
+        [arg] => arg == "--new-window" || (!terminal && ide_cli::link::is_registered(arg)),
         _ => false,
     }
 }
@@ -66,6 +66,7 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     let command = args::parse(args, &cwd)?;
     let diff = matches!(command, Command::Diff(_));
     let new_window = matches!(command, Command::OpenInNewWindow(_));
+    let link = if let Command::Link(link) = &command { Some(link.clone()) } else { None };
     let targets = match command {
         Command::Help => {
             print!("{}", args::USAGE);
@@ -77,9 +78,10 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         Command::Open(targets) | Command::OpenInNewWindow(targets) | Command::Diff(targets) => targets,
+        Command::Link(_) => Vec::new(),
     };
     let socket = socket::socket_path(identifier).ok_or("no cache directory for the OpenIDEA socket")?;
-    let request = Request { diff, new_window, ..Request::open(targets) };
+    let request = Request { diff, new_window, link, ..Request::open(targets) };
     let response = match socket::send(&socket, &request) {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             start_app()?;
@@ -142,6 +144,12 @@ pub fn serve(app: &AppHandle, identifier: &str) {
     let Some(socket) = socket::socket_path(identifier) else { return };
     let app = app.clone();
     let served = socket::serve(&socket, move |request| {
+        if let Some(link) = request.link {
+            return match crate::windows::open_link(&app, link) {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error { message: e.message },
+            };
+        }
         let handle = app.clone();
         match app.run_on_main_thread(move || {
             if request.diff {
@@ -207,5 +215,10 @@ mod tests {
         assert!(desktop_entry_launch(&args(&["--new-window"]), false));
         assert!(!desktop_entry_launch(&args(&["--new-window", "project"]), true));
         assert!(!desktop_entry_launch(&args(&["project"]), false));
+        // A link clicked in a browser, whose errors the app shows; a terminal prints them itself.
+        let link = "openidea://open?ssh=devbox&project=/srv/app";
+        assert!(desktop_entry_launch(&args(&[link]), false));
+        assert!(!desktop_entry_launch(&args(&[link]), true));
+        assert!(!desktop_entry_launch(&args(&["ssh://devbox/srv/app"]), false));
     }
 }

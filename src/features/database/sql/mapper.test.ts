@@ -53,4 +53,20 @@ describe("MyBatis mapper SQL", () => {
     expect(inEmbeddedSql(sql, MAPPER.indexOf("last_insert_id"))).toBe(false);
     expect(inEmbeddedSql(sql, MAPPER.indexOf("from old"))).toBe(false);
   });
+
+  it("leaves the inside of a parameter out of the SQL", () => {
+    const at = (body: string) => {
+      const doc = `<mapper namespace="m"><select id="a">${body}</select></mapper>`;
+      return inEmbeddedSql(mapperSql(doc.replace("|", "")), doc.indexOf("|"));
+    };
+    expect(at("select a from t where id = |#{id}")).toBe(true);
+    expect(at("select a from t where id = #{|id}")).toBe(false);
+    expect(at("select a from t where id = #{id|}")).toBe(false);
+    expect(at("select a from t where id = #{id}|")).toBe(true);
+    expect(at("select a from t order by ${|}")).toBe(false);
+    // Not closed yet, as while typing.
+    expect(at("select a from t where id = #{|")).toBe(false);
+    expect(at("select a from t where id = #{na|")).toBe(false);
+    expect(at("<![CDATA[select a from t where id < #{na|}]]>")).toBe(false);
+  });
 });

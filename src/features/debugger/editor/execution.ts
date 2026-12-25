@@ -17,7 +17,6 @@ import {
 } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
-import { showHint } from "@/editor/lsp/hint";
 import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
@@ -25,7 +24,7 @@ import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowS
 import { tx } from "@/platform/i18n";
 import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
 import { formatStringVariables } from "./rustFormat";
-import { valueHint } from "./valueTooltip";
+import { showQuickValue } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 /** How far above the execution point inline values are shown. */
@@ -204,10 +203,7 @@ class InlineValues extends WidgetType {
         const session = activeSession();
         if (!session || session.status !== "paused") return;
         const pos = view.posAtDOM(piece);
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-          pos,
-          timeout: 60_000,
-        });
+        showQuickValue(view, pos, part.name, part.variable, session.id, null);
       });
       span.append(piece);
       if (part.truncated) {
@@ -221,10 +217,7 @@ class InlineValues extends WidgetType {
           const session = activeSession();
           if (!session || session.status !== "paused") return;
           const pos = view.posAtDOM(show);
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-            pos,
-            timeout: 60_000,
-          });
+          showQuickValue(view, pos, part.name, part.variable, session.id, null);
         });
         span.append(show);
       }

@@ -8,7 +8,7 @@ import {
   SettingToggle,
   Toggle,
 } from "../components/Form";
-import { useSetting } from "../components/context";
+import { useBackgroundOption, useSetting } from "../components/context";
 import type { MasterToggleSpec, OptionSpec, PageSpec } from "./spec";
 import styles from "./Pages.module.css";
 
@@ -46,13 +46,15 @@ function Option({ o, disabled }: { o: OptionSpec; disabled?: boolean }) {
 /** A checkbox and its dependent options, indented and disabled while it is unchecked. */
 function ToggleOption({ o, disabled }: { o: Extract<OptionSpec, { kind: "toggle" }>; disabled?: boolean }) {
   const [on] = useSetting<boolean>(o.key);
+  const background = useBackgroundOption(o.hint);
+  const paused = !!o.background && background.disabled;
   return (
     <>
-      <SettingToggle k={o.key} label={o.label} hint={o.hint} disabled={disabled} />
+      <SettingToggle k={o.key} label={o.label} hint={paused ? background.hint : o.hint} disabled={disabled || paused} />
       {o.children && (
         <FormGroup indented>
           {o.children.map((c) => (
-            <Option key={optionKey(c)} o={c} disabled={disabled || !on} />
+            <Option key={optionKey(c)} o={c} disabled={disabled || paused || !on} />
           ))}
         </FormGroup>
       )}

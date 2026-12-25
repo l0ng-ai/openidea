@@ -37,6 +37,7 @@ import {
   goToRef,
   isMine,
   loadMore,
+  goToLogTop,
   loadNewer,
   selectCommit,
   toggleCommitSelection,
@@ -459,6 +460,11 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
       else void goToParent(lead);
       return;
     }
+    if (e.key === "Home" && earlier && !e.shiftKey) {
+      e.preventDefault();
+      void goToLogTop(scope ?? undefined);
+      return;
+    }
     let next: number;
     if (e.key === "ArrowDown") next = Math.min(commits.length - 1, selectedIndex + 1);
     else if (e.key === "ArrowUp") next = Math.max(0, selectedIndex - 1);
@@ -613,9 +619,19 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   return (
     <div className={styles.listWrap}>
       {earlier && (
-        <button type="button" disabled={loading} onClick={() => void loadNewer(scope ?? undefined)}>
-          {tx("Load Newer Commits")}
-        </button>
+        <div className={styles.newer}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={loading}
+            onClick={() => void loadNewer(scope ?? undefined)}
+          >
+            {tx("Load Newer Commits")}
+          </button>
+          <button type="button" className={styles.linkButton} onClick={() => void goToLogTop(scope ?? undefined)}>
+            {tx("Go to Top")}
+          </button>
+        </div>
       )}
       {speedSearch && (
         <div role="status" className={styles.speedSearch}>
