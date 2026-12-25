@@ -1,6 +1,6 @@
 //! Persistence of file records in redb, so a restart only re-parses changed files.
 
-use crate::data::{Containers, FileEntry, FileRecord, IndexData, Span, SpanSymbol, StoredSymbol};
+use crate::data::{Containers, FileRecord, IndexData, NewFile, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
@@ -424,7 +424,7 @@ impl Snapshot {
     }
 
     /// One file without its symbols.
-    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> FileEntry {
+    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> NewFile {
         let meta = self.meta[file];
         let rel = self.rel(file);
         let record = FileRecord {
@@ -434,12 +434,12 @@ impl Snapshot {
             symbols: Vec::new(),
             ignored: meta.ignored,
         };
-        FileEntry::new(root.join(rel), rel.to_owned(), record).0
+        NewFile::new(root.join(rel), rel.to_owned(), record).0
     }
 
     /// Fills an empty index with the snapshot's folders and `files`, each with the number it
     /// has here. The snapshot's text moves into the index; the rest of it is freed.
-    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(FileEntry, usize)>, root: &Path) {
+    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(NewFile, usize)>, root: &Path) {
         let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..self.dirs_len())
             .filter_map(|i| {
                 let rel = self.dir(i);
@@ -454,7 +454,7 @@ impl Snapshot {
         data.load_bulk(files, text, move |i, text| symbols[i].spans(text), dirs);
     }
 
-    pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
+    pub(crate) fn entry(&self, file: usize, root: &Path) -> (NewFile, Vec<StoredSymbol>) {
         let meta = self.meta[file];
         let symbols = self
             .symbol_range(file)
@@ -481,7 +481,7 @@ impl Snapshot {
             })
             .collect();
         let rel = self.rel(file);
-        FileEntry::new(
+        NewFile::new(
             root.join(rel),
             rel.to_owned(),
             FileRecord { mtime: meta.mtime, size: meta.size, hash: meta.hash, symbols, ignored: meta.ignored },
@@ -718,22 +718,24 @@ impl Store {
         snap.symbols.reserve_exact(data.symbol_count as usize);
         // Where each container of the file being written is in `snap.text`.
         let mut containers = Containers::new();
-        for e in data.files.iter().flatten() {
+        for (slot, e) in data.files.iter().enumerate() {
+            let Some(e) = e else { continue };
+            let rel = data.rel_of(slot as u32);
             // Loading joins the saved name to the root, which has to give this file back.
-            if !filter.is_saved_as(&e.path, &e.rel) {
+            if !filter.is_saved_as(&e.path, rel) {
                 // A file of an outside content root is never saved, so it is not one left out.
                 snap.files_left_out |= e.path.starts_with(root);
                 continue;
             }
             containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
-            let dir = e.dir().trim_end_matches('/');
+            let dir = data.dir_of(slot as u32).trim_end_matches('/');
             if !dirs.contains(dir) {
                 dirs.insert(dir.to_owned());
             }
-            snap.rels.push_str(&e.rel);
+            snap.rels.push_str(rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
-            for s in data.symbols_of(e) {
+            for s in data.symbols_of(slot as u32) {
                 let name_start = fit(snap.text.len())?;
                 snap.text.push_str(s.name);
                 let (container_start, container_len) = match s.container {
@@ -766,7 +768,7 @@ impl Store {
                 mtime: e.mtime,
                 size: e.size,
                 hash: e.hash,
-                ignored: e.ignored,
+                ignored: data.ignored_of(slot as u32),
                 sym_end: fit(snap.symbols.len())?,
             });
         }
@@ -1056,7 +1058,7 @@ mod tests {
 
     #[test]
     fn snapshot_roundtrips_and_is_invalidated_by_changes() {
-        use crate::data::{FileEntry, IndexData, StoredSymbol};
+        use crate::data::{IndexData, NewFile, StoredSymbol};
         use ide_core::{Range, SymbolKind};
 
         let dir = tempfile::tempdir().unwrap();
@@ -1076,12 +1078,11 @@ mod tests {
             ..Default::default()
         };
         let mut data = IndexData::default();
-        let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
+        let (entry, symbols) = NewFile::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
         data.insert(entry, symbols);
         // Content roots outside the project root are rescanned, not snapshotted.
         let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
+            NewFile::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
         data.insert(entry, symbols);
         store
             .save_snapshot(&data, &PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]), SystemTime::now())

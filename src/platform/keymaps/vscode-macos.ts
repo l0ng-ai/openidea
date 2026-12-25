@@ -203,6 +203,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.transpose": [],
   "code.cycleCase": [],
   "code.pasteFromHistory": [],
+  "tool.pasteFromHistory": [],
   "code.sortLines": [],
   "code.reverseLines": [],
   "code.uniqueLines": [],

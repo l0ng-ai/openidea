@@ -85,13 +85,23 @@ pub(crate) const SPRING: RouteFiles = RouteFiles {
     skipped: PACKAGES,
     generated: &["target/generated-sources", "build/generated"],
 };
-/// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
-/// modules registering them all do). Django routes: the URLconfs, the lists of patterns they
-/// include and the settings that name the root one.
+/// Flask, FastAPI and Django REST Framework routes: Python sources that import one of them
+/// (blueprints, routers, viewsets and the modules registering them all do). Django routes: the
+/// URLconfs, the lists of patterns they include and the settings that name the root one.
 pub(crate) const PYTHON: RouteFiles = RouteFiles {
     extensions: &["py"],
     rules: &[RouteRule {
-        words: &["flask", "fastapi", "urlpatterns", "django.urls", "django.conf.urls", "ROOT_URLCONF"],
+        words: &[
+            "flask",
+            "fastapi",
+            "rest_framework",
+            "ViewSet",
+            ".register",
+            "urlpatterns",
+            "django.urls",
+            "django.conf.urls",
+            "ROOT_URLCONF",
+        ],
         owners: &[],
     }],
     skipped: PACKAGES,
@@ -452,6 +462,15 @@ mod tests {
         write("shop/models.py", "from django.db import models\n");
         write("shop/settings.py", "ROOT_URLCONF = \"shop.urls\"\n");
         write("shop/urls.py", "from django.urls import path\nurlpatterns = []\n");
+        write("shop/views.py", "from rest_framework import viewsets\nclass ItemViewSet(viewsets.ModelViewSet): ...\n");
+        write(
+            "shop/child.py",
+            "from .base import BaseViewSet\nclass ChildViewSet(BaseViewSet):\n    lookup_field = \"slug\"\n",
+        );
+        write(
+            "shop/routes.py",
+            "from .routers import router\nfrom .views import ItemViewSet\nrouter.register(r\"items\", ItemViewSet)\n",
+        );
         write("util.py", "import os\n");
         write("venv/lib/python3.12/site-packages/flask/app.py", "import flask\n");
         let files = sources_in(tmp.path(), &[], PYTHON);
@@ -459,7 +478,18 @@ mod tests {
             .iter()
             .map(|f| f.path.0.strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
             .collect();
-        assert_eq!(names, ["api/routers/items.py", "app.py", "shop/settings.py", "shop/urls.py"]);
+        assert_eq!(
+            names,
+            [
+                "api/routers/items.py",
+                "app.py",
+                "shop/child.py",
+                "shop/routes.py",
+                "shop/settings.py",
+                "shop/urls.py",
+                "shop/views.py"
+            ]
+        );
     }
 
     #[test]
