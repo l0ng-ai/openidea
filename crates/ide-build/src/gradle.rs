@@ -590,8 +590,8 @@ fn claim(
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
-pub fn reported_source_roots(
-    reported: &[ReportedProject],
+pub fn reported_source_roots<'a>(
+    reported: impl IntoIterator<Item = &'a ReportedProject>,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
