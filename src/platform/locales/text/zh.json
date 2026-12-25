@@ -16261,5 +16261,14 @@
   "Argument '{name}' does not match the URL pattern": "参数 '{name}' 与 URL 模式不匹配",
   "Assignment can be replaced with operator assignment": "赋值可以替换为复合赋值运算符",
   "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.": "报告在二元表达式左侧重复其目标的赋值，例如 x = x + 1，并提供替换为复合赋值 x += 1 的修复。支持 +、-、*、/、%、**、<<、>>、>>>、&、| 和 ^。目标必须是变量或 obj.count、this.total 之类的简单属性访问，不能包含函数调用、计算属性、可选链或类型断言，且二元表达式必须以同一目标开头。右侧重新赋值目标或其基对象的赋值、表达式内部含注释的代码以及不完整的代码不报告。比较运算以及 &&、|| 和 ?? 不报告。",
-  "Replace '=' with '{op}='": "将“=”替换为“{op}=”"
+  "Replace '=' with '{op}='": "将“=”替换为“{op}=”",
+  "Mismatched opening and closing tags": "不匹配的起始标记和结束标记",
+  "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.": "报告 Django 模板中缺少匹配结束标签的块标签、没有起始标签的结束标签，以及不在接受它们的块中的中间标签（如 {% else %} 或 {% empty %}）。未知的自定义标签以及 {% comment %} 和 {% verbatim %} 块的内容不作提示。",
+  "Broken line comment": "中断的行注释",
+  "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.": "报告 Django 模板中在同一行内以 {# 开始但没有以 #} 结束的单行注释，或没有起始 {# 的结束 #}。{% comment %} 和 {% verbatim %} 块的内容不作提示。",
+  "No closing tag for '{name}' opening tag": "'{name}' 起始标签没有对应的结束标签",
+  "Closing tag without an opening tag": "只有结束标签，没有起始标签",
+  "No opening tag for '{name}'": "'{name}' 没有起始标签",
+  "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
+  "End comment #} without starting {#": "结束注释 #} 没有起始 {#"
 }

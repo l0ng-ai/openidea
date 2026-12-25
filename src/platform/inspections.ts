@@ -334,6 +334,13 @@ export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-p
  */
 export const DJANGO_URL_ARGUMENTS_PRODUCER = "django-url-arguments";
 export const DJANGO_URL_ARGUMENTS_INSPECTION = "builtin:django-url-arguments";
+/** Django template block tags that are unclosed, stray or out of place (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_CLOSE_TAG_PRODUCER = "django-close-tag";
+export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
+
+/** Django template one-line comments with an unpaired `{#` or `#}` (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
+export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -842,6 +849,26 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.",
     defaultLevel: "warning",
     defaultEnabled: false,
+  },
+  {
+    id: DJANGO_CLOSE_TAG_INSPECTION,
+    suppressId: "DjangoCloseTag",
+    producer: DJANGO_CLOSE_TAG_PRODUCER,
+    name: "Mismatched opening and closing tags",
+    group: "Django",
+    description:
+      "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_BROKEN_LINE_COMMENT_INSPECTION,
+    suppressId: "DjangoBrokenLineComment",
+    producer: DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
+    name: "Broken line comment",
+    group: "Django",
+    description:
+      "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
+    defaultLevel: "warning",
   },
 ];
 
