@@ -787,12 +787,6 @@ impl Store {
             });
         }
         let dir_list: Vec<String> = dirs.into_iter().collect();
-        let mtimes = par_map(&dir_list, |rel| {
-            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-            let mtime = std::fs::symlink_metadata(path).ok().map_or(0, |m| mtime_of(&m));
-            if mtime == 0 || mtime >= guard { STALE } else { mtime }
-        });
-        let stale = mtimes.iter().filter(|&&mtime| mtime == STALE).count();
         for rel in &dir_list {
             let count = if rel.is_empty() {
                 0
@@ -804,7 +798,6 @@ impl Store {
             snap.dir_ends.push(fit(snap.dirs.len())?);
             snap.dir_counts.push(count);
         }
-        snap.dir_mtimes = mtimes;
         let external: std::collections::BTreeSet<std::path::PathBuf> =
             external_ignore_candidates(root).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
@@ -832,6 +825,14 @@ impl Store {
             snap.ignore_present.push(present);
             snap.ignore_external.push(is_external);
         }
+        // Last: a repository marker removed before it was looked for leaves its folder STALE.
+        let mtimes = par_map(&dir_list, |rel| {
+            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+            let mtime = std::fs::symlink_metadata(path).ok().map_or(0, |m| mtime_of(&m));
+            if mtime == 0 || mtime >= guard { STALE } else { mtime }
+        });
+        let stale = mtimes.iter().filter(|&&mtime| mtime == STALE).count();
+        snap.dir_mtimes = mtimes;
         fit(snap.rels.len())?;
         fit(snap.text.len())?;
         fit(snap.dirs.len())?;

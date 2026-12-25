@@ -3,7 +3,7 @@
 
 use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
-use crate::store::{IGNORE_FILES, REPO_MARKERS, Snapshot, Store, has_ignore_input};
+use crate::store::{IGNORE_FILES, REPO_MARKERS, STALE, Snapshot, Store, has_ignore_input};
 use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
@@ -587,8 +587,13 @@ impl Shared {
         {
             return Err("ignore files changed");
         }
-        // Folders whose ignore rules changed: everything below them is listed again.
-        let mut rules: HashSet<&str> = HashSet::new();
+        // Folders whose ignore rules changed: everything below them is listed again. A nested one
+        // saved as STALE counts, since a removed repository marker leaves nothing to compare.
+        let mut rules: HashSet<&str> = (0..snapshot.dirs_len())
+            .filter(|&i| snapshot.dir_mtime(i) == STALE)
+            .map(|i| snapshot.dir(i))
+            .filter(|dir| !dir.is_empty())
+            .collect();
         let mut recorded: HashSet<&str> = HashSet::new();
         // External entries are in `external`'s order, and read by its real paths.
         let mut real = external.iter();
@@ -2556,10 +2561,10 @@ mod metric_tests {
     #[test]
     fn an_ignore_file_in_a_folder_with_a_backslash_in_its_name_is_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let root = project_at(dir.path().join("project"), &[r"x\y/.ignore", r"x\y/a.rs"]);
+        let root = project_at(dir.path().join("project"), &[r"x\y/.gitignore", r"x\y/a.rs"]);
         let open = scanned(root.clone(), dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
-        write_while_closed(root.join(r"x\y/.ignore"), "*.rs\n");
+        write_while_closed(root.join(r"x\y/.gitignore"), "*.rs\n");
         let index = open();
         assert_eq!(index.try_fast_start(), Ok(()));
         let data = index.data.read();
@@ -3224,6 +3229,41 @@ mod metric_tests {
 
         assert_eq!(index.try_fast_start(), Ok(()));
         assert!(index.data.read().slot(&root.join("out/next.txt")).is_some());
+    }
+
+    /// A removed repository leaves no file to compare: only its folder's mtime says the rules
+    /// of the folders below may have changed.
+    #[test]
+    fn a_repository_removed_during_a_snapshot_write_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/.git")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/src")).unwrap();
+        for folder in 0..10 {
+            std::fs::create_dir_all(root.join(format!("other{folder}"))).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "*.rs\n").unwrap();
+        std::fs::write(root.join("vendor/src/a.rs"), "fn a() {}\n").unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        let store = index.store.as_ref().unwrap();
+        let file = root.join("vendor/src/a.rs");
+        let ignored = |index: &Shared| {
+            let data = index.data.read();
+            data.slot(&file).is_none_or(|slot| data.ignored_of(slot))
+        };
+        assert!(!ignored(&index), "the nested repository stops the project's ignore file");
+        std::thread::sleep(Duration::from_millis(20));
+        let guard = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::remove_dir(root.join("vendor/.git")).unwrap();
+        index.write_snapshot(store, &index.filter(), guard);
+
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(ignored(&index));
     }
 
     #[test]
