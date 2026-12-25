@@ -76,3 +76,47 @@ test("a context change is posted before the first key typed in either direction"
   expect(changes[1]!.revision).toBe(changes[0]!.revision + 1);
   expect(changes[1]!.language).toBe(changes[0]!.language);
 });
+
+test("desktop first-key check rejects wrong-mode input in both directions", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const mod = "/src/editor/core/backend.ts";
+    (await import(mod)).docBackend().files.set("/dev/acme-api/App.tsx", "let value = 0;\n// long comment\n");
+  });
+  const editor = await openFromTree(page, "App.tsx");
+  await editor.locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+ArrowLeft");
+  for (let i = 0; i < 5; ++i) await page.keyboard.press("ArrowRight");
+  const checks = await page.evaluateHandle(async () => {
+    const mod = "/e2e/semanticFirstKey.fixture.ts";
+    const { checkFirstKey, observeFirstKey } = await import(mod);
+    // Replay the first nonempty composition event from the macOS trace in #12436.
+    const results = [];
+    for (const args of [
+      ["code", "compositionupdate", "n", 78],
+      ["comment", "insertCompositionText", "n", 78],
+      ["code", "insertText", "n", 78],
+      ["code", "insertText", "n", 151],
+    ]) {
+      try {
+        results.push(checkFirstKey(...args).target);
+      } catch (error) {
+        results.push((error as Error).message);
+      }
+    }
+    const outcome = observeFirstKey().then(
+      () => "unexpected pass",
+      (error: Error) => error.message,
+    );
+    return { results, outcome };
+  });
+  expect(await checks.evaluate(({ results }) => results)).toEqual([
+    "First n entered composition in code",
+    "comment",
+    "code",
+    "Inconclusive: repeat within 150 ms of moving",
+  ]);
+  // Plain Chromium has no switching plugin. A direct n in a comment must fail the desktop check.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("n");
+  expect(await checks.evaluate(({ outcome }) => outcome)).toBe("First n bypassed composition in comment");
+});
