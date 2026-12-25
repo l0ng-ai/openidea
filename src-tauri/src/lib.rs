@@ -275,7 +275,7 @@ pub fn run() {
         let state = AppState::new(app.handle().clone(), local_data_dir)?;
         let windows = app.state::<WindowsState>();
         if let Ok(cwd) = std::env::current_dir() {
-            match windows::cli_launch(&std::env::args().collect::<Vec<_>>(), &cwd) {
+            match windows::external_launch(&std::env::args().collect::<Vec<_>>(), &cwd, &state.ssh) {
                 Ok(Some(launch)) => windows.set_launch("main", launch),
                 Ok(None) => {}
                 Err(error) => windows::report_cli_error(app.handle(), error),
@@ -438,6 +438,9 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
+            for link in urls.iter().filter(|url| url.scheme() == ide_cli::link::SCHEME) {
+                windows::on_second_instance(app, vec![String::new(), link.to_string()], String::new());
+            }
             let paths = windows::opened_paths(urls);
             if app.try_state::<AppState>().is_some() {
                 windows::open_paths(app, paths);

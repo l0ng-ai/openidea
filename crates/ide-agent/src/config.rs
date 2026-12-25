@@ -518,6 +518,14 @@ pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {
     out
 }
 
+/// Claude Code has no mode called read-only: `plan`, offered next to `acceptEdits`, is the one that
+/// edits nothing. Other agents' plan modes make no such promise.
+fn is_read_only_mode(option: &AgentConfigOption, value: &str) -> bool {
+    value.eq_ignore_ascii_case("read-only")
+        || value.eq_ignore_ascii_case("readonly")
+        || (value == "plan" && option.values.iter().any(|v| v.value == "acceptEdits"))
+}
+
 /// Only a live session's exact model and explicit read-only mode can receive a draft.
 /// In particular, "ask" may allow workspace writes without a permission request.
 pub(crate) fn verify_optimization(
@@ -532,9 +540,7 @@ pub(crate) fn verify_optimization(
             && !value.trim().is_empty()
             && option.values.iter().any(|v| v.value == value)
             && selection.iter().any(|c| c.id == option.id && c.value == value)
-            && (category == "model"
-                || value.eq_ignore_ascii_case("read-only")
-                || value.eq_ignore_ascii_case("readonly"))
+            && (category == "model" || is_read_only_mode(option, value))
         {
             continue;
         }
