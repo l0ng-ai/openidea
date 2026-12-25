@@ -21,7 +21,7 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 | **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java, Python and Go (dialog); others: language server |
 | **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one        |
 | **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one        |
-| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                       |
+| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server; Python: constructor mode (syntax)    |
 | **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                       |
 | **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                       |
 | **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server            |
@@ -61,6 +61,8 @@ Without a running language server, only local variables are renamed, from the sy
 3. The new name is then edited in place. `↑` / `↓` cycle through suggested names; `↵` / `Enter` accepts.
 
 When the language server cannot help, Introduce Variable and Introduce Constant still work from the syntax tree in clear-cut cases, and refuse with a hint otherwise.
+
+In Python, **Introduce Field** also runs in the editor from the syntax tree, in constructor mode. Select an expression in a method body (or put the caret on one): `self.name = expression` is added at the start of `__init__`, after its docstring and before its existing statements, unless the expression is already in `__init__`, where the assignment goes immediately before the statement containing it. The expression, and optionally the other equal occurrences in the same method, becomes `self.name`; a bare expression statement is replaced too, even when that leaves a bare `self.name`. If the class has no `__init__`, one is created before the first method (and its decorators) when the class is a plain top-level class with only an `object` base (or none), no `metaclass` and no generated constructor (dataclass, attrs, enum, named tuple, typed dict, pydantic or struct); otherwise, and for classes with a `metaclass` or defining `__slots__`, static/class or async methods, nested functions, lambdas, comprehensions, assignment targets, expressions evaluated conditionally or repeatedly (loops, `try`, `with`, `match`, short-circuit operands), `await` or `yield` expressions, named expressions, in other methods expressions depending on the method's locals or parameters or on receiver attributes it assigns, syntax errors, one-line `__init__` and receiver mismatches, it refuses with a hint. Only constructor placement is implemented: there is no "Initialize in" panel for another method or class-level initialization, local variables are not converted to fields, and creating `__init__` does not synthesize a `super().__init__()` call.
 
 ## Move, copy and rename files
 
@@ -117,7 +119,8 @@ A refactoring is one undo step, even when it changed several files. After a mult
 
 ## Limits
 
-- Refactorings other than Rename, Safe Delete, Invert Boolean and the other syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
+- Refactorings other than Rename, Safe Delete, Invert Boolean, Python Introduce Field and the other syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
 - Outside Java, Python and Go, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
 - **Invert Boolean…** is Python-only and works from the syntax tree of the current file. It relies on annotations, boolean literals and call sites in that file; it does not follow imports or external types, and refuses a target when its type or a use cannot be proven safe, including subclass calls and `super()` uses.
+- Python **Introduce Field…** is constructor-only and syntax-based. It has no `SAME_METHOD` (same-method) placement or **Initialize in** panel, does not convert local variables to fields or introduce class attributes, does not place assignments in `setUp`, and creating `__init__` does not call an inherited `super().__init__()`, so classes with bases other than `object` are refused.
 - There is no structural search-and-replace refactoring in this menu; see **Edit › Find › Replace Structurally…** in [Inspections](/en/guide/inspections).

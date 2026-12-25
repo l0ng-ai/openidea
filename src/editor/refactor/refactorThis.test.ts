@@ -72,6 +72,8 @@ vi.mock("./extractInterface", () => ({ EXTRACT_INTERFACE_LANGUAGES: new Set(["ja
 const canInvertBoolean = vi.fn(() => false);
 const invertBoolean = vi.fn();
 vi.mock("./invertBoolean", () => ({ canInvertBoolean, invertBoolean }));
+const canIntroducePythonField = vi.fn(() => false);
+vi.mock("./pythonField", () => ({ canIntroducePythonField }));
 
 const { registerAction } = await import("@/platform/actions");
 const { classifyAction, kindAdvertised, cannotPerform } = await import("./catalog");
@@ -129,6 +131,7 @@ beforeEach(() => {
   candidates = [];
   onApply = null;
   canInvertBoolean.mockReturnValue(false);
+  canIntroducePythonField.mockReturnValue(false);
 });
 afterEach(() => {
   view?.destroy();
@@ -295,6 +298,40 @@ describe("Refactor This", () => {
     items.find((i) => i.label === "Invert Boolean…")!.run();
     expect(invertBoolean).toHaveBeenCalledWith(v);
     expect(canInvertBoolean).toHaveBeenCalledWith(v);
+  });
+
+  it("offers Python Introduce Field when the server is usable without actions and runs the fallback", async () => {
+    canIntroducePythonField.mockReturnValue(true);
+    expression = true;
+    query = answer([]);
+    const v = editor("class A:\n    def f(self):\n        return price * 2", "python");
+    await refactorThis(v, vi.fn());
+    expect(labels()).toContain("Introduce Field…");
+    expect(canIntroducePythonField).toHaveBeenCalledWith(v);
+    const items = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    items.find((i) => i.label === "Introduce Field…")!.run();
+    await vi.waitFor(() => expect(introduceFallback).toHaveBeenCalledWith(v, "field", "empty"));
+  });
+
+  it("lets a server-provided Extract Field action win over the Python field fallback", async () => {
+    canIntroducePythonField.mockReturnValue(true);
+    query = answer([action("Extract field", "refactor.extract.field")]);
+    const text = "class A:\n    def f(self):\n        return price * 2";
+    const v = editor(text, "python");
+    const from = text.indexOf("price");
+    v.dispatch({ selection: { anchor: from, head: from + 5 } });
+    await refactorThis(v, vi.fn());
+    const items = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    items.find((i) => i.label === "Introduce Field…")!.run();
+    await vi.waitFor(() => expect(lspExecuteCodeAction).toHaveBeenCalledOnce());
+    expect(introduceFallback).not.toHaveBeenCalled();
+  });
+
+  it("offers Python Introduce Field only in Python files", async () => {
+    canIntroducePythonField.mockReturnValue(true);
+    await refactorThis(editor(), vi.fn());
+    expect(labels()).not.toContain("Introduce Field…");
+    expect(canIntroducePythonField).not.toHaveBeenCalled();
   });
 
   it("offers the syntax-based Introduce Variable / Constant when the server is down and an expression is there", async () => {
@@ -485,8 +522,45 @@ describe("Refactor menu actions", () => {
   });
 
   it("never fall back to unrelated code actions", async () => {
-    await runRefactoring(editor(), "extractField");
+    const v = editor();
+    await runRefactoring(v, "extractField");
     expect(lspCodeActions).not.toHaveBeenCalled();
+    expect(introduceFallback).not.toHaveBeenCalled();
+    expect(showHint).toHaveBeenLastCalledWith(
+      v,
+      "Cannot perform refactoring. Caret should be inside an expression in a class",
+    );
+  });
+
+  it("runs Python Introduce Field locally when no language server is running", async () => {
+    query = async () => unavailable;
+    const v = editor("class A:\n    def f(self):\n        return price * 2", "python");
+    await runRefactoring(v, "extractField");
+    expect(introduceFallback).toHaveBeenCalledWith(v, "field", "notReady");
+    expect(showHint).not.toHaveBeenCalled();
+  });
+
+  it("does not offer to install pylsp for Python Introduce Field", async () => {
+    const prompt = vi.fn();
+    const dispose = registerAction({
+      id: "tools.promptInstall",
+      title: "Install Missing Tool",
+      run: ({ arg }) => prompt(arg),
+    });
+    try {
+      introduceFallback.mockImplementationOnce(async () => false);
+      query = async () => unavailable;
+      const py = editor("class A:\n    def f(self):\n        return price * 2", "python");
+      await runRefactoring(py, "extractField");
+      expect(introduceFallback).toHaveBeenCalledWith(py, "field", "notReady");
+      expect(prompt).not.toHaveBeenCalled();
+      expect(showHint).toHaveBeenLastCalledWith(
+        py,
+        "Cannot perform refactoring. No language server for Python is running",
+      );
+    } finally {
+      dispose();
+    }
   });
 
   it("with only a caret, choose the expression first (highlighted while choosing) and ask the server for it", async () => {
