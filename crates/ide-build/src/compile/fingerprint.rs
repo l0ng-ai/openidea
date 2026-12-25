@@ -137,7 +137,7 @@ fn collect(
     for step in &plan.steps {
         environment.extend(step.env.iter().map(|(key, value)| (key.to_ascii_uppercase(), value.clone())));
         for dir in step.cwd.ancestors() {
-            inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
+            inputs.extend(launcher_inputs(dir));
             if dir == root {
                 break;
             }
@@ -192,6 +192,16 @@ fn collect(
     // The project's own environment is not in it.
     plan.steps.iter().for_each(|step| option_vars(step).hash(&mut inherited_hash));
     Ok(Some(Collected { inputs, environment, steps, inherited_hash: inherited_hash.finish() }))
+}
+
+/// What Maven started in or below `dir` reads there, without what the Develocity extension writes
+/// to `.mvn` while it runs.
+pub(crate) fn launcher_inputs(dir: &Path) -> Vec<PathBuf> {
+    let settings = fs::read_dir(dir.join(".mvn")).into_iter().flatten().flatten();
+    let mut inputs: Vec<_> =
+        settings.filter(|entry| entry.file_name() != ".develocity").map(|entry| entry.path()).collect();
+    inputs.extend([dir.join("mvnw"), dir.join("mvnw.cmd")]);
+    inputs
 }
 
 /// Scans every input, storing project inputs relative to the project.
@@ -483,6 +493,16 @@ mod tests {
             fs::remove_file(root.join(rel)).unwrap();
             assert_ne!(touched, fingerprint(root, &model), "deleted {rel}");
         }
+    }
+
+    #[test]
+    fn what_the_develocity_extension_writes_does_not_invalidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let before = fingerprint(root, &model);
+        write(root, ".mvn/.develocity/develocity-workspace-id", "id");
+        assert_eq!(before, fingerprint(root, &model));
     }
 
     #[test]
