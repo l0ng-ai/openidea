@@ -47,6 +47,7 @@ pub mod index_ops;
 pub(crate) mod injections;
 mod inlay_hints;
 mod install;
+mod install_set;
 pub mod intellij;
 mod ipc;
 mod java_agents;
@@ -91,6 +92,7 @@ pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
 };
 pub(crate) use inlay_hints::merge as merge_inlay_hints;
+pub use install_set::ConsentedPackage;
 pub use market::{
     INDEX_FILE as MARKET_INDEX_FILE, MarketPlugin, OFFICIAL_INDEX as OFFICIAL_MARKET_INDEX, OFFICIAL_PUBLISHER,
     reachable_from as market_href_reachable_from, read_url as read_market_url, resolve as resolve_market_href,
@@ -398,6 +400,9 @@ pub struct InstallPreview {
     pub authors: Vec<String>,
     pub has_code: bool,
     pub capabilities: Vec<CapabilityInfo>,
+    /// Ids of the `capabilities` the installed version was neither granted nor
+    /// refused (all of them on a first install).
+    pub gained: Vec<String>,
     pub contributions: Vec<ContributionCount>,
     pub warnings: Vec<String>,
     /// Version currently installed under the same id.
@@ -1440,6 +1445,7 @@ impl PluginHost {
         };
         let needs_consent =
             grant.is_none() || publisher.is_none() || signer_changed || !capabilities.iter().all(answered);
+        let gained = capabilities.iter().filter(|c| !answered(c)).map(|c| c.id.clone()).collect();
         let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(m));
         Ok(InstallPreview {
             id: m.id.clone(),
@@ -1449,6 +1455,7 @@ impl PluginHost {
             authors: m.authors.clone(),
             has_code: m.wasm.is_some(),
             capabilities,
+            gained,
             contributions: counts(m),
             warnings: set.warnings.clone(),
             replaces,
@@ -1463,6 +1470,14 @@ impl PluginHost {
     /// reference) with the user's `consent`, replacing an installed version
     /// with the same id atomically.
     pub fn install_from_dir(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let info = self.install_keeping_versions(src, consent)?;
+        install::prune(&self.plugins_dir.join(&info.id));
+        Ok(info)
+    }
+
+    /// [`Self::install_from_dir`], leaving every earlier version on disk.
+    fn install_keeping_versions(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
         let _preview = self.unpacked_packages.lock().get(src).cloned();
         let _guard = self.lifecycle.lock();
         let (pkg, set) = self.validate_package(src)?;
@@ -1553,7 +1568,6 @@ impl PluginHost {
                 return Err(error);
             }
         }
-        install::prune(&root);
         self.settle_dependents(&id);
         self.changed();
         self.info_of(&id)

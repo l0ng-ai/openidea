@@ -18,10 +18,12 @@ import type {
   CommandAnswer,
   CommitSelection,
   Consent,
+  ConsentedPackage,
   DownloadedPluginUpdate,
   EventKind,
   InstalledIntellijTheme,
   InstallPreview,
+  InstallSet,
   IntellijThemeSource,
   MarketPlugin,
   PluginCommitCheckRef,
@@ -63,6 +65,8 @@ export interface PluginsBackend {
   setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
   previewInstall(path: string): Promise<InstallPreview>;
+  /** Installs all of `packages` in order, or none. */
+  installSet(packages: ConsentedPackage[]): Promise<PluginInfo[]>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
   /** Confirms a plugin waiting for consent. */
   grant(id: string, consent: Consent): Promise<PluginInfo>;
@@ -160,8 +164,10 @@ export interface PluginsBackend {
   market(refresh: boolean): Promise<MarketPlugin[]>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
-  /** Downloads and checks a marketplace plugin; the folder to install from. */
-  marketDownload(id: string): Promise<string>;
+  /** Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from. */
+  marketDownload(id: string, version?: string): Promise<string>;
+  /** What installing a marketplace plugin brings along, with these optional dependencies. */
+  marketInstallSet(id: string, optional: string[]): Promise<InstallSet>;
   /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
   downloadUpdate(id: string): Promise<DownloadedPluginUpdate | null>;
   /** The updates downloaded ahead, for the first window of this run to install; later calls get none. */
@@ -269,6 +275,7 @@ export const tauriPluginsBackend: PluginsBackend = {
     await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
   previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
+  installSet: (packages) => call(commands.pluginInstallSet(packages)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
   grant: (id, consent) => call(commands.pluginGrant(id, consent)),
   chooseProgram: async (id, cap, scope, path) => {
@@ -391,7 +398,8 @@ export const tauriPluginsBackend: PluginsBackend = {
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
   },
-  marketDownload: (id) => call(commands.pluginMarketDownload(id)),
+  marketDownload: (id, version) => call(commands.pluginMarketDownload(id, version ?? null)),
+  marketInstallSet: (id, optional) => call(commands.pluginMarketInstallSet(id, optional)),
   downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
   takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
@@ -697,6 +705,7 @@ export function createMemoryPluginsBackend(
       authors: entry.authors,
       hasCode: entry.hasCode,
       capabilities: entry.capabilities,
+      gained: entry.capabilities.map((c) => c.id),
       contributions: entry.contributions,
       warnings: [],
       replaces: plugins.find((p) => p.id === entry.id)?.version ?? null,
@@ -740,6 +749,9 @@ export function createMemoryPluginsBackend(
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
     },
     previewInstall: async (path) => preview(path),
+    installSet: async () => {
+      throw new IpcError({ kind: "unavailable", message: "installing plugins together requires the desktop app" });
+    },
     installDir: async (path) => {
       // Only catalog packages can be "installed" here; there are no files in the browser.
       const entry = catalog.find((c) => c.path === path);
@@ -857,6 +869,11 @@ export function createMemoryPluginsBackend(
     setMarketUrl: async (url) => {
       marketUrl = url;
     },
+    marketInstallSet: async (id) => ({
+      plugins: [{ id, name: id, version: "", replaces: null }],
+      optional: [],
+      problem: null,
+    }),
     marketDownload: async (id) => {
       throw new IpcError({ kind: "unavailable", message: `installing ${id} requires the desktop app` });
     },

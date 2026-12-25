@@ -16294,5 +16294,20 @@
   "List initialization can be replaced with a literal": "列表初始化可以替换为字面量",
   "Multi-step list initialization can be replaced with a list literal": "多步列表初始化可以替换为列表字面量",
   "Replace with a list literal": "替换为列表字面量",
-  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "报告可以写成列表字面量的多步列表初始化，例如 a = [] 后跟 a.append(1) 和 a.append(2)，并提供将其改写为 a = [1, 2] 的修复。只合并同一块中连续的 a.append(...) 语句；其他语句、重新赋值、带注释或异常参数的 append 调用以及把名称追加到自身的调用都会终止该序列。"
+  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "报告可以写成列表字面量的多步列表初始化，例如 a = [] 后跟 a.append(1) 和 a.append(2)，并提供将其改写为 a = [1, 2] 的修复。只合并同一块中连续的 a.append(...) 语句；其他语句、重新赋值、带注释或异常参数的 append 调用以及把名称追加到自身的调用都会终止该序列。",
+  "These plugins are installed together. Each one asks for its own permissions.": "这些插件会一起安装，每个插件单独请求自己的权限。",
+  "Permissions of {name}": "{name} 的权限",
+  "No new permissions.": "没有新的权限。",
+  "Optional plugins it can use": "可配合使用的可选插件",
+  "Nothing was installed.": "未安装任何插件。",
+  "Cannot install {name}": "无法安装 {name}",
+  "Installed with it: {along}": "一并安装：{along}",
+  "{by} requires {requirement}, which is not in the marketplace.": "{by} 需要 {requirement}，但插件市场中没有该插件。",
+  "{by} requires {requirement}, but version {found} is installed and no newer version fits.": "{by} 需要 {requirement}，但已安装的是 {found} 版本，且没有合适的更新版本。",
+  "{by} requires {requirement}, but the marketplace has version {found}.": "{by} 需要 {requirement}，但插件市场提供的是 {found} 版本。",
+  "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.": "{by} 需要 {requirement}，而 {version} 版本需要更新的 OpenIDEA。",
+  "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "没有同时适合两个插件的版本：{a} 需要 {wantsA}，{b} 需要 {wantsB}。",
+  "These plugins require each other, so none of them can start: {ring}.": "这些插件相互依赖，因此都无法启动：{ring}。",
+  "It requires too many other plugins.": "它需要的其他插件过多。",
+  "Downloading…": "正在下载…"
 }

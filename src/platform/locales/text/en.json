@@ -9549,5 +9549,20 @@
   "List initialization can be replaced with a literal": "List initialization can be replaced with a literal",
   "Multi-step list initialization can be replaced with a list literal": "Multi-step list initialization can be replaced with a list literal",
   "Replace with a list literal": "Replace with a list literal",
-  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence."
+  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+  "These plugins are installed together. Each one asks for its own permissions.": "These plugins are installed together. Each one asks for its own permissions.",
+  "Permissions of {name}": "Permissions of {name}",
+  "No new permissions.": "No new permissions.",
+  "Optional plugins it can use": "Optional plugins it can use",
+  "Nothing was installed.": "Nothing was installed.",
+  "Cannot install {name}": "Cannot install {name}",
+  "Installed with it: {along}": "Installed with it: {along}",
+  "{by} requires {requirement}, which is not in the marketplace.": "{by} requires {requirement}, which is not in the marketplace.",
+  "{by} requires {requirement}, but version {found} is installed and no newer version fits.": "{by} requires {requirement}, but version {found} is installed and no newer version fits.",
+  "{by} requires {requirement}, but the marketplace has version {found}.": "{by} requires {requirement}, but the marketplace has version {found}.",
+  "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.": "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.",
+  "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.",
+  "These plugins require each other, so none of them can start: {ring}.": "These plugins require each other, so none of them can start: {ring}.",
+  "It requires too many other plugins.": "It requires too many other plugins.",
+  "Downloading…": "Downloading…"
 }
