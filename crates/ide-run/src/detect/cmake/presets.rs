@@ -105,7 +105,7 @@ fn cmake_from_cache(root: &Path, profile: &CMakeProfile) -> Option<PathBuf> {
 fn presets_schema_version(root: &Path) -> Option<u64> {
     for name in ["CMakeUserPresets.json", "CMakePresets.json"] {
         let Ok(text) = fs::read_to_string(root.join(name)) else { continue };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Ok(value) = parse(&text) else { continue };
         if let Some(version) = value.get("version").and_then(|v| v.as_u64()) {
             return Some(version);
         }
@@ -300,6 +300,11 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
     Ok(profiles)
 }
 
+/// A presets file's JSON. Like CMake, it skips one leading UTF-8 BOM.
+fn parse(text: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
 /// Presets by kind, each with the directory of the file that declared it (`${fileDir}`).
 #[derive(Default)]
 struct Raw {
@@ -321,7 +326,7 @@ fn collect(
         return Ok(());
     }
     let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let value = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     // From version 7, include paths may use the macros that need no preset ($penv, ${sourceDir}…).
     let context = Context::for_file(root, &dir);
@@ -665,6 +670,22 @@ mod tests {
         assert_eq!(names(&profiles), ["dev", "mine"]);
         assert_eq!(profiles[1].build_dir, "build/mine");
         assert_eq!(profiles[1].cmake_args, ["-B", "build/mine"]);
+    }
+
+    #[test]
+    fn files_saved_with_a_utf8_bom_are_read() {
+        let root = tempfile::tempdir().unwrap();
+        let with_bom =
+            |name: &str, value: Value| fs::write(root.path().join(name), format!("\u{feff}{value}")).unwrap();
+        with_bom(
+            PROJECT,
+            json!({"version": 10, "include": ["more.json"], "configurePresets": [{"name": "dev", "binaryDir": "out"}]}),
+        );
+        with_bom("more.json", json!({"version": 10, "configurePresets": [{"name": "extra"}]}));
+        assert_eq!(names(&load(root.path()).unwrap()), ["extra", "dev"]);
+        assert_eq!(presets_schema_version(root.path()), Some(10));
+        fs::write(root.path().join(PROJECT), "\u{feff}\u{feff}{}").unwrap();
+        assert!(load(root.path()).is_err(), "CMake drops one BOM, not two");
     }
 
     #[test]
