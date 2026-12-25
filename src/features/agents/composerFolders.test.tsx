@@ -214,11 +214,17 @@ describe("Composer dropped paths", () => {
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/dir", "/p/src/a.ts"]);
   });
 
-  it("maps project files and folders into the task worktree, rejecting external paths", () => {
+  it("maps project files and folders into the task worktree and attaches external files", () => {
     const box = renderComposer("/worktree");
     drop(box, "/p/src/a.ts\n/p/src/dir/\n/external/a.ts\n/p-other/a.ts\n/p/../external/b.ts\nrelative.ts");
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
-    expect(toPrompt(composerDraft(ID)).files).toEqual(["/worktree/src/a.ts", "/worktree/src/dir"]);
+    expect(toPrompt(composerDraft(ID)).files).toEqual([
+      "/worktree/src/a.ts",
+      "/worktree/src/dir",
+      "/external/a.ts",
+      "/p-other/a.ts",
+      "/p/../external/b.ts",
+    ]);
   });
 
   describe("in a workspace", () => {
@@ -238,11 +244,11 @@ describe("Composer dropped paths", () => {
       ]);
     });
 
-    it("says why a path outside the projects is not added", () => {
+    it("says why a folder outside the projects is not added", () => {
       const notify = vi.fn();
       provideNotificationService({ notify } as never);
       const box = renderComposer();
-      drop(box, "/external/a.ts\n/front/b.ts");
+      drop(box, "/external/lib/\n/front/b.ts");
       expect(textOf(box)).toBe("@front/b.ts ");
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Only files of this window's projects can be referenced" }),
