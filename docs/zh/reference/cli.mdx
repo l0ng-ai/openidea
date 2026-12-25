@@ -39,6 +39,7 @@ description: "安装 openidea 命令，在终端中打开项目、定位到文�
 ```text
 openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
 openidea diff <left> <right>
+openidea ssh://<host>/<folder>
 ```
 
 ```sh
@@ -48,6 +49,7 @@ openidea --line 12 --column 5 src/main.rs
 openidea src/main.rs:12:5               # 同上，写成 path:line:column
 openidea --new-window notes.md          # 在独立窗口中打开文件
 openidea diff before.txt after.txt      # 比较两个文件
+openidea ssh://devbox/home/me/app       # 打开 SSH 主机上的文件夹
 openidea                                # 把 OpenIDEA 窗口切到前台
 ```
 
@@ -56,6 +58,7 @@ openidea                                # 把 OpenIDEA 窗口切到前台
 - 只有当不存在完全同名的文件时，`path:line` 和 `path:line:column` 才会被解析为位置。
 - 相对路径相对于当前目录解析。
 - 文件名以 `-` 开头，或者文件名就是 `diff` 时，在它前面加 `--`。
+- `ssh://` 会打开远程项目，主机必须在你的 SSH 配置中；`openidea://` 链接也一样。参见[从链接或终端打开](/zh/guide/remote/ssh#从链接或终端打开)。
 
 ## 选项
 
@@ -73,9 +76,24 @@ openidea                                # 把 OpenIDEA 窗口切到前台
 
 ## 退出码
 
-OpenIDEA 接受请求后命令以 `0` 退出。遇到未知选项、文件不存在、无法连接到应用，或应用在 30 秒内没有启动完成时，以 `1` 退出，并输出 `openidea: <错误信息>`。
+OpenIDEA 接受请求后命令以 `0` 退出。遇到未知选项、文件不存在、SSH 主机没有对应的配置、无法连接到应用，或应用在 30 秒内没有启动完成时，以 `1` 退出，并输出 `openidea: <错误信息>`。
 
 不安装命令时，GUI 可执行文件和系统的文件关联照常可用。
+
+## 链接
+
+安装后的 OpenIDEA 会注册 `openidea://` 协议，因此错误页面、日志查看器或文档中的链接可以在指定行打开本机文件：
+
+```text
+openidea://open?file=/home/me/app/src/Index.php&line=215&column=3
+```
+
+- `file` 是本地磁盘上的绝对路径。空格以及 `%`、`&`、`+`、`#` 需要做百分号编码。
+- `line` 和 `column` 从 1 开始，均可省略。
+
+文件属于已打开的项目时会直接打开。其他文件会先显示路径并询问你，因为任何网页都可以提供这样的链接。
+
+链接也可以[打开 SSH 主机上的项目文件夹](/zh/guide/remote/ssh#从链接或终端打开)。
 
 ## 其他命令行工具
 

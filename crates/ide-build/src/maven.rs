@@ -8,6 +8,7 @@
 //! later replaces plugins and dependencies with the effective build.
 
 use crate::xml::{self, Element};
+pub(crate) use ide_core::maven_config::interpolate;
 use ide_core::{Pos, Range};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -640,63 +641,6 @@ fn parse_pom(text: &str) -> Option<RawPom> {
     (root.name == "project").then(|| read_raw(&root))
 }
 
-// ---------------------------------------------------------------- properties
-
-/// Replaces `${key}` with `props[key]` (also `pom.x` → `project.x`, `env.X`), repeatedly
-/// for nested references; unknown keys are kept as written. Stops early if expansion would
-/// exceed `MAX_LEN` so cyclic or exponential property graphs cannot exhaust memory.
-pub(crate) fn interpolate(s: &str, props: &HashMap<String, String>) -> String {
-    const MAX_LEN: usize = 64 * 1024;
-    let mut out = s.to_owned();
-    for _ in 0..10 {
-        if !out.contains("${") {
-            break;
-        }
-        let mut next = String::with_capacity(out.len());
-        let mut rest = out.as_str();
-        while let Some(i) = rest.find("${") {
-            if next.len().saturating_add(i) > MAX_LEN {
-                return out;
-            }
-            next.push_str(&rest[..i]);
-            let tail = &rest[i + 2..];
-            let Some(end) = tail.find('}') else {
-                if next.len().saturating_add(rest.len() - i) > MAX_LEN {
-                    return out;
-                }
-                next.push_str(&rest[i..]);
-                rest = "";
-                break;
-            };
-            let key = &tail[..end];
-            let alias = key.strip_prefix("pom.").map(|k| format!("project.{k}"));
-            let value = props
-                .get(key)
-                .or_else(|| alias.as_ref().and_then(|a| props.get(a)))
-                .cloned()
-                .or_else(|| key.strip_prefix("env.").and_then(|v| std::env::var(v).ok()));
-            let piece = match value.as_deref() {
-                Some(v) => v,
-                None => &rest[i..i + 3 + end],
-            };
-            if next.len().saturating_add(piece.len()) > MAX_LEN {
-                return out;
-            }
-            next.push_str(piece);
-            rest = &tail[end + 1..];
-        }
-        if next.len().saturating_add(rest.len()) > MAX_LEN {
-            return out;
-        }
-        next.push_str(rest);
-        if next == out {
-            break;
-        }
-        out = next;
-    }
-    out
-}
-
 // ---------------------------------------------------------------- inheritance
 
 /// Everything a POM inherits, with raw (uninterpolated) values: Maven interpolates
@@ -852,12 +796,9 @@ pub(crate) fn settings_check_files(settings: &Path) -> bool {
 pub fn local_repository_of(settings: &Path) -> Option<PathBuf> {
     let text = xml::read_text(settings)?;
     let root = xml::parse(&text)?;
-    let repo = root.text_of("localRepository")?.trim().to_owned();
-    if repo.is_empty() {
-        return None;
-    }
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(PathBuf::from(repo.replace("${user.home}", &home)))
+    let repo = root.text_of("localRepository")?;
+    let repo = ide_core::maven_config::expand_local_repository(&repo, &dirs::home_dir().unwrap_or_default());
+    (!repo.is_empty()).then(|| PathBuf::from(repo))
 }
 
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
@@ -4439,6 +4380,18 @@ mod tests {
         std::fs::write(&plain, "<settings><offline>true</offline></settings>").unwrap();
         assert!(local_repository_of(&plain).is_none());
         assert!(local_repository_of(&tmp.path().join("missing.xml")).is_none());
+    }
+
+    #[test]
+    fn settings_local_repository_expands_environment_variables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = tmp.path().join("settings.xml");
+        std::fs::write(
+            &settings,
+            "<settings><localRepository>${env.CARGO_MANIFEST_DIR}/cache</localRepository></settings>",
+        )
+        .unwrap();
+        assert_eq!(local_repository_of(&settings), Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("cache")));
     }
 
     #[test]

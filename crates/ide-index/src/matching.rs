@@ -464,12 +464,15 @@ pub(crate) fn find_files(
         return recents
             .paths
             .iter()
-            .filter_map(|p| data.get(p))
+            .filter_map(|p| {
+                let slot = data.slot(p)?;
+                data.files[slot as usize].as_ref().map(|e| (slot, e))
+            })
             .take(limit)
             .enumerate()
-            .map(|(i, e)| FileMatch {
+            .map(|(i, (slot, e))| FileMatch {
                 path: e.path.to_path_buf().into(),
-                rel_path: e.rel.to_string(),
+                rel_path: data.rel_of(slot).to_string(),
                 score: (RECENT_MAX - i as u32).max(1),
                 indices: Vec::new(),
             })
@@ -504,32 +507,34 @@ pub(crate) fn find_files(
             }
         }
     });
-    let mut out: Vec<(u32, &FileEntry, Vec<u32>)> = with_matcher(|m| {
+    let mut out: Vec<(u32, u32, Vec<u32>)> = with_matcher(|m| {
         let mut buf = Vec::new();
         cands
             .iter()
             .filter_map(|c| {
                 let e = file(data, c.slot);
-                let (indices, utf16) = file_indices(m, &fq, e, &mut buf)?;
+                let (indices, utf16) = file_indices(m, &fq, data, c.slot, &mut buf)?;
                 let display_bonus = match &fq {
                     FileQuery::Name(_) if c.score >= TIER_NAME => {
-                        let name_idx: Vec<u32> = indices.iter().map(|i| i - e.name_start_chars).collect();
-                        hump_bonus(e.name(), &name_idx)
+                        let at_name = data.hot.rows[c.slot as usize].name_start_chars;
+                        let name_idx: Vec<u32> = indices.iter().map(|i| i - at_name).collect();
+                        hump_bonus(data.name_of(c.slot), &name_idx)
                     }
-                    _ => hump_bonus(&e.rel, &indices),
+                    _ => hump_bonus(data.rel_of(c.slot), &indices),
                 };
-                Some((c.score + display_bonus + recents.bonus(&e.path), e, utf16.unwrap_or(indices)))
+                Some((c.score + display_bonus + recents.bonus(&e.path), c.slot, utf16.unwrap_or(indices)))
             })
             .collect()
     });
     out.sort_by(|a, b| {
-        b.0.cmp(&a.0).then_with(|| a.1.rel.len().cmp(&b.1.rel.len())).then_with(|| a.1.rel.cmp(&b.1.rel))
+        let (ra, rb) = (data.rel_of(a.1), data.rel_of(b.1));
+        b.0.cmp(&a.0).then_with(|| ra.len().cmp(&rb.len())).then_with(|| ra.cmp(rb))
     });
     out.truncate(limit);
     out.into_iter()
-        .map(|(score, e, indices)| FileMatch {
-            path: e.path.to_path_buf().into(),
-            rel_path: e.rel.to_string(),
+        .map(|(score, slot, indices)| FileMatch {
+            path: file(data, slot).path.to_path_buf().into(),
+            rel_path: data.rel_of(slot).to_string(),
             score,
             indices,
         })
@@ -664,38 +669,44 @@ fn base_file_score(m: &mut Matcher, q: &FileQuery, row: &FileRow, text: &str, bu
     }
 }
 
-/// Match positions within `e.rel`: the matcher's, for ranking, and UTF-16 units for the UI
-/// (`None` when `e.rel` is ASCII, where the two are the same).
+/// Match positions within the file's `rel`: the matcher's, for ranking, and UTF-16 units
+/// for the UI (`None` when the rel is ASCII, where the two are the same).
 fn file_indices(
     m: &mut Matcher,
     q: &FileQuery,
-    e: &FileEntry,
+    data: &IndexData,
+    slot: u32,
     buf: &mut Vec<char>,
 ) -> Option<(Vec<u32>, Option<Vec<u32>>)> {
+    let (rel, name, dir, name_chars) = {
+        let row = &data.hot.rows[slot as usize];
+        let rel = data.rel_of(slot);
+        (rel, row.name(data.hot.text()), &rel[..row.name_start as usize], row.name_start_chars)
+    };
     let (mut idx, mut out) = (Vec::new(), Vec::new());
-    let mut out16 = (!e.rel.is_ascii()).then(Vec::new);
+    let mut out16 = (!rel.is_ascii()).then(Vec::new);
     let mut add = |hay: &str, idx: &[u32], at_name: bool| {
-        out.extend(idx.iter().map(|i| i + if at_name { e.name_start_chars } else { 0 }));
+        out.extend(idx.iter().map(|i| i + if at_name { name_chars } else { 0 }));
         if let Some(out16) = &mut out16 {
-            let base = if at_name { e.dir().encode_utf16().count() as u32 } else { 0 };
+            let base = if at_name { dir.encode_utf16().count() as u32 } else { 0 };
             out16.extend(utf16_indices(hay, idx, base));
         }
     };
     match q {
         FileQuery::Name(n) => {
-            if n.name_indices(m, e.name(), buf, &mut idx).is_some() {
-                add(e.name(), &idx, true);
+            if n.name_indices(m, name, buf, &mut idx).is_some() {
+                add(name, &idx, true);
             } else {
-                n.indices(m, &e.rel, buf, &mut idx)?;
-                add(&e.rel, &idx, false);
+                n.indices(m, rel, buf, &mut idx)?;
+                add(rel, &idx, false);
             }
         }
-        FileQuery::Path { dir, name } => {
-            dir.indices(m, e.dir(), buf, &mut idx)?;
-            add(e.dir(), &idx, false);
-            if !name.is_empty() {
-                name.name_indices(m, e.name(), buf, &mut idx)?;
-                add(e.name(), &idx, true);
+        FileQuery::Path { dir: dir_n, name: name_n } => {
+            dir_n.indices(m, dir, buf, &mut idx)?;
+            add(dir, &idx, false);
+            if !name_n.is_empty() {
+                name_n.name_indices(m, name, buf, &mut idx)?;
+                add(name, &idx, true);
             }
         }
     }
@@ -827,7 +838,7 @@ pub(crate) fn find_symbols_until(
                 kind: syms.kind(c.sym),
                 container: syms.container(c.sym).map(str::to_owned),
                 path: e.path.to_path_buf().into(),
-                rel_path: e.rel.to_string(),
+                rel_path: data.rel_of(c.slot).to_string(),
                 range: syms.range(c.sym),
                 definition: syms.definition(c.sym),
                 flavor: syms.flavor(c.sym),
@@ -842,14 +853,17 @@ pub(crate) fn find_symbols_until(
 /// Every class declaration with the base names written in its source.
 pub(crate) fn class_decls(data: &IndexData) -> Vec<ClassDecl> {
     let classes: usize = data
-        .files
+        .hot
+        .rows
         .iter()
-        .flatten()
-        .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+        .filter(|row| row.live)
+        .map(|row| {
+            (row.sym_start..row.sym_start + row.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count()
+        })
         .sum();
     let mut out = Vec::with_capacity(classes);
-    for entry in data.files.iter().flatten() {
-        for i in entry.sym_start..entry.sym_start + entry.sym_len {
+    for (_slot, entry, row) in data.live() {
+        for i in row.sym_start..row.sym_start + row.sym_len {
             if data.syms.kind(i) != SymbolKind::Class {
                 continue;
             }
@@ -967,7 +981,7 @@ pub(crate) fn symbols_named_within(
                 kind: syms.kind(i),
                 container: syms.container(i).map(str::to_owned),
                 path: e.path.to_path_buf().into(),
-                rel_path: e.rel.to_string(),
+                rel_path: data.rel_of(slot).to_string(),
                 range: syms.range(i),
                 definition: syms.definition(i),
                 flavor: syms.flavor(i),
@@ -983,18 +997,16 @@ pub(crate) fn symbols_named_within(
 pub(crate) fn symbols_prefixed(data: &IndexData, prefix: &str, kind: SymbolKind, limit: usize) -> Vec<SymbolMatch> {
     let syms = &data.syms;
     let mut out: Vec<SymbolMatch> = data
-        .files
-        .iter()
-        .flatten()
-        .flat_map(|e| {
-            (e.sym_start..e.sym_start + e.sym_len)
+        .live()
+        .flat_map(|(slot, e, row)| {
+            (row.sym_start..row.sym_start + row.sym_len)
                 .filter(|&i| syms.kind(i) == kind && syms.name(i).starts_with(prefix))
                 .map(move |i| SymbolMatch {
                     name: syms.name(i).to_string(),
                     kind,
                     container: syms.container(i).map(str::to_owned),
                     path: e.path.to_path_buf().into(),
-                    rel_path: e.rel.to_string(),
+                    rel_path: data.rel_of(slot).to_string(),
                     range: syms.range(i),
                     definition: syms.definition(i),
                     flavor: syms.flavor(i),
@@ -1094,7 +1106,7 @@ pub(crate) fn symbols_named_any(data: &IndexData, names: &[String], root: &Path,
             kind: syms.kind(at),
             container: syms.container(at).map(str::to_owned),
             path: entry.path.to_path_buf().into(),
-            rel_path: entry.rel.to_string(),
+            rel_path: data.rel_of(slot).to_string(),
             range: syms.range(at),
             definition: syms.definition(at),
             flavor: syms.flavor(at),
@@ -1108,6 +1120,7 @@ pub(crate) fn symbols_named_any(data: &IndexData, names: &[String], root: &Path,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::NewFile;
 
     #[test]
     fn normalizes_queries() {
@@ -1185,7 +1198,7 @@ mod tests {
         for rel in rels {
             let record =
                 crate::data::FileRecord { mtime: 0, size: 0, hash: [0; 32], symbols: Vec::new(), ignored: false };
-            let (entry, symbols) = FileEntry::new(Path::new("/p").join(rel), (*rel).to_owned(), record);
+            let (entry, symbols) = NewFile::new(Path::new("/p").join(rel), (*rel).to_owned(), record);
             data.insert(entry, symbols);
         }
         data

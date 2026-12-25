@@ -12180,6 +12180,24 @@ async fn prompt_optimization_denies_even_whitelisted_commands_and_omits_mcp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn prompt_optimization_runs_in_claude_codes_plan_mode() {
+    for (modes, status) in
+        [(&["default", "acceptEdits", "plan"][..], AgentStatus::Ready), (&["default", "plan"][..], AgentStatus::Failed)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        let options: Vec<_> = modes.iter().map(|m| json!({"value": m, "name": m})).collect();
+        agent.extra_options.lock().push(json!({
+            "id":"mode", "category":"mode", "type":"select", "currentValue":"plan", "options": options
+        }));
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr.create(optimization_request("big", "plan")).await.unwrap();
+        wait_for(&mgr, &task.id, status).await;
+        assert_eq!(agent.prompts.lock().is_empty(), status == AgentStatus::Failed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn prompt_optimization_requires_a_live_read_only_mode_and_the_selected_model() {
     // The fake acknowledges switching to "small" without reporting the active model.
     for (model, mode, offers_read_only) in

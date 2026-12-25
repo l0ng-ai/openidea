@@ -3,6 +3,7 @@
 //! Web facet's `WEB-INF/lib`, and the resources are copied next to the classes; tests the
 //! same way into the test output, which also sees the production classes.
 use super::*;
+use ide_core::jar_manifest::push_header;
 use ide_core::settings::{
     ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings, jar_files,
     split_jar_glob,
@@ -438,12 +439,12 @@ fn artifact_steps(
             let out = artifact_output(root, artifact);
             let mut manifest = String::from("Manifest-Version: 1.0\r\n");
             if !artifact.main_class.trim().is_empty() {
-                manifest.push_str(&format!("Main-Class: {}\r\n", artifact.main_class.trim()));
+                push_header(&mut manifest, &format!("Main-Class: {}", artifact.main_class.trim()));
             }
             let names: Vec<String> =
                 libraries.iter().filter_map(|l| l.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
             if !names.is_empty() {
-                manifest.push_str(&format!("Class-Path: {}\r\n", names.join(" ")));
+                push_header(&mut manifest, &format!("Class-Path: {}", names.join(" ")));
             }
             steps.push(BuildStep::action(
                 Action::Layout {
@@ -1633,6 +1634,31 @@ mod tests {
         let mut manifest = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("META-INF/MANIFEST.MF").unwrap(), &mut manifest).unwrap();
         assert!(manifest.contains("Main-Class: com.a.A") && manifest.contains("Class-Path: extra.jar"));
+    }
+
+    #[test]
+    fn jar_artifact_wraps_long_manifest_headers_at_utf8_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let names: Vec<_> = (0..36).map(|i| format!("project-library-{i:03}.jar")).collect();
+        let ps = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary { name: "deps".into(), classes: names.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        let artifact = ArtifactConfig {
+            name: "app".into(),
+            main_class: format!("{}入口", "a".repeat(59)),
+            include_libraries: vec!["deps".into()],
+            ..Default::default()
+        };
+        let steps = artifact_steps(root, &ps, &artifact, &root.join("classes"), None, &root.join("cache"));
+        let Some((Action::Archive { manifest: Some(manifest), .. }, _)) = &steps.last().unwrap().action else {
+            panic!("expected a JAR manifest");
+        };
+        assert!(manifest.lines().all(|line| line.len() <= 72));
+        let unfolded = manifest.replace("\r\n ", "");
+        assert!(unfolded.contains(&format!("Main-Class: {}\r\n", artifact.main_class)));
+        assert!(unfolded.contains(&format!("Class-Path: {}\r\n", names.join(" "))));
     }
 
     #[test]

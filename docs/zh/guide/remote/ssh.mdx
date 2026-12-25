@@ -89,6 +89,25 @@ SSH 代理使用 `IdentityAgent` 指定的那个，未指定时使用登录 shel
 
 <Tip>首次连接前，先在 SSH 设置里运行一次**测试连接**：信任新主机密钥、输入密码或密码短语都在这里完成。</Tip>
 
+### 从链接或终端打开
+
+网页、文档或其他应用可以链接到 SSH 主机上的项目文件夹：
+
+```text
+openidea://open?ssh=devbox&project=/home/me/app
+```
+
+- `ssh` 指定你的一个 SSH 配置：可以写它的**名称**，也可以写地址 `host`、`user@host` 或 `user@host:port`。配置使用
+  `~/.ssh/config` 里的 `Host` 别名时，还可以写对应的 `HostName`，这样无论每个人给这台机器起什么名字，都能用同一个链接。
+- `project` 是文件夹在主机上的绝对路径。空格以及 `%`、`&`、`+`、`#` 需要做百分号编码。
+
+在终端中，可以用 [`openidea` 命令](/zh/reference/cli)打开同一个文件夹：`openidea ssh://devbox/home/me/app`。
+
+如果已有窗口打开了该文件夹，会把它切到前台；否则在空窗口或新窗口中打开，并照常询问是否信任该项目。OpenIDEA
+不会连接 SSH 配置之外的主机：链接指向这样的主机，或同时匹配多个配置时，会显示错误。
+
+`openidea://` 协议由 Windows 安装程序、macOS 应用包和 Linux 安装包注册。
+
 ## 在远程窗口中工作
 
 - 窗口标题末尾显示主机名，状态栏显示 **SSH: `<host>`**，点击它会打开**远程开发**对话框。

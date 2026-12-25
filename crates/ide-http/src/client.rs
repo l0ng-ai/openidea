@@ -166,6 +166,21 @@ pub(crate) fn shared_unverified() -> IdeResult<reqwest::Client> {
     cached_client(&CLIENT, build, system_proxy)
 }
 
+/// The client gRPC requests are sent with: HTTP/2 only, without the upgrade a
+/// plaintext server would not answer, and offered to a TLS server as `h2`.
+/// Without `verify_certificate` the server's certificate goes unchecked.
+pub(crate) fn shared_grpc(verify_certificate: bool) -> IdeResult<reqwest::Client> {
+    static VERIFIED: Mutex<Option<Cached>> = Mutex::new(None);
+    static UNVERIFIED: Mutex<Option<Cached>> = Mutex::new(None);
+    let build = |proxy: &ProxySettings| {
+        let mut tls = if verify_certificate { tls_config()? } else { unverified_tls_config()? };
+        tls.alpn_protocols = vec![b"h2".to_vec()];
+        let builder = base_builder_with(tls, reqwest::redirect::Policy::none())?.http2_prior_knowledge();
+        with_proxy(builder, proxy).build().map_err(|e| IdeError::internal(format!("HTTP client: {e}")))
+    };
+    cached_client(if verify_certificate { &VERIFIED } else { &UNVERIFIED }, build, system_proxy)
+}
+
 /// A client like [`shared_without_redirects`] or [`shared_unverified`] with its own connection
 /// timeout, which reqwest sets per client only.
 pub(crate) fn with_connect_timeout(timeout: Duration, verify_certificate: bool) -> IdeResult<reqwest::Client> {

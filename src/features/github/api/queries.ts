@@ -183,6 +183,18 @@ query($repoOwner: String!, $repoName: String!, $number: Int!) {
 }
 `;
 
+/** The message github.com proposes for a squash merge, by the repository's settings. */
+export const pullRequestSquashMessage = `
+query($repoOwner: String!, $repoName: String!, $number: Int!) {
+  repository(owner: $repoOwner, name: $repoName) {
+    pullRequest(number: $number) {
+      viewerMergeHeadlineText(mergeType: SQUASH)
+      viewerMergeBodyText(mergeType: SQUASH)
+    }
+  }
+}
+`;
+
 export const findPullRequestMergeability = `
 query($repoOwner: String!, $repoName: String!, $number: Int!) {
   repository(owner: $repoOwner, name: $repoName) {

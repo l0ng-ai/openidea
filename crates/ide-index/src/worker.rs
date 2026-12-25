@@ -1,7 +1,7 @@
 //! The background indexing thread: initial load + full scan, then incremental
 //! updates queued by the watcher.
 
-use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol, safe_rel};
+use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::Store;
 use ide_core::event::IndexScan;
@@ -433,7 +433,7 @@ impl Shared {
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
         // Without their symbols, which move from the snapshot into the index below.
-        let entries: Option<Vec<Vec<(FileEntry, usize)>>> = INDEX_POOL.install(|| {
+        let entries: Option<Vec<Vec<(NewFile, usize)>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
@@ -469,7 +469,7 @@ impl Shared {
             return Err("cancelled");
         }
         let Some(entries) = entries else { return Err("file changed") };
-        let mut entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        let mut entries: Vec<(NewFile, usize)> = entries.into_iter().flatten().collect();
         // The folders came out of a hash map; slots follow the snapshot's text instead.
         entries.sort_unstable_by_key(|&(_, file)| file);
         let hydrated = snapshot.len();
@@ -536,7 +536,7 @@ impl Shared {
         let started = Instant::now();
         match store.load_snapshot() {
             Some(snapshot) => {
-                let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = INDEX_POOL.install(|| {
+                let entries: Vec<(NewFile, Vec<StoredSymbol>)> = INDEX_POOL.install(|| {
                     (0..snapshot.len())
                         .into_par_iter()
                         .filter_map(|i| {
@@ -570,7 +570,7 @@ impl Shared {
                 Ok(records) => {
                     // Fallback for an index that changed since the snapshot: redb
                     // records are decoded one file at a time and filtered by the walk.
-                    let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = INDEX_POOL.install(|| {
+                    let entries: Vec<(NewFile, Vec<StoredSymbol>)> = INDEX_POOL.install(|| {
                         records
                             .into_par_iter()
                             .filter(|(rel, _)| {
@@ -579,7 +579,7 @@ impl Shared {
                                     seen.contains(path.as_path())
                                 }
                             })
-                            .map(|(rel, rec)| FileEntry::new(root.join(&rel), rel, rec))
+                            .map(|(rel, rec)| NewFile::new(root.join(&rel), rel, rec))
                             .collect()
                     });
                     let mut built = IndexData::default();
@@ -686,7 +686,7 @@ impl Shared {
     }
 
     /// Inserts entries in small fair-handed write slices bounded by both file and symbol counts.
-    fn insert_chunked(&self, inserts: Vec<(FileEntry, Vec<StoredSymbol>)>) {
+    fn insert_chunked(&self, inserts: Vec<(NewFile, Vec<StoredSymbol>)>) {
         let mut iter = inserts.into_iter().peekable();
         while iter.peek().is_some() {
             self.write_fair(|d| {
@@ -1077,7 +1077,7 @@ impl Shared {
     fn publish(&self, batch: impl Iterator<Item = ParsedFile>) -> ChunkLaps {
         let mut laps = ChunkLaps::default();
         let started = Instant::now();
-        let mut inserts: Vec<(FileEntry, Vec<StoredSymbol>)> = Vec::new();
+        let mut inserts: Vec<(NewFile, Vec<StoredSymbol>)> = Vec::new();
         let mut refreshes: Vec<MetadataRefresh> = Vec::new();
         let mut puts: Vec<(String, Vec<u8>)> = Vec::new();
         for out in batch {
@@ -1088,7 +1088,7 @@ impl Shared {
                     if let (Some(key), Some(bytes)) = (key, bytes) {
                         puts.push((key, bytes));
                     }
-                    inserts.push(FileEntry::new(path, rel, rec));
+                    inserts.push(NewFile::new(path, rel, rec));
                 }
                 ParsedOutcome::Unchanged { mtime, size, ignored } => {
                     refreshes.push(MetadataRefresh { path, key, mtime, size, ignored });
@@ -1120,7 +1120,7 @@ impl Shared {
                 key_iter
                     .by_ref()
                     .take(WRITE_SLICE_FILES)
-                    .filter_map(|(path, key)| Some((key, d.record(d.get(&path)?))))
+                    .filter_map(|(path, key)| Some((key, d.record(d.slot(&path)?))))
                     .collect()
             };
             for (key, rec) in records {
@@ -1574,7 +1574,7 @@ impl Shared {
                     {
                         known[w] += 1;
                     }
-                    prev_hash_of(entry, f)
+                    prev_hash_of(&d, &f.path, f)
                 })
                 .collect();
             drop(d);
@@ -1615,8 +1615,12 @@ impl Shared {
                 d.paths()
                     .filter(|p| before.detect(p, None) != self.languages.detect(p, None))
                     .filter_map(|p| {
-                        let e = d.get(p)?;
-                        Some((Found { path: p.to_path_buf(), mtime: e.mtime, size: e.size, ignored: e.ignored }, None))
+                        let slot = d.slot(p)?;
+                        let e = d.files[slot as usize].as_ref()?;
+                        Some((
+                            Found { path: p.to_path_buf(), mtime: e.mtime, size: e.size, ignored: d.ignored_of(slot) },
+                            None,
+                        ))
                     })
                     .collect()
             };
@@ -1714,15 +1718,17 @@ impl<'a> ScanStaleRoots<'a> {
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
 fn prev_hash_if_stale(d: &IndexData, f: &Found) -> Option<Option<ContentHash>> {
-    prev_hash_of(d.get(&f.path), f)
+    prev_hash_of(d, &f.path, f)
 }
 
-fn prev_hash_of(entry: Option<&FileEntry>, f: &Found) -> Option<Option<ContentHash>> {
-    match entry {
-        None => Some(None),
-        Some(e) if e.stale_for(f) => Some((!e.ignored).then_some(e.hash)),
-        Some(_) => None,
-    }
+fn prev_hash_of(d: &IndexData, path: &Path, f: &Found) -> Option<Option<ContentHash>> {
+    let Some(slot) = d.slot(path) else {
+        return Some(None); // not indexed: parse fresh
+    };
+    let Some(e) = d.files[slot as usize].as_ref() else {
+        return Some(None);
+    };
+    if e.stale_for(f, d.ignored_of(slot)) { Some((!d.ignored_of(slot)).then_some(e.hash)) } else { None }
 }
 
 /// The first line, capped at 256 bytes (for shebang / `<?xml` detection).
@@ -2168,7 +2174,8 @@ mod metric_tests {
         let (found, hash) = {
             let data = shared.data.read();
             let e = data.get(&path).unwrap();
-            (Found { path: path.clone(), mtime: e.mtime, size: e.size, ignored: e.ignored }, e.hash)
+            let slot = data.slot(&path).unwrap();
+            (Found { path: path.clone(), mtime: e.mtime, size: e.size, ignored: data.ignored_of(slot) }, e.hash)
         };
         let parsed = shared.parse_found(&found, Some(hash), &shared.filter()).unwrap();
         shared.data.write().remove(&path).unwrap();
@@ -2193,10 +2200,10 @@ mod metric_tests {
         // Force a metadata mismatch without a timestamp-resolution-dependent sleep.
         let mut rec = {
             let data = shared.data.read();
-            data.record(data.get(&path).unwrap())
+            data.record(data.slot(&path).unwrap())
         };
         rec.mtime = rec.mtime.wrapping_add(1);
-        let (entry, symbols) = FileEntry::new(path.clone(), "main.rs".into(), rec);
+        let (entry, symbols) = NewFile::new(path.clone(), "main.rs".into(), rec);
         shared.data.write().insert(entry, symbols);
         let touched = shared.scan(None, &[], None, SystemTime::now()).unwrap();
         assert_eq!((touched.discovered, touched.metadata_reused, touched.scheduled), (1, 0, 1));
@@ -2824,16 +2831,16 @@ mod metric_tests {
             .map(|(slot, e)| {
                 let row = d.hot.row(slot).expect("a live file has a row");
                 let named: std::collections::BTreeSet<&str> =
-                    d.slots_named(e.name()).iter().map(|&s| d.hot.rel(s)).collect();
+                    d.slots_named(d.name_of(slot as u32)).iter().map(|&s| d.hot.rel(s)).collect();
                 let masks: Vec<u64> = d.syms.heads(row.sym_start, row.sym_len).iter().map(|h| h.mask).collect();
                 format!(
                     "{:?} {} {:?} {} {named:?} {} {masks:?} {:?}",
                     e.path.components(),
-                    e.rel,
+                    d.rel_of(slot as u32),
                     (row.rel(d.hot.text()), row.name_start, row.dir_mask, row.ascii, row.ignored),
                     row.sym_mask,
                     e.hash.iter().map(|b| u64::from(*b)).sum::<u64>(),
-                    d.record(e),
+                    d.record(slot as u32),
                 )
             })
             .collect();
@@ -2888,7 +2895,7 @@ mod metric_tests {
         assert_eq!(found, expected);
         // Slots follow the order of the snapshot's text, so a symbol scan reads it front to back.
         let order = |index: &Shared| -> Vec<String> {
-            index.data.read().files.iter().flatten().map(|e| e.rel.to_string()).collect()
+            index.data.read().live().map(|(_, _, row)| row.rel(index.data.read().hot.text()).to_string()).collect()
         };
         assert_eq!(order(&warm), order(&scanned));
         // The fixture reaches every optional symbol column.
@@ -2900,10 +2907,11 @@ mod metric_tests {
         for index in [&scanned, &warm] {
             let mut d = index.data.write();
             let record_of = |d: &crate::data::IndexData, rel: &str| {
-                d.record(d.files.iter().flatten().find(|e| &*e.rel == rel).expect("indexed"))
+                let slot = d.hot.rows.iter().position(|row| row.live && row.rel(d.hot.text()) == rel).expect("indexed");
+                d.record(slot as u32)
             };
             let put = |d: &mut crate::data::IndexData, rel: &str, record| {
-                let (entry, symbols) = crate::data::FileEntry::new(root.join(rel), rel.to_owned(), record);
+                let (entry, symbols) = crate::data::NewFile::new(root.join(rel), rel.to_owned(), record);
                 d.insert(entry, symbols);
             };
             let model = record_of(&d, "py/model.py");
@@ -3515,7 +3523,7 @@ mod metric_tests {
                 symbols: make_syms(count, &format!("f{idx}")),
                 ignored: false,
             };
-            inserts.push(FileEntry::new(root.join(&rel), rel, rec));
+            inserts.push(NewFile::new(root.join(&rel), rel, rec));
         }
         shared.insert_chunked(inserts);
         let d = shared.data.read();
@@ -3575,11 +3583,11 @@ mod metric_tests {
                 flavor: None,
             })
             .collect();
-        let inserts: Vec<(FileEntry, Vec<StoredSymbol>)> = (0..TOTAL)
+        let inserts: Vec<(NewFile, Vec<StoredSymbol>)> = (0..TOTAL)
             .map(|i| {
                 let rel = if i < 450 { format!("drop/f_{i}.rs") } else { format!("keep/f_{i}.rs") };
                 let rec = FileRecord { mtime: 1, size: 64, hash: [i as u8; 32], symbols: syms.clone(), ignored: false };
-                FileEntry::new(root.join(&rel), rel, rec)
+                NewFile::new(root.join(&rel), rel, rec)
             })
             .collect();
         shared.insert_chunked(inserts);

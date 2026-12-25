@@ -422,6 +422,47 @@ impl Fixture {
 }
 
 #[test]
+fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
+    let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
+    let fixtures = APP_POM
+        .replace("<artifactId>app</artifactId>", "<artifactId>fixtures</artifactId><version>3.1.0-local</version>")
+        .replace(
+            "</build>",
+            "<plugins><plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+             <executions><execution><phase>package</phase><goals><goal>test-jar</goal></goals></execution></executions>
+             </plugin></plugins></build>",
+        );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>fixtures</artifactId><version>3.1.0-local</version>
+         <type>test-jar</type><scope>test</scope></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("fixtures/pom.xml", &fixtures),
+        ("fixtures/src/test/java/Helper.java", "public class Helper { Lib lib; }"),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("lib/src/test/java/Bad.java", "class Bad { Missing error; }"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; }"),
+        ("app/src/test/java/Bad.java", "class Bad { Missing error; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let cancel = CancellationToken::new();
+    let built = crate::compile::build_for_launch(&f.root, &f.model, &module, false, BuildKind::Build, &cancel, &|_| {})
+        .unwrap();
+    assert_eq!(built.failure, None);
+    assert!(module.join("target/classes/App.class").is_file());
+    assert!(f.root.join("fixtures/target/test-classes/Helper.class").is_file());
+    assert!(!f.root.join("fixtures/target/fixtures-3.1.0-local-tests.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(!cp.contains("test-classes"), "{cp}");
+}
+
+#[test]
 fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
     let pom = APP_POM.replace(
         "</build>",
@@ -2716,6 +2757,38 @@ fn a_launch_builds_a_linked_project_that_was_never_installed() {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+/// #13601: the build state of a project linked from outside the root was written into the project.
+#[test]
+fn a_project_linked_from_outside_the_root_gets_no_build_state() {
+    let cache = Path::new("cache");
+    let base = cache.join("java-build");
+    assert_eq!(model::reactor_dir(cache, ""), base.join("_root"));
+    assert_eq!(model::reactor_dir(cache, "a/b"), base.join("a/b"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let core = ide_core::canonicalize(elsewhere.path()).unwrap().join("core").to_string_lossy().replace('\\', "/");
+    let outside = [core.as_str(), "../core", "../other"].map(|dir| model::reactor_dir(cache, dir));
+    for dir in &outside {
+        assert_eq!(dir.parent(), Some(base.join("_linked").as_path()));
+    }
+    assert!(outside[0] != outside[1] && outside[1] != outside[2]);
+
+    let projects = [
+        (core.as_str(), standalone_pom("core", "1.0-SNAPSHOT", &[])),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let source = format!("{core}/src/main/java/c/C.java");
+    let files = [(source.as_str(), CORE_SRC), SOURCES[1]];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let mut left: Vec<_> =
+        fs::read_dir(&core).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["pom.xml", "src", "target"]);
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
 }
 
 #[test]
