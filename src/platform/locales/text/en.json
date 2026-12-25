@@ -7169,6 +7169,7 @@
   "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.": "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.",
   "This source uses a separate credential for JDBC. Enter a password if your driver requires one.": "This source uses a separate credential for JDBC. Enter a password if your driver requires one.",
   "This stream trace is no longer available.": "This stream trace is no longer available.",
+  "This version of kotlin-lsp does not support debugging.": "This version of kotlin-lsp does not support debugging.",
   "This version of the JavaScript debugger does not report a page's requests.": "This version of the JavaScript debugger does not report a page's requests.",
   "This view is read-only": "This view is read-only",
   "This workspace MCP server requires your approval before agents can launch or connect to it.": "This workspace MCP server requires your approval before agents can launch or connect to it.",
@@ -8453,6 +8454,7 @@
   "P2P uses iroh. The connection is encrypted, even when it uses a relay.": "P2P uses iroh. The connection is encrypted, even when it uses a relay.",
   "Pair a desktop over P2P to open its remote projects.": "Pair a desktop over P2P to open its remote projects.",
   "Parent Directory": "Parent Directory",
+  "Parent:": "Parent:",
   "Paste a one-time code": "Paste a one-time code",
   "Previous Workspace": "Previous Workspace",
   "Public key copied.": "Public key copied.",
@@ -9368,5 +9370,8 @@
   "Find Usages Settings…": "Find Usages Settings…",
   "Go to Top": "Go to Top",
   "Download plugin updates automatically": "Download plugin updates automatically",
-  "Include ignored files": "Include ignored files"
+  "Include ignored files": "Include ignored files",
+  "Unresolved Django URL reference": "Unresolved Django URL reference",
+  "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+  "URL name '{name}' not found": "URL name '{name}' not found"
 }
