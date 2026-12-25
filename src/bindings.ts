@@ -1986,7 +1986,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
