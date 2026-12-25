@@ -2002,10 +2002,10 @@ fn reported_folder_keeps_files_of_a_content_root_its_walk_skips() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"], "a/gen is a content root of its own");
     fx.write("a/y.txt", "y");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("a/y.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans, "nothing is stale: no pass over the index");
+    assert_eq!(idx.shared.data.read().key_scans(), scans, "nothing is stale: no pass over the index");
     assert_eq!(named(&idx, &fx.root, "G.java"), ["a/gen/G.java"]);
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"]);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a/x.txt"]);
@@ -2020,10 +2020,10 @@ fn folders_replaced_in_one_batch_cost_one_pass_over_the_index() {
         std::fs::rename(fx.root.join(dir), fx.root.join(format!("{dir}2"))).unwrap();
         std::fs::create_dir(fx.root.join(dir)).unwrap();
     }
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("c"), fx.root.join("a2"), fx.root.join("c2")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans + 1);
+    assert_eq!(idx.shared.data.read().key_scans(), scans + 1);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a2/b/x.txt"]);
     assert_eq!(named(&idx, &fx.root, "y.txt"), ["c2/d/y.txt"]);
 }
@@ -2074,10 +2074,10 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
     assert_eq!(idx.status().files, 2);
     for member in [&one, &two] {
         std::fs::write(member.join("src/new.txt"), "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[member.join("src"), member.join("src/new.txt")], &[]);
         assert!(idx.wait_idle(WAIT));
-        assert_eq!(idx.shared.data.read().key_scans, scans, "{}", member.display());
+        assert_eq!(idx.shared.data.read().key_scans(), scans, "{}", member.display());
     }
     assert_eq!(idx.status().files, 4);
 }
@@ -2093,10 +2093,10 @@ fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(idx.status().files, 3);
     fx.write("lib/new.txt", "n");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("lib"), fx.root.join("lib/new.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans);
+    assert_eq!(idx.shared.data.read().key_scans(), scans);
     assert_eq!(idx.status().files, 4);
 }
 
@@ -2152,10 +2152,10 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     for n in 0..2 {
         let new = src.join(format!("new{n}.txt"));
         std::fs::write(&new, "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[src.clone(), new], &[]);
         assert!(idx.wait_idle(WAIT));
-        passes.push(idx.shared.data.read().key_scans - scans);
+        passes.push(idx.shared.data.read().key_scans() - scans);
     }
     assert_eq!(passes, [1, 0]);
     assert_eq!(named(&idx, &one, "k.txt"), ["lib/src/deep/k.txt"]);
