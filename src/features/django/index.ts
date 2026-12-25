@@ -14,7 +14,7 @@ import { forgetSettings, isSettings, settingsCompletionExtension, settingsNaviga
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
-import { djangoTemplateNavigation, forgetTemplateData } from "./templates";
+import { djangoTemplateNavigation, djangoTemplateUrlCompletionExtension, forgetTemplateData } from "./templates";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
 /** What URL names are read from: a manage.py tells which folder modules are imported from. */
@@ -84,6 +84,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
     registerEditorContribution({ id: "django.metaOptions", extensions: metaCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
+    registerEditorContribution({ id: "django.templateUrls", extensions: djangoTemplateUrlCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
