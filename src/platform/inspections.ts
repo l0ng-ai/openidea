@@ -328,6 +328,20 @@ export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter
 export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
 export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
 
+/**
+ * Django template arguments in `{% url %}` tags that do not match the URL pattern
+ * (`features/django/urlArgumentInspections.ts`).
+ */
+export const DJANGO_URL_ARGUMENTS_PRODUCER = "django-url-arguments";
+export const DJANGO_URL_ARGUMENTS_INSPECTION = "builtin:django-url-arguments";
+/** Django template block tags that are unclosed, stray or out of place (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_CLOSE_TAG_PRODUCER = "django-close-tag";
+export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
+
+/** Django template one-line comments with an unpaired `{#` or `#}` (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
+export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -345,6 +359,9 @@ export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify
 /** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
 export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
 export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
+/** WebStorm's operator assignment inspection (`editor/lsp/semantic/javascript/operatorAssignment.ts`). */
+export const JS_OPERATOR_ASSIGNMENT_PRODUCER = "js-operator-assignment";
+export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -355,6 +372,10 @@ export const PYTHON_UNNECESSARY_BACKSLASH_PRODUCER = "python-unnecessary-backsla
 export const PYTHON_UNNECESSARY_BACKSLASH_INSPECTION = "builtin:python-unnecessary-backslash";
 export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-arg-assignment";
 export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
+export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
+export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
+export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
+export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -774,6 +795,79 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_CHAINED_COMPARISONS_INSPECTION,
+    suppressId: "PyChainedComparisons",
+    producer: PYTHON_CHAINED_COMPARISONS_PRODUCER,
+    name: "Too complex chained comparisons",
+    group: "Python",
+    description:
+      "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.",
+    defaultLevel: "weakWarning",
+    options: [
+      {
+        key: "ignoreConstantInTheMiddle",
+        label: "Ignore statements with a constant in the middle",
+        default: false,
+      },
+    ],
+  },
+  {
+    id: PYTHON_REDUNDANT_PARENTHESES_INSPECTION,
+    suppressId: "PyRedundantParentheses",
+    producer: PYTHON_REDUNDANT_PARENTHESES_PRODUCER,
+    name: "Redundant parentheses",
+    group: "Python",
+    description:
+      "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.",
+    defaultLevel: "weakWarning",
+    options: [
+      { key: "myIgnorePercOperator", label: "Ignore argument of % operator", default: false },
+      { key: "myIgnoreTupleInReturn", label: "Ignore tuples", default: false },
+      { key: "myIgnoreEmptyBaseClasses", label: "Ignore empty lists of base classes", default: false },
+    ],
+  },
+  {
+    id: DJANGO_URL_ARGUMENTS_INSPECTION,
+    suppressId: "DjangoUrlArguments",
+    producer: DJANGO_URL_ARGUMENTS_PRODUCER,
+    name: "Incorrect arguments in the {% url %} tag",
+    group: "Django",
+    description:
+      "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: JS_OPERATOR_ASSIGNMENT_INSPECTION,
+    suppressId: "AssignmentReplaceableWithOperatorAssignmentJS",
+    producer: JS_OPERATOR_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with operator assignment",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.",
+    defaultLevel: "warning",
+    defaultEnabled: false,
+  },
+  {
+    id: DJANGO_CLOSE_TAG_INSPECTION,
+    suppressId: "DjangoCloseTag",
+    producer: DJANGO_CLOSE_TAG_PRODUCER,
+    name: "Mismatched opening and closing tags",
+    group: "Django",
+    description:
+      "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_BROKEN_LINE_COMMENT_INSPECTION,
+    suppressId: "DjangoBrokenLineComment",
+    producer: DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
+    name: "Broken line comment",
+    group: "Django",
+    description:
+      "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
     defaultLevel: "warning",
   },
 ];

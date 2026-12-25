@@ -156,6 +156,20 @@ On the keyword or unbraced body of an `if`, `else`, `for`, `for…in`, `for…of
 
 On braces holding exactly one statement, it offers **Remove braces from 'if' statement**: `if (a) { b(); }` becomes `if (a) b();`, adding `;` only where the statement would otherwise join what follows, as before `else` on the same line. An `else if` branch is left as `else if` rather than wrapped in braces, arrow function bodies are out of scope, and neither action is offered when the parser reads the code as incomplete. Removing braces is skipped for declarations (`let`, `const`, `function`, `class`, `using`, …), for comments inside the braces or between the header and them, and when it would let a following `else` bind to another `if`.
 
+### Quote property names
+
+With the caret inside an object literal, `⌥⏎` / `Alt+Enter` offers **Quote property names** and **Unquote property names**. **Quote property names** wraps every unquoted property name in double quotes: `foo: 1`, `class: 1`, methods, getters, setters, generators and `async` methods become `"foo": 1`, `"class": 1`, `"m"() {}`, `get "x"() {}` and `async *"g"() {}`. Nested object literals in property values, and object literals in array values, are quoted too.
+
+**Unquote property names** removes the quotes from string property names whose decoded value is a valid JavaScript identifier name, reserved words included: `"foo": 1` becomes `foo: 1`, `"class": 1` becomes `class: 1` and `"\u0061": 1` becomes `a: 1`. Escapes are decoded first; strings that do not name an identifier (`"a b"`, `"1"`, `""`) and strings with a line continuation stay quoted.
+
+Both actions skip computed keys (`[k]: 1`), numeric keys (`1: 1`, `0x10: 2`), spread elements (`...x`), shorthand properties (`{foo}`) and code the parser reads as incomplete. Comments between a key and its colon or value stay in place. When object literals are nested, the innermost one at the caret is the starting point; destructuring patterns and TypeScript type literals are left alone.
+
+### Operator assignment
+
+On `x = x + 1`, `⌥⏎` / `Alt+Enter` offers **Replace '=' with '+='** to write `x += 1`. To have such assignments reported too, turn on **Assignment can be replaced with operator assignment** in **Settings › Editor › Inspections**; it is off by default. The same works for `-`, `*`, `/`, `%`, `**`, `<<`, `>>`, `>>>`, `&`, `|` and `^`, with the caret anywhere in the assignment expression. The target must be a variable or a plain property access such as `obj.count`, `a.b.c` or `this.total`; the binary expression must start with that same target, and the right operand is kept as written, including its parentheses.
+
+`x = y + x` (the target is on the right), comparisons, `&&`, `||`, `??`, computed keys (`a[i]`), calls (`f().x`), optional chains, type assertions, comments inside the expression and assignments whose right side reassigns the target or its base are left alone.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.
