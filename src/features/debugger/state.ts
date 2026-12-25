@@ -2,7 +2,8 @@
  * Debug sessions as the UI sees them, fed by `IdeEvent::Debug` and by pulls
  * (threads, frames, locals) after each stop.
  */
-import { tx } from "@/platform/i18n";
+import { t, tx } from "@/platform/i18n";
+import { promptInput } from "@/workbench/inputDialogs";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
@@ -1066,6 +1067,17 @@ export async function startPreparedSession(
   }
 }
 
+async function remoteElevationPassword(): Promise<string | null> {
+  return promptInput({
+    title: t("Run with elevated privileges"),
+    label: t("Enter the password for sudo on the remote host:"),
+    hint: t("Used once for this launch and not saved."),
+    secret: true,
+    keepWhitespace: true,
+    validate: (value) => (value.length > 0 ? null : t("Password is required")),
+  });
+}
+
 export async function startSession(
   launch: LaunchConfig,
   options: {
@@ -1089,6 +1101,11 @@ export async function startSession(
   }
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
   const afterDetach = justDetached(options.process, launch.adapter);
+  let elevationPassword: string | null = null;
+  if (launch.elevated && isRemoteWindow() && !options.start) {
+    elevationPassword = await remoteElevationPassword();
+    if (elevationPassword === null) return null;
+  }
   const previousActive = useDebug.getState().active;
   // The finished tab stays in place until the new session appears there.
   let replaced =
@@ -1107,7 +1124,12 @@ export async function startSession(
     const adapterStarted = performance.now();
     const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };
     pendingConfigs.push(pending);
-    const id = await (options.start?.() ?? call(commands.debugStart(launch))).finally(() => {
+    const id = await (
+      options.start?.() ??
+      (elevationPassword === null
+        ? call(commands.debugStart(launch))
+        : call(commands.debugStartElevated(launch, elevationPassword)))
+    ).finally(() => {
       // Its session took the entry when it was announced, unless it never was.
       const at = pendingConfigs.indexOf(pending);
       if (at >= 0) pendingConfigs.splice(at, 1);

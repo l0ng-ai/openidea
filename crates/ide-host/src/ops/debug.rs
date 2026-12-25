@@ -15,7 +15,33 @@ use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
-pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) -> IdeResult<DebugSessionId> {
+pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> IdeResult<DebugSessionId> {
+    debug_start_with_password(host, window, config, None).await
+}
+
+/// [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts.
+#[command(trust = trusted)]
+pub async fn debug_start_elevated(
+    host: &Host,
+    window: &str,
+    config: LaunchConfig,
+    elevation_password: String,
+) -> IdeResult<DebugSessionId> {
+    debug_start_with_password(
+        host,
+        window,
+        config,
+        Some(ide_core::elevated::ElevationPassword::new(elevation_password)),
+    )
+    .await
+}
+
+async fn debug_start_with_password(
+    host: &Host,
+    window: &str,
+    mut config: LaunchConfig,
+    elevation_password: Option<ide_core::elevated::ElevationPassword>,
+) -> IdeResult<DebugSessionId> {
     let project = host.project(window)?;
     project.require_trust()?;
     let plugin_run = take_plugin_run(&mut config)?;
@@ -124,6 +150,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
                     &mut config.args,
                     &mut config.extra_json,
                     &settings.languages.go.build_tags,
+                    config.elevated,
                 )?;
                 Ok(config)
             })
@@ -216,7 +243,10 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         add_debug_server_preamble(host, window, &mut config, port);
     }
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
-    let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
+    let result = host
+        .debugger
+        .start_with_cancel_and_password(config, owner, custom, exception_classes, cancel, elevation_password)
+        .await;
     flush_output();
     if let Ok(id) = &result {
         let sink = host.window_sink(label);
@@ -1657,6 +1687,7 @@ ide_command::domain!(
     debug_set_variable,
     debug_stack_trace,
     debug_start,
+    debug_start_elevated,
     debug_step,
     debug_step_in_target,
     debug_step_in_targets,

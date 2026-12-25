@@ -1005,6 +1005,8 @@ export const commands = {
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
 	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	/**  `debug_start` with a one-shot sudo password for elevated launches on remote hosts. */
+	debugStartElevated: (config: LaunchConfig_Deserialize, elevationPassword: string) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start_elevated", { config, elevationPassword })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -2954,6 +2956,8 @@ export const commands = {
 	runSaveConfigs: (configs: RunConfig_Deserialize[], removedDetectedIds: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_configs", { configs, removedDetectedIds })),
 	runSaveTemplates: (templates: RunConfig_Deserialize[]) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_templates", { templates })),
 	runStart: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start", { config, onOutput, request })),
+	/**  `run_start` with a one-shot sudo password for elevated launches on Remote Dev hosts. */
+	runStartElevated: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null, elevationPassword: string) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start_elevated", { config, onOutput, request, elevationPassword })),
 	runStdin: (id: RunId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_stdin", { id, data })),
 	runStop: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_stop", { id })),
 	/**  The environment runs inherit when "Include system environment variables" is on. */

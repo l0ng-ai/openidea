@@ -238,7 +238,7 @@ mod tests {
         for mode in ["debug", "test", "exec"] {
             let mut extra = Some(json!({"mode": mode, "__goBuildDir": root}).to_string());
             let result =
-                crate::go::apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &Default::default());
+                crate::go::apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &Default::default(), false);
             if mode == "exec" {
                 result.unwrap();
             } else {
