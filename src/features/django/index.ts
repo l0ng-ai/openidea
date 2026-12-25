@@ -16,7 +16,12 @@ import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
-import { djangoTemplateNavigation, djangoTemplateUrlCompletionExtension, forgetTemplateData } from "./templates";
+import {
+  djangoTemplateNameCompletionExtension,
+  djangoTemplateNavigation,
+  djangoTemplateUrlCompletionExtension,
+  forgetTemplateData,
+} from "./templates";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
@@ -88,6 +93,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.metaOptions", extensions: metaCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorContribution({ id: "django.templateUrls", extensions: djangoTemplateUrlCompletionExtension }),
+    registerEditorContribution({ id: "django.templateNames", extensions: djangoTemplateNameCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
     registerEditorContribution({ id: "django.templateBlocks", extensions: djangoTemplateBlockCompletionExtension }),
