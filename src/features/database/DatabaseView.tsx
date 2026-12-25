@@ -35,6 +35,7 @@ import {
   targetOf,
   treeIdentifier,
 } from "./model";
+import { runsSql } from "./objects";
 import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   nodeTarget,
@@ -508,7 +509,9 @@ export function DatabaseView() {
     const intro = source.introspection;
     const name = label(n);
     const kind =
-      listDatabases || source.driver === "clickhouse" || source.vendor === "clickhouse" ? "databases" : "schemas";
+      listDatabases || source.driver === "clickhouse" || source.vendor === "clickhouse" || source.driver === "mongodb"
+        ? "databases"
+        : "schemas";
     const title = kind === "databases" ? tx("Choose databases for {name}") : tx("Choose schemas for {name}");
     const override = schemaOverride(target, database);
     const hasPattern = (value: string) => /[*?]/.test(value);
@@ -663,6 +666,8 @@ export function DatabaseView() {
     return [comment, breakdown].filter(Boolean).join("\n") || undefined;
   };
 
+  const isMongo = (target: string) => !runsSql(sourceOf(target)?.driver);
+
   const label = (n: Node): string => {
     switch (n.kind) {
       case "workspace":
@@ -676,7 +681,7 @@ export function DatabaseView() {
       case "schema":
         return n.schema;
       case "folder":
-        return t(FOLDER_LABELS[n.folder]);
+        return n.folder === "tables" && isMongo(n.id) ? t("collections") : t(FOLDER_LABELS[n.folder]);
       case "routine":
         return n.routine.name;
       case "package":
@@ -690,7 +695,7 @@ export function DatabaseView() {
       case "table":
         return n.table.name;
       case "group":
-        return t(GROUP_LABELS[n.group]);
+        return n.group === "columns" && isMongo(n.id) ? t("fields") : t(GROUP_LABELS[n.group]);
       case "column":
         return n.column.name;
       // Unnamed (SQLite) keys are numbered like IDEA's `key #1` / `foreign-key #1`.
@@ -730,7 +735,10 @@ export function DatabaseView() {
         return `${n.trigger.timing} ${n.trigger.events}`.trim();
       case "group": {
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
-        return d ? String(groupSize(d, n.group)) : undefined;
+        if (!d) return undefined;
+        const size = groupSize(d, n.group);
+        // Collections have no schema: the backend reads the fields off a sample of documents.
+        return n.group === "columns" && isMongo(n.id) ? tx`${size} inferred` : String(size);
       }
       case "column": {
         const comment = columnComment(n);
@@ -891,6 +899,7 @@ export function DatabaseView() {
           }
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
+            else if (isMongo(nodeTarget(n) ?? "")) return;
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
             else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
             else if (n.kind === "source") void openConsole(n.source.id ?? "");
@@ -900,7 +909,7 @@ export function DatabaseView() {
               if (o) void openObjectDdl(o.id, o.schema, o.kind, o.name);
             }
           }}
-          activateExpandable={(n) => n.kind === "table"}
+          activateExpandable={(n) => n.kind === "table" && !isMongo(n.id)}
           onContextMenu={(n, selection, e) => {
             const items = nodeMenu(n, shownNodes(selection));
             if (items.length) showContextMenu(e, items);
@@ -944,6 +953,7 @@ function DatabaseToolbar() {
         [...connected].some((connectedTarget) => splitTarget(connectedTarget).id === selected.source.id),
       )
     : !!target && [...connected].some((t) => splitTarget(t).id === splitTarget(target).id);
+  const sql = runsSql(sources.find((s) => !!target && s.id === splitTarget(target).id)?.driver);
   const button = { size: "small", iconSize: 16 } as const;
   return (
     <Toolbar className={styles.dbToolbar} aria-label="Database actions">
@@ -980,14 +990,14 @@ function DatabaseToolbar() {
         disabled={multiSource ? !active : node ? !active : !connected.size}
       />
       <span className={styles.dbToolbarSep} />
-      <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target} />
-      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table} />
+      <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target || !sql} />
+      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table || !sql} />
       {/* IDEA labels this one with text. */}
       <button
         type="button"
         className={styles.textTool}
         aria-label={tx("Go to DDL")}
-        disabled={!table}
+        disabled={!table || !sql}
         onClick={() => void executeAction("db.goToDdl")}
         {...tooltipAttrs("Go to DDL", shortcutLabel("db.goToDdl"))}
       >

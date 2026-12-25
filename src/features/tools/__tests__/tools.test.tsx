@@ -893,6 +893,26 @@ describe("LanguageServersPage", () => {
     await waitFor(() => expect(toolItem("gopls")).toHaveAttribute("aria-current", "true"));
     expect(screen.getByLabelText("Go tools")).toContainElement(toolItem("gopls"));
   });
+
+  it("shows the selected language's tools without waiting for the whole list", async () => {
+    const real = backend.list.bind(backend);
+    let finish!: () => void;
+    const whole = new Promise<ToolInfo[]>((resolve) => (finish = () => resolve(sampleTools())));
+    const list = vi.spyOn(backend, "list").mockImplementation((names) => (names ? real(names) : whole));
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(language("Go")).not.toBeNull());
+    await user.click(language("Go")!);
+    await waitFor(() => expect(toolItem("gopls")).toBeInTheDocument());
+    expect(screen.queryByText("Loading…")).toBeNull();
+    const named = list.mock.calls.map(([names]) => names).filter((names) => names !== undefined);
+    expect(named.at(-1)).toContain("gopls");
+    expect(named.flat()).not.toContain("zls");
+    const missingOnly = screen.getByRole("button", { name: "Show Only Languages Missing Tools" });
+    expect(missingOnly).toBeDisabled();
+    await act(async () => finish());
+    await waitFor(() => expect(missingOnly).toBeEnabled());
+  });
 });
 
 describe("tools.install action", () => {

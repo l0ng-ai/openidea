@@ -1363,6 +1363,11 @@ export const commands = {
 	 */
 	fsRefresh: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("fs_refresh", { paths })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
+	/**
+	 *  Writes a file whose replacement the user already confirmed (a save dialog). An existing one is
+	 *  replaced in one step, so it is still there when the write fails.
+	 */
+	fsReplaceFileBytes: (path: string, data: IpcBytes) => typedError<null, IdeError>(__TAURI_INVOKE("fs_replace_file_bytes", { path, data })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
 	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
@@ -1993,7 +1998,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -2855,6 +2861,11 @@ export const commands = {
 	remoteInvoke: (cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_invoke", { cmd, args, onChannel })),
 	remoteList: (connection: FsConnection, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_list", { connection, path })),
 	remoteMkdir: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_mkdir", { connection, path })),
+	/**
+	 *  Like [`remote_invoke`], for the New Project window with a location in WSL distribution
+	 *  `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+	 */
+	remoteNewProjectInvoke: (distro: string, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { distro, cmd, args, onChannel })),
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),
@@ -3637,8 +3648,11 @@ export const commands = {
 	 *  through `on_event` and left out. Cancel with `cancel_request(request)`.
 	 */
 	toolsInstallDownloadedUpdates: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_install_downloaded_updates", { request, onEvent })),
-	/**  Status of every known language server / debug adapter and the languages using it. */
-	toolsList: () => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list")),
+	/**
+	 *  Status of every known language server / debug adapter and the languages using it; of `names`
+	 *  only when given, which doesn't wait for the other tools' version checks.
+	 */
+	toolsList: (names: string[] | null) => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list", { names })),
 	/**  Removes a tool the IDE installed. */
 	toolsUninstall: (name: string) => typedError<ToolInfo, IdeError>(__TAURI_INVOKE("tools_uninstall", { name })),
 	/**
@@ -3730,7 +3744,7 @@ export const commands = {
 } | null, shelfBatch: string | null) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("vcs_checkout", { repo, branch, create, options, shelfBatch })),
 	vcsCheckoutAffectedFiles: (repositories: IpcPath[], branch: string) => typedError<([IpcPath, string[]])[], IdeError>(__TAURI_INVOKE("vcs_checkout_affected_files", { repositories, branch })),
 	/**  Clones a repository (Get from VCS). Works without an open project. */
-	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
+	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, githubLogin: string | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, githubLogin, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
 	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
@@ -12348,7 +12362,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12417,7 +12437,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
@@ -18895,6 +18921,8 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  The plugin's inlay hints may have changed in one file or throughout the project (API 1.27). */
+({ type: "inlayHintsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A tab title provider registered or unregistered. */
 ({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Invalidate cached tab titles for one file or the project. */
@@ -19062,6 +19090,8 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  The plugin's inlay hints may have changed in one file or throughout the project (API 1.27). */
+({ type: "inlayHintsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A tab title provider registered or unregistered. */
 ({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Invalidate cached tab titles for one file or the project. */
@@ -25207,6 +25237,8 @@ export type Variable_Serialize = {
 export type VcsConfirmationSettings = {
 	/**  `ask` | `silently` | `never`. */
 	onCreate?: string,
+	/**  Add files created outside OpenIDEA when `on_create` is `silently`. */
+	applyToExternalFiles?: boolean,
 	onDelete?: string,
 	/**  Update Project opens its options dialog first. */
 	showUpdateOptions?: boolean,

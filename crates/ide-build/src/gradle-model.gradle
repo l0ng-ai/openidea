@@ -97,7 +97,7 @@ def describe = { Project p ->
             [name: it.name, group: it.group?.toLowerCase(Locale.ROOT) ?: 'other', description: it.description ?: null]
         }
     }
-    m.resolvableConfigurations = p.configurations.findAll { it.canBeResolved }.collect { it.name }.sort()
+    m.resolvableConfigurations = p.configurations.toList().findAll { it.canBeResolved }.collect { it.name }.sort()
     // Gradle 4.x has it as a convention property, not an extension.
     def sets = p.extensions.findByName('sourceSets') ?: p.findProperty('sourceSets')
     if (sets != null) {

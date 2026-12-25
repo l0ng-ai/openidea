@@ -866,12 +866,26 @@ fn maven_user_settings(root: &Path, m: &ide_core::settings::MavenSettings) -> Op
     setting_path(root, &m.user_settings).or_else(|| ide_core::maven_config::MavenConfig::user_settings_in(root))
 }
 
-/// The Maven local repository from settings: the configured one, else `<localRepository>` of
-/// the user `settings.xml` ([`maven_user_settings`]), else `~/.m2/repository` (Maven reads no
-/// other user settings then); `None` = Maven's default.
+/// The local repository the Maven options of the project at `root` name
+/// ([`MavenConfig::local_repository_in`]). Gradle builds don't read them.
+///
+/// [`MavenConfig::local_repository_in`]: ide_core::maven_config::MavenConfig::local_repository_in
+pub fn project_maven_repository(root: &Path) -> Option<PathBuf> {
+    // `pom.xml` is the first of them.
+    let manifest = crate::libraries::JAVA_MANIFESTS.iter().find(|name| root.join(name).is_file());
+    if manifest.is_some_and(|name| *name != "pom.xml") {
+        return None;
+    }
+    let var = |name: &str| ide_core::process::host_var_os_in(root, name);
+    ide_core::maven_config::MavenConfig::local_repository_in(root, &crate::home_dir()?, var)
+}
+
+/// The Maven local repository: the one configured in Settings, else the one the project's Maven
+/// options name, else `<localRepository>` of the user `settings.xml` ([`maven_user_settings`]),
+/// else `~/.m2/repository` (Maven reads no other user settings then); `None` = Maven's default.
 pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
-    setting_path(root, &m.local_repository).or_else(|| {
+    setting_path(root, &m.local_repository).or_else(|| project_maven_repository(root)).or_else(|| {
         let file = maven_user_settings(root, m)?;
         let home = crate::home_dir()?;
         Some(settings_local_repository(&file, &home).unwrap_or_else(|| home.join(".m2").join("repository")))
@@ -926,16 +940,17 @@ pub(crate) fn with_local_repository(settings_xml: &str, repo: &str) -> Option<St
     }
     let start = find_tag(&masked, "<settings", 0)?;
     let end = start + masked[start..].find('>')?;
-    if masked[..end].ends_with('/') {
-        return None;
+    if let Some(open) = masked[..end].strip_suffix('/') {
+        let open = settings_xml[..open.len()].trim_end();
+        return Some(format!("{open}>{element}</settings>{}", &settings_xml[end + 1..]));
     }
     Some(format!("{}{element}{}", &settings_xml[..=end], &settings_xml[end + 1..]))
 }
 
 /// The user settings m2e (the JDTLS Maven import) reads, as a file and its text: the user
-/// `settings.xml` ([`maven_user_settings`]), else `~/.m2/settings.xml`, with the configured local
-/// repository as its `<localRepository>`. m2e reads mirrors, servers and the local
-/// repository from this file only, never from `-Dmaven.repo.local`, which is how the IDE's
+/// `settings.xml` ([`maven_user_settings`]), else `~/.m2/settings.xml`, with the local
+/// repository of Settings or the project's Maven options as its `<localRepository>`. m2e reads
+/// mirrors, servers and the local repository from this file only, never from `-Dmaven.repo.local`, which is how the IDE's
 /// own `mvn` runs get the configured repository (#1739). The file is `None` when there is none.
 pub(crate) fn m2e_user_settings(root: &Path, s: &Settings, home: &Path) -> (Option<PathBuf>, String) {
     let m = &s.languages.java.maven;
@@ -945,7 +960,7 @@ pub(crate) fn m2e_user_settings(root: &Path, s: &Settings, home: &Path) -> (Opti
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
         .unwrap_or_else(|| "<settings>\n</settings>\n".into());
-    match setting_path(root, &m.local_repository) {
+    match setting_path(root, &m.local_repository).or_else(|| project_maven_repository(root)) {
         Some(repo) => {
             let merged = with_local_repository(&text, &repo.to_string_lossy());
             (file, merged.unwrap_or(text))

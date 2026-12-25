@@ -1,11 +1,37 @@
+import { layoutAlternative } from "@/platform/keyboardLayout";
+
 /**
  * Lightweight matcher for speed search and local filtering. Prefers a
  * contiguous substring, then word/camel-hump starts, then a plain
  * subsequence. Returns matched UTF-16 indices or null.
  */
+
+export interface FuzzyHit {
+  indices: number[];
+  /** Matched through the Latin letters on the same physical keys, not the query as typed. */
+  layout: boolean;
+}
+
+/** Fuzzy match that also reports layout matches; typed matches win when both exist. */
+export function fuzzyMatchHit(text: string, query: string): FuzzyHit | null {
+  if (!query) return { indices: [], layout: false };
+  const direct = fuzzyLowered(text, lower(query));
+  if (direct) return { indices: direct, layout: false };
+  const alternate = layoutAlternative(query);
+  if (!alternate) return null;
+  const hit = fuzzyLowered(text, lower(alternate));
+  return hit ? { indices: hit, layout: true } : null;
+}
+
 export function fuzzyMatch(text: string, query: string): number[] | null {
-  if (!query) return [];
-  return fuzzyLowered(text, lower(query));
+  return fuzzyMatchHit(text, query)?.indices ?? null;
+}
+
+/** Only the query as typed, without the keyboard-layout fallback. */
+export function createExactFuzzyMatcher(query: string): (text: string) => number[] | null {
+  if (!query) return () => [];
+  const q = lower(query);
+  return (text) => fuzzyLowered(text, q);
 }
 
 /**
@@ -14,8 +40,10 @@ export function fuzzyMatch(text: string, query: string): number[] | null {
  */
 export function createFuzzyMatcher(query: string): (text: string) => number[] | null {
   if (!query) return () => [];
-  const q = lower(query);
-  return (text) => fuzzyLowered(text, q);
+  const typed = createExactFuzzyMatcher(query);
+  const alternate = layoutAlternative(query);
+  const layout = alternate ? createExactFuzzyMatcher(alternate) : null;
+  return (text) => typed(text) ?? layout?.(text) ?? null;
 }
 
 function fuzzyLowered(text: string, q: string): number[] | null {

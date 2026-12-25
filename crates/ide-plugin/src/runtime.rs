@@ -41,6 +41,7 @@ use ide_core::CancellationToken;
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -654,6 +655,8 @@ pub trait HostApi: Send + Sync {
     fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Ask visible editors for this plugin's rendered documentation again (API 1.25).
     fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
+    /// Ask visible editors for this plugin's inlay hints again (API 1.27).
+    fn refresh_inlay_hints(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
     fn apply_edits(
         &self,
@@ -1203,15 +1206,55 @@ impl CallCancel {
 #[derive(Clone, Copy)]
 pub(crate) enum CallerDeadline {
     None,
-    Soft(Instant),
+    Soft { call: Option<&'static str>, queued_at: Instant, budget: Duration, deadline: Instant },
     Bounded(Instant),
 }
 
 impl CallerDeadline {
+    pub(crate) fn soft(call: Option<&'static str>, budget: Duration) -> Self {
+        let queued_at = Instant::now();
+        Self::Soft { call, queued_at, budget, deadline: queued_at + budget }
+    }
+
     pub(crate) fn answer_by(self) -> Option<Instant> {
         match self {
             Self::None => None,
-            Self::Soft(t) | Self::Bounded(t) => Some(t),
+            Self::Soft { deadline, .. } | Self::Bounded(deadline) => Some(deadline),
+        }
+    }
+}
+
+/// Minimum interval between soft-budget warning lines for the same `(plugin, call)`.
+const SOFT_BUDGET_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+struct SoftBudgetWarnEntry {
+    last_logged: Instant,
+    suppressed: u32,
+}
+
+/// Rate-limits soft-budget warnings to one line per call kind per [`SOFT_BUDGET_LOG_INTERVAL`],
+/// shared across runtime restarts of the same loaded plugin.
+#[derive(Clone, Default)]
+pub struct SoftBudgetLogThrottle(Arc<Mutex<HashMap<&'static str, SoftBudgetWarnEntry>>>);
+
+impl SoftBudgetLogThrottle {
+    pub(crate) fn allow(&self, call: &'static str, now: Instant) -> Option<u32> {
+        let mut entries = self.0.lock();
+        match entries.get_mut(call) {
+            Some(entry) if now.saturating_duration_since(entry.last_logged) < SOFT_BUDGET_LOG_INTERVAL => {
+                entry.suppressed = entry.suppressed.saturating_add(1);
+                None
+            }
+            Some(entry) => {
+                let suppressed = entry.suppressed;
+                *entry = SoftBudgetWarnEntry { last_logged: now, suppressed: 0 };
+                Some(suppressed)
+            }
+            None => {
+                entries.insert(call, SoftBudgetWarnEntry { last_logged: now, suppressed: 0 });
+                Some(0)
+            }
         }
     }
 }
@@ -1234,6 +1277,19 @@ impl HostCallTrace {
         self.total = self.total.saturating_add(elapsed);
         self.last = Some((op, elapsed));
         if self.slowest.is_none_or(|(_, prev)| elapsed > prev) {
+            self.slowest = Some((op, elapsed));
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.total = self.total.saturating_add(other.total);
+        if other.last.is_some() {
+            self.last = other.last;
+        }
+        if let Some((op, elapsed)) = other.slowest
+            && self.slowest.is_none_or(|(_, prev)| elapsed > prev)
+        {
             self.slowest = Some((op, elapsed));
         }
     }
@@ -1264,6 +1320,13 @@ pub struct StoreData {
     pub(crate) timed_out: bool,
     /// Host-import timing summary accumulated during the running call.
     pub(crate) host_calls: HostCallTrace,
+    /// Most recent Wasm guest call started on this instance.
+    pub(crate) last_call: &'static str,
+    /// Guest call summary across the active actor job (which may invoke more than one export).
+    pub(crate) job_call: Option<&'static str>,
+    pub(crate) job_started: Option<Instant>,
+    pub(crate) job_host_calls: HostCallTrace,
+    pub(crate) soft_budget_log: SoftBudgetLogThrottle,
     pub(crate) cancel: Arc<CallCancel>,
     pub(crate) limits: Limits,
     wasi: WasiCtx,
@@ -1417,6 +1480,7 @@ pub struct RuntimeSetup {
     pub subject: ide_extension::ledger::Subject,
     pub host: Arc<dyn HostApi>,
     pub limits: Limits,
+    pub soft_budget_log: SoftBudgetLogThrottle,
 }
 
 pub mod review;
@@ -1616,6 +1680,11 @@ impl Runtime {
             call_started: now,
             timed_out: false,
             host_calls: HostCallTrace::default(),
+            last_call: "none",
+            job_call: None,
+            job_started: None,
+            job_host_calls: HostCallTrace::default(),
+            soft_budget_log: setup.soft_budget_log,
             cancel: Arc::default(),
             limits: setup.limits,
             wasi,
@@ -2103,7 +2172,8 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxToken>, CallError> {
-        let tokens = self.syntax_call(timeout, |s, store| s.call_highlights(store, language, text))?;
+        let tokens =
+            self.syntax_call("syntax.highlights", timeout, |s, store| s.call_highlights(store, language, text))?;
         Ok(tokens
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2117,7 +2187,7 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxSymbol>, CallError> {
-        let symbols = self.syntax_call(timeout, |s, store| s.call_outline(store, language, text))?;
+        let symbols = self.syntax_call("syntax.outline", timeout, |s, store| s.call_outline(store, language, text))?;
         Ok(symbols
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2140,7 +2210,7 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxFold>, CallError> {
-        let folds = self.syntax_call(timeout, |s, store| s.call_folding(store, language, text))?;
+        let folds = self.syntax_call("syntax.folding", timeout, |s, store| s.call_folding(store, language, text))?;
         Ok(folds
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2150,13 +2220,14 @@ impl Runtime {
 
     fn syntax_call<R>(
         &mut self,
+        call: &'static str,
         timeout: Duration,
         f: impl FnOnce(&wit_syntax::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.exports.syntax.is_none() {
             return Err(CallError::missing_export("syntax-provider"));
         }
-        self.call("syntax", Invocation::default(), timeout, |exports, store| {
+        self.call(call, Invocation::default(), timeout, |exports, store| {
             f(exports.syntax.as_ref().expect("checked"), store)
         })
     }
@@ -2208,6 +2279,7 @@ impl Runtime {
 
     fn provider_call<R>(
         &mut self,
+        call: &'static str,
         path: &Path,
         timeout: Duration,
         f: impl FnOnce(&wit_prov::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
@@ -2216,7 +2288,7 @@ impl Runtime {
             return Err(CallError::missing_export("providers"));
         }
         let invocation = self.invocation_for_path(path);
-        self.call("provider", invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
+        self.call(call, invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
     }
 
     pub fn provide_completion(
@@ -2276,7 +2348,9 @@ impl Runtime {
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
-        let items = self.provider_call(&doc.path, timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
+        let items = self.provider_call("completion", &doc.path, timeout, |p, s| {
+            p.call_completion(s, &d, pos_to_wit(at), trigger)
+        })?;
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
     }
 
@@ -2423,7 +2497,9 @@ impl Runtime {
             list.into_iter().map(|s| (s.insert_text, s.replace)).collect()
         } else {
             let d = doc_to_wit(doc);
-            let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
+            let s = self.provider_call("inline-completion", &doc.path, timeout, |p, s| {
+                p.call_inline_completion(s, &d, pos_to_wit(at))
+            })?;
             s.into_iter().map(|s| (s.insert_text, s.replace)).collect()
         };
         Ok(found
@@ -2445,8 +2521,9 @@ impl Runtime {
         let mut out = Vec::new();
         if self.exports.providers.is_some() {
             let d = doc_to_wit(doc);
-            let actions =
-                self.provider_call(&doc.path, timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
+            let actions = self.provider_call("code-actions", &doc.path, timeout, |p, s| {
+                p.call_code_actions(s, &d, range_to_wit(selection))
+            })?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(code_action_from_wit));
         }
         if self.exports.file_actions.is_some() {
@@ -2507,7 +2584,8 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
         let d = doc_to_wit(doc);
-        let locations = self.provider_call(&doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
+        let locations =
+            self.provider_call("definition", &doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
         Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
     }
 
@@ -2517,7 +2595,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<LineMarker>, CallError> {
         let d = doc_to_wit(doc);
-        let markers = self.provider_call(&doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
+        let markers = self.provider_call("line-markers", &doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
         Ok(markers
             .into_iter()
             .take(MAX_PROVIDER_ITEMS)
@@ -3132,10 +3210,66 @@ impl Runtime {
     }
 
     pub(crate) fn with_caller_deadline<R>(&mut self, deadline: CallerDeadline, run: impl FnOnce(&mut Self) -> R) -> R {
-        self.store.data_mut().caller_deadline = deadline;
+        {
+            let data = self.store.data_mut();
+            data.caller_deadline = deadline;
+            data.job_call = None;
+            data.job_started = None;
+            data.job_host_calls = HostCallTrace::default();
+        }
         let result = run(self);
         self.store.data_mut().caller_deadline = CallerDeadline::None;
         result
+    }
+
+    pub(crate) fn log_discarded_soft_answer(
+        &self,
+        hint: Option<&'static str>,
+        queued_at: Instant,
+        budget: Duration,
+        done: Instant,
+    ) {
+        let data = self.store.data();
+        let Some(call) = hint.or(data.job_call) else { return };
+        let Some(suppressed) = data.soft_budget_log.allow(call, done) else { return };
+        let started = data.job_started.unwrap_or(done);
+        let elapsed = done.saturating_duration_since(started);
+        let queued = started.saturating_duration_since(queued_at);
+        let host_calls = data.job_host_calls;
+        tracing::warn!(
+            plugin = %data.plugin_id,
+            call,
+            budget_ms = budget.as_millis() as u64,
+            elapsed_ms = elapsed.as_millis() as u64,
+            queued_ms = queued.as_millis() as u64,
+            host_calls = host_calls.count,
+            host_ms = host_calls.total.as_millis() as u64,
+            slowest_host = host_calls.slowest.map_or("none", |(op, _)| op),
+            slowest_host_ms = host_calls.slowest.map_or(0, |(_, d)| d.as_millis() as u64),
+            suppressed = (suppressed > 0).then_some(suppressed),
+            "plugin provider answer discarded after exceeding soft budget"
+        );
+    }
+
+    pub(crate) fn log_skipped_soft_call(
+        &self,
+        call: Option<&'static str>,
+        queued_at: Instant,
+        budget: Duration,
+        now: Instant,
+    ) {
+        let data = self.store.data();
+        let call = call.unwrap_or("provider");
+        let Some(suppressed) = data.soft_budget_log.allow(call, now) else { return };
+        tracing::warn!(
+            plugin = %data.plugin_id,
+            call,
+            budget_ms = budget.as_millis() as u64,
+            queued_ms = now.saturating_duration_since(queued_at).as_millis() as u64,
+            behind = data.last_call,
+            suppressed = (suppressed > 0).then_some(suppressed),
+            "plugin provider call skipped after waiting in queue past soft budget"
+        );
     }
 
     fn call<R>(
@@ -3146,7 +3280,13 @@ impl Runtime {
         f: impl FnOnce(&Exports, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         arm(&mut self.store, &self.limits, timeout).map_err(|e| CallError::Trap(e.to_string()))?;
-        self.store.data_mut().invocation = invocation;
+        {
+            let data = self.store.data_mut();
+            data.last_call = call;
+            data.job_call.get_or_insert(call);
+            data.job_started.get_or_insert(data.call_started);
+            data.invocation = invocation;
+        }
         let result = f(&self.exports, &mut self.store);
         let fuel_remaining = self.store.get_fuel().unwrap_or(0);
         let data = self.store.data_mut();
@@ -3171,6 +3311,7 @@ impl Runtime {
         let elapsed = data.call_started.elapsed();
         let timeout_budget = data.timeout;
         let host_calls = data.host_calls;
+        data.job_host_calls.merge(host_calls);
         let plugin_id = data.plugin_id.clone();
         match result {
             Ok(r) => Ok(r),
@@ -3838,15 +3979,17 @@ fn parameter_label_from(v: wit_lf::ParameterLabel) -> crate::language_features::
 impl Runtime {
     fn language_feature_call<R>(
         &mut self,
+        call: &'static str,
         timeout: Duration,
         f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
-        self.language_feature_call_in(None, timeout, f)
+        self.language_feature_call_in(call, None, timeout, f)
     }
     /// [`Self::language_feature_call`] for an editor of the project at `project`, which the
     /// call has as its invocation's project (`workspace.project-of` prefers it).
     fn language_feature_call_in<R>(
         &mut self,
+        call: &'static str,
         project: Option<&Path>,
         timeout: Duration,
         f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
@@ -3855,7 +3998,7 @@ impl Runtime {
             return Err(CallError::missing_export("language-features"));
         }
         let invocation = Invocation { workspace_root: project.map(Path::to_path_buf), ..Default::default() };
-        self.call("language-features", invocation, timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
+        self.call(call, invocation, timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
     }
     pub fn language_format(
         &mut self,
@@ -3871,7 +4014,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call_in(project, timeout, |p, s| {
+        let result = self.language_feature_call_in("formatting", project, timeout, |p, s| {
             p.call_format(
                 s,
                 &d,
@@ -3894,7 +4037,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_signature_help(s, &d, pos_to_wit(at)))?;
+        let result =
+            self.language_feature_call("signature-help", timeout, |p, s| p.call_signature_help(s, &d, pos_to_wit(at)))?;
         Ok(result.map(signature_help_from))
     }
     pub fn language_document_highlights(
@@ -3909,7 +4053,9 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_highlights(s, &d, pos_to_wit(at)))?;
+        let result = self.language_feature_call("document-highlights", timeout, |p, s| {
+            p.call_document_highlights(s, &d, pos_to_wit(at))
+        })?;
         Ok(result.into_iter().take(10000).map(highlight_from).collect())
     }
     pub fn language_document_links(
@@ -3923,7 +4069,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_links(s, &d))?;
+        let result = self.language_feature_call("document-links", timeout, |p, s| p.call_document_links(s, &d))?;
         Ok(result.into_iter().take(10000).map(document_link_from).collect())
     }
     pub fn language_code_lenses(
@@ -3937,7 +4083,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_code_lenses(s, &d))?;
+        let result = self.language_feature_call("code-lenses", timeout, |p, s| p.call_code_lenses(s, &d))?;
         Ok(result.into_iter().take(10000).map(code_lens_from).collect())
     }
     pub fn language_selection_ranges(
@@ -3952,7 +4098,9 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_selection_ranges(s, &d, pos_to_wit(at)))?;
+        let result = self.language_feature_call("selection-ranges", timeout, |p, s| {
+            p.call_selection_ranges(s, &d, pos_to_wit(at))
+        })?;
         Ok(result.into_iter().take(10000).map(range_from_wit).collect())
     }
     pub fn language_folding(
@@ -3966,7 +4114,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_folding(s, &d))?;
+        let result = self.language_feature_call("folding", timeout, |p, s| p.call_folding(s, &d))?;
         Ok(result.into_iter().take(10000).map(fold_range_from).collect())
     }
     pub fn language_colors(
@@ -3980,7 +4128,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_colors(s, &d))?;
+        let result = self.language_feature_call("colors", timeout, |p, s| p.call_colors(s, &d))?;
         Ok(result.into_iter().take(10000).map(color_info_from).collect())
     }
     pub fn language_color_presentations(
@@ -3995,7 +4143,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| {
+        let result = self.language_feature_call("color-presentations", timeout, |p, s| {
             p.call_color_presentations(
                 s,
                 &d,
@@ -4021,7 +4169,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_symbols(s, &d))?;
+        let result = self.language_feature_call("document-symbols", timeout, |p, s| p.call_document_symbols(s, &d))?;
         Ok(result.into_iter().take(10000).map(document_symbol_from).collect())
     }
     pub fn language_implementation(
@@ -4036,7 +4184,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_implementation(s, &d, pos_to_wit(at)))?;
+        let result =
+            self.language_feature_call("implementation", timeout, |p, s| p.call_implementation(s, &d, pos_to_wit(at)))?;
         Ok(result.into_iter().take(10000).map(location_from_wit).collect())
     }
     pub fn language_type_definition(
@@ -4051,7 +4200,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_type_definition(s, &d, pos_to_wit(at)))?;
+        let result = self
+            .language_feature_call("type-definition", timeout, |p, s| p.call_type_definition(s, &d, pos_to_wit(at)))?;
         Ok(result.into_iter().take(10000).map(location_from_wit).collect())
     }
     /// Gutter actions of `doc`, open in an editor of the project at `project`.
@@ -4067,7 +4217,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call_in(project, timeout, |p, s| p.call_gutter_actions(s, &d))?;
+        let result =
+            self.language_feature_call_in("gutter-actions", project, timeout, |p, s| p.call_gutter_actions(s, &d))?;
         Ok(result.into_iter().take(10000).map(gutter_action_from).collect())
     }
 
@@ -4493,6 +4644,33 @@ mod tests {
         assert_eq!(trace.total, Duration::from_millis(4_917));
         assert_eq!(trace.slowest, Some(("storage.set", Duration::from_millis(4_900))));
         assert_eq!(trace.last, Some(("views.post-message", Duration::from_millis(15))));
+
+        let mut second = HostCallTrace::default();
+        second.record("project.read-file", Duration::from_millis(20));
+        trace.merge(second);
+        assert_eq!(trace.count, 4);
+        assert_eq!(trace.total, Duration::from_millis(4_937));
+        assert_eq!(trace.slowest, Some(("storage.set", Duration::from_millis(4_900))));
+        assert_eq!(trace.last, Some(("project.read-file", Duration::from_millis(20))));
+    }
+
+    #[test]
+    fn soft_budget_log_throttle_limits_per_call_kind_for_a_minute() {
+        let throttle = SoftBudgetLogThrottle::default();
+        let t0 = Instant::now();
+
+        assert_eq!(throttle.allow("code-actions", t0), Some(0));
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_millis(20)), None);
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_millis(59_999)), None);
+
+        // Other call kinds on the same plugin still log immediately.
+        assert_eq!(throttle.allow("completion", t0 + Duration::from_millis(30)), Some(0));
+        assert_eq!(throttle.allow("completion", t0 + Duration::from_secs(1)), None);
+
+        // Once a minute has passed, the next drop logs again with the suppressed count.
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(60)), Some(2));
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(61)), None);
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(120)), Some(1));
     }
 
     #[cfg(windows)]

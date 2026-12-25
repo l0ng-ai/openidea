@@ -166,6 +166,16 @@ impl Actor {
         self.submit(wait, f)?.wait()
     }
 
+    /// Runs a named soft-deadline call (`call` names the provider kind in diagnostics).
+    pub fn call_soft<R: Send + 'static>(
+        &self,
+        call: &'static str,
+        soft: Duration,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<R, ActorError> {
+        self.submit_soft(call, soft, f)?.wait()
+    }
+
     /// Queues `f` like [`call`](Self::call) and returns at once, so a caller
     /// can start calls on several plugins and then wait for all of them: the
     /// wait is the slowest one's, not the sum.
@@ -174,23 +184,54 @@ impl Actor {
         wait: Option<Duration>,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<Pending<R>, ActorError> {
-        let give_up = wait.map(|w| Instant::now() + w);
+        self.submit_before(wait.map_or(CallerDeadline::None, |w| CallerDeadline::soft(None, w)), f)
+    }
+
+    /// Queues a named soft-deadline call (`call` names the provider kind in diagnostics).
+    pub fn submit_soft<R: Send + 'static>(
+        &self,
+        call: &'static str,
+        soft: Duration,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<Pending<R>, ActorError> {
+        self.submit_before(CallerDeadline::soft(Some(call), soft), f)
+    }
+
+    fn submit_before<R: Send + 'static>(
+        &self,
+        caller: CallerDeadline,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<Pending<R>, ActorError> {
+        let give_up = caller.answer_by();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
         let job: Job = Box::new(move |slot| {
-            if give_up.is_some_and(|t| Instant::now() >= t) {
-                return;
-            }
-            let Some(rt) = slot.as_mut() else { return };
-            let deadline = give_up.map_or(CallerDeadline::None, CallerDeadline::Soft);
-            let outcome = rt.with_caller_deadline(deadline, |rt| catch_call(|| f(rt)));
-            if let Err(CallError::Trap(e)) = &outcome {
-                *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
-                // Before the reply: the caller sees the actor dead.
-                alive.store(false, Ordering::Release);
-                *slot = None;
-            }
-            let _ = reply.send((outcome, Instant::now()));
+            tracing::dispatcher::with_default(&dispatch, || {
+                let Some(rt) = slot.as_mut() else { return };
+                let now = Instant::now();
+                if let CallerDeadline::Soft { call, queued_at, budget, deadline } = caller
+                    && now >= deadline
+                {
+                    rt.log_skipped_soft_call(call, queued_at, budget, now);
+                    return;
+                }
+                let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
+                let done = Instant::now();
+                if outcome.is_ok()
+                    && let CallerDeadline::Soft { call, queued_at, budget, deadline } = caller
+                    && done > deadline
+                {
+                    rt.log_discarded_soft_answer(call, queued_at, budget, done);
+                }
+                if let Err(CallError::Trap(e)) = &outcome {
+                    *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                    // Before the reply: the caller sees the actor dead.
+                    alive.store(false, Ordering::Release);
+                    *slot = None;
+                }
+                let _ = reply.send((outcome, done));
+            });
         });
         self.enqueue(job)?;
         Ok(Pending { result, give_up, alive: self.alive.clone() })
@@ -214,12 +255,13 @@ impl Actor {
     /// its runtime hard deadline and can be cancelled by further typing.
     pub fn call_edit_cancellable<R: Send + 'static>(
         &self,
+        call: &'static str,
         cancel: &ide_core::CancellationToken,
         grace: Duration,
         soft: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, CallerDeadline::Soft(Instant::now() + soft), f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::soft(Some(call), soft), f)
     }
 
     /// A launch gate's deadline also interrupts running host calls and background tasks.
@@ -240,6 +282,7 @@ impl Actor {
         caller: CallerDeadline,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
         let deadline = caller.answer_by();
@@ -247,30 +290,44 @@ impl Actor {
         let running = Arc::new(Mutex::new(false));
         let in_job = running.clone();
         let job: Job = Box::new(move |slot| {
-            let Some(rt) = slot.as_mut() else { return };
-            {
-                let mut running = in_job.lock().unwrap_or_else(|e| e.into_inner());
-                if skip.is_cancelled() {
-                    return;
+            tracing::dispatcher::with_default(&dispatch, || {
+                let Some(rt) = slot.as_mut() else { return };
+                {
+                    let mut running = in_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if skip.is_cancelled() {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if deadline.is_some_and(|t| now >= t) {
+                        if let CallerDeadline::Soft { call, queued_at, budget, .. } = caller {
+                            rt.log_skipped_soft_call(call, queued_at, budget, now);
+                        }
+                        let _ = reply.send(Err(ActorError::SoftTimeout));
+                        return;
+                    }
+                    *running = true;
                 }
-                if deadline.is_some_and(|t| Instant::now() >= t) {
-                    let _ = reply.send(Err(ActorError::SoftTimeout));
-                    return;
+                let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
+                *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                let done = Instant::now();
+                let outcome = match outcome {
+                    Ok(_) if deadline.is_some_and(|t| done > t) => {
+                        if !skip.is_cancelled()
+                            && let CallerDeadline::Soft { call, queued_at, budget, .. } = caller
+                        {
+                            rt.log_discarded_soft_answer(call, queued_at, budget, done);
+                        }
+                        Err(ActorError::SoftTimeout)
+                    }
+                    other => other.map_err(ActorError::Call),
+                };
+                if let Err(ActorError::Call(CallError::Trap(e))) = &outcome {
+                    *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                    alive.store(false, Ordering::Release);
+                    *slot = None;
                 }
-                *running = true;
-            }
-            let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
-            *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            if let Err(CallError::Trap(e)) = &outcome {
-                *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
-                alive.store(false, Ordering::Release);
-                *slot = None;
-            }
-            let outcome = match outcome {
-                Ok(_) if deadline.is_some_and(|t| Instant::now() > t) => Err(ActorError::SoftTimeout),
-                other => other.map_err(ActorError::Call),
-            };
-            let _ = reply.send(outcome);
+                let _ = reply.send(outcome);
+            });
         });
         self.enqueue(job)?;
         let mut cancelled_at: Option<Instant> = None;
