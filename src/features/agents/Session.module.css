@@ -2305,7 +2305,7 @@
 .subagentChip {
   display: inline-flex;
   align-items: center;
-  max-width: 280px;
+  max-width: 340px;
   height: 22px;
   border-radius: var(--radius-toolbar-button);
   color: var(--fg-secondary);
@@ -2340,9 +2340,8 @@
   border-left: 1px solid var(--border);
   border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
   color: var(--fg-muted);
-  font-size: var(--fs-tiny, var(--fs-small));
+  font-size: var(--fs-tiny);
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
 }
 .subagentChipMain:hover,
 .subagentChipDetails:hover {

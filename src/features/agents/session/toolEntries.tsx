@@ -1005,7 +1005,7 @@ function SubagentChip({ entry, now, onOpen }: { entry: SubagentEntry; now: numbe
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
-          // 1.1 Keep focus here so Escape returns to this button, also after a mouse click.
+          // Keep focus here so Escape returns to this button, also after a mouse click.
           anchor.current?.focus();
           setOpen((shown) => !shown);
         }}
