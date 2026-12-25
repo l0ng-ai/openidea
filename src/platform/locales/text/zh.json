@@ -16213,5 +16213,7 @@
   "Line height unit": "行高单位",
   "Line spacing": "行间距",
   "px": "px",
-  "× font": "× 字高"
+  "× font": "× 字高",
+  "Add braces to '{name}' statement": "为 '{name}' 语句添加花括号",
+  "Remove braces from '{name}' statement": "移除 '{name}' 语句的花括号"
 }

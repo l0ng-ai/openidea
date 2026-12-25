@@ -146,6 +146,12 @@ With the caret on the `if` keyword or its condition, it offers **Replace 'if' wi
 
 On a shorthand property, `⌥⏎` / `Alt+Enter` offers **Expand shorthand property**: `{foo}` becomes `{foo: foo}`, and in a pattern `{foo = 1}` becomes `{foo: foo = 1}`. Computed and string keys, methods, getters and setters, rest properties, `__proto__` in an object literal and properties with comments inside are left alone, as is code the parser reads as incomplete.
 
+### Add and remove braces
+
+On the keyword or unbraced body of an `if`, `else`, `for`, `for…in`, `for…of`, `for await`, `while` or `do` statement, `⌥⏎` / `Alt+Enter` offers **Add braces to 'if' statement**, named after the branch (`else`, `for`, `while` or `do`): `if (a) b();` becomes `if (a) { b(); }`, and a body on its own line keeps its layout. Comments between the header and the body are kept inside the braces.
+
+On braces holding exactly one statement, it offers **Remove braces from 'if' statement**: `if (a) { b(); }` becomes `if (a) b();`, adding `;` only where the statement would otherwise join what follows, as before `else` on the same line. An `else if` branch is left as `else if` rather than wrapped in braces, arrow function bodies are out of scope, and neither action is offered when the parser reads the code as incomplete. Removing braces is skipped for declarations (`let`, `const`, `function`, `class`, `using`, …), for comments inside the braces or between the header and them, and when it would let a following `else` bind to another `if`.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.
