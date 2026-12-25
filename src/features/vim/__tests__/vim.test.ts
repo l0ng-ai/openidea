@@ -187,6 +187,18 @@ describe("Vim engine", () => {
     }
   });
 
+  it("applies ignorecase and smartcase from the rc file until they are removed from it (#13717)", () => {
+    const apply = (rc: string) => {
+      const { commands, ignored } = parseVimrc(rc);
+      expect(ignored).toEqual([]);
+      expect(applyRcCommands(commands)).toEqual([]);
+      return [Vim.getOption("ignorecase"), Vim.getOption("smartcase")];
+    };
+    expect(apply("set ignorecase\nset smartcase\nset ic")).toEqual([true, true]);
+    expect(apply("set ic")).toEqual([true, false]);
+    expect(apply("")).toEqual([false, false]);
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");
@@ -249,9 +261,9 @@ describe("Vim engine", () => {
       expect(problems).toEqual([]);
       expect(Vim.getOption("clipboard")).toBe("ideaput,autoselect,unnamed,unnamedplus");
       applyRcCommands(parseVimrc("set clipboard-=autoselect\nset clipboard^=unnamedplus").commands);
-      expect(Vim.getOption("clipboard")).toBe("ideaput,unnamed,unnamedplus");
+      expect(Vim.getOption("clipboard")).toBe("unnamedplus,ideaput");
       applyRcCommands(parseVimrc("set clipboard^=autoselect").commands);
-      expect(Vim.getOption("clipboard")).toBe("autoselect,ideaput,unnamed,unnamedplus");
+      expect(Vim.getOption("clipboard")).toBe("ideaput,autoselect");
       const timeout = Vim.getOption("insertModeEscKeysTimeout");
       applyRcCommands(
         parseVimrc(
