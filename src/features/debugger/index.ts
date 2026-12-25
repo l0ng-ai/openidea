@@ -33,7 +33,7 @@ import { installInlineWatchEvaluation, loadInlineWatches, moveInlineWatches } fr
 import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
-import { breakpointGutter } from "./editor/breakpointGutter";
+import { breakpointGutter, followClosedBreakpoints } from "./editor/breakpointGutter";
 import { executionPoint } from "./editor/execution";
 import { inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
@@ -105,6 +105,7 @@ export function activate(): () => void {
   loadJsBreakpoints(useProject.getState().project?.root ?? null);
   loadResponseOverrides(useProject.getState().project?.root ?? null);
   const disposers = [
+    followClosedBreakpoints(),
     () => useDebugRunSessions.setState({ sessions: [], serviceSessions: [], Console: null, View: null }),
     registerDebugActions(),
     registerDebugTabActions(),

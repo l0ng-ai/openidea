@@ -293,6 +293,9 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
 function readMode(): ViewMode {
   const m = readJson<string>(MODE_KEY);
   if (m === "scope" && readJson<string>(SCOPE_KEY)) return "scope";
+  // A plugin pane's id is kept too: the pane may only register later in the
+  // session, and `startProjectViewPanes` falls back to Project until then.
+  if (m && isPluginProjectViewPane(m)) return m;
   return VIEW_MODES.find(([id]) => id === m)?.[0] ?? "project";
 }
 
@@ -862,15 +865,25 @@ export function showSolutionOnFirstOpen() {
   if (s.mode === "project") setViewMode("solution");
 }
 
-/** Switches the pane ("Project ▾"), remembered across sessions. */
-export function setViewMode(mode: ViewMode) {
+/**
+ * Switches the pane ("Project ▾"), remembered across sessions. Plugin panes are remembered
+ * too; with `persist: false` the store changes without touching what a restart restores.
+ */
+export function setViewMode(mode: ViewMode, persist = true) {
   const s = get();
-  if (!modeAvailable(s, mode) || s.mode === mode) return;
+  if (!modeAvailable(s, mode)) return;
+  if (s.mode === mode) {
+    // Choosing Project while it stands in for a plugin pane that isn't loaded drops that pane.
+    if (persist) writeJson(MODE_KEY, mode);
+    return;
+  }
   cancelExpansion();
   if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
     modeExpanded.set(s.mode, s.expanded);
   autoExpanded.clear();
-  if (!isPluginProjectViewPane(mode)) writeJson(MODE_KEY, mode);
+  // Plugin panes are persisted as well; the fallback in `startProjectViewPanes` passes
+  // `persist: false` so a pane that loads later can still be restored.
+  if (persist) writeJson(MODE_KEY, mode);
   set({
     mode,
     projectViewProjections: EMPTY_PROJECTIONS,
@@ -923,7 +936,20 @@ export function startProjectViewPanes(): () => void {
         return;
       }
     }
-    if (!active && isPluginProjectViewPane(mode)) setViewMode("project");
+    if (!active && isPluginProjectViewPane(mode)) {
+      // The plugin pane is not (yet) loaded: show Project until it registers, without
+      // dropping the stored pane, and restore it as soon as the pane is available again.
+      setViewMode("project", false);
+    } else {
+      const stored = readJson<string>(MODE_KEY);
+      if (
+        stored &&
+        stored !== mode &&
+        isPluginProjectViewPane(stored) &&
+        useProjectViewPanes.getState().panes.has(stored)
+      )
+        setViewMode(stored, false);
+    }
     if (!active || !root) return;
     const native = selectNativeModel(s);
     const inputFor = (key: string) => projectPaneInput(native, s, key);
