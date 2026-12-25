@@ -16084,6 +16084,13 @@ export type LanguageCodeStyle_Deserialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -16142,6 +16149,13 @@ export type LanguageCodeStyle_Serialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
