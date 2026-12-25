@@ -19,7 +19,7 @@ import { useAgents } from "../storeState";
 import { reviewActions, reviewContext } from "./context";
 import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } from "./hunks";
 import { keepInEditor } from "./keep";
-import { arrive, isArriving } from "./navigation";
+import { arrive, arriveKept, isArriving } from "./navigation";
 import { reviewPanel } from "./panel";
 import { queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
@@ -88,6 +88,11 @@ class ReviewFetcher implements PluginValue {
   update(u: ViewUpdate) {
     if (u.selectionSet || u.focusChanged || u.startState.field(reviewField) !== u.state.field(reviewField))
       this.context();
+    // Not during an update, where nothing may be dispatched.
+    if (u.focusChanged && u.view.hasFocus && isArriving(this.path))
+      setTimeout(() => {
+        if (!this.destroyed) arriveKept(this.view, this.path);
+      });
     if (!u.docChanged || !queuedFile(this.path)) return;
     this.editedAt = Date.now();
     this.schedule(EDIT_DELAY);

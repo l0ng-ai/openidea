@@ -19,6 +19,8 @@ export function registerReviewActions(): () => void {
     title,
     category: "Agents",
     when: "agentReviewQueue",
+    // In a terminal every key is the program's.
+    keyWhen: "!terminalFocus && !embeddedTerminalFocus",
     run,
   });
   const unregister = registerActions([

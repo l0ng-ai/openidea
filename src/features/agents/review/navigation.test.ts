@@ -145,6 +145,20 @@ describe("moving between the changes", () => {
     expect(backend.agentReviewKeep).not.toHaveBeenCalled();
   });
 
+  it("moves an editor that is shown only after the file has been opened", async () => {
+    const view = await open();
+    at(view, 0);
+    view.contentDOM.blur();
+    // Another tab is in front: the kept editor takes the focus a moment after the call returns.
+    workbench.active = null;
+    workbench.openFile.mockImplementation(async () => {
+      setTimeout(() => view.focus(), 5);
+    });
+    await goToChange(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(view)).toBe("1:4");
+  });
+
   it("opens a folded block that hides the change", async () => {
     const view = await open();
     at(view, 0);

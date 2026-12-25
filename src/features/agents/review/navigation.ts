@@ -65,6 +65,12 @@ export function arrive(view: EditorView, path: string) {
   jump(view, targetOf(view.state, hunk));
 }
 
+/** For an editor kept from before, which has its answer already and will not ask again. */
+export function arriveKept(view: EditorView, path: string) {
+  const file = useReview.getState().files.get(queuePath(path));
+  if (view.state.field(reviewField, false)?.revision === file?.revision) arrive(view, path);
+}
+
 async function openAt(path: string, end: End) {
   const request = { path, end, until: Date.now() + 5000 };
   arriving = request;
@@ -74,11 +80,9 @@ async function openAt(path: string, end: End) {
     if (arriving === request) arriving = null;
     throw e;
   }
-  // An editor kept from before has its answer already, and will not ask again.
+  // Shown already; one that is mounted later moves when it takes the focus.
   const editor = activeEditor();
-  if (!editor || queuePath(editor.ctx.path) !== path) return;
-  const file = useReview.getState().files.get(path);
-  if (editor.view.state.field(reviewField, false)?.revision === file?.revision) arrive(editor.view, editor.ctx.path);
+  if (editor && queuePath(editor.ctx.path) === path) arriveKept(editor.view, editor.ctx.path);
 }
 
 /** The files of the queue that have something to show, in the order they are walked. */

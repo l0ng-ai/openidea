@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { Locator, Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const EVIDENCE = process.env.AGENT_INLINE_REVIEW_EVIDENCE;
 
@@ -544,8 +544,9 @@ const bar = (page: Page) => page.locator("[data-agent-review-bar]");
 
 /** Puts the caret on 1-based `line` of the shown editor, `where` on screen. */
 async function caretAt(page: Page, line: number, where: "center" | "nearest" = "nearest") {
+  // A file's editor, not the composer of a chat.
   await page
-    .locator(".cm-editor")
+    .locator(".cm-editor.cm-openidea-withOverview")
     .first()
     .evaluate(
       (el, { line, where }) => {
@@ -685,7 +686,7 @@ const lineTop = async (page: Page, text: string) =>
 
 for (const [name, path] of [
   ["a text file", "/dev/acme-api/still.txt"],
-  ["a file under breadcrumbs and sticky lines", "/dev/acme-api/still.ts"],
+  ["a file under a banner, breadcrumbs and sticky lines", "/dev/acme-api/still.ts"],
   ["an HTTP request file with its own bar", "/dev/acme-api/still.http"],
 ] as const) {
   test(`the bar comes and goes without moving the line at the caret of ${name}`, async ({ workbench: page }) => {
@@ -702,6 +703,31 @@ for (const [name, path] of [
       },
       { path, body },
     );
+    // Everything else that stands over a file's text: a banner, and breadcrumbs placed on top.
+    const stacked = path.endsWith(".ts");
+    if (stacked) {
+      await page.evaluate(async () => {
+        const end = { line: 201, col: 1 };
+        window.__ipc.handlers.doc_outline = () => [
+          {
+            name: "all",
+            detail: null,
+            kind: "function",
+            range: { start: { line: 0, col: 0 }, end },
+            selection_range: { start: { line: 0, col: 9 }, end: { line: 0, col: 12 } },
+            children: [],
+          },
+        ];
+        const store = "/src/platform/project.ts";
+        const { useProject } = await import(/* @vite-ignore */ store);
+        const { settings } = useProject.getState();
+        const breadcrumbs = { show: true, placement: "top", disabledLanguages: [] };
+        useProject.setState({ settings: { ...settings, editor: { ...settings?.editor, breadcrumbs } } as never });
+        const contributions = "/src/workbench/contributions.ts";
+        const { registerEditorBanner } = await import(/* @vite-ignore */ contributions);
+        registerEditorBanner({ id: "test.banner", useBanner: () => ({ text: "A banner over the file" }) });
+      });
+    }
     await expect(page.locator(".cm-content").first()).toBeVisible();
     await caretAt(page, 100, "center");
     const marked = path.endsWith(".http") ? "value_49 " : "value_98 ";
@@ -739,6 +765,19 @@ for (const [name, path] of [
     expect(boxes.first).toBe(true);
     expect(boxes.scroller).toBeGreaterThanOrEqual(boxes.panelsBottom - 1);
     if (path.endsWith(".http")) expect(await page.locator(".cm-panels-top > *").count()).toBeGreaterThan(1);
+    if (stacked) {
+      const box = async (locator: Locator) => {
+        await expect(locator).toBeVisible();
+        return (await locator.boundingBox())!;
+      };
+      const banner = await box(page.getByText("A banner over the file"));
+      const crumbs = await box(page.getByLabel("Code breadcrumbs"));
+      const review = await box(bar(page));
+      const sticky = await box(page.locator(".cm-openidea-stickyLine").first());
+      expect(banner.y + banner.height).toBeLessThanOrEqual(crumbs.y);
+      expect(crumbs.y + crumbs.height).toBeLessThanOrEqual(review.y);
+      expect(review.y + review.height).toBeLessThanOrEqual(sticky.y + 0.5);
+    }
     await page.keyboard.press("Meta+f");
     const find = (await page
       .getByRole("textbox", { name: /find|search/i })
@@ -826,4 +865,92 @@ test("the bar does not cover the first line of a file shown from its top", async
   await expect(page.locator(".cm-openidea-reviewRemovedRow")).toHaveCount(1);
   await page.waitForTimeout(300);
   expect(await page.locator(".cm-scroller").evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+async function run(page: Page, action: string) {
+  await page.evaluate(async (action) => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction(action);
+  }, action);
+}
+
+test("the change shortcuts work wherever the focus is, but in a terminal they are the program's", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.term_spawn = () => ({ id: 1, title: "zsh", pid: 1 });
+  });
+  await queueFiles(page, {
+    "/dev/acme-api/focus.txt": { text: `${lines.join("\n")}\n`, hunks: [10, 60, 110].map(valueHunk) },
+  });
+  const current = page.locator(".cm-content > .cm-line.cm-openidea-reviewCurrent");
+  await expect(current).toHaveText("const value_10 = 10;");
+
+  const caretLine = () =>
+    page
+      .locator(".cm-editor.cm-openidea-withOverview")
+      .first()
+      .evaluate((el) => {
+        const { view } = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile;
+        return view.state.doc.lineAt(view.state.selection.main.head).number;
+      });
+  const places = {
+    editor: () => caretAt(page, 1),
+    "project tree": () => page.getByRole("treeitem", { name: "App.tsx", exact: true }).click(),
+    "agent chat": async () => {
+      // Beside the editor, which stays on screen.
+      await page.evaluate(async () => {
+        const store = "/src/features/agents/storeState.ts";
+        const { useAgents } = await import(/* @vite-ignore */ store);
+        useAgents.setState({ loaded: true, sessionLocation: "toolWindow" });
+      });
+      await page.getByRole("button", { name: "New Task" }).first().click();
+      await page.locator("[data-agent-composer] .cm-content").first().click();
+    },
+  };
+  for (const [place, focus] of Object.entries(places)) {
+    // From the top of the file, then from the change reached: a move takes the focus to the editor.
+    await caretAt(page, 1);
+    await focus();
+    await page.keyboard.press("Alt+Shift+PageDown");
+    await expect.poll(caretLine, place).toBe(11);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest(".cm-editor")), place).toBe(true);
+    if (place !== "editor") await focus();
+    await page.keyboard.press("Alt+Shift+PageDown");
+    await expect(current, place).toHaveText("const value_60 = 60;");
+    await page.keyboard.press("Alt+Shift+PageUp");
+    await expect(current, place).toHaveText("const value_10 = 10;");
+  }
+
+  // Neither a terminal of the tool window nor one embedded in a run console gives them up: there
+  // Shift with PageUp and PageDown scrolls the terminal back.
+  const expectKept = async (place: string) => {
+    await page.keyboard.press("Alt+Shift+PageDown");
+    // A move would have taken the focus to the editor.
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => !!document.activeElement?.closest(".cm-editor")), place).toBe(false);
+    await expect(current, place).toHaveText("const value_10 = 10;");
+    await page.keyboard.press("Alt+Shift+PageUp");
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => !!document.activeElement?.closest(".cm-editor")), place).toBe(false);
+    await expect(current, place).toHaveText("const value_10 = 10;");
+  };
+  await run(page, "toolwindow.terminal");
+  await page.locator("[data-terminal-session] .xterm").first().click();
+  // The shell has started and has the keys.
+  await page.keyboard.type("a");
+  await expect.poll(async () => (await ipcCalls(page, "term_write")).length).toBe(1);
+  await expectKept("terminal");
+  await page.evaluate(async () => {
+    const embedded = "/src/features/terminal/embedded.ts";
+    const { createEmbeddedTerminal } = await import(/* @vite-ignore */ embedded);
+    const host = document.createElement("div");
+    host.id = "embedded";
+    host.style.cssText = "position:fixed;inset:50% 0 0 50%;z-index:99999";
+    document.body.append(host);
+    createEmbeddedTerminal(host, { onData: () => {}, onResize: () => {} });
+  });
+  await page.locator("#embedded .xterm-screen").click();
+  await expectKept("embedded terminal");
 });
