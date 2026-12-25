@@ -90,9 +90,11 @@ export function stripMarkers(text: string, style: DocStyle): string {
     return l;
   });
   // A comment opening on its own line leaves a blank first line, and closing on its own a blank last one.
-  while (body.length && !body[0]!.trim()) body.shift();
-  while (body.length && !body.at(-1)!.trim()) body.pop();
-  return body.join("\n");
+  let from = 0;
+  let to = body.length;
+  while (from < to && !body[from]!.trim()) from++;
+  while (to > from && !body[to - 1]!.trim()) to--;
+  return body.slice(from, to).join("\n");
 }
 
 export interface BlockTag {

@@ -515,8 +515,14 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
-        | IdeEvent::UpdateAvailable { .. } => false,
+        | IdeEvent::UpdateAvailable { .. }
+        // Password prompts are answered on the machine that asks. Their ids are counted per process,
+        // so one of the server would stand for a prompt of this machine.
+        | IdeEvent::Askpass { .. }
+        | IdeEvent::AskpassDone { .. } => false,
         IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } => trusted,
+        // Without a path it opens a URL in this machine's browser.
+        IdeEvent::LspShowDocument { path, .. } => trusted || path.is_some(),
         IdeEvent::DbSourcesChanged
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
@@ -552,7 +558,6 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspRefresh { .. }
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
-        | IdeEvent::LspShowDocument { .. }
         | IdeEvent::TerminalOpened { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
@@ -560,8 +565,6 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::Notify { .. }
         | IdeEvent::SettingsChanged { .. }
         | IdeEvent::ProjectRootsChanged { .. }
-        | IdeEvent::Askpass { .. }
-        | IdeEvent::AskpassDone { .. }
         | IdeEvent::FileApiConfirm { .. }
         | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. }
@@ -992,6 +995,8 @@ mod tests {
             IdeEvent::MobileDevicesChanged,
             IdeEvent::AccountChanged,
             IdeEvent::IrohHostsChanged,
+            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
+            IdeEvent::AskpassDone { id: 1 },
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");
         }
@@ -1009,7 +1014,6 @@ mod tests {
             IdeEvent::VcsChanged { root: "/srv/app".into() },
             IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
-            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
         ] {
             assert!(client_accepts(&event, false), "{event:?}");
