@@ -8,6 +8,7 @@ import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 import { conditionalIntentions } from "./conditional";
+import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
@@ -213,6 +214,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...deMorganIntentions(view),
     ...flipComparisonIntentions(view),
     ...conditionalIntentions(view),
+    ...controlFlowBracesIntentions(view),
     ...splitIfIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),

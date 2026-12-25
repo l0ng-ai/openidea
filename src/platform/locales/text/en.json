@@ -9480,5 +9480,7 @@
   "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.": "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
   "Method's parameter '{name}' reassigned": "Method's parameter '{name}' reassigned",
   "Replace single-quoted string with double-quoted string": "Replace single-quoted string with double-quoted string",
-  "Replace double-quoted string with single-quoted string": "Replace double-quoted string with single-quoted string"
+  "Replace double-quoted string with single-quoted string": "Replace double-quoted string with single-quoted string",
+  "Add braces to '{name}' statement": "Add braces to '{name}' statement",
+  "Remove braces from '{name}' statement": "Remove braces from '{name}' statement"
 }
