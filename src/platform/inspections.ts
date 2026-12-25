@@ -345,6 +345,8 @@ export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-pa
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
+export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
+export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -725,6 +727,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_NAMES_INSPECTION,
+    suppressId: "PyShadowingNames",
+    producer: PYTHON_SHADOWING_NAMES_PRODUCER,
+    name: "Shadowing names from outer scopes",
+    group: "Python",
+    description:
+      "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
     defaultLevel: "weakWarning",
   },
 ];

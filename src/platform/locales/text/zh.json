@@ -16194,5 +16194,9 @@
   "Add Abbreviation": "添加缩写",
   "Enter new abbreviation:": "输入新缩写：",
   "Remove Abbreviation '{abbreviation}'": "移除缩写 '{abbreviation}'",
-  "The action already has this abbreviation": "该操作已有此缩写"
+  "The action already has this abbreviation": "该操作已有此缩写",
+  "Shadows name '{name}' from outer scope": "名称 '{name}' 遮蔽了外层作用域中的名称",
+  "Shadowing names from outer scopes": "遮蔽外层作用域的名称",
+  "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.": "报告遮蔽了外层作用域绑定的名称、参数或嵌套定义。不报告 'self'、'_'、以下划线开头的参数、类级别的定义、声明为 'global' 或 'nonlocal' 的名称以及推导式变量。按 Alt+Enter 可重命名该元素。",
+  "Rename element": "重命名元素"
 }

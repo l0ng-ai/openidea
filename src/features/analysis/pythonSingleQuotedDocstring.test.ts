@@ -30,7 +30,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const PATH = "/p/m.py";
-const EMPTY: PythonFacts = { classes: [], suppressions: [] };
+const EMPTY: PythonFacts = { classes: [], suppressions: [], shadowings: [] };
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 
 const views: EditorView[] = [];
@@ -321,6 +321,7 @@ def f():
     ipc.docPythonFacts.mockResolvedValue(
       ok({
         classes: [],
+        shadowings: [],
         suppressions: [
           { ids: ["PySingleQuotedDocstring"], range: { start: { line: 0, col: 0 }, end: { line: 1, col: 0 } } },
         ],
