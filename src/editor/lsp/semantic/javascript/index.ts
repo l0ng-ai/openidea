@@ -13,6 +13,7 @@ import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
+import { joinDeclarationsIntentions } from "./joinDeclarations";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
 import { quotePropertyNamesIntentions } from "./quotePropertyNames";
 import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
@@ -223,6 +224,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),
     ...nullishCoalescingIntentions(view),
+    ...joinDeclarationsIntentions(view),
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
     ...stringQuotesIntentions(view),

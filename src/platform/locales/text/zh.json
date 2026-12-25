@@ -16294,5 +16294,6 @@
   "List initialization can be replaced with a literal": "列表初始化可以替换为字面量",
   "Multi-step list initialization can be replaced with a list literal": "多步列表初始化可以替换为列表字面量",
   "Replace with a list literal": "替换为列表字面量",
-  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "报告可以写成列表字面量的多步列表初始化，例如 a = [] 后跟 a.append(1) 和 a.append(2)，并提供将其改写为 a = [1, 2] 的修复。只合并同一块中连续的 a.append(...) 语句；其他语句、重新赋值、带注释或异常参数的 append 调用以及把名称追加到自身的调用都会终止该序列。"
+  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "报告可以写成列表字面量的多步列表初始化，例如 a = [] 后跟 a.append(1) 和 a.append(2)，并提供将其改写为 a = [1, 2] 的修复。只合并同一块中连续的 a.append(...) 语句；其他语句、重新赋值、带注释或异常参数的 append 调用以及把名称追加到自身的调用都会终止该序列。",
+  "Join subsequent variable declarations": "合并后续变量声明"
 }
