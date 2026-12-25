@@ -38,6 +38,7 @@ import {
   type UsageGroup,
 } from "./usages";
 import { UsagePreview } from "./UsagesView";
+import { openFindUsagesSettings } from "./FindUsagesDialog";
 import {
   MAX_COLUMN_WIDTH,
   SCREEN_PADDING,
@@ -533,6 +534,12 @@ function UsagesPopupInner() {
               title="Open in Find Tool Window"
               shortcut={keys}
               onClick={openInFindWindow}
+            />
+            <IconButton
+              icon="settings"
+              size="small"
+              title="Find Usages Settings…"
+              onClick={() => openFindUsagesSettings()}
             />
           </div>
         </div>

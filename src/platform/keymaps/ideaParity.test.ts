@@ -65,6 +65,7 @@ describe("IDEA keymap parity", () => {
     ["find.next", ["Meta+G"], ["F3", "Ctrl+L"]],
     ["find.previous", ["Meta+Shift+G"], ["Shift+F3", "Ctrl+Shift+L"]],
     ["find.usagesInFile", ["Meta+F7"], ["Ctrl+F7"]],
+    ["find.usagesSettings", ["Meta+Alt+Shift+F7"], ["Ctrl+Alt+Shift+F7"]],
     // FindWordAtCaret / FindPrevWordAtCaret: the macOS keymaps remove ⌘F3 / ⇧⌘F3.
     ["find.wordAtCaret", [], ["Ctrl+F3"]],
     ["find.previousWordAtCaret", [], ["Ctrl+Shift+F3"]],

@@ -16090,5 +16090,8 @@
   "from <module> import <name>": "from <module> import <name>",
   "import <module>.<name>": "import <module>.<name>",
   "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "当语言服务器同时提供两种样式时生效。basedpyright 和 pyright 目前只提供 from <module> import <name>。",
+  "Search for text occurrences": "搜索文本匹配项",
+  "Skip results tab with one usage": "只有一个用法时跳过结果标签页",
+  "Find Usages Settings…": "查找用法设置…",
   "Download plugin updates automatically": "自动下载插件更新"
 }

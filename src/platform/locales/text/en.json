@@ -9339,5 +9339,10 @@
   "import <module>.<name>": "import <module>.<name>",
   "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.",
   "Import": "Import",
+  "Find Usages": "Find Usages",
+  "Open results in new tab": "Open results in new tab",
+  "Search for text occurrences": "Search for text occurrences",
+  "Skip results tab with one usage": "Skip results tab with one usage",
+  "Find Usages Settings…": "Find Usages Settings…",
   "Download plugin updates automatically": "Download plugin updates automatically"
 }
