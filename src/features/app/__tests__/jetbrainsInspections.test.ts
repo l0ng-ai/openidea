@@ -196,3 +196,14 @@ it("carries the redundant parentheses inspection and its options over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the incorrect URL arguments inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoUrlArgumentsInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-url-arguments": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
