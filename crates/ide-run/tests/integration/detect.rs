@@ -478,6 +478,23 @@ fn a_root_build_disables_the_nested_scan() {
 }
 
 #[test]
+fn spring_boot_uses_kotlin_file_facade_names() {
+    for (file, annotation, facade) in [
+        ("order-service.kt", "", "Order_serviceKt"),
+        ("9lives.kt", "", "_9livesKt"),
+        ("écho.v2.kt", "", "Écho_v2Kt"),
+        ("app-main.kt", "@file:JvmName(\"Launcher\")", "Launcher"),
+    ] {
+        let source = format!("{annotation}\npackage demo\n@SpringBootApplication\nclass App\nfun main() {{}}\n");
+        let dir = project(&[("pom.xml", BOOT_POM), (&format!("src/main/kotlin/demo/{file}"), &source)]);
+        let configs = detect(dir.path());
+        let app = find(&configs, &format!("application:demo.{facade}"));
+        assert_eq!(app.kind, "spring-boot");
+        assert_eq!(cmdline(app), format!("java -cp ${{classpath}} demo.{facade}"));
+    }
+}
+
+#[test]
 fn spring_boot_applications_need_spring_boot_and_a_main() {
     let main =
         "package demo;\n@SpringBootApplication\npublic class App {\n  public static void main(String[] args) {}\n}\n";
