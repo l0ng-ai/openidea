@@ -1874,7 +1874,11 @@ pub struct EditorSettings {
     #[serde(deserialize_with = "code_insight_limit_mb")]
     #[specta(type = u8)]
     pub max_code_insight_file_size_mb: u8,
+    /// In pixels.
     pub line_height: f32,
+    /// Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+    /// `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+    pub line_spacing: f32,
     pub tab_size: u32,
     pub insert_spaces: bool,
     pub soft_wrap: bool,
@@ -1950,6 +1954,7 @@ impl Default for EditorSettings {
             font_size: 13.0,
             max_code_insight_file_size_mb: DEFAULT_CODE_INSIGHT_LIMIT_MB,
             line_height: 22.0,
+            line_spacing: 0.0,
             tab_size: 4,
             insert_spaces: true,
             soft_wrap: true,
@@ -3122,6 +3127,13 @@ mod tests {
         assert_eq!(serde_json::to_value(SettingsSyncBackend::Webdav).unwrap(), "webdav");
         let password: Settings = serde_json::from_str(r#"{"settingsSync":{"webdavPassword":"s3cret"}}"#).unwrap();
         assert_eq!(password.settings_sync.webdav_password, "s3cret");
+    }
+
+    #[test]
+    fn editor_line_spacing_survives_a_save_and_defaults_to_pixels() {
+        let saved: Settings = serde_json::from_str(r#"{"editor":{"lineHeight":27,"lineSpacing":1.5}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["editor"]["lineSpacing"], 1.5);
+        assert_eq!(Settings::default().editor.line_spacing, 0.0);
     }
 
     #[test]

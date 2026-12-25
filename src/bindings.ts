@@ -1991,7 +1991,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -12374,7 +12375,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12443,7 +12450,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
