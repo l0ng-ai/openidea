@@ -76,6 +76,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("dialog", { name: "Rename 'dependency'" })).toHaveCount(0);
     expect(await ipcCalls(page, "lsp_rename")).toHaveLength(0);
     await page.screenshot({ path: info.outputPath("veto.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Generated alias cannot be renamed")).toHaveCount(0);
     await page.evaluate(() => {
       window.__ipc.handlers.lsp_rename_policy = ({ newName }) => {
         if (newName === "versions-dependency") {
