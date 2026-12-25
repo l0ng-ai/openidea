@@ -9482,5 +9482,11 @@
   "Replace single-quoted string with double-quoted string": "Replace single-quoted string with double-quoted string",
   "Replace double-quoted string with single-quoted string": "Replace double-quoted string with single-quoted string",
   "Add braces to '{name}' statement": "Add braces to '{name}' statement",
-  "Remove braces from '{name}' statement": "Remove braces from '{name}' statement"
+  "Remove braces from '{name}' statement": "Remove braces from '{name}' statement",
+  "for loop variable": "for loop variable",
+  "with variable": "with variable",
+  "assigned variable": "assigned variable",
+  "loop object": "loop object",
+  "loop property": "loop property",
+  "loop counter": "loop counter"
 }

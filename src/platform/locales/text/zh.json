@@ -16227,5 +16227,11 @@
   "Replace single-quoted string with double-quoted string": "将单引号字符串替换为双引号字符串",
   "Replace double-quoted string with single-quoted string": "将双引号字符串替换为单引号字符串",
   "Add braces to '{name}' statement": "为 '{name}' 语句添加花括号",
-  "Remove braces from '{name}' statement": "移除 '{name}' 语句的花括号"
+  "Remove braces from '{name}' statement": "移除 '{name}' 语句的花括号",
+  "for loop variable": "for 循环变量",
+  "with variable": "with 变量",
+  "assigned variable": "赋值变量",
+  "loop object": "循环对象",
+  "loop property": "循环属性",
+  "loop counter": "循环计数器"
 }
