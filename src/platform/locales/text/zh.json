@@ -10419,7 +10419,7 @@
   "Run Unit Tests": "运行单元测试",
   "Run Unit Tests with Coverage": "使用覆盖率运行单元测试",
   "Run Widget": "运行微件",
-  "Run `agy acp --login` in a terminal.": "在终端中运行 `agy acp --login`。",
+  "Run `agy login` in a terminal.": "在终端中运行 `agy login`。",
   "Run `auggie login` in a terminal.": "在终端中运行 `auggie login`。",
   "Run `claude auth login` in a terminal.": "在终端中运行 `claude auth login`。",
   "Run `codebuddy` in a terminal and sign in.": "在终端中运行 `codebuddy` 并登录。",
