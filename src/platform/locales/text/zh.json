@@ -16045,5 +16045,11 @@
   "Plugin updates are ready to install": "插件更新已可安装",
   "Plugins updated": "插件已更新",
   "Plugin updates need your confirmation": "插件更新需要您确认",
-  "Download plugin updates automatically": "自动下载插件更新"
+  "Download plugin updates automatically": "自动下载插件更新",
+  "Choosing a model also chooses its agent.": "选择模型时也会选择它所属的智能体。",
+  "Template '{name}' not found": "未找到模板 '{name}'",
+  "Create template '{name}'": "创建模板 '{name}'",
+  "Cannot create template '{name}'": "无法创建模板 '{name}'",
+  "Unresolved Django template reference": "未解析的 Django 模板引用",
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。"
 }

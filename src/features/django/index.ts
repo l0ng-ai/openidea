@@ -12,6 +12,7 @@ import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { djangoTemplateGutter } from "./templateGutter";
+import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplateNavigation, forgetTemplateData } from "./templates";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
@@ -81,6 +82,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
+    registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
