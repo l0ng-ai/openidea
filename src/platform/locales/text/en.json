@@ -9469,5 +9469,7 @@
   "Line spacing": "Line spacing",
   "px": "px",
   "× font": "× font",
-  "Find in Log": "Find in Log"
+  "Find in Log": "Find in Log",
+  "Apply to files created outside OpenIDEA": "Apply to files created outside OpenIDEA",
+  "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected.": "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected."
 }

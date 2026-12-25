@@ -16214,5 +16214,7 @@
   "Line spacing": "行间距",
   "px": "px",
   "× font": "× 字高",
-  "Find in Log": "在日志中查找"
+  "Find in Log": "在日志中查找",
+  "Apply to files created outside OpenIDEA": "应用于在 OpenIDEA 之外创建的文件",
+  "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected.": "自动将项目内由其他程序创建的文件添加到 Git。被忽略的文件，以及启用此选项或打开项目时已处于未版本控制状态的文件保持不变。仅在选择“静默添加”时可用。"
 }
