@@ -641,7 +641,7 @@ pub struct ProblemsChangedPathsEvent {
     pub full: bool,
 }
 
-/// Resource usage of one local Run or Debug program (API 1.26).
+/// Resource usage of one local Run or Debug program (API 1.27).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RunMetricsEvent {

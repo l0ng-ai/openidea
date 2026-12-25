@@ -87,7 +87,7 @@ pub enum Capability {
     AgentsLimits,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,
-    /// Read resource usage of programs run or debugged in trusted projects (API 1.26).
+    /// Read resource usage of programs run or debugged in trusted projects (API 1.27).
     RunMetrics,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,

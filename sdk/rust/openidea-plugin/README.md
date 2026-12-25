@@ -3,7 +3,7 @@
 The Rust API is documented by `cargo doc`. Web pages shipped alongside a Rust
 component use `window.openidea` rather than Rust imports.
 
-## Run and Debug metrics (API 1.26)
+## Run and Debug metrics (API 1.27)
 
 With the `run.metrics` grant, call `host::subscribe(EventKind::RunMetrics)`.
 In `handle_events`, match `Event::Other { kind, data }` with kind `"run-metrics"`

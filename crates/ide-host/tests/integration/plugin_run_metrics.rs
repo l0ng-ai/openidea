@@ -1,4 +1,4 @@
-//! API 1.26 run metrics from a live Cargo run through the Rust plugin SDK.
+//! API 1.27 run metrics from a live Cargo run through the Rust plugin SDK.
 use crate::common;
 use ide_core::{IdeResult, error::ErrorKind};
 use ide_host::plugins::{Consent, HostWorkspace, PluginHost};

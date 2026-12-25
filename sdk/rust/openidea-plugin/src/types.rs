@@ -447,7 +447,7 @@ pub enum EventKind {
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
-    /// Run and Debug resource usage (`Event::Other` `"run-metrics"`, requires `run.metrics`, API 1.26).
+    /// Run and Debug resource usage (`Event::Other` `"run-metrics"`, requires `run.metrics`, API 1.27).
     RunMetrics,
     RunExited,
     TerminalExited,
@@ -557,7 +557,7 @@ pub struct ProblemsChangedPaths {
     pub full: bool,
 }
 
-/// Resource usage of one local Run or Debug program (API 1.26).
+/// Resource usage of one local Run or Debug program (API 1.27).
 /// `at_ms` counts milliseconds since the Unix epoch. A sample reports resident
 /// bytes, CPU as a percentage of one core and the number of OS threads.
 /// An unavailable counter is `None`. CPU needs two readings of the same process.

@@ -21422,7 +21422,7 @@ export type RunInfo = {
 	pty: boolean,
 };
 
-/**  Resource usage of one local Run or Debug program (API 1.26). */
+/**  Resource usage of one local Run or Debug program (API 1.27). */
 export type RunMetricsEvent = { event: "started"; id: string; kind: string; atMs: number } | { event: "sample"; id: string; kind: string; atMs: number; residentBytes: number | null; cpuPercent: number | null; threads: number | null } | { event: "ended"; id: string; kind: string; atMs: number };
 
 /**  Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21). */

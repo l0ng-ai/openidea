@@ -1161,7 +1161,7 @@ mod tests {
                     r#"id = "{id}"
 name = "{id}"
 version = "0.1.0"
-engines.openidea = "^1.26"
+engines.openidea = "^1.27"
 wasm = "plugin.wasm"
 activation = ["on-event:run-metrics"]
 [capabilities]

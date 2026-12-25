@@ -482,7 +482,7 @@ impl Manifest {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
             if matches!(cap, Capability::RunMetrics) {
-                self.needs_api(&format!("capability `{cap}`"), 26)?;
+                self.needs_api(&format!("capability `{cap}`"), 27)?;
             }
             if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
                 self.needs_api(&format!("capability `{cap}`"), 21)?;
@@ -558,7 +558,10 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "problems-changed-paths" | "window-focused" | "run-metrics"))
+            if matches!(event, ActivationEvent::Event(kind) if kind == "run-metrics") {
+                self.needs_api(&format!("`{event}`"), 27)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "problems-changed-paths" | "window-focused"))
             {
                 self.needs_api(&format!("`{event}`"), 26)?;
             }
@@ -1423,7 +1426,7 @@ mod net_ask_api_tests {
     }
 
     #[test]
-    fn run_metrics_needs_api_1_26() {
+    fn run_metrics_needs_api_1_27() {
         for declaration in ["[capabilities]\noptional = ['run.metrics']", "activation = ['on-event:run-metrics']"] {
             let manifest = |api| {
                 format!(
@@ -1431,10 +1434,10 @@ mod net_ask_api_tests {
                 )
             };
             assert!(
-                Manifest::parse(&manifest("^1.25")).unwrap_err().contains("new in plugin API 1.26"),
+                Manifest::parse(&manifest("^1.26")).unwrap_err().contains("new in plugin API 1.27"),
                 "{declaration}"
             );
-            Manifest::parse(&manifest("^1.26")).unwrap();
+            Manifest::parse(&manifest("^1.27")).unwrap();
         }
     }
 

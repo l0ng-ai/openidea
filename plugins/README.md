@@ -430,7 +430,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
-| `run.metrics`            | low    | API 1.26: resident memory, CPU use and thread count for Run and Debug programs in trusted projects                                                                                                                                     |
+| `run.metrics`            | low    | API 1.27: resident memory, CPU use and thread count for Run and Debug programs in trusted projects                                                                                                                                     |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -493,6 +493,9 @@ are always available. Calling a gated function without its capability returns
 API 1.27.0 is in development on `main`. Use `engines.openidea = "^1.27"` and the
 matching SDK. Plugins for 1.26 and earlier keep working.
 
+With the `run.metrics` grant, a plugin can [follow resource use](#run-metrics)
+in the Run and Debug tool windows.
+
 ### API 1.26
 
 API 1.26.0 shipped with OpenIDEA 0.1.63. New in 1.26:
@@ -537,9 +540,6 @@ font size), `weight` (`normal`, `medium`, `semibold`, `bold`) and `style` (`norm
 dropped, and a size outside 50–200 rejects the whole call. An item may leave `style` empty
 when it carries colors or a font. Set ids, limits and `clear_decorations` are shared with
 the other editor decoration functions. See _Decorations_.
-
-With the `run.metrics` grant, a plugin can [follow resource use](#run-metrics)
-in the Run and Debug tool windows.
 
 Use `host::begin_detached_task("build", "Build")?` (`tasks.begin-detached`)
 in a window command to show progress across calls. Store the `Task` in the
@@ -2211,7 +2211,7 @@ log/blame return empty lists and diff returns `None`.
 | `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
 | `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
 | `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `run-metrics`            | `run.metrics`  | API 1.26: `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
+| `run-metrics`            | `run.metrics`  | API 1.27: `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
 | `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
