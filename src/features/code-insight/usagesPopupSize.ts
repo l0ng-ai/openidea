@@ -15,10 +15,9 @@ export const SCREEN_PADDING = 6;
 /** Streaming session defaults when no user-saved popup size is available. */
 export const STREAMING_DEFAULT_WIDTH = 960;
 export const STREAMING_VIEWPORT_WIDTH_RATIO = 0.65;
-export const STREAMING_DEFAULT_ROWS = 12;
-export const STREAMING_DEFAULT_ROWS_WITH_PREVIEW = 10;
 export const STREAMING_FILE_WIDTH_RATIO = 0.28;
 export const STREAMING_MAX_FILE_WIDTH = 300;
+export const STREAMING_MAX_FILE_WIDTH_RATIO = 0.45;
 export const STREAMING_MIN_LINE_WIDTH = 44;
 
 export function visibleRowCount(modelRows: number, showCodePreview: boolean): number {
@@ -82,63 +81,43 @@ export function getPreferredBounds({
   return { height: rows * rowHeight + fittedMinHeight, rows };
 }
 
-export interface StreamingTargetSizeParams {
+export interface StreamingWidthParams {
   viewportWidth: number;
   minWidth: number;
-  minHeight: number;
   headerWidth: number;
-  rowHeight: number;
-  /** Everything outside the rows: header, note, borders, divider, code preview. */
-  fixedHeight: number;
-  rowPadding: number;
-  preview: boolean;
-  savedSize: { w: number; h: number } | null;
+  naturalWidth: number;
+  savedWidth: number | null;
 }
 
 /**
- * Unclamped target dimensions for a streaming Show Usages session.
- * Respects a user's saved size directly; otherwise picks a stable viewport-
- * proportional width and fixed row count so incoming batches do not jump the
- * popup under the pointer. Clamping to the current viewport happens separately
- * so enlarging a narrow window recovers the target size.
+ * Unclamped locked width for a streaming Show Usages session once the first
+ * partial batch arrives. Respects a user-saved width directly; otherwise picks
+ * a stable width wide enough for subsequent batches without jumping later.
+ * Clamping to the current viewport happens separately so enlarging a narrow
+ * window recovers the target width.
  */
-export function calcStreamingTargetSize({
+export function calcStreamingWidth({
   viewportWidth,
   minWidth,
-  minHeight,
   headerWidth,
-  rowHeight,
-  fixedHeight,
-  rowPadding,
-  preview,
-  savedSize,
-}: StreamingTargetSizeParams): { w: number; h: number; fromDefault: boolean } {
-  if (savedSize) {
-    return {
-      w: Math.max(minWidth, Math.ceil(savedSize.w)),
-      h: Math.max(minHeight, Math.ceil(savedSize.h)),
-      fromDefault: false,
-    };
+  naturalWidth,
+  savedWidth,
+}: StreamingWidthParams): number {
+  if (savedWidth !== null) {
+    return Math.max(minWidth, Math.ceil(savedWidth));
   }
   const defaultWidth = Math.min(STREAMING_DEFAULT_WIDTH, Math.round(viewportWidth * STREAMING_VIEWPORT_WIDTH_RATIO));
-  const w = Math.max(minWidth, defaultWidth, Math.ceil(headerWidth));
-  const defaultRows = preview ? STREAMING_DEFAULT_ROWS_WITH_PREVIEW : STREAMING_DEFAULT_ROWS;
-  const bounds = getPreferredBounds({
-    visibleRows: defaultRows,
-    modelRows: defaultRows,
-    rowHeight,
-    minHeight: fixedHeight,
-    rowPadding,
-    availableHeight: Number.POSITIVE_INFINITY,
-  });
-  return {
-    w,
-    h: Math.max(minHeight, bounds.height),
-    fromDefault: true,
-  };
+  return Math.max(minWidth, defaultWidth, Math.ceil(headerWidth), Math.ceil(naturalWidth));
 }
 
-/** Stable filename column width while streaming, proportional to the locked popup width. */
-export function calcStreamingFileColumnWidth(popupWidth: number): number {
-  return Math.min(STREAMING_MAX_FILE_WIDTH, Math.round(popupWidth * STREAMING_FILE_WIDTH_RATIO));
+/**
+ * Stable filename column width while streaming: at least a comfortable share of
+ * the locked popup width (capped at STREAMING_MAX_FILE_WIDTH) and wide enough
+ * for the first partial batch's measured filenames up to 45% of the popup width
+ * (capped at MAX_COLUMN_WIDTH), leaving room for the code column.
+ */
+export function calcStreamingFileColumnWidth(popupWidth: number, measuredFileWidth = 0): number {
+  const proportional = Math.min(STREAMING_MAX_FILE_WIDTH, Math.round(popupWidth * STREAMING_FILE_WIDTH_RATIO));
+  const maxForPopup = Math.min(MAX_COLUMN_WIDTH, Math.round(popupWidth * STREAMING_MAX_FILE_WIDTH_RATIO));
+  return Math.min(maxForPopup, Math.max(proportional, Math.ceil(measuredFileWidth)));
 }

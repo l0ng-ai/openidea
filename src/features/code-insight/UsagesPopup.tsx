@@ -41,12 +41,11 @@ import { UsagePreview } from "./UsagesView";
 import {
   MAX_COLUMN_WIDTH,
   SCREEN_PADDING,
-  STREAMING_DEFAULT_WIDTH,
+  STREAMING_MAX_FILE_WIDTH_RATIO,
   STREAMING_MIN_LINE_WIDTH,
-  STREAMING_VIEWPORT_WIDTH_RATIO,
   calcColumnWidths,
   calcStreamingFileColumnWidth,
-  calcStreamingTargetSize,
+  calcStreamingWidth,
   fitWidth,
   getPreferredBounds,
   visibleRowCount,
@@ -175,14 +174,14 @@ function UsagesPopupInner() {
   );
   const [previousFocus] = useState(() => document.activeElement as HTMLElement | null);
   const [savedSize, setSavedSize] = useState(loadUsagesPopupSize);
-  const streamingLocked = useRef(loading);
   const prevLoading = useRef(loading);
-  const lockedStreamingSize = useRef<{
+  const reopenedGroups = useRef<readonly UsageGroup[] | null>(null);
+  const streamingLock = useRef<{
     w: number;
     h: number;
+    fileWidth: number;
+    lineWidth: number;
     preview: boolean;
-    previewHeightReady: boolean;
-    fromDefault: boolean;
   } | null>(null);
   const smartSizing = useRef(!loading || all.length > 0);
   const popupElement = useRef<HTMLElement | null>(null);
@@ -215,10 +214,10 @@ function UsagesPopupInner() {
   );
   useLayoutEffect(
     () => () => {
-      if (lockedStreamingSize.current?.fromDefault && !manuallyResized.current) return;
+      if (!manuallyResized.current) return;
       const bounds = popupElement.current?.getBoundingClientRect();
       const finalSize = bounds?.width && bounds.height ? { w: bounds.width, h: bounds.height } : lastSize.current;
-      if (finalSize) saveUsagesPopupSize(finalSize);
+      if (finalSize) saveUsagesPopupSize({ w: finalSize.w, h: finalSize.h });
     },
     [],
   );
@@ -227,17 +226,12 @@ function UsagesPopupInner() {
     const host = content.current;
     const sizer = fileSizer.current;
     if (!host || !sizer) return;
-    if (loading && !prevLoading.current) {
-      streamingLocked.current = true;
-      if (!lockedStreamingSize.current && lastSize.current) {
-        lockedStreamingSize.current = {
-          w: lastSize.current.w,
-          h: lastSize.current.h,
-          preview,
-          previewHeightReady: !preview || previewLineHeight > 0,
-          fromDefault: false,
-        };
-      }
+    if (loading && !prevLoading.current && !streamingLock.current && all.length > 0) {
+      // Scope switch on an already-open non-streaming popup keeps previous groups until new results arrive;
+      // wait for a new partial batch before treating the search as streaming.
+      reopenedGroups.current = groups;
+    } else if (!loading || (reopenedGroups.current !== null && groups !== reopenedGroups.current)) {
+      reopenedGroups.current = null;
     }
     prevLoading.current = loading;
     let context: CanvasRenderingContext2D | null = null;
@@ -286,63 +280,108 @@ function UsagesPopupInner() {
       const popupStyle = getComputedStyle(popup);
       const border = parseFloat(popupStyle.borderLeftWidth) + parseFloat(popupStyle.borderRightWidth) || 0;
       const available = Math.max(1, window.innerHeight - 2 * SCREEN_PADDING);
-      if (streamingLocked.current) {
-        const existing = lockedStreamingSize.current;
-        const needsLock =
-          !existing ||
-          existing.preview !== preview ||
-          (existing.fromDefault && preview && !existing.previewHeightReady && previewLineHeight > 0);
-        if (needsLock) {
-          let headerWidth = 0;
-          let padding = 0;
-          let fixedHeight = 0;
-          if (!savedSize) {
-            headerWidth = measureHeaderWidth(border);
-            const prelimW = fitWidth(
-              Math.max(
-                MIN_WIDTH,
-                Math.min(STREAMING_DEFAULT_WIDTH, Math.round(window.innerWidth * STREAMING_VIEWPORT_WIDTH_RATIO)),
-                Math.ceil(headerWidth),
-              ),
-              window.innerWidth,
-            );
-            // Reflow the existing header before measuring wrapped chrome height.
-            popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(prelimW))}px`);
-            ({ padding, fixedHeight } = measureChrome(popupStyle, previewElement));
-          }
-          const target = calcStreamingTargetSize({
-            viewportWidth: window.innerWidth,
-            minWidth: MIN_WIDTH,
-            minHeight: MIN_HEIGHT,
-            headerWidth,
-            rowHeight,
-            fixedHeight: fixedHeight + previewHeight,
-            rowPadding: padding,
-            preview,
-            savedSize,
-          });
-          lockedStreamingSize.current = {
-            ...target,
-            preview,
-            previewHeightReady: !preview || previewLineHeight > 0,
-          };
-        } else if (preview && previewLineHeight > 0 && !existing.previewHeightReady) {
-          existing.previewHeightReady = true;
-        }
-        const locked = lockedStreamingSize.current!;
-        const clampedW = fitWidth(locked.w, window.innerWidth);
-        const clampedH = Math.min(available, locked.h);
-        popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(clampedW))}px`);
-        const stableFileWidth = calcStreamingFileColumnWidth(clampedW);
-        const measuredLineWidth = Math.min(
-          MAX_COLUMN_WIDTH,
-          Math.ceil(lineSizer.current?.getBoundingClientRect().width ?? 0),
+      if (reopenedGroups.current !== null && groups === reopenedGroups.current) {
+        setSize((previous) =>
+          previous && previous.preview !== previewHeight ? { ...previous, preview: previewHeight } : previous,
         );
-        const stableLineWidth = Math.max(columnWidths.current[1]!, measuredLineWidth, STREAMING_MIN_LINE_WIDTH);
-        columnWidths.current[1] = stableLineWidth;
-        host.style.setProperty("--usages-file-width", `${stableFileWidth}px`);
-        host.style.setProperty("--usages-line-width", `${stableLineWidth}px`);
+        return;
+      }
+      const isStreamingSession = streamingLock.current !== null || (loading && all.length > 0);
+      if (isStreamingSession) {
+        const previewChanged = streamingLock.current !== null && streamingLock.current.preview !== preview;
+        if (!streamingLock.current || previewChanged) {
+          const measuredFileWidth = Math.min(MAX_COLUMN_WIDTH, Math.ceil(sizer.getBoundingClientRect().width));
+          const measuredLineWidth = Math.min(
+            MAX_COLUMN_WIDTH,
+            Math.ceil(lineSizer.current?.getBoundingClientRect().width ?? 0),
+          );
+          const headerWidth = measureHeaderWidth(border);
+          let lockedW: number;
+          let floorH = MIN_HEIGHT;
+          if (savedSize) {
+            lockedW = calcStreamingWidth({
+              viewportWidth: window.innerWidth,
+              minWidth: MIN_WIDTH,
+              headerWidth: 0,
+              naturalWidth: 0,
+              savedWidth: savedSize.w,
+            });
+            floorH = Math.max(MIN_HEIGHT, Math.ceil(savedSize.h));
+          } else if (!previewChanged && lastSize.current && smartSizing.current) {
+            lockedW = Math.max(MIN_WIDTH, Math.ceil(lastSize.current.w), Math.ceil(headerWidth));
+            floorH = Math.max(MIN_HEIGHT, Math.ceil(lastSize.current.h));
+          } else {
+            let codeWidth = 0;
+            if (codeSizer.current) {
+              context ??= document.createElement("canvas").getContext("2d");
+              if (context) {
+                const font = getComputedStyle(codeSizer.current);
+                context.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+                for (const usage of items) {
+                  codeWidth = Math.max(codeWidth, context.measureText(usage.text.trim()).width);
+                }
+              }
+            }
+            const row = host.querySelector<HTMLElement>('[data-testid="usage-row"]');
+            const option = row?.parentElement;
+            const rowStyle = row && getComputedStyle(row);
+            const optionStyle = option && getComputedStyle(option);
+            const inset = option ? option.parentElement!.clientWidth - option.getBoundingClientRect().width : 0;
+            const codeMinWidth = 8 * (parseFloat(rowStyle?.fontSize ?? "0") || 0);
+            const columnsWidth =
+              measuredFileWidth +
+              measuredLineWidth +
+              Math.max(codeWidth, codeMinWidth) +
+              2 * (parseFloat(rowStyle?.columnGap ?? "0") || 0) +
+              (parseFloat(optionStyle?.paddingLeft ?? "0") || 0) +
+              (parseFloat(optionStyle?.paddingRight ?? "0") || 0) +
+              inset +
+              border;
+            lockedW = calcStreamingWidth({
+              viewportWidth: window.innerWidth,
+              minWidth: MIN_WIDTH,
+              headerWidth,
+              naturalWidth: columnsWidth,
+              savedWidth: null,
+            });
+          }
+          const preservedFileWidth = !previewChanged && smartSizing.current ? columnWidths.current[0]! : 0;
+          const preservedLineWidth = !previewChanged && smartSizing.current ? columnWidths.current[1]! : 0;
+          streamingLock.current = {
+            w: lockedW,
+            h: floorH,
+            fileWidth: Math.min(
+              MAX_COLUMN_WIDTH,
+              Math.max(preservedFileWidth, calcStreamingFileColumnWidth(lockedW, measuredFileWidth)),
+            ),
+            lineWidth: Math.max(preservedLineWidth, measuredLineWidth, STREAMING_MIN_LINE_WIDTH),
+            preview,
+          };
+          smartSizing.current = true;
+        }
+        const locked = streamingLock.current;
+        const clampedW = fitWidth(locked.w, window.innerWidth);
+        // Reflow the existing header before measuring wrapped chrome height.
+        popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(clampedW))}px`);
+        const effectiveFileWidth = Math.min(
+          locked.fileWidth,
+          Math.max(1, Math.round(clampedW * STREAMING_MAX_FILE_WIDTH_RATIO)),
+        );
+        host.style.setProperty("--usages-file-width", `${effectiveFileWidth}px`);
+        host.style.setProperty("--usages-line-width", `${locked.lineWidth}px`);
         host.style.removeProperty("--usages-code-width");
+        const { padding, fixedHeight } = measureChrome(popupStyle, previewElement);
+        const bounds = getPreferredBounds({
+          visibleRows: rowCount,
+          modelRows: items.length,
+          rowHeight,
+          minHeight: fixedHeight + previewHeight,
+          rowPadding: padding,
+          availableHeight: available,
+        });
+        const grownH = Math.max(MIN_HEIGHT, bounds.height);
+        if (grownH > locked.h) locked.h = grownH;
+        const clampedH = Math.min(available, locked.h);
         const next = { w: Math.max(1, Math.ceil(clampedW)), h: clampedH, preview: previewHeight };
         lastSize.current = next;
         setSize((previous) =>
@@ -441,6 +480,7 @@ function UsagesPopupInner() {
       document.fonts?.removeEventListener("loadingdone", measure);
     };
   }, [
+    groups,
     all,
     filePaths,
     directories,
@@ -617,9 +657,10 @@ function UsagesPopupInner() {
                 }
                 setSavedSize(null);
                 setSize(null);
+                lastSize.current = null;
                 manuallyResized.current = false;
-                streamingLocked.current = loading;
-                lockedStreamingSize.current = null;
+                reopenedGroups.current = null;
+                streamingLock.current = null;
                 preferredWidth.current = 0;
                 columnWidths.current = [0, 0, 0];
                 smartSizing.current = true;

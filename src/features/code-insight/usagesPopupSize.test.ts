@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_COLUMN_WIDTH,
-  STREAMING_DEFAULT_ROWS,
-  STREAMING_DEFAULT_ROWS_WITH_PREVIEW,
   STREAMING_DEFAULT_WIDTH,
   STREAMING_MAX_FILE_WIDTH,
   calcColumnWidths,
   calcStreamingFileColumnWidth,
-  calcStreamingTargetSize,
+  calcStreamingWidth,
   fitWidth,
   getPreferredBounds,
   visibleRowCount,
@@ -72,55 +70,50 @@ describe("Show Usages size math", () => {
     });
   });
 
-  it("computes stable streaming target dimensions and respects saved sizes", () => {
-    const saved = calcStreamingTargetSize({
-      viewportWidth: 1600,
-      minWidth: 360,
-      minHeight: 160,
-      headerWidth: 280,
-      rowHeight: 24,
-      fixedHeight: 40,
-      rowPadding: 4,
-      preview: false,
-      savedSize: { w: 520, h: 280 },
-    });
-    expect(saved).toEqual({ w: 520, h: 280, fromDefault: false });
+  it("computes stable streaming width and file column width while respecting saved width", () => {
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 1200,
+        savedWidth: 520,
+      }),
+    ).toBe(520);
 
-    const defaultNoPreview = calcStreamingTargetSize({
-      viewportWidth: 1600,
-      minWidth: 360,
-      minHeight: 160,
-      headerWidth: 280,
-      rowHeight: 24,
-      fixedHeight: 40,
-      rowPadding: 4,
-      preview: false,
-      savedSize: null,
-    });
-    expect(defaultNoPreview).toEqual({
-      w: STREAMING_DEFAULT_WIDTH,
-      h: STREAMING_DEFAULT_ROWS * 24 + 40 + 4,
-      fromDefault: true,
-    });
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 420,
+        savedWidth: null,
+      }),
+    ).toBe(STREAMING_DEFAULT_WIDTH);
 
-    const defaultWithPreview = calcStreamingTargetSize({
-      viewportWidth: 1000,
-      minWidth: 360,
-      minHeight: 160,
-      headerWidth: 280,
-      rowHeight: 24,
-      fixedHeight: 160,
-      rowPadding: 4,
-      preview: true,
-      savedSize: null,
-    });
-    expect(defaultWithPreview).toEqual({
-      w: 650,
-      h: STREAMING_DEFAULT_ROWS_WITH_PREVIEW * 24 + 160 + 4,
-      fromDefault: true,
-    });
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 1120,
+        savedWidth: null,
+      }),
+    ).toBe(1120);
 
-    expect(calcStreamingFileColumnWidth(600)).toBe(168);
-    expect(calcStreamingFileColumnWidth(1600)).toBe(STREAMING_MAX_FILE_WIDTH);
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1000,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 400,
+        savedWidth: null,
+      }),
+    ).toBe(650);
+
+    expect(calcStreamingFileColumnWidth(600, 80)).toBe(168);
+    expect(calcStreamingFileColumnWidth(1600, 80)).toBe(STREAMING_MAX_FILE_WIDTH);
+    expect(calcStreamingFileColumnWidth(1000, 400)).toBe(400);
+    expect(calcStreamingFileColumnWidth(600, 400)).toBe(270);
   });
 });
