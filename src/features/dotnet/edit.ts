@@ -5,7 +5,7 @@
  * afterwards the workspace reloads so the tree shows the new state, and a CLI failure
  * surfaces as a notification.
  */
-import { dotnet, dotnetAbsolutePath } from "@/platform/dotnet";
+import { dotnet, dotnetAbsolutePath, isXmlSolution, parseSolution } from "@/platform/dotnet";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -14,7 +14,20 @@ import { basename, dirname, useProject } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import type { MenuItem } from "@/ui/Menu";
 import { notifications } from "@/workbench/contributions";
-import { reloadDotnet, useDotnet } from "./store";
+import { promptInput } from "@/workbench/inputDialogs";
+import { confirm } from "@/workbench/messages";
+import {
+  addSolutionFolder,
+  childFolders,
+  INVALID_NAME_CHARS as characters,
+  moveUpConflict,
+  nameProblem,
+  removeSolutionFolder,
+  renameSolutionFolder,
+  replacement,
+  SolutionFolderMissing,
+} from "./solutionFolders";
+import { reloadDotnet, rereadSolution, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -78,6 +91,23 @@ function run(
   cwd: string,
   check?: (signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
+  return enqueue(
+    title,
+    async (signal, written) => {
+      await dotnet(args, cwd, signal);
+      written();
+      await check?.(signal);
+    },
+    reloadDotnet,
+  );
+}
+
+/** Runs `edit` after the edits queued before it, then `refresh` when it may have written something. */
+function enqueue(
+  title: string,
+  edit: (signal: AbortSignal, written: () => void) => Promise<void>,
+  refresh: () => Promise<void> | undefined,
+): Promise<void> {
   const root = useProject.getState().project?.root;
   const stillInProject = () => useProject.getState().project?.root === root;
   const abort = new AbortController();
@@ -90,19 +120,17 @@ function run(
     .then(async () => {
       try {
         if (abort.signal.aborted) return;
-        let refresh = false;
+        let changed = false;
         try {
-          await dotnet(args, cwd, abort.signal);
-          refresh = true;
-          await check?.(abort.signal);
+          await edit(abort.signal, () => (changed = true));
         } catch (e) {
           // A CLI process can have written part of a multi-entry edit before failing.
           // An IPC rejection means the process could not be started.
-          refresh ||= !(e instanceof IpcError);
+          changed ||= !(e instanceof IpcError);
           if (!abort.signal.aborted)
             notifications().notify({ level: "error", title, body: String(e).trim(), group: "tools" });
         }
-        if (refresh && stillInProject()) await reloadDotnet();
+        if (changed && stillInProject()) await refresh();
       } finally {
         unsubscribe();
         pending.delete(abort);
@@ -188,6 +216,114 @@ export function removeProjectFromSolution(solution: string, project: string) {
   );
 }
 
+/** Rewrites the solution file as one undoable edit; an open editor's unsaved text is kept. */
+function editSolutionFile(title: string, solution: string, change: (text: string, xml: boolean) => string) {
+  return enqueue(
+    title,
+    async (signal, written) => {
+      const text = (await call(commands.fsReadText(solution))).replace(/\r\n?/g, "\n");
+      signal.throwIfAborted();
+      let next: string;
+      try {
+        next = change(text, isXmlSolution(solution));
+      } catch (e) {
+        if (!(e instanceof SolutionFolderMissing)) throw e;
+        throw new Error(tx("The solution folder is no longer in the solution"), { cause: e });
+      }
+      if (next === text) return;
+      const { from, to, insert } = replacement(text, next);
+      const position = (offset: number) => {
+        const before = text.slice(0, offset);
+        return { line: before.split("\n").length - 1, col: offset - (before.lastIndexOf("\n") + 1) };
+      };
+      const range = { start: position(from), end: position(to) };
+      await call(
+        commands.applyWorkspaceEdit({
+          files: [{ kind: "edit", path: solution, edits: [{ range, new_text: insert }] }],
+        }),
+      );
+      written();
+    },
+    () => rereadSolution(solution),
+  );
+}
+
+async function solutionFoldersOf(solution: string) {
+  return parseSolution(solution, await call(commands.fsReadText(solution))).folders ?? [];
+}
+
+async function promptFolderName(title: string, okLabel: string, siblings: string[], initial?: string) {
+  const root = useProject.getState().project?.root;
+  const name = await promptInput({
+    title,
+    label: "Name:",
+    initial,
+    okLabel,
+    validate: (value) => {
+      const typed = value.trim();
+      switch (nameProblem(typed, siblings)) {
+        case "empty":
+          return tx("Enter a name");
+        case "characters":
+          return tx`The name can't contain any of these characters: ${characters}`;
+        case "taken":
+          return tx`A solution folder named '${typed}' already exists here`;
+        default:
+          return null;
+      }
+    },
+  });
+  return useProject.getState().project?.root === root ? name : null;
+}
+
+/** New Solution Folder in the solution, or in its solution folder `parent`. */
+export async function newSolutionFolder(solution: string, parent: string[] = []) {
+  const siblings = childFolders(await solutionFoldersOf(solution), parent);
+  const name = await promptFolderName("New Solution Folder", "Create", siblings);
+  if (!name) return;
+  return editSolutionFile(tx("Could not create the solution folder"), solution, (text, xml) =>
+    addSolutionFolder(text, xml, parent, name),
+  );
+}
+
+export async function renameSolutionFolderAt(solution: string, folder: string[]) {
+  const current = folder.at(-1)!;
+  const siblings = childFolders(await solutionFoldersOf(solution), folder.slice(0, -1)).filter((n) => n !== current);
+  const name = await promptFolderName("Rename Solution Folder", "Rename", siblings, current);
+  if (!name || name === current) return;
+  return editSolutionFile(tx("Could not rename the solution folder"), solution, (text, xml) =>
+    renameSolutionFolder(text, xml, folder, name),
+  );
+}
+
+/** Removes a solution folder, never what is in it: that moves up a level. */
+export async function removeSolutionFolderAt(solution: string, folder: string[]) {
+  const root = useProject.getState().project?.root;
+  const title = tx("Could not remove the solution folder");
+  const name = folder.at(-1)!;
+  const folders = await solutionFoldersOf(solution);
+  const conflict = moveUpConflict(folders, folder);
+  if (conflict !== undefined) {
+    const body = tx`The level above already has a solution folder named '${conflict}'. Rename one of them first.`;
+    notifications().notify({ level: "error", title, body, group: "tools" });
+    return;
+  }
+  const own = folders.filter(({ path }) => JSON.stringify(path) === JSON.stringify(folder));
+  const files = own.some((f) => f.files.length);
+  if (files || own.some((f) => f.projects.length) || childFolders(folders, folder).length) {
+    const lost = files && folder.length === 1;
+    const confirmed = await confirm({
+      title: "Remove Solution Folder",
+      message: lost
+        ? tx`Remove '${name}' from the solution? Its projects and folders move up a level, and its solution items are removed from the solution. No files are deleted from disk.`
+        : tx`Remove '${name}' from the solution? Its content moves up a level. No files are deleted from disk.`,
+      ok: "Remove",
+    });
+    if (!confirmed || useProject.getState().project?.root !== root) return;
+  }
+  return editSolutionFile(title, solution, (text, xml) => removeSolutionFolder(text, xml, folder));
+}
+
 export async function addProjectReference(project: string, reference?: string) {
   const root = useProject.getState().project?.root;
   const picked =
@@ -222,6 +358,22 @@ export const newProjectItem = (solution: string, folder: string[] = []): MenuIte
   label: "Add New Project…",
 });
 
+const newFolderItem = (solution: string, folder: string[] = []): MenuItem => ({
+  kind: "action",
+  action: "dotnet.solution.newFolder",
+  arg: { solution, folder },
+  label: "New Solution Folder…",
+});
+
+/** The menu of the solution folder `folder`. */
+export const solutionFolderItems = (solution: string, folder: string[]): MenuItem[] => [
+  newProjectItem(solution, folder),
+  newFolderItem(solution, folder),
+  { kind: "separator" },
+  { kind: "action", action: "dotnet.solution.renameFolder", arg: { solution, folder }, label: "Rename…" },
+  { kind: "action", action: "dotnet.solution.removeFolder", arg: { solution, folder }, label: "Remove" },
+];
+
 export function editItems(path: string): MenuItem[] {
   const { model } = useDotnet.getState();
   if (isDotnetSolutionPath(path))
@@ -229,6 +381,7 @@ export function editItems(path: string): MenuItem[] {
       { kind: "separator" },
       newProjectItem(path),
       { kind: "action", action: "dotnet.solution.addProject", arg: { solution: path }, label: "Add Existing Project…" },
+      newFolderItem(path),
     ];
   const solutions = model.solutions.filter((s) => s.projects.includes(path));
   const references = model.projects.find((p) => p.path === path)?.references ?? [];

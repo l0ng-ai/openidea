@@ -297,6 +297,20 @@ export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
 export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 
+/** Markdown headings without a space after `#` (`features/viewers/markdown/headerSpace.ts`). */
+export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
+export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
+
+/** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
+export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
+export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+
+/** Django template names in `{% extends %}` / `{% include %}` that resolve to no template (`features/django/templateInspections.ts`). */
+export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
+export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-template";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -386,6 +400,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Thymeleaf",
     description:
       "Reports Thymeleaf fragment expressions under src/main/resources that name a missing template, or a fragment the template does not define. Templates are looked up where application.properties or .yml puts them with spring.thymeleaf.prefix and suffix; off when the prefix is not a classpath: folder.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_MISSING_TEMPLATE_INSPECTION,
+    producer: DJANGO_MISSING_TEMPLATE_PRODUCER,
+    name: "Unresolved Django template reference",
+    group: "Django",
+    description:
+      "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.",
     defaultLevel: "warning",
   },
   {
@@ -561,6 +584,32 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports a table of contents between two <!-- TOC --> comments whose entries differ from the headings of the Markdown file. Alt+Enter updates it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_HEADER_SPACE_INSPECTION,
+    producer: MARKDOWN_HEADER_SPACE_PRODUCER,
+    name: "Missing space after header marker",
+    group: "Markdown",
+    description:
+      "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
+    name: "Unused link definition",
+    group: "Markdown",
+    description: "Reports link definitions in Markdown ([label]: address) that no link or image of the file refers to.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER,
+    name: "Duplicate link definition",
+    group: "Markdown",
+    description:
+      "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
     defaultLevel: "warning",
   },
   {

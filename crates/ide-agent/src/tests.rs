@@ -186,6 +186,14 @@ struct FakeAgent {
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
     rollbacks: Mutex<Vec<Value>>,
+    /// Advertises `_meta.openidea.contextUsage` and answers `_openidea/context_usage` with this payload.
+    context_usage: Mutex<Option<Value>>,
+    /// Blocks the next `_openidea/context_usage` call until signaled (like `rollback_gate`).
+    context_usage_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Fails `_openidea/context_usage` with an internal error while still advertising the capability.
+    fails_context_usage: AtomicBool,
+    /// Number of `_openidea/context_usage` requests handled.
+    context_usage_calls: AtomicU32,
 }
 
 impl FakeAgent {
@@ -439,6 +447,9 @@ impl Handler for FakeAgent {
                 if !self.no_native_rollback {
                     openidea["rollback"] = json!(true);
                 }
+                if self.context_usage.lock().is_some() {
+                    openidea["contextUsage"] = json!(true);
+                }
                 if self.v2 {
                     let mut session_caps = serde_json::Map::new();
                     if !self.no_load {
@@ -535,6 +546,27 @@ impl Handler for FakeAgent {
                 Ok(reply)
             }
             "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
+            "_openidea/context_usage" => {
+                self.context_usage_calls.fetch_add(1, Ordering::AcqRel);
+                let gate = self.context_usage_gate.lock().take();
+                let payload = self.context_usage.lock().clone();
+                if let Some(gate) = gate {
+                    gate.recv_timeout(Duration::from_secs(10)).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+                }
+                if self.fails_context_usage.load(Ordering::Acquire) {
+                    return Err((codes::INTERNAL_ERROR, "context usage failed".into()));
+                }
+                let payload = payload.ok_or((codes::METHOD_NOT_FOUND, method.to_owned()))?;
+                // Mirror native Claude / Copilot drivers, which emit a `usage_update` alongside
+                // answering `_openidea/context_usage`.
+                if let (Some(used), Some(size)) = (
+                    payload.get("totalTokens").and_then(Value::as_u64),
+                    payload.get("maxTokens").and_then(Value::as_u64).filter(|m| *m > 0),
+                ) {
+                    self.update(&session, json!({"sessionUpdate": "usage_update", "used": used, "size": size}));
+                }
+                Ok(payload)
+            }
             "_openidea/stop_with_commands" => {
                 if let Some(path) = &self.observe_file_on_stop {
                     self.calls.lock().push(format!("file at stop: {}", std::fs::read_to_string(path).unwrap()));
@@ -9002,6 +9034,388 @@ async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn idle_and_restarted_sessions_preserve_last_context_usage() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = |used: u32, model: &str| {
+        json!({
+            "categories": [
+                { "name": "System prompt", "tokens": 3_100, "kind": "used", "group": "System" },
+                { "name": "Messages", "tokens": used.saturating_sub(3_100), "kind": "used", "group": "User Context" }
+            ],
+            "totalTokens": used,
+            "maxTokens": 200_000,
+            "model": model,
+            "isAutoCompactEnabled": true,
+            "autoCompactThreshold": 167_000,
+            "reservedTokens": 33_000
+        })
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(sample(84_000, "claude-opus-4-6"));
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(200));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    // Wait for idle release to stop the agent process without the user ever having opened Session Info while live.
+    until(|| !live(&mgr, &task.id)).await;
+    // Post-turn capture and idle release coalesce into a single `_openidea/context_usage` RPC
+    // even when the agent emits a self-synced `usage_update` during the request.
+    assert_eq!(agent.context_usage_calls.load(Ordering::Acquire), 1);
+
+    // Context details remain readable while idle/offline and reflect the last turn's snapshot.
+    let cached = mgr.context_usage(&task.id).await.unwrap();
+    assert_eq!(cached.total_tokens, 84_000);
+    assert_eq!(cached.max_tokens, 200_000);
+    assert_eq!(cached.model, "claude-opus-4-6");
+    assert_eq!(cached.categories.len(), 2);
+    // The meter's summary usage is populated as well so Session Info opens even if the provider
+    // did not emit a separate `usage_update`.
+    let snap = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.usage.as_ref().map(|u| (u.used, u.size)), Some((84_000, 200_000)));
+    mgr.shutdown();
+
+    // Persisted snapshot survives restart without starting the agent process or loading history.
+    let agent2 = Arc::new(FakeAgent::default());
+    *agent2.context_usage.lock() = Some(sample(112_000, "claude-opus-4-6"));
+    let mgr2 = manager(tmp.path(), agent2.clone());
+    let _down2 = ShutDown(&mgr2);
+    mgr2.set_idle_release(Duration::from_millis(200));
+    assert!(!live(&mgr2, &task.id));
+    let restored = mgr2.context_usage(&task.id).await.unwrap();
+    assert_eq!(restored, cached);
+    assert_eq!(agent2.context_usage_calls.load(Ordering::Acquire), 0);
+    assert!(!mgr2.task(&task.id).unwrap().state.lock().history.is_loaded());
+
+    // Running another turn refreshes the cached snapshot to the new turn's usage and serves it
+    // offline after idle release without any live RPC.
+    mgr2.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr2, &task.id, AgentStatus::Ready).await;
+    until(|| !live(&mgr2, &task.id)).await;
+    let calls_before_offline = agent2.context_usage_calls.load(Ordering::Acquire);
+    let fresh_offline = mgr2.context_usage(&task.id).await.unwrap();
+    assert_eq!(fresh_offline.total_tokens, 112_000);
+    assert_eq!(agent2.context_usage_calls.load(Ordering::Acquire), calls_before_offline);
+
+    // Disable idle release for live-session checks (model switch, live error surfacing, rollback).
+    mgr2.set_idle_release(Duration::ZERO);
+    mgr2.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr2, &task.id, AgentStatus::Ready).await;
+
+    // Live model change refreshes the cached breakdown.
+    *agent2.context_usage.lock() = Some(sample(64_000, "small"));
+    mgr2.set_config(&task.id, "model", "small".into()).await.unwrap();
+    until(|| {
+        mgr2.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 64_000)
+    })
+    .await;
+
+    // While connected, an explicit live RPC failure is still surfaced rather than masked by stale cache.
+    agent2.fails_context_usage.store(true, Ordering::Release);
+    assert!(mgr2.context_usage(&task.id).await.is_err());
+    agent2.fails_context_usage.store(false, Ordering::Release);
+
+    // Native rollback drops the pre-rollback cache and refreshes from the rewound session.
+    *agent2.context_usage.lock() = Some(sample(52_000, "claude-opus-4-6"));
+    mgr2.rollback(&task.id, 1, false).await.unwrap();
+    until(|| {
+        mgr2.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 52_000)
+    })
+    .await;
+    assert_eq!(mgr2.context_usage(&task.id).await.unwrap().total_tokens, 52_000);
+
+    // Full rollback to turn 0 resets the session and clears the cached context usage.
+    mgr2.rollback(&task.id, 0, false).await.unwrap();
+    assert!(!live(&mgr2, &task.id));
+    let err = mgr2.context_usage(&task.id).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(err.message, "the agent session is offline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn context_usage_guards_against_out_of_order_rpcs_and_live_capture_races() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = |used: u32, model: &str| {
+        json!({
+            "categories": [{ "name": "Messages", "tokens": used, "kind": "used", "group": "User Context" }],
+            "totalTokens": used,
+            "maxTokens": 200_000,
+            "model": model,
+            "isAutoCompactEnabled": true,
+            "autoCompactThreshold": 160_000
+        })
+    };
+
+    // 1. Out-of-order RPC across native rollback cannot resurrect the cleared pre-rollback cache.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(80_000, "big"));
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| mgr.task(&task.id).unwrap().state.lock().context_usage.is_some()).await;
+        mgr.prompt(&task.id, text("again"), false).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) >= 2).await;
+
+        // Start a slow `context_usage()` returning stale 80_000, then run a native rollback that
+        // refreshes to 30_000 before the slow RPC completes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage.lock() = Some(sample(80_000, "big"));
+        *agent.context_usage_gate.lock() = Some(rx);
+        let calls_before = agent.context_usage_calls.load(Ordering::Acquire);
+        let slow = mgr.context_usage(&task.id);
+        tokio::pin!(slow);
+        let mut slow_done = false;
+        let run_rollback = async {
+            until(|| agent.context_usage_calls.load(Ordering::Acquire) > calls_before).await;
+            *agent.context_usage.lock() = Some(sample(30_000, "big"));
+            mgr.rollback(&task.id, 1, false).await.unwrap();
+            until(|| {
+                mgr.task(&task.id)
+                    .unwrap()
+                    .state
+                    .lock()
+                    .context_usage
+                    .as_ref()
+                    .is_some_and(|c| c.total_tokens == 30_000)
+            })
+            .await;
+            tx.send(()).unwrap();
+        };
+        let (slow_res, ()) = tokio::join!(
+            async {
+                let res = slow.await;
+                slow_done = true;
+                res
+            },
+            run_rollback
+        );
+        assert!(slow_done && slow_res.is_ok());
+        assert_eq!(
+            mgr.task(&task.id).unwrap().state.lock().context_usage.as_ref().map(|c| c.total_tokens),
+            Some(30_000),
+            "late pre-rollback RPC must not overwrite the post-rollback snapshot"
+        );
+    }
+
+    // 2. Pre-idle-release capture keeps `self.live` published so `unload_history_if_idle` cannot
+    // race ahead of capture and drop persistence.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(44_000, "big"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage_gate.lock() = Some(rx);
+        let mgr = manager(tmp.path(), agent.clone());
+        mgr.set_idle_release(Duration::from_millis(80));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) >= 1).await;
+        // Let idle_release fire while the capture is gated: `self.live` must stay published so
+        // history cannot be unloaded out from under the capture.
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(live(&mgr, &task.id), "live session stays published while capture runs");
+        assert!(!mgr.task(&task.id).unwrap().unload_history_if_idle(None));
+        tx.send(()).unwrap();
+        until(|| !live(&mgr, &task.id)).await;
+        assert_eq!(mgr.context_usage(&task.id).await.unwrap().total_tokens, 44_000);
+        mgr.shutdown();
+
+        // Persisted to disk even under the tight idle-release race.
+        let mgr2 = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let _down2 = ShutDown(&mgr2);
+        assert_eq!(mgr2.context_usage(&task.id).await.unwrap().total_tokens, 44_000);
+    }
+
+    // 3. Concurrent native rollback while Turn 1's pre-recycle capture is paused (with
+    // `mcp_reload_pending` still armed) aborts Turn 1's recycle so rollback's replacement capture
+    // finishes and populates the post-rollback snapshot.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.context_usage.lock() = Some(sample(66_000, "big"));
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) == 1).await;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        *agent.context_usage_gate.lock() = Some(rx);
+        mgr.prompt(&task.id, text("hold"), false).await.unwrap();
+        until(|| agent.prompts.lock().len() == 2).await;
+        // Arm pending recycle before Turn 2 finishes so Turn 2 enters the gated pre-recycle capture.
+        mgr.task(&task.id).unwrap().mcp_reload_pending.store(true, Ordering::Release);
+        agent.go.store(1, Ordering::Release);
+        until(|| agent.context_usage_calls.load(Ordering::Acquire) == 2).await;
+
+        // While Turn 2's pre-recycle capture holds `context_usage_flight`, run a native rollback
+        // (`mcp_reload_pending` remains true and `live.session` is unchanged).
+        *agent.context_usage.lock() = Some(sample(30_000, "big"));
+        mgr.rollback(&task.id, 1, false).await.unwrap();
+        assert!(mgr.task(&task.id).unwrap().mcp_reload_pending.load(Ordering::Acquire));
+
+        // Release Turn 2's pre-recycle capture: `recycle_if_still_idle` must see the new
+        // `context_usage_epoch`, keep `live` alive, and let rollback's refresh cache `30_000`.
+        tx.send(()).unwrap();
+        until(|| {
+            mgr.task(&task.id).unwrap().state.lock().context_usage.as_ref().is_some_and(|c| c.total_tokens == 30_000)
+        })
+        .await;
+        assert!(live(&mgr, &task.id), "stale pre-recycle capture must not kill the rolled-back live session");
+
+        // 4. Repeated live `context_usage()` calls returning identical usage do not rewrite the
+        // full TaskFile on disk (even with self-emitted `usage_update` notifications).
+        tokio::time::sleep(SAVE_DELAY + Duration::from_millis(80)).await;
+        let copies_before = TASK_FILE_COPIES.lock().get(&task.id).copied().unwrap_or(0);
+        assert_eq!(mgr.context_usage(&task.id).await.unwrap().total_tokens, 30_000);
+        tokio::time::sleep(SAVE_DELAY + Duration::from_millis(80)).await;
+        let copies_after = TASK_FILE_COPIES.lock().get(&task.id).copied().unwrap_or(0);
+        assert_eq!(copies_after, copies_before, "no-op live context_usage read must not rewrite TaskFile");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_session_caches_context_usage_and_legacy_tasks_stay_offline_until_refreshed() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let sample = json!({
+        "categories": [
+            { "name": "System prompt", "tokens": 2_000, "kind": "used", "group": "System" },
+            { "name": "Messages", "tokens": 48_000, "kind": "used", "group": "User Context" }
+        ],
+        "totalTokens": 50_000,
+        "maxTokens": 200_000,
+        "model": "claude-sonnet-4-6",
+        "isAutoCompactEnabled": true,
+        "autoCompactThreshold": 160_000
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(sample);
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(150));
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+
+    let imported = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    // Opening history loads the recorded session, captures context usage, then releases when idle.
+    let _ = mgr.entries(&imported.id, None).unwrap();
+    until(|| {
+        mgr.task_snapshot(&imported.id).and_then(|t| t.usage).is_some_and(|u| u.used == 50_000 && u.size == 200_000)
+    })
+    .await;
+    until(|| !live(&mgr, &imported.id)).await;
+
+    let cached = mgr.context_usage(&imported.id).await.unwrap();
+    assert_eq!(cached.total_tokens, 50_000);
+    assert_eq!(cached.model, "claude-sonnet-4-6");
+    mgr.shutdown();
+
+    // Simulate a legacy persisted task file saved before `contextUsage` existed (field absent on disk):
+    // deserialization succeeds and offline `context_usage()` returns the existing offline error.
+    let path = task_file(tmp.path(), &imported.id);
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(legacy.as_object_mut().unwrap().remove("contextUsage").is_some());
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let mgr2 = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down2 = ShutDown(&mgr2);
+    let err = mgr2.context_usage(&imported.id).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(err.message, "the agent session is offline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handoff_and_move_to_clear_cached_context_usage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.context_usage.lock() = Some(json!({
+        "categories": [{ "name": "Messages", "tokens": 10_000, "kind": "used", "group": "User Context" }],
+        "totalTokens": 10_000,
+        "maxTokens": 200_000,
+        "model": "claude-sonnet-4-6",
+        "isAutoCompactEnabled": true,
+        "autoCompactThreshold": 160_000
+    }));
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    until(|| mgr.task(&task.id).unwrap().state.lock().context_usage.is_some()).await;
+
+    // Moving the task to another machine starts a fresh session and drops the local cached breakdown.
+    let handle = mgr.task(&task.id).unwrap();
+    handle.move_to(Some(Box::new(TaskRemote { machine: "m1".into(), label: "Remote".into(), cwd: "/remote".into() })));
+    assert!(handle.state.lock().context_usage.is_none());
+    let err = mgr.context_usage(&task.id).await.unwrap_err();
+    assert_eq!(err.message, "the agent session is offline");
+
+    // Provider handoff also clears any cached context usage from the previous provider.
+    handle.state.lock().context_usage = Some(AgentContextUsage {
+        categories: Vec::new(),
+        total_tokens: 10_000,
+        max_tokens: 200_000,
+        model: "claude-sonnet-4-6".into(),
+        is_auto_compact_enabled: None,
+        auto_compact_threshold: None,
+        reserved_tokens: None,
+    });
+    let epoch = mgr.shared.shutdown_epoch();
+    handle.prepare_handoff("codex", &[], epoch).await.unwrap();
+    assert!(handle.state.lock().context_usage.is_none());
+    assert!(mgr.context_usage(&task.id).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let live =
         |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
@@ -11763,6 +12177,24 @@ async fn prompt_optimization_denies_even_whitelisted_commands_and_omits_mcp() {
     assert!(mgr.set_config(&task.id, "model", "small".into()).await.is_err());
     assert!(mgr.prompt(&task.id, text("another turn"), false).await.is_err());
     assert!(agent.mcp_calls.lock().iter().all(|(_, servers)| servers.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prompt_optimization_runs_in_claude_codes_plan_mode() {
+    for (modes, status) in
+        [(&["default", "acceptEdits", "plan"][..], AgentStatus::Ready), (&["default", "plan"][..], AgentStatus::Failed)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        let options: Vec<_> = modes.iter().map(|m| json!({"value": m, "name": m})).collect();
+        agent.extra_options.lock().push(json!({
+            "id":"mode", "category":"mode", "type":"select", "currentValue":"plan", "options": options
+        }));
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr.create(optimization_request("big", "plan")).await.unwrap();
+        wait_for(&mgr, &task.id, status).await;
+        assert_eq!(agent.prompts.lock().is_empty(), status == AgentStatus::Failed);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

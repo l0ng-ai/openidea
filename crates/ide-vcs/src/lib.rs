@@ -267,9 +267,9 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
-    /// Local and remote branches whose tip reaches this commit, computed without the visible
-    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-    /// branches share takes the colour of the branch that outranks the other.
+    /// The branch the graph colours this commit by, computed without the visible filters: of the
+    /// branches whose first-parent line reaches it, the one that outranks the others. At most one
+    /// name; [`LogDetails::containing_branches`] lists them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containing_branches: Vec<String>,
     pub author: String,
@@ -1692,7 +1692,13 @@ impl Repo {
     }
     /// Enables the disposable, content-addressed log cache outside the worktree.
     pub fn enable_log_index(&self, cache_dir: &Path) {
-        let key = blake3::hash(self.git_dir.to_string_lossy().as_bytes()).to_hex().to_string();
+        // All worktrees of one repository share the commit database, so the cache is keyed by
+        // the common directory: for a linked worktree `git_dir` is `<main>/.git/worktrees/<name>`.
+        // Git writes its resolved path into a linked worktree, the main one is opened as given.
+        let dir =
+            self.gix().and_then(|repo| repo::absolute(repo.common_dir())).unwrap_or_else(|_| self.git_dir.clone());
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
+        let key = blake3::hash(dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
     /// Reference names and peeled commit ids, including tags and detached HEAD.

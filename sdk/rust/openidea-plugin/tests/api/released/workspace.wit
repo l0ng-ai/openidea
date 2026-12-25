@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 interface workspace {
     use types.{error, location};
@@ -171,6 +171,10 @@ interface editor {
     /// `rendered-doc` provider declaration.
     refresh-rendered-docs: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Recompute this plugin's cached tab titles in a trusted project (API 1.26).
+    /// A project-relative path targets one file; none targets all open matching tabs.
+    refresh-tab-titles: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.
@@ -205,6 +209,15 @@ interface invocation {
 
     record git-action-branch { name: string, full-ref: string, remote: bool }
     record git-action-context { repositories: list<string>, branch: option<git-action-branch> }
+    /// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+    record git-action-commit {
+        /// Absolute path of the Git repository root holding this commit.
+        repository: string,
+        /// Full lowercase Git commit object ID (40- or 64-character hex).
+        hash: string,
+        /// First line (subject) of the commit message.
+        subject: string,
+    }
 
     resource invocation {
         /// The window's project.
@@ -220,6 +233,9 @@ interface invocation {
         /// `vcs.read`. In the branches popup, `branch` is absent and `repositories`
         /// contains the candidate Git roots. A branch row supplies its own roots.
         git-action-context: func() -> option<git-action-context>;
+        /// Selected Git commits of a `git.log.context` command, in display order
+        /// (newest first). Empty for other surfaces or without `vcs.read` (API 1.26).
+        git-action-commits: func() -> list<git-action-commit>;
     }
 }
 
@@ -281,6 +297,12 @@ interface vcs {
     /// Fetches all remotes (pruning deleted branches). Requires `vcs.write`.
     /// Long-running: call it inside a task.
     fetch: func(project: borrow<project>) -> result<_, error>;
+    /// Marks a conflicted file resolved with its content on disk (`git add`, `svn resolve
+    /// --accept working`), as the built-in merge editor's Apply does, and refreshes the
+    /// Conflicts dialog and the Commit window (API 1.26). `path` (absolute or
+    /// project-relative) must be inside the project and in conflict. Trusted projects
+    /// only; requires `vcs.write`.
+    mark-resolved: func(project: borrow<project>, path: string) -> result<_, error>;
 }
 
 /// The Maven / Gradle dependency graph of a project, as the Dependency Analyzer

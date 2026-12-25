@@ -45,8 +45,7 @@ import {
   type LocalAppearanceKey,
 } from "../cm/prefs";
 import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
-import { openideaHighlightStyle } from "../cm/highlight";
-import { syntaxHighlighting } from "@codemirror/language";
+import { boundedSyntaxHighlighting } from "../cm/boundedHighlighting";
 import { markdownImageFolds } from "../cm/folding";
 import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
@@ -245,7 +244,7 @@ export class EditorSlot {
   setHighlightingLevel(level: HighlightingLevel): void {
     this.reconfigure([
       setHighlightingLevel.of(level),
-      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+      compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
     ]);
   }
 

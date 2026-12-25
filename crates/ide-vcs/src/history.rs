@@ -560,10 +560,10 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
                 break;
             }
         }
-        // Which branches contain each row, so the graph can colour a shared stretch by the branch
-        // that outranks the others even when that branch's own commits are outside the page.
+        // The branch that colours each row, so a shared stretch takes the colour of the branch that
+        // outranks the others even when that branch's own commits are outside the page.
         let ids: Vec<ObjectId> = view.rows.iter().skip(start).take(result.len()).map(|row| row.id).collect();
-        let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+        let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
         for (commit, branches) in result.iter_mut().zip(containing) {
             commit.containing_branches = branches;
         }
@@ -744,9 +744,9 @@ fn log_indexed(
         commit.message = index.message(&repo, id)?;
         commit.message_truncated = false;
         // The same projection the paged path applies, so a single-commit query carries the
-        // branches that colour it too.
+        // branch that colours it too.
         commit.containing_branches =
-            index.mainline_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
+            index.colour_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
         return Ok(vec![commit]);
     }
     let rows = log_indexed_rows(r, q, head, cancel, shared)?;
@@ -770,10 +770,10 @@ fn log_indexed(
         }
         return Ok(out);
     }
-    // Which branches contain each row, so the graph can colour a shared stretch by the branch that
+    // The branch that colours each row, so a shared stretch takes the colour of the branch that
     // outranks the others even when that branch's own commits are outside the visible page.
     let ids: Vec<ObjectId> = rows.iter().map(|row| row.id).collect();
-    let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+    let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
     for (commit, branches) in out.iter_mut().zip(containing) {
         commit.containing_branches = branches;
     }

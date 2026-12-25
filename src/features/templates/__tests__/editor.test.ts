@@ -148,6 +148,41 @@ it("offers Unity messages only in Unity C# scripts, without competing abbreviati
   }
 });
 
+it("reports Python statement and expression contexts through template language data", async () => {
+  const statementId = "user.py-context-statement";
+  const expressionId = "user.py-context-expression";
+  saveTemplate({
+    id: statementId,
+    group: "User",
+    abbrev: "pyctxstmt",
+    description: "",
+    body: "$END$",
+    contexts: ["python-statement"],
+  });
+  saveTemplate({
+    id: expressionId,
+    group: "User",
+    abbrev: "pyctxexpr",
+    description: "",
+    body: "$END$",
+    contexts: ["python-expression"],
+  });
+  try {
+    const v = await editor("python", "pyctxstmt\nx = pyctxexpr");
+    const atStatement = templatesAt(v.state, "pyctxstmt".length).map((t) => t.abbrev);
+    expect(atStatement).toContain("pyctxstmt");
+    expect(atStatement).not.toContain("pyctxexpr");
+    expect(atStatement).toContain("def");
+    const atExpression = templatesAt(v.state, v.state.doc.length).map((t) => t.abbrev);
+    expect(atExpression).toContain("pyctxexpr");
+    expect(atExpression).not.toContain("pyctxstmt");
+    expect(atExpression).toContain("def");
+  } finally {
+    removeTemplate(statementId);
+    removeTemplate(expressionId);
+  }
+});
+
 describe("Tab expansion", () => {
   it("expands a live template abbreviation", async () => {
     const v = await editor("typescript", "function f() {\n  log");

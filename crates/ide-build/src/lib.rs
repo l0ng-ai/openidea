@@ -174,6 +174,19 @@ pub fn load_declared_maven(
     })
 }
 
+/// Whether the disk has to be asked if `path`, written in the project's settings, is inside `base`.
+/// A path on another network share is not, and asking makes Windows sign in to its server.
+fn may_be_inside(base: &Path, path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let on_a_drive = || {
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    };
+    path.starts_with(base) || !cfg!(windows) || on_a_drive()
+}
+
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
 /// extra content roots, as IDEA lists module roots beside the project folder.
 /// Reads only the sync's cached projects (no build script), so it is cheap enough for hot paths.
@@ -242,7 +255,8 @@ pub fn gradle_source_roots(
     settings: &ide_core::settings::GradleSettings,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+    let builds = reported_gradle_builds(root, cache_dir, settings);
+    gradle::reported_source_roots(builds.iter().flat_map(|b| b.projects.iter()), variants)
 }
 
 /// The projects every linked Gradle build reported at its last sync.
@@ -506,6 +520,20 @@ pub fn affects_build(rel: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_build_on_another_share_is_not_looked_up() {
+        let base = Path::new(r"C:\work\app");
+        for inside in ["api", r"..\app\api", r"D:\api"] {
+            assert!(may_be_inside(base, &base.join(inside)), "{inside}");
+        }
+        for share in [r"\\host\share\api", r"\\?\UNC\host\share\api", "//host/share/api"] {
+            assert!(!may_be_inside(base, &base.join(share)), "{share}");
+        }
+        let share = Path::new(r"\\host\share\app");
+        assert!(may_be_inside(share, &share.join("api")));
+    }
 
     #[test]
     fn external_linked_build_is_indexed_before_sync_and_disappears_when_unlinked() {

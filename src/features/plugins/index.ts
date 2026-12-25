@@ -21,6 +21,7 @@ import { registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
+import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
@@ -140,6 +141,7 @@ export function activate(): () => void {
       },
     ]),
     startPluginBridge(),
+    installDownloadedUpdatesAtStart(),
     startReviewNews(),
     startPluginNavigation(),
     startOneDarkNotice(),

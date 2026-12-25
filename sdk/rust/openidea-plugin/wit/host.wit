@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {

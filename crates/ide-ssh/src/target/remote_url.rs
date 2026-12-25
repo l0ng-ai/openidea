@@ -1,6 +1,8 @@
 use super::{
-    RawConfig, SshFiles, eval_match, expand, expand_include_glob, pattern_list_matches, split_args, split_directive,
+    RawConfig, SshFiles, SshTarget, eval_match, expand, expand_include_glob, local_user, pattern_list_matches,
+    split_args, split_directive,
 };
+use ide_core::remote_settings::SshAuth;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -128,6 +130,53 @@ fn valid_host(host: &str) -> bool {
             || host.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
+/// What `config` and its Includes set for `alias`, without running commands; `None` when a line
+/// that applies can't be read.
+fn host_options(
+    alias: &str,
+    port: Option<u16>,
+    user: Option<&str>,
+    config: Option<&Path>,
+    cache: &mut ConfigCache,
+) -> Option<RawConfig> {
+    let mut parsed = RemoteConfig {
+        alias,
+        port,
+        user,
+        directory: config.and_then(Path::parent).unwrap_or_else(|| Path::new(".")),
+        active: true,
+        raw: RawConfig::default(),
+    };
+    if let Some(path) = config {
+        parsed.read(path, cache, 0)?;
+    }
+    Some(parsed.raw)
+}
+
+/// How a host can be written to mean one SSH configuration.
+pub(crate) struct Address {
+    pub user: String,
+    /// As set up: a host name, or a `Host` alias of `~/.ssh/config`.
+    pub host: String,
+    /// The `HostName` of an alias.
+    pub host_name: String,
+    pub port: u16,
+}
+
+/// The address of `target`, to recognise it by and never for making connections: `Match exec`
+/// blocks of `config` are left out, so looking a host up runs no commands.
+pub(crate) fn known_address(target: &SshTarget, config: Option<&Path>) -> Address {
+    let (host, user) = (target.host.trim(), Some(target.user.trim()).filter(|u| !u.is_empty()));
+    let config = config.filter(|_| target.auth == SshAuth::OpenSsh);
+    let options = host_options(host, target.port, user, config, &mut ConfigCache::default()).unwrap_or_default();
+    Address {
+        user: user.map(str::to_owned).or(options.user).unwrap_or_else(local_user),
+        host: host.to_owned(),
+        host_name: options.hostname.unwrap_or_else(|| host.to_owned()),
+        port: target.port.or(options.port).unwrap_or(22),
+    }
+}
+
 /// Resolves SSH git remote hosts for forge detection, never for making connections.
 /// Reads only `~/.ssh/config` and its Includes, without running commands. File contents and
 /// Include expansions are cached for one second, including missing files.
@@ -186,20 +235,8 @@ fn resolve(url: &str, config: Option<&Path>, cache: &mut ConfigCache) -> String 
     if !valid_host(alias) || alias.contains(':') {
         return url.to_owned();
     }
-    let mut parsed = RemoteConfig {
-        alias,
-        port,
-        user,
-        directory: config.and_then(Path::parent).unwrap_or_else(|| Path::new(".")),
-        active: true,
-        raw: RawConfig::default(),
-    };
-    if let Some(path) = config
-        && parsed.read(path, cache, 0).is_none()
-    {
-        return url.to_owned();
-    }
-    let host = parsed.raw.hostname.as_deref().unwrap_or(alias);
+    let Some(options) = host_options(alias, port, user, config, cache) else { return url.to_owned() };
+    let host = options.hostname.as_deref().unwrap_or(alias);
     let host = if host.eq_ignore_ascii_case("ssh.github.com") {
         "github.com"
     } else if host.eq_ignore_ascii_case("altssh.gitlab.com") {

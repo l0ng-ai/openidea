@@ -920,6 +920,8 @@ fn gix_entries(
     }
     let mut map: BTreeMap<String, Entry> = BTreeMap::new();
     let mut conflicts: HashSet<String> = HashSet::new();
+    #[cfg(windows)]
+    let mut junctions = behind_junctions(r, patterns);
 
     // Stamp before status can read the index: stamping after the load could capture
     // an external `git switch`, `add` or commit's new index and allow the stale
@@ -1014,6 +1016,13 @@ fn gix_entries(
                     if ignored.is_ignored_path(&path) {
                         continue;
                     }
+                    #[cfg(windows)]
+                    if entry.disk_kind == Some(gix::dir::entry::Kind::Symlink) && is_junction(&r.abs_path(&path)) {
+                        if !ignored_as_directory(&repo, entry.rela_path.as_ref())? {
+                            junctions.push(path);
+                        }
+                        continue;
+                    }
                     if entry.disk_kind.is_some_and(|k| k.is_dir()) && !path.ends_with('/') {
                         path.push('/');
                     }
@@ -1080,7 +1089,75 @@ fn gix_entries(
         }
     }
 
+    // Git enters a junction as any folder and gitoxide does not: ask git about these paths alone.
+    #[cfg(windows)]
+    if !junctions.is_empty() {
+        let below = |path: &str| {
+            junctions.iter().any(|j| path.strip_prefix(j.as_str()).is_some_and(|p| p.is_empty() || p.starts_with('/')))
+        };
+        map.retain(|path, _| !below(path));
+        conflicts.retain(|path| !below(path));
+        let (inside, conflicted) = cli_status_paths(r, ignored, &junctions, cancel)?;
+        map.extend(inside);
+        conflicts.extend(conflicted);
+    }
+
     Ok((map, conflicts))
+}
+
+/// Those of `patterns` that lie in a junction.
+#[cfg(windows)]
+fn behind_junctions(r: &Repo, patterns: &[String]) -> Vec<String> {
+    // Files of one refresh mostly share their folders.
+    let mut known: HashMap<&str, bool> = HashMap::new();
+    let mut inside = Vec::new();
+    for path in patterns {
+        let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+        if folders.any(|dir| *known.entry(dir).or_insert_with(|| is_junction(&r.abs_path(dir)))) {
+            inside.push(path.clone());
+        }
+    }
+    inside
+}
+
+/// Git takes a junction for a directory, so a `build/` rule ignores it, and a symlink for a file.
+/// Gitoxide (like `std`) reports both as symlinks: only the reparse tag tells them apart.
+#[cfg(windows)]
+fn is_junction(path: &Path) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FileAttributeTagInfo,
+        GetFileInformationByHandleEx,
+    };
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle stays open for the call, and `info` is as large as the size passed.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    read != 0 && info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT
+}
+
+/// Whether the ignore rules match `path` as a directory. Its parents are not ignored: the walk
+/// got to it.
+#[cfg(windows)]
+fn ignored_as_directory(repo: &gix::Repository, path: &gix::bstr::BStr) -> IdeResult<bool> {
+    let index = repo.index_or_empty().map_err(gx)?;
+    let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+    let mut excludes = repo.excludes(&index, None, source).map_err(gx)?;
+    Ok(excludes.at_entry(path, Some(gix::index::entry::Mode::DIR)).map_err(gx)?.is_excluded())
 }
 
 /// A submodule's untracked files belong to its own changes, not the parent's gitlink (#9092).
@@ -1936,5 +2013,101 @@ mod tests {
             key(repo.status_paths_cancellable(&[dir.join("a.txt")], &live).unwrap()),
             key(repo.status_paths(&[dir.join("a.txt")]).unwrap())
         );
+    }
+
+    /// A committed repository that ignores `build/`, with an untracked `new.txt`, and a folder
+    /// outside it for links to point at.
+    #[cfg(windows)]
+    fn repo_ignoring_build(tmp: &Path) -> (PathBuf, PathBuf) {
+        let (dir, target) = (tmp.join("repo"), tmp.join("target"));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "build/\n").unwrap();
+        committed_repo(&dir);
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+        (dir, target)
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let out = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "mklink /J: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[cfg(windows)]
+    fn listed(rows: IdeResult<Vec<FileStatus>>) -> Vec<String> {
+        rows.unwrap().into_iter().map(|f| f.rel_path).collect()
+    }
+
+    #[cfg(windows)]
+    fn untracked_by_git(dir: &Path) -> Vec<String> {
+        let args = ["ls-files", "--others", "--exclude-standard"];
+        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().lines().map(str::to_owned).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_ignored_as_a_directory_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, target) = repo_ignoring_build(tmp.path());
+        junction(&dir.join("build"), &target);
+        junction(&dir.join("pkg").join("build"), &target);
+
+        let repo = trusted_repo(&dir);
+        assert_eq!(untracked_by_git(&dir), ["new.txt"]);
+        assert_eq!(listed(repo.status()), ["new.txt"]);
+        assert!(listed(repo.status_paths(&[dir.join("build")])).is_empty());
+        assert!(listed(repo.status_paths(&[dir.join("pkg")])).is_empty());
+        // Gitoxide answered: such a junction must not cost a `git` process on every refresh.
+        assert!(gix_status(&repo, &IgnoredNames::default()).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_that_is_not_ignored_lists_the_changes_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, target) = repo_ignoring_build(tmp.path());
+        std::fs::write(target.join("same.txt"), "same\n").unwrap();
+        junction(&dir.join("linked"), &target);
+        for args in
+            [&["add", "linked"][..], &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "l"]]
+        {
+            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+        }
+        std::fs::write(target.join("a.txt"), "changed\n").unwrap();
+        std::fs::create_dir(target.join("build")).unwrap();
+        std::fs::write(target.join("build/ignored.txt"), "i\n").unwrap();
+        std::fs::write(target.join("b.txt"), "b\n").unwrap();
+
+        let repo = trusted_repo(&dir);
+        let changes = |rows: IdeResult<Vec<FileStatus>>| -> Vec<_> {
+            rows.unwrap().into_iter().map(|f| (f.rel_path, f.unstaged.unwrap())).collect()
+        };
+        let modified = ("linked/a.txt".to_owned(), ChangeKind::Modified);
+        let added = ("linked/b.txt".to_owned(), ChangeKind::Untracked);
+        let new = ("new.txt".to_owned(), ChangeKind::Untracked);
+        assert_eq!(changes(repo.status()), [modified.clone(), added.clone(), new.clone()]);
+        // A refresh of paths in it, alone and with one outside it.
+        assert_eq!(changes(repo.status_paths(&[dir.join("linked")])), [modified.clone(), added]);
+        assert_eq!(changes(repo.status_paths(&[dir.join("linked/a.txt"), dir.join("new.txt")])), [modified, new]);
+    }
+
+    /// Git takes a symlink for a file, which a `build/` rule does not match.
+    #[cfg(windows)]
+    #[test]
+    fn a_directory_symlink_is_listed_despite_a_directory_rule() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, target) = repo_ignoring_build(tmp.path());
+        // Without Developer Mode or elevation Windows refuses to create one.
+        if let Err(e) = std::os::windows::fs::symlink_dir(&target, dir.join("build")) {
+            eprintln!("skipped: {e}");
+            return;
+        }
+
+        assert_eq!(untracked_by_git(&dir), ["build", "new.txt"]);
+        assert_eq!(listed(trusted_repo(&dir).status()), ["build", "new.txt"]);
     }
 }

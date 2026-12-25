@@ -379,6 +379,12 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            lsp.set_requests_blocked_hook(Box::new(move || {
+                settings.read_effective(|s| s.general.block_background_requests)
+            }));
+        }
+        {
+            let settings = settings.clone();
             let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
             let config_dir = self.config_dir.clone();
@@ -1417,7 +1423,7 @@ impl Host {
             sink.clone(),
         );
         notebooks.set_observer(Arc::new(NotebookLspObserver(lsp.clone())));
-        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self));
+        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self), !self.background_requests_blocked());
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &root);
         documents.add_observer(plugin_diagnostics.clone());
@@ -2995,12 +3001,21 @@ impl Project {
 
     /// Effective source / test / resource / excluded roots (detected + Project Structure marks).
     pub fn roots(&self) -> ProjectRoots {
+        let mut roots = self.reported_roots(Reported::All);
+        // The windows see what plugins contribute as detected roots: their settings leave it out,
+        // and a folder is unmarked there as a detected one is.
+        roots.detected.extend(self.settings.contributed_roots());
+        roots
+    }
+
+    fn reported_roots(&self, wanted: Reported) -> ProjectRoots {
         let settings = self.settings.effective();
         let sbt = with_sbt_roots(
             &self.root,
             &self.build_cache_dir(),
             &settings.languages.sbt,
             &with_external(&self.detected_roots.read(), &self.external_roots.read()),
+            wanted,
         );
         let detected = with_gradle_roots(
             &self.root,
@@ -3008,12 +3023,9 @@ impl Project {
             &settings.languages.java.gradle,
             &settings.languages.android.build_variants,
             &sbt,
+            wanted,
         );
-        let mut roots = linked_roots(&self.root, &settings, &detected);
-        // The windows see what plugins contribute as detected roots: their settings leave it out,
-        // and a folder is unmarked there as a detected one is.
-        roots.detected.extend(self.settings.contributed_roots());
-        roots
+        linked_roots(&self.root, &settings, &detected)
     }
 
     /// Where the Maven / Gradle tool windows cache what the build tools reported.
@@ -3058,7 +3070,7 @@ impl Project {
                     }
                 }
             }
-            let mut folders = self.roots().excluded_globs();
+            let mut folders = self.reported_roots(Reported::Excluded).excluded_globs();
             folders.extend(nested_member_globs(&self.root, &self.member_excludes.read()));
             scope.project_path_masks(&self.root, &folders)
         };
@@ -4041,8 +4053,9 @@ fn with_sbt_roots(
     build_cache: &Path,
     sbt_settings: &ide_core::settings::SbtSettings,
     detected: &[SourceFolder],
+    wanted: Reported,
 ) -> Vec<SourceFolder> {
-    overlay_reported_roots(root, "sbt", ide_build::sbt_source_roots(root, build_cache, sbt_settings), detected)
+    overlay_reported_roots(root, "sbt", ide_build::sbt_source_roots(root, build_cache, sbt_settings), detected, wanted)
 }
 
 /// The detected roots with the last Gradle sync's source sets first: Gradle evaluated what
@@ -4056,24 +4069,50 @@ fn with_gradle_roots(
     settings: &ide_core::settings::GradleSettings,
     variants: &std::collections::BTreeMap<String, String>,
     detected: &[SourceFolder],
+    wanted: Reported,
 ) -> Vec<SourceFolder> {
     overlay_reported_roots(
         root,
         "Gradle",
         ide_build::gradle_source_roots(root, build_cache, settings, variants),
         detected,
+        wanted,
     )
+}
+
+/// Which of the folders a build tool reported are looked at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reported {
+    All,
+    /// Only those that decide which folders are excluded; the other roots are incomplete. Every
+    /// search asks for these, and checking each source folder of a large Android build takes
+    /// seconds on Windows (#13314).
+    Excluded,
 }
 
 fn overlay_reported_roots(
     root: &Path,
     tag: &str,
-    reported: Vec<(PathBuf, ide_build::gradle::ReportedRoot, PathBuf)>,
+    mut reported: Vec<(PathBuf, ide_build::gradle::ReportedRoot, PathBuf)>,
     detected: &[SourceFolder],
+    wanted: Reported,
 ) -> Vec<SourceFolder> {
     use ide_build::gradle::ReportedRoot;
     use ide_workspace::roots::RootKind;
+    let path_of =
+        |dir: &Path| ide_workspace::roots::normalize(&dir.strip_prefix(root).unwrap_or(dir).to_string_lossy());
+    if wanted == Reported::Excluded {
+        // Another role of the same folder can win over its exclusion.
+        let excluded: HashSet<String> = reported
+            .iter()
+            .filter(|(_, kind, _)| *kind == ReportedRoot::Excluded)
+            .map(|(dir, _, _)| path_of(dir))
+            .chain(detected.iter().filter(|d| d.kind == RootKind::Excluded).map(|d| d.path.clone()))
+            .collect();
+        reported.retain(|(dir, kind, _)| *kind == ReportedRoot::Excluded || excluded.contains(&path_of(dir)));
+    }
     let mut out: Vec<SourceFolder> = Vec::new();
+    let mut paths: HashSet<String> = HashSet::new();
     // Another Android build variant's folders: static detection must not mark them either.
     let mut hidden: Vec<String> = Vec::new();
     // An Android build reports every variant's folders of every module, most of them absent, and
@@ -4086,7 +4125,7 @@ fn overlay_reported_roots(
         if !parent_exists || !dir.is_dir() {
             continue;
         }
-        let path = ide_workspace::roots::normalize(&dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy());
+        let path = path_of(&dir);
         let kind = match kind {
             ReportedRoot::Source => RootKind::Source,
             ReportedRoot::Test => RootKind::Test,
@@ -4098,7 +4137,7 @@ fn overlay_reported_roots(
                 continue;
             }
         };
-        if !out.iter().any(|f| f.path == path) {
+        if paths.insert(path.clone()) {
             // `<module>/<tag>`, like the `<module>/build.gradle` static detection reports, so the
             // UI still finds the module after a sync. Projects outside the root keep their
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
@@ -4129,9 +4168,7 @@ fn overlay_reported_roots(
             d.path == *h || (!h.is_empty() && d.kind != RootKind::Excluded && Path::new(&d.path).starts_with(h))
         })
     };
-    out.extend(
-        detected.iter().filter(|d| !out.iter().any(|o| o.path == d.path) && !is_hidden(d)).cloned().collect::<Vec<_>>(),
-    );
+    out.extend(detected.iter().filter(|d| !paths.contains(&d.path) && !is_hidden(d)).cloned());
     out
 }
 
@@ -5295,7 +5332,7 @@ mod gradle_roots_tests {
             kind: RootKind::Source,
             detected_from: Some("build.sbt".into()),
         }];
-        let out = with_sbt_roots(&root, &cache, &Default::default(), &detected);
+        let out = with_sbt_roots(&root, &cache, &Default::default(), &detected, Reported::All);
         let got: Vec<_> = out.iter().map(|f| (f.path.as_str(), f.detected_from.as_deref())).collect();
         assert_eq!(
             got,
@@ -5340,7 +5377,7 @@ mod gradle_roots_tests {
                 detected_from: Some("lib/build.gradle".into()),
             },
         ];
-        let out = with_gradle_roots(&root, &cache, &Default::default(), &Default::default(), &detected);
+        let out = with_gradle_roots(&root, &cache, &Default::default(), &Default::default(), &detected, Reported::All);
         let got: Vec<_> = out.iter().map(|f| (f.path.as_str(), f.detected_from.as_deref())).collect();
         assert_eq!(
             got,
@@ -5373,7 +5410,14 @@ mod gradle_roots_tests {
         let guessed = SourceFolder { path: "src/it/java".into(), kind: RootKind::Source, detected_from: None };
         let other = SourceFolder { path: "web".into(), kind: RootKind::Source, detected_from: None };
         std::fs::write(root.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&root, &cache, &Default::default(), &Default::default(), &[guessed, other.clone()]);
+        let out = with_gradle_roots(
+            &root,
+            &cache,
+            &Default::default(),
+            &Default::default(),
+            &[guessed, other.clone()],
+            Reported::All,
+        );
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let owner = format!("{}/Gradle", svc.to_string_lossy().replace('\\', "/"));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.kind, f.detected_from.as_deref())).collect();
@@ -5425,7 +5469,7 @@ mod gradle_roots_tests {
         ]});
         std::fs::write(cache.join("gradle.json"), json.to_string()).unwrap();
         std::fs::write(app.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[]);
+        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[], Reported::All);
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.detected_from.as_deref())).collect();
         assert_eq!(
@@ -5459,9 +5503,51 @@ mod gradle_roots_tests {
             folder("src/release/out", RootKind::Excluded),
             folder("src/releaseNotes/java", RootKind::Source),
         ];
-        let out = overlay_reported_roots(&root, "Gradle", reported, &detected);
+        let out = overlay_reported_roots(&root, "Gradle", reported, &detected, Reported::All);
         let got: Vec<_> = out.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(got, ["src/release/shared", "src/release/out", "src/releaseNotes/java"]);
+    }
+
+    /// Searches look only at the reported folders that matter to exclusions (#13314).
+    #[test]
+    fn excluded_folders_are_the_same_without_looking_at_every_reported_one() {
+        use ide_build::gradle::ReportedRoot;
+        use ide_workspace::roots::RootKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        for d in ["src", "build", "gen", "out", "old", "hidden", "static", "both"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let reported: Vec<_> = [
+            ("src", ReportedRoot::Source),
+            ("gone/src", ReportedRoot::Source),
+            ("build", ReportedRoot::Excluded),
+            // The first role of a folder wins, whichever it is.
+            ("gen", ReportedRoot::Source),
+            ("gen", ReportedRoot::Excluded),
+            ("out", ReportedRoot::Excluded),
+            ("out", ReportedRoot::Test),
+            ("old/", ReportedRoot::Resources),
+            ("hidden", ReportedRoot::Hidden),
+            ("gone", ReportedRoot::Excluded),
+        ]
+        .map(|(dir, kind)| (root.join(dir), kind, root.clone()))
+        .into();
+        let folder = |path: &str, kind| SourceFolder { path: path.into(), kind, detected_from: None };
+        let detected = [
+            folder("static", RootKind::Excluded),
+            folder("old", RootKind::Excluded),
+            folder("hidden", RootKind::Excluded),
+            folder("hidden/out", RootKind::Excluded),
+            folder("both", RootKind::Source),
+        ];
+        let excluded = |wanted| {
+            let roots = overlay_reported_roots(&root, "Gradle", reported.clone(), &detected, wanted);
+            roots.into_iter().filter(|r| r.kind == RootKind::Excluded).collect::<Vec<_>>()
+        };
+        let all = excluded(Reported::All);
+        assert_eq!(all.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["build", "out", "static", "hidden/out"]);
+        assert_eq!(excluded(Reported::Excluded), all);
     }
 
     #[cfg(unix)]
@@ -5490,7 +5576,7 @@ mod gradle_roots_tests {
         ]});
         std::fs::write(cache.join("gradle.json"), json.to_string()).unwrap();
         std::fs::write(app.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[]);
+        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[], Reported::All);
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.detected_from.as_deref())).collect();
         assert_eq!(

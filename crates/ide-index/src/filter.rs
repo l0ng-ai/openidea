@@ -222,7 +222,7 @@ impl PathFilter {
     pub(crate) fn stamp(&self) -> String {
         let mut stamp = format!("ignored_folders=names\ninclude_root={}\n", self.config.0.include_root);
         for folder in &self.config.0.folders {
-            stamp.push_str(&folder.to_string_lossy());
+            stamp.push_str(&crate::store::exact_text(folder));
             stamp.push('\n');
         }
         stamp.push_str("--\n");
@@ -231,7 +231,7 @@ impl PathFilter {
             stamp.push('\n');
         }
         for (folder, excludes) in &self.config.0.excludes {
-            stamp.push_str(&format!("-- {}\n", folder.to_string_lossy()));
+            stamp.push_str(&format!("-- {}\n", crate::store::exact_text(folder)));
             for exclude in excludes {
                 stamp.push_str(exclude);
                 stamp.push('\n');
@@ -873,6 +873,34 @@ tmp/
             assert_eq!(filter.is_saved_as(path, name), answer, "{root} {} {name}", path.display());
             assert_eq!(filter.saved_name(path).as_deref() == Some(name), answer, "{root} {} {name}", path.display());
         }
+    }
+
+    #[cfg(unix)]
+    fn unreadable_folder(bytes: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+
+    #[cfg(unix)]
+    fn stamp_of(roots: crate::IndexRoots) -> String {
+        PathFilter::new(Path::new("/proj"), &roots, &[]).stamp()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_folders_that_read_alike_give_different_stamps() {
+        let stamp = |folder: &[u8]| stamp_of(vec![unreadable_folder(folder)].into());
+        assert_ne!(stamp(b"/p\xfe/x"), stamp(b"/p\xff/x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_excludes_of_folders_that_read_alike_give_different_stamps() {
+        let stamp = |folder: &[u8]| {
+            let excludes = [(unreadable_folder(folder), vec!["/gen".to_owned()])].into();
+            stamp_of(crate::IndexRoots { include_root: true, excludes, ..Default::default() })
+        };
+        assert_ne!(stamp(b"/p\xfe/x"), stamp(b"/p\xff/x"));
     }
 
     #[cfg(windows)]

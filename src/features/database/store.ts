@@ -2,6 +2,7 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { toBase64 } from "@/platform/base64";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -2251,7 +2252,7 @@ async function run(
   const current = databaseRequest(id);
   const wasConnected = useDatabase.getState().connected.has(id);
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
-  const driver = sourceById(id)?.driver ?? "sqlite";
+  const driver = sqlDriverOf(sourceById(id));
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
   // All rows are fetched progressively in chunks, never as one unbounded request.
   const fetchRows = maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : maxRows;
@@ -2763,9 +2764,21 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
   return driver === "sqlite" ? formatted(text, driver) : text;
 }
 
+/** Writes a generated DDL file next to the console: on the project host in a remote window
+ * (`db_export_file` stays in the desktop shell, where the console's path does not exist), on
+ * this machine otherwise. */
+async function writeDdlFile(path: string, text: string): Promise<void> {
+  if (isRemoteWindow()) {
+    await call(commands.fsDelete(path, true)).catch(() => undefined);
+    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
+    return;
+  }
+  await call(commands.dbExportFile(path, text));
+}
+
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
-  await call(commands.dbExportFile(path, text));
+  await writeDdlFile(path, text);
   await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
@@ -2913,11 +2926,12 @@ export async function executeConsole(
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
     const runDriver = sourceById(id)?.driver ?? "sqlite";
+    const runDialect = sqlDriverOf(sourceById(id));
     const allRun =
       pageSize === ALL_ROWS &&
       statements.length === 1 &&
       supportsAllRows(runDriver) &&
-      isReadOnlyQuery(statements[0]?.text ?? "", runDriver);
+      isReadOnlyQuery(statements[0]?.text ?? "", runDialect);
     const allLoad = allRun ? String(request) : null;
     const source = sourceById(id);
     const schema =
@@ -2952,7 +2966,7 @@ export async function executeConsole(
         // All rows can be continued only for read-only statements; a mutating result keeps a
         // finite chunk page instead of pretending to be an All load.
         const tabPageSize =
-          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDriver)
+          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDialect)
             ? ALL_ROWS_CHUNK
             : pageSize === ALL_ROWS && !allRun
               ? ALL_ROWS_CHUNK
@@ -3234,7 +3248,7 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
     if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, text));
+    await writeDdlFile(path, text);
     bindConsole(path, id);
     await editorService().openFile(path, { focus: true });
   } catch (e) {
@@ -3264,7 +3278,7 @@ export async function rerunResult(tabId: number): Promise<void> {
 
 /** Whether result tab `tab` can show other pages: running its query again only reads. */
 export function pageable(tab: ResultTab): boolean {
-  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sourceById(tab.sourceId)?.driver ?? "sqlite");
+  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId)));
 }
 
 /** Row `row` (from 0, over all pages) of result tab `tab`'s query, with its cells whole. */
@@ -3486,7 +3500,7 @@ async function loadConsoleAllRows(
   const driver = sourceById(id)?.driver ?? "sqlite";
   // Re-running a mutating statement could execute it again: only read-only queries can be
   // read past the first chunk by running them again.
-  if (!isReadOnlyQuery(tab.outcome.statement.text, driver) || !supportsAllRows(driver)) return;
+  if (!isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(id))) || !supportsAllRows(driver)) return;
   const schema = tab.schema ?? consoleSchema(path);
   const load: AllLoad = {
     cancelled: false,
