@@ -18,7 +18,7 @@ import { commitKey, commitRepo } from "../multiRoot";
 import { CommitHoverCardContext } from "../logContext";
 import { useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
-import { GraphCell } from "./GraphCell";
+import { GraphCell, type GraphContinuation } from "./GraphCell";
 import { RootCell, type RootSegment } from "./RootCell";
 import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
@@ -58,6 +58,7 @@ function CommitRowView({
   commit: c,
   fileHistoryTarget,
   graph,
+  rowIndex,
   top,
   height,
   selected,
@@ -72,6 +73,7 @@ function CommitRowView({
   hoverColor,
   highlighted,
   highlightedNodes,
+  continuation,
   onHover,
   onFragment,
   onNavigate,
@@ -86,6 +88,7 @@ function CommitRowView({
   commit: Commit;
   fileHistoryTarget: string | null;
   graph: GraphRow | undefined;
+  rowIndex?: number;
   top: number;
   height: number;
   selected: boolean;
@@ -101,6 +104,7 @@ function CommitRowView({
   hoverColor: string | null;
   highlighted: ReadonlySet<string>;
   highlightedNodes: ReadonlySet<string>;
+  continuation?: GraphContinuation | null;
   onHover: (color: string | null) => void;
   onFragment: (from: string, target: string, expand: boolean) => void;
   onNavigate: (index: number, key?: string) => void;
@@ -197,10 +201,12 @@ function CommitRowView({
       {graph && (
         <GraphCell
           row={graph}
+          rowIndex={rowIndex}
           head={head}
           activeColor={hoverColor}
           highlighted={highlighted}
           highlightedNodes={highlightedNodes}
+          continuation={continuation}
           onHover={onHover}
           onNavigate={onNavigate}
           targetTitle={targetTitle}

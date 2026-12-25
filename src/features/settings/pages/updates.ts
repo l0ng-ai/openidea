@@ -15,6 +15,7 @@ const IDE_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "general.autoCheckUpdates",
+      background: true,
       label: "Check for updates automatically",
       hint: "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.",
     },
@@ -48,6 +49,7 @@ const IDE_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "general.showWhatsNewAfterUpdate",
+      background: true,
       label: "Show What's New after an update",
       hint: "Opens a page with the release notes when a new version starts. Help › What's New opens it any time.",
     },
@@ -61,6 +63,7 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "toolDownloads.autoCheckUpdates",
+      background: true,
       label: "Check for language server updates",
       hint: "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
       children: [
@@ -68,7 +71,7 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
           kind: "toggle",
           key: "toolDownloads.autoDownloadUpdates",
           label: "Download updates automatically",
-          hint: "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+          hint: "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
         },
       ],
     },

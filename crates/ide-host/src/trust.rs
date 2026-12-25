@@ -57,12 +57,6 @@ fn remote_parent(root: &str) -> Option<&str> {
     Some(if parent.is_empty() { "/" } else { parent })
 }
 
-fn remote_under(root: &str, folder: &str) -> bool {
-    let root = root.trim_end_matches('/');
-    let folder = folder.trim_end_matches('/');
-    root == folder || root.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
-}
-
 /// Set by the desktop when it starts the server in a dev container of a folder the user trusts
 /// there: the project folder in the container, trusted without asking again. Never persisted.
 pub const TRUSTED_ROOT_ENV: &str = "OPENIDEA_TRUSTED_ROOT";
@@ -94,18 +88,29 @@ impl TrustStore {
 
     /// The decision made on this machine for the remote project `root` of `target` (the
     /// target's JSON; `None`: none yet). Commands a remote window runs here follow it, not the
-    /// server's own trust. A project under a trusted folder of the same target is trusted.
+    /// server's own trust. A project under a trusted folder of the same target is trusted, unless a
+    /// restricted project is nearer to it.
     pub fn remote_decision(&self, target: &str, root: &str) -> IdeResult<Option<bool>> {
         let remote = self.remote.lock().clone()?;
         let location = remote_key(target, root);
         Ok(if remote.restricted.contains(&location) {
             Some(false)
-        } else if remote.trusted.contains(&location)
-            || remote.locations.iter().any(|l| l.target == target && remote_under(root, &l.folder))
-        {
+        } else if remote.trusted.contains(&location) {
             Some(true)
         } else {
-            None
+            let location = |folder: &str| {
+                let folder = folder.trim_end_matches('/');
+                remote.locations.iter().any(|l| l.target == target && l.folder.trim_end_matches('/') == folder)
+            };
+            let mut folder = Some(root);
+            loop {
+                match folder {
+                    Some(at) if remote.restricted.contains(&remote_key(target, at)) => break None,
+                    Some(at) if location(at) => break Some(true),
+                    Some("/") | None => break None,
+                    Some(at) => folder = remote_parent(at),
+                }
+            }
         })
     }
 
@@ -162,13 +167,26 @@ impl TrustStore {
         res
     }
 
+    /// Whether the project at `path` is trusted: by its own decision, else by the nearest folder
+    /// around it that is a trusted location or a restricted project.
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
         let root = project_folder(path)?;
         let decisions = self.decisions()?;
-        Ok(!decisions.restricted.contains(&root)
-            && (decisions.projects.contains(&root)
-                || decisions.locations.iter().any(|p| root.starts_with(p))
-                || self.inherited.lock().contains(&root)))
+        if decisions.restricted.contains(&root) {
+            return Ok(false);
+        }
+        if decisions.projects.contains(&root) || self.inherited.lock().contains(&root) {
+            return Ok(true);
+        }
+        for folder in root.ancestors() {
+            if decisions.restricted.iter().any(|p| p == folder) {
+                return Ok(false);
+            }
+            if decisions.locations.iter().any(|p| p == folder) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Nearest trusted root enclosing `path` (`projects`, `inherited`, then `locations`),
@@ -193,15 +211,18 @@ impl TrustStore {
         Ok(None)
     }
 
+    /// Whether the window of `root` may run things, which decides for all of its projects. A project
+    /// attached to another one has to be trusted itself. Trusting a workspace folder covers the
+    /// projects in it, except one the user put in Restricted Mode.
     pub fn window_trusted(&self, root: &Path) -> IdeResult<bool> {
         if !self.trusted(root)? {
             return Ok(false);
         }
-        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)?
-            && !workspace.is_container(root)
-        {
+        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+            let container = workspace.is_container(root);
             for member in workspace.projects.iter().filter(|p| *p != root && p.exists()) {
-                if !self.trusted(member)? {
+                let status = self.status(member)?;
+                if !status.trusted && (!container || status.decided) {
                     return Ok(false);
                 }
             }
@@ -485,8 +506,8 @@ impl crate::Host {
             let trusted = self.trust.window_trusted(&project.root).unwrap_or(false);
             let roots = project.content_roots();
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
-            // Notify workspace windows when an attached-only member's trust changes, even if the
-            // container window's own `window_trusted` boolean did not flip.
+            // Notify workspace windows when a member's trust changes, even if the window's own
+            // `window_trusted` boolean did not flip.
             let mut member_trust_changed = false;
             if let Ok(Some(workspace)) = Self::in_place(|| ide_workspace::workspace::Workspace::load(&project.root)) {
                 let mut known = project.member_trust.write();
@@ -690,5 +711,32 @@ mod tests {
         assert_eq!(load().remote_decision(target, "/srv/work/app").unwrap(), Some(true));
         store.decide_remote(target, "/app", true, true).unwrap();
         assert_eq!(store.remote_decision(target, "/anything").unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_folder_inside_a_restricted_project_is_not_covered_by_a_location_around_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let store = super::TrustStore::load(&base.join("config"), &base.join("data"));
+        let (work, app) = (base.join("work"), base.join("work/app"));
+        let api = app.join("services/api");
+        std::fs::create_dir_all(&api).unwrap();
+        store.decide(&work.join("app"), true, true).unwrap();
+        assert!(store.trusted(&api).unwrap());
+        store.decide(&app, false, false).unwrap();
+        let status = store.status(&api).unwrap();
+        assert!(!status.trusted && !status.decided, "asks for a decision of its own");
+        store.decide(&api, true, false).unwrap();
+        assert!(store.trusted(&api).unwrap());
+        assert!(!store.trusted(&app).unwrap());
+
+        let target = r#"{"kind":"ssh","config":"box"}"#;
+        store.decide_remote(target, "/srv/work/app", true, true).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), Some(true));
+        store.decide_remote(target, "/srv/work/app", false, false).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), None);
+        assert_eq!(store.remote_decision(target, "/srv/work/lib/").unwrap(), Some(true));
+        store.decide_remote(target, "/srv/work/app/api", true, false).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), Some(true));
     }
 }

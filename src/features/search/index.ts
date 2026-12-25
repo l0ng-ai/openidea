@@ -11,6 +11,7 @@ import { onFileOperation, onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { isSwitchingTransport, projectLocation } from "@/platform/remote";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
@@ -65,19 +66,36 @@ import { useFileStructurePopup } from "./structure/popupStore";
 import { useOutline, useStructureHeaderMenu, useStructureOptions } from "./structure/store";
 import { tx } from "@/platform/i18n";
 
-/** Single-line editor selection, used to prefill search fields. */
+const MAX_QUERY = 200;
+
+/** `text` as a search query: one line, not too long. */
+const queryOf = (text: string): string | null =>
+  text && text.length <= MAX_QUERY && !/[\r\n]/.test(text) ? text : null;
+
+/** Text selected on the page outside an editor, such as in an agent's reply. */
+function pageSelectionText(): string | null {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return null;
+  const node = selection.anchorNode;
+  const element = node instanceof Element ? node : node?.parentElement;
+  // An editor's own selection may reach past the lines it has drawn.
+  if (!element || element.closest(".cm-editor")) return null;
+  return selection.toString().trim() || null;
+}
+
 /**
- * The single-line selection a search starts from: the focused editor's (a Find in Files preview,
- * a diff pane), else the active editor's, as IDEA reads it from the editor in the action's context.
+ * The single-line selection a search starts from: text selected on the page, else the focused
+ * editor's (a Find in Files preview, a diff pane), else the active editor's, as IDEA reads it from
+ * the component in the action's context.
  */
-export function editorSelectionText(): string | null {
+export function searchSelectionText(): string | null {
+  const page = pageSelectionText();
+  if (page) return queryOf(page);
   const focused = document.activeElement?.closest(".cm-editor");
   const view = (focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null) ?? activeEditor()?.view;
   if (!view) return null;
   const { from, to } = view.state.selection.main;
-  if (from === to || to - from > 200) return null;
-  const text = view.state.sliceDoc(from, to);
-  return text.includes("\n") ? null : text;
+  return to - from > MAX_QUERY ? null : queryOf(view.state.sliceDoc(from, to));
 }
 
 /** The active editor's caret line (and where to show a popup for it). */
@@ -166,7 +184,7 @@ const useFileStructureOpen = () => useFileStructurePopup((s) => s.open);
 export function activate(): void | (() => void) {
   const se = (tab: Parameters<typeof showSearchEverywhere>[0]) => () => {
     closeAllPopups("everywhere");
-    showSearchEverywhere(tab, { query: editorSelectionText() ?? undefined });
+    showSearchEverywhere(tab, { query: searchSelectionText() ?? undefined });
   };
 
   // Each plugin's Search Everywhere category gets its own action: tabs follow the enabled
@@ -448,7 +466,7 @@ export function activate(): void | (() => void) {
         when: "projectOpen",
         run: ({ arg, ctx }) => {
           closeAllPopups("find");
-          showFindPopup(false, { ...parseFindArg(arg, ctx), selection: editorSelectionText() });
+          showFindPopup(false, { ...parseFindArg(arg, ctx), selection: searchSelectionText() });
         },
       },
       {
@@ -488,7 +506,7 @@ export function activate(): void | (() => void) {
         when: "projectOpen",
         run: ({ arg, ctx }) => {
           closeAllPopups("find");
-          showFindPopup(true, { ...parseFindArg(arg, ctx), selection: editorSelectionText() });
+          showFindPopup(true, { ...parseFindArg(arg, ctx), selection: searchSelectionText() });
         },
       },
       // Keys of the Find in Files popup that are global shortcuts elsewhere (bound after them).
@@ -658,12 +676,19 @@ export function activate(): void | (() => void) {
     disposeFindWindow();
     loadBookmarks(root);
   };
+  let location = projectLocation(useProject.getState().project?.root);
   onProject(useProject.getState().project?.root ?? null);
   window.addEventListener("focus", recheckBookmarkFiles);
   disposers.push(
     () => window.removeEventListener("focus", recheckBookmarkFiles),
     useProject.subscribe((s, prev) => {
+      const from = location;
+      location = projectLocation(s.project?.root);
       if (s.project?.root === prev.project?.root) {
+        if (location !== from && !isSwitchingTransport()) {
+          closeAllPopups();
+          disposeFindWindow();
+        }
         // A folder was attached again, or another host has the same path.
         if (s.project !== prev.project || (prev.opening && !s.opening)) void checkBookmarkFiles();
         return;

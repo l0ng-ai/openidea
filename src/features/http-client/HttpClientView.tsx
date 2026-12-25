@@ -25,7 +25,7 @@ import {
 } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isWebMode } from "@/platform/webBridge";
-import { notifications } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import {
   Button,
   copyMenuFor,
@@ -48,9 +48,10 @@ import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions 
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { CookiesDialog } from "./CookiesDialog";
 import { COPY_RESPONSE_BODY } from "./copyResponse";
+import { dispositionFilename, SAVE_RESPONSE_BODY, saveResponseBody } from "./saveResponse";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
-import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
+import { cancelRunning, clearHistory, refreshHistory, selectEntry, selectRunning, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -59,6 +60,11 @@ function statusTone(status: number | null | undefined): string {
   if (status >= 500 || status >= 400) return styles.statusError ?? "";
   if (status >= 300) return styles.statusRedirect ?? "";
   return styles.statusOk ?? "";
+}
+
+/** A gRPC call's status name (`OK`, `NOT_FOUND`) decides its tone, not the HTTP status under it. */
+function grpcTone(name: string): string {
+  return (name === "OK" ? styles.statusOk : styles.statusError) ?? "";
 }
 
 function time(ms: number | null): string {
@@ -73,7 +79,14 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
       onClick={() => void selectEntry(entry.id)}
       title={entry.error ?? entry.url}
     >
-      <span className={clsx(styles.status, statusTone(entry.status))}>{entry.status ?? "ERR"}</span>
+      <span
+        className={clsx(
+          styles.status,
+          entry.grpcStatus != null ? grpcTone(entry.grpcStatus) : statusTone(entry.status),
+        )}
+      >
+        {entry.grpcStatus ?? entry.status ?? "ERR"}
+      </span>
       <span className={styles.method}>{entry.method}</span>
       <span className={styles.url}>{entry.name ?? entry.url}</span>
       <span className={styles.when}>{time(entry.timeMs)}</span>
@@ -99,25 +112,45 @@ async function openInBrowser(html: string) {
 
 type Tab = "body" | "headers" | "request" | "tests";
 
-function ExchangeView({ ex }: { ex: HttpExchange }) {
+function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?: boolean }) {
   const [tab, setTab] = useState<Tab>("body");
   const pane = useRef<HTMLDivElement>(null);
+  const followTail = useRef(true);
   useSelectionBoundary(pane);
   const [raw, setRaw] = useState(false);
   const [preview, setPreview] = useState(false);
   const r = ex.response;
-  const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
+  const kind = !streaming && r?.body != null ? bodyKind(r.contentType, r.body) : "text";
   const body = useMemo(
-    () => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body, r.contentType)),
-    [r, raw, kind],
+    () => (r?.body == null ? null : streaming || raw ? r.body : prettyBody(kind, r.body, r.contentType)),
+    [r, streaming, raw, kind],
   );
-  const page = useMemo(() => (preview && r?.body != null ? previewDocument(r.body) : null), [preview, r]);
+  const page = useMemo(
+    () => (!streaming && preview && r?.body != null ? previewDocument(r.body) : null),
+    [streaming, preview, r],
+  );
+  const onBodyScroll = () => {
+    if (!streaming || tab !== "body" || !pane.current) return;
+    const el = pane.current;
+    followTail.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+  };
+  useEffect(() => {
+    if (streaming && tab === "body" && followTail.current && pane.current) {
+      pane.current.scrollTop = pane.current.scrollHeight;
+    }
+  }, [streaming, tab, body]);
   const copyArg = body != null && body !== "" ? { text: body, truncated: r?.truncated ?? false } : undefined;
+  const canSave = !streaming && r != null && (r.rawBodySaved || r.savedTo != null || r.body != null);
+  const saveArg = canSave
+    ? { id: ex.entry.id, url: ex.request.url, headers: r.headers, contentType: r.contentType }
+    : undefined;
+  const binaryFilename = body == null && r ? dispositionFilename(r.headers) : null;
   const bodyMenu = (e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const items: MenuItem[] = copyMenuFor(e.target) ?? [];
     if (items.length) items.push({ kind: "separator" });
     items.push({ kind: "action", action: COPY_RESPONSE_BODY, arg: copyArg });
+    items.push({ kind: "action", action: SAVE_RESPONSE_BODY, arg: saveArg });
     showContextMenu(e, items);
   };
   const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
@@ -201,14 +234,28 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
       <div className={styles.statusLine}>
         {r ? (
           <>
-            <span className={clsx(styles.status, statusTone(r.status))}>
-              {r.status} {r.statusText}
-            </span>
+            {streaming && <Spinner size={12} />}
+            {r.grpc != null ? (
+              <span className={clsx(styles.status, grpcTone(r.grpc.name))}>
+                {r.grpc.name}
+                {r.grpc.message && `: ${r.grpc.message}`}
+              </span>
+            ) : (
+              <span className={clsx(styles.status, statusTone(r.status))}>
+                {r.status} {r.statusText}
+              </span>
+            )}
             <span className={styles.meta}>{r.version}</span>
             <span className={styles.meta} title={`Headers after ${formatMs(r.ttfbMs)}`}>
-              {formatMs(r.totalMs)}
+              {streaming ? tx("Streaming") : formatMs(r.totalMs)}
             </span>
             <span className={styles.meta}>{formatSize(r.size)}</span>
+            {!streaming && r.stopped && <span className={styles.meta}>{tx("Stopped")}</span>}
+            {!streaming && ex.entry.error && (
+              <span className={styles.metaError} title={ex.entry.error}>
+                {tx("Incomplete")}
+              </span>
+            )}
           </>
         ) : (
           <span className={clsx(styles.status, styles.statusError)}>{ex.entry.error ?? "No response"}</span>
@@ -232,6 +279,19 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
           ))}
         </div>
       )}
+      {r?.savedTo && (
+        <div className={styles.savedTo}>
+          <span className={styles.savedToLabel}>{tx("Saved to")}</span>
+          <button
+            type="button"
+            className={styles.savedToLink}
+            title={r.savedTo}
+            onClick={() => void editorService().openFile(r.savedTo!, { focus: true })}
+          >
+            {r.savedTo}
+          </button>
+        </div>
+      )}
       <Tabs
         variant="compact"
         activeId={tab}
@@ -243,49 +303,61 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
           ...(ex.script || ex.preScript ? [{ id: "tests", label: testsLabel(ex.script) }] : []),
         ]}
         trailing={
-          tab === "body" ? (
+          tab === "body" || streaming ? (
             <>
-              {body != null && !preview && (
-                <IconButton
-                  icon="search"
-                  title="Find…"
-                  shortcut={formatBinding(hostBinding("Meta+F"))}
-                  pressed={findOpen}
-                  onClick={() => (findOpen ? closeFind() : openFind())}
-                />
+              {streaming && <IconButton icon="stop" title="Stop Request" onClick={cancelRunning} />}
+              {tab === "body" && (
+                <>
+                  {body != null && !preview && (
+                    <IconButton
+                      icon="search"
+                      title="Find…"
+                      shortcut={formatBinding(hostBinding("Meta+F"))}
+                      pressed={findOpen}
+                      onClick={() => (findOpen ? closeFind() : openFind())}
+                    />
+                  )}
+                  {!streaming && kind !== "text" && !preview && (
+                    <IconButton
+                      icon="soft-wrap"
+                      title={raw ? "Show Formatted" : "Show Raw"}
+                      pressed={raw}
+                      onClick={() => {
+                        refocus.current = true;
+                        setRaw((v) => !v);
+                      }}
+                    />
+                  )}
+                  {!streaming && kind === "html" && (
+                    <IconButton
+                      icon="eye"
+                      title="Preview"
+                      pressed={preview}
+                      onClick={() => {
+                        refocus.current = true;
+                        setPreview((v) => !v);
+                      }}
+                    />
+                  )}
+                  {!streaming && kind === "html" && canOpenInBrowser() && (
+                    <IconButton icon="web" title="Open in Browser" onClick={() => void openInBrowser(r!.body!)} />
+                  )}
+                  <IconButton
+                    icon="copy"
+                    title="Copy Response Body"
+                    action={COPY_RESPONSE_BODY}
+                    actionArg={copyArg}
+                    disabled={!copyArg}
+                  />
+                  <IconButton
+                    icon="download"
+                    title="Save Response…"
+                    action={SAVE_RESPONSE_BODY}
+                    actionArg={saveArg}
+                    disabled={!saveArg}
+                  />
+                </>
               )}
-              {kind !== "text" && !preview && (
-                <IconButton
-                  icon="soft-wrap"
-                  title={raw ? "Show Formatted" : "Show Raw"}
-                  pressed={raw}
-                  onClick={() => {
-                    refocus.current = true;
-                    setRaw((v) => !v);
-                  }}
-                />
-              )}
-              {kind === "html" && (
-                <IconButton
-                  icon="eye"
-                  title="Preview"
-                  pressed={preview}
-                  onClick={() => {
-                    refocus.current = true;
-                    setPreview((v) => !v);
-                  }}
-                />
-              )}
-              {kind === "html" && canOpenInBrowser() && (
-                <IconButton icon="web" title="Open in Browser" onClick={() => void openInBrowser(r!.body!)} />
-              )}
-              <IconButton
-                icon="copy"
-                title="Copy Response Body"
-                action={COPY_RESPONSE_BODY}
-                actionArg={copyArg}
-                disabled={!copyArg}
-              />
             </>
           ) : undefined
         }
@@ -314,12 +386,28 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
         />
       )}
       {/* Focusable, so Select All and Copy work on the response like in a read-only editor. */}
-      <div ref={pane} className={styles.tabBody} tabIndex={0} onContextMenu={tab === "body" ? bodyMenu : undefined}>
+      <div
+        ref={pane}
+        className={styles.tabBody}
+        tabIndex={0}
+        onScroll={onBodyScroll}
+        onContextMenu={tab === "body" ? bodyMenu : undefined}
+      >
         {tab === "body" &&
           (r == null ? (
             <pre className={styles.pre}>{ex.entry.error}</pre>
           ) : body == null ? (
-            <EmptyState title="Binary response">
+            <EmptyState
+              title={streaming ? "Receiving binary response" : "Binary response"}
+              actions={
+                saveArg ? (
+                  <Button icon="download" onClick={() => void saveResponseBody(saveArg)}>
+                    <T>Save Response…</T>
+                  </Button>
+                ) : undefined
+              }
+            >
+              {binaryFilename ? `${binaryFilename} · ` : ""}
               {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
             </EmptyState>
           ) : page != null ? (
@@ -336,6 +424,12 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
                   : body}
               {r.truncated && (
                 <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
+              )}
+              {!streaming && r.stopped && (
+                <span className={styles.truncated}>{`\n… stopped (${formatSize(r.size)} received)`}</span>
+              )}
+              {!streaming && ex.entry.error && (
+                <span className={clsx(styles.truncated, styles.statusError)}>{`\n… ${ex.entry.error}`}</span>
               )}
             </pre>
           ))}
@@ -500,6 +594,7 @@ export function HttpClientView() {
   const selected = useHttpClient((s) => s.selected);
   const exchange = useHttpClient((s) => s.exchanges.find((e) => e.entry.id === s.selected));
   const running = useHttpClient((s) => s.running);
+  const viewingLive = useHttpClient((s) => s.viewingLive);
   useEffect(() => {
     void refreshHistory();
   }, []);
@@ -508,37 +603,60 @@ export function HttpClientView() {
       <SplitPanel id="http-history" defaultSize="32%" minSize="160px">
         <div className={styles.list} role="list" aria-label={tx("Response history")}>
           {running && (
-            <div className={styles.runningRow}>
-              <Spinner size={12} /> {tx`Sending request #${running.index + 1}…`}
-            </div>
+            <button
+              type="button"
+              className={clsx(styles.entry, viewingLive && styles.entrySelected)}
+              onClick={selectRunning}
+              title={running.live?.entry.url ?? running.url ?? tx`Sending request #${running.index + 1}…`}
+            >
+              <Spinner size={12} />
+              {running.live?.response ? (
+                <>
+                  <span className={clsx(styles.status, statusTone(running.live.response.status))}>
+                    {running.live.response.status}
+                  </span>
+                  <span className={styles.method}>{running.live.entry.method}</span>
+                  <span className={styles.url}>{running.live.entry.name ?? running.live.entry.url}</span>
+                  <span className={styles.when}>{formatSize(running.live.response.size)}</span>
+                </>
+              ) : (
+                <span className={styles.url}>{tx`Sending request #${running.index + 1}…`}</span>
+              )}
+            </button>
           )}
           {history.length === 0 && !running ? (
             <EmptyState title="No requests yet">
               {tx`Run a request from an .http file with the gutter ▶ or ${shortcutLabel("http.runRequest") ?? formatBinding(hostBinding("Meta+Enter"))}.`}
             </EmptyState>
           ) : (
-            history.map((h) => <EntryRow key={h.id} entry={h} selected={h.id === selected} />)
+            history.map((h) => (
+              <EntryRow key={h.id} entry={h} selected={!(running && viewingLive) && h.id === selected} />
+            ))
           )}
         </div>
       </SplitPanel>
       <SplitHandle />
       <SplitPanel id="http-response" minSize="200px">
-        {running ? (
-          <div className={styles.pending} role="status">
-            <div className={styles.pendingLine}>
-              <Spinner size={12} /> {tx`Sending request #${running.index + 1}…`}
-            </div>
-            {running.method && (
-              <div className={styles.pendingRequest}>
-                <span className={styles.pendingMethod}>{running.method}</span> {running.url}
+        {running && viewingLive ? (
+          running.live ? (
+            <ExchangeView key={`live-${running.request}`} ex={running.live} streaming />
+          ) : (
+            <div className={styles.pending} role="status">
+              <div className={styles.pendingLine}>
+                <Spinner size={12} /> {tx`Sending request #${running.index + 1}…`}
               </div>
-            )}
-            <div>
-              <Button onClick={cancelRunning}>
-                <T>Stop Request</T>
-              </Button>
+              {running.method && (
+                <div className={styles.pendingRequest}>
+                  <span className={styles.pendingMethod}>{running.method}</span> {running.url}
+                </div>
+              )}
+              <div>
+                <Button onClick={cancelRunning}>
+                  <T>Stop Request</T>
+                </Button>
+              </div>
             </div>
-          </div>
+          )
         ) : exchange ? (
           <ExchangeView key={exchange.entry.id} ex={exchange} />
         ) : selected ? (

@@ -648,7 +648,7 @@ fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
 
 // ---------------------------------------------------------------- gradle / maven
 
-fn wrapper(root: &Path, unix: &str, windows: &str, fallback: &str) -> String {
+pub(crate) fn wrapper(root: &Path, unix: &str, windows: &str, fallback: &str) -> String {
     if cfg!(windows) {
         if root.join(windows).is_file() {
             return windows.to_owned();

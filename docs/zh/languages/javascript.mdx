@@ -107,7 +107,7 @@ Vue、Astro 和 Angular 服务器也会使用这里选择的版本。TypeScript 
 
 ### 翻转比较
 
-光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“===”**把 `null === x` 变为 `x === null`。支持 `==`、`!=`、`===`、`!==`、`<`、`>`、`<=` 和 `>=`，但不支持一侧使用另一侧所修改的变量的情况，如 `(n = read()) > n / 2`。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
+光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“\<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“===”**把 `null === x` 变为 `x === null`。支持 `==`、`!=`、`===`、`!==`、`<`、`>`、`<=` 和 `>=`，但不支持一侧使用另一侧所修改的变量的情况，如 `(n = read()) > n / 2`。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
 
 ### 德摩根定律
 
@@ -172,10 +172,10 @@ Cypress 运行时使用 Cypress 内置的 `teamcity` 报告器（配置里指定
 
 - **React**：JSX 和 TSX 有各自的高亮模式，并获得完整的 TypeScript 服务器支持。输入 `>` 会自动闭合标签，修改开始或结束标签名会同步修改另一端，补全属性名或在属性名后输入 `=` 会按属性类型插入 `""`（字符串）或 `{}`（其他类型）。在元素的子内容中或 `return` / `=>` 之后，`⇥` / `Tab` 会展开 Emmet 缩写：`.card` 会变成 `<div className="card"></div>`。
 - **Vue**：`.vue` 文件按块高亮，由 Vue Language Server 以 hybrid 模式提供支持。没有 `tsconfig.json` 的 Vue CLI 项目会读取 webpack 的 `resolve.alias`（如 `@/`），让 import 能正确解析。Prettier 可格式化 `.vue` 文件，模板中可用 Emmet。
-- **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮；块还可以折叠，块内内容自动缩进。标记部分可用 Emmet。
+- **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮；块还可以折叠，块内内容自动缩进。输入块标签（如 `{#if a}`）结尾的 `}` 时，会在光标后补上它的 `{/if}`（该块已有时除外）；在两者之间按 Enter 会在块内另起一个缩进的行。输入 `{/` 会补全最内层未关闭块的结束标签。标记部分可用 Emmet。
 - **Astro**：使用 Astro Language Server，有专门的高亮模式。它需要 Node.js，找不到时请在 **设置 › 语言和框架 › JavaScript 运行时** 中选择。
 - **Angular**：在含 `angular.json` 或已安装 `@angular/core` 的项目中，HTML 模板和组件里内联的 `template:` 字符串使用 Angular 高亮，Angular Language Server 提供模板补全、跳转和重命名，并按项目的 Angular 版本配置。
-- **SCSS**：在 `.scss` 文件和 `<style lang="scss">` 块中，其他文件里的函数、混入和变量可以补全，也可以通过“转到声明”打开。支持沿 `@use`、`@forward`、`@import` 查找，也支持 `vite.config`、`nuxt.config` 或 `vue.config` 中写成字符串的 `additionalData`。`@/` 指该包的 `src` 目录。
+- **SCSS**：在 `.scss` 文件和 `<style lang="scss">` 块中，其他文件里的函数、混入和变量可以补全，也可以通过“转到声明”打开。支持沿 `@use`、`@forward`、`@import` 查找，也支持 `vite.config`、`nuxt.config` 或 `vue.config` 中写成字符串的 `additionalData`，字符串里可以用到该文件或它导入的文件中的常量、`path.resolve` / `path.join` 和 `import.meta.url`。`@/` 指该包的 `src` 目录。
 - **Node.js HTTP 端点**：使用 Express、Fastify、NestJS、Koa（`@koa/router` / `koa-router`）和 Hono 声明的路由会建立索引，用于 **端点** 工具窗口、随处搜索的 **端点** 标签页、`.http` 文件 URL 补全与跳转以及编辑器边栏的 **在 HTTP 客户端中打开** 图标。详见 [HTTP 客户端](/zh/guide/http-client#node-js（express、fastify、nestjs、koa-和-hono）)。
 
 ## 已知限制

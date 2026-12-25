@@ -68,7 +68,7 @@ temalar, dosya simgeleri ve diller ekler. Korumalı (sandbox) WebAssembly bileş
 temalar, simge temaları ve diller için hiç kod yazmak gerekmez.
 
 Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya da
-`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [OpenIDEA eklentisi yazmak](https://openidea.sh/en/plugins) sayfasına
+`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [OpenIDEA eklentisi yazmak](https://openidea.sh/en/plugins/overview) sayfasına
 bak. Eklenti API'si hâlâ önizleme aşamasında.
 
 ## Topluluk

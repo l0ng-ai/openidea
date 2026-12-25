@@ -506,18 +506,30 @@ export function reachableFrom(
  */
 const REF_RANK = { originTrunk: 0, remote: 1, trunk: 2, local: 3, tag: 4, head: 5 } as const;
 
+/** The first segment: `origin` in `origin/release/main`, not `origin/release`. */
+const remoteSegment = (name: string) => {
+  const slash = name.indexOf("/");
+  return slash < 0 ? name : name.slice(0, slash);
+};
+
+/** The remotes named in a `remoteNames` array, which the commits a repository loads together share. */
+const remoteSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+
 /**
  * Whether a reference is a remote-tracking branch. `remoteNames` misses some of them: a remote's
  * symbolic `HEAD` (`Chrnova-internal/HEAD`) is not listed by `git for-each-ref`, so it would read
  * as a local branch and lose to the branch it points at. A reference under a remote's prefix
  * belongs to that remote either way.
+ *
+ * Every comparison of two branches asks this, for each loaded commit, so it must not walk
+ * `remoteNames`, which can hold thousands of names.
  */
-const isRemoteRef = (c: GraphCommit, ref: string) =>
-  !!c.remoteNames?.some((name) => {
-    // The remote is the first segment: `origin` in `origin/release/main`, not `origin/release`.
-    const remote = name.slice(0, name.indexOf("/") < 0 ? name.length : name.indexOf("/"));
-    return ref === name || ref === remote || ref.startsWith(`${remote}/`);
-  });
+const isRemoteRef = (c: GraphCommit, ref: string) => {
+  if (!c.remoteNames) return false;
+  let remotes = remoteSets.get(c.remoteNames);
+  if (!remotes) remoteSets.set(c.remoteNames, (remotes = new Set(c.remoteNames.map(remoteSegment))));
+  return remotes.has(remoteSegment(ref));
+};
 
 const refKindRank = (c: GraphCommit, ref: string): number =>
   ref.startsWith("tag: ")

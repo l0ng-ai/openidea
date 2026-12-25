@@ -135,7 +135,7 @@ Run configurations and template highlighting work with any PHP server. The names
 
 ### Symfony
 
-- **Twig templates** (`.twig`) are highlighted: HTML, with tags, expressions and `{# #}` comments; blocks fold.
+- **Twig templates** (`.twig`) are highlighted: HTML, with tags, expressions and `{# #}` comments; blocks fold. Typing the closing `%}` of a block tag (`{% if %}`, `{% for %}`, `{% block %}`) adds its end tag after the caret, unless the block has one, and Enter between the two opens a line in the block.
 - **With PHPantom**: completion, navigation, Find Usages and "unknown" warnings for route names, template names, services and parameters, translation keys, form and validation options, events and Messenger handlers, across PHP, YAML, XML and Twig; Doctrine entities, repositories, mapping files and DQL. In Twig templates, in Symfony projects or not: completion, hover, navigation and problems for template names, blocks, filters, functions and the variables a render passes.
 - **With Phoxite**: completion, navigation and rename for route names, template names, services and parameters, translation keys and Doctrine fields; in Twig templates, completion, hover, navigation (to an extended or included template, a function, a filter, a route), rename, the outline, formatting and problems.
 

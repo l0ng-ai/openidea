@@ -6,7 +6,10 @@ export const PROJECT = "acme-api";
 /** Boots the workbench and returns a check that no uncaught page error arrived during the test. */
 const bootWorkbench = async (page: Page) => {
   const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  page.on("pageerror", (e) => {
+    // Not an error: the observer reports the rest in the next frame (platform/boot.ts skips it too).
+    if (!e.message.startsWith("ResizeObserver loop")) errors.push(e.stack || e.message);
+  });
   await page.goto("/");
   await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
@@ -200,6 +203,10 @@ export async function stubDesktop(page: Page) {
           // `lsp_hover` gets that hover with no source, as from a backend without plugins.
           if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
             return [await ipc.handlers.lsp_hover(args), null];
+          }
+          // A spec that stubs only `agent_entries` gets the same entries with their images inline.
+          if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
+            return { entries: await ipc.handlers.agent_entries(args), images: [] };
           }
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;

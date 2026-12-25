@@ -5,7 +5,7 @@ import { hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { Channel } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   AgentAcceptOutcome,
   AgentChange,
@@ -33,11 +33,19 @@ import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
+import {
+  clearAgentDiffComments,
+  commitEditingAgentDiffComments,
+  formatAgentDiffComments,
+  resetAgentDiffComments,
+  taskDiffComments,
+} from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
+import { isWorktreeSession, parseClaudeWorktreePath } from "./worktreePath";
 import { call, commands, isErrorKind, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
 import {
@@ -99,6 +107,7 @@ import {
 import { collectBatchTasks, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
 
 import {
+  HIDDEN_PROVIDERS_KEY,
   HISTORY_KEY,
   HISTORY_SIZE,
   HOME,
@@ -109,6 +118,7 @@ import {
   draftWorkspace,
   flushComposerDrafts,
   load,
+  loadHiddenProviders,
   loadSavedComposerDrafts,
   loadSavedStashes,
   projectDraftKey,
@@ -162,6 +172,52 @@ export function togglePinnedModel(modelValue: string) {
   save(PINNED_MODELS_KEY, next);
 }
 
+/** Keep discovery intact for settings and existing conversations. */
+export function useVisibleProviders(keep?: string) {
+  const providers = useAgents((s) => s.providers);
+  const hidden = useAgents((s) => s.hiddenProviders);
+  return useMemo(
+    () => (hidden.length ? providers.filter((p) => p.id === keep || !hidden.includes(p.id)) : providers),
+    [providers, hidden, keep],
+  );
+}
+
+function visibleDraft(draft: Draft, providers: AgentProvider[], hidden: string[]): Draft {
+  if (!hidden.length && draft.provider) return draft;
+  if (draft.compareTargets?.some((slot) => hidden.includes(slot.provider))) {
+    const targets = draft.compareTargets.filter((slot) => !hidden.includes(slot.provider));
+    draft = {
+      ...draft,
+      compareTargets: targets.length >= 2 ? targets : [],
+      compareIsolationChosen: targets.length >= 2 && draft.compareIsolationChosen,
+    };
+    if (targets.length < 2) draft.compareJudge = null;
+  }
+  if (draft.compareJudge && hidden.includes(draft.compareJudge.provider)) draft = { ...draft, compareJudge: null };
+  if (
+    draft.provider &&
+    !hidden.includes(draft.provider) &&
+    (!providers.length || providers.some((p) => p.id === draft.provider))
+  )
+    return draft;
+  const visible = providers.filter((p) => !hidden.includes(p.id));
+  const next = visible.find((p) => p.installed) ?? visible[0];
+  return { ...draft, provider: next?.id ?? "", config: {}, thoughtLevels: {} };
+}
+
+function applyHiddenProviders(hiddenProviders: string[]) {
+  const { draft, providers } = useAgents.getState();
+  const next = visibleDraft(draft, providers, hiddenProviders);
+  if (next.provider !== draft.provider) draftGeneration++;
+  useAgents.setState({ hiddenProviders, draft: next });
+}
+
+export async function saveHiddenProviders(ids: string[]) {
+  localStorage.setItem(HIDDEN_PROVIDERS_KEY, JSON.stringify(ids));
+  applyHiddenProviders(ids);
+  return ids;
+}
+
 function draftKey(member?: string | null) {
   const project = useProject.getState().project;
   const location = projectLocation(project?.root);
@@ -185,7 +241,9 @@ function restoreProjectDraft(member?: string | null) {
     draft.isolationChosen = current.isolationChosen;
   }
   draftGeneration++;
-  useAgents.setState({ draft: root ? { ...draft, projectRoot: root } : draft });
+  useAgents.setState(({ providers, hiddenProviders }) => ({
+    draft: visibleDraft(root ? { ...draft, projectRoot: root } : draft, providers, hiddenProviders),
+  }));
 }
 
 export function updateDraft(patch: Partial<Draft>) {
@@ -244,7 +302,7 @@ export function draftAgentIcon(
   providers: readonly AgentProvider[] = useAgents.getState().providers,
   providerId: string = useAgents.getState().draft.provider,
 ): string {
-  const selected = providers.find((p) => p.id === providerId) ?? providers[0];
+  const selected = providerId && (providers.find((p) => p.id === providerId) ?? providers[0]);
   return selected ? providerLogo(selected) : "toolwindow-agents";
 }
 
@@ -607,7 +665,7 @@ const modelFlights = new Map<string, { launch: string; generation: number; draft
 
 const selectedProvider = () => {
   const { providers, draft } = useAgents.getState();
-  return providers.find((p) => p.id === draft.provider) ?? providers[0];
+  return draft.provider ? (providers.find((p) => p.id === draft.provider) ?? providers[0]) : undefined;
 };
 
 const launchKey = (provider: AgentProvider) =>
@@ -1200,6 +1258,7 @@ export function disconnect() {
   closedTaskMru.length = 0;
   clearChangeRefreshes();
   resetAllAgentFontZoom();
+  resetAgentDiffComments();
   resetSwarms();
   useAgents.setState({
     limits: new Map(),
@@ -1294,6 +1353,7 @@ function onEvent(e: AgentEvent) {
     case "removed": {
       if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);
+      clearAgentDiffComments(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
       const composers = new Map(s.composers);
@@ -1374,7 +1434,11 @@ function onEvent(e: AgentEvent) {
     }
     case "entry": {
       onEntryEvent(s, e);
-      if (e.entry.type === "tool" && e.entry.status === "completed" && e.entry.diffs.length) {
+      if (
+        e.entry.type === "tool" &&
+        e.entry.status === "completed" &&
+        (e.entry.diffs.length || e.entry.locations.some((loc) => parseClaudeWorktreePath(loc) !== null))
+      ) {
         scheduleChanges(e.task);
       }
       break;
@@ -1444,8 +1508,17 @@ async function readPage(task: string, subagent: string | null, before: number | 
   return { entries, start: page.start, earlier: page.earlier };
 }
 
+/** The whole conversation. When it has too many images for one response, they are read as they are shown. */
+export async function readEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
+  // A host built before the command sends every image in the response.
+  if (!hostSupports("agent_conversation")) return call(commands.agentEntries(task, subagent));
+  const { entries, images } = await call(commands.agentConversation(task, subagent));
+  bindMobileImages(task, subagent, entries, images, 0);
+  return entries;
+}
+
 async function readConversation(task: string, subagent: string | null) {
-  if (!phoneServes("agent_entries_mobile")) return call(commands.agentEntries(task, subagent));
+  if (!phoneServes("agent_entries_mobile")) return readEntries(task, subagent);
   const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
   const from = saved?.stick === false ? (saved.from ?? null) : null;
   let { entries, start, earlier } = await readPage(task, subagent, null, from);
@@ -1506,6 +1579,22 @@ export async function loadEntries(task: string, subagent: string | null = null):
       entryLoads.delete(key);
       return { entries: new Map(s.entries).set(key, loaded), entryLoads };
     });
+    if (subagent === null) {
+      const taskMeta = useAgents.getState().tasks.get(task);
+      if (
+        taskMeta?.isolation === "local" &&
+        (historyPage(loaded) != null ||
+          loaded.some(
+            (entry) =>
+              entry.type === "subagent" ||
+              (entry.type === "tool" &&
+                (entry.diffs.some((d) => parseClaudeWorktreePath(d.path) !== null) ||
+                  entry.locations.some((loc) => parseClaudeWorktreePath(loc) !== null))),
+          ))
+      ) {
+        void refreshChanges(task);
+      }
+    }
   } catch (e) {
     if (useAgents.getState().entryLoads.get(key) !== load) return;
     arrivedWhileLoading.delete(key);
@@ -1594,7 +1683,8 @@ async function refreshRecordedChanges(task: string, stillWanted: () => boolean):
 async function refreshTaskChanges(task: string, stillWanted: () => boolean): Promise<void> {
   // Local tasks have no commits of their own to group: the flat list is their only view.
   const taskMeta = useAgents.getState().tasks.get(task);
-  const grouped = useChangesOptions.getState().groupByCommit && taskMeta?.isolation === "worktree";
+  const projectRoot = useProject.getState().project?.root ?? null;
+  const grouped = useChangesOptions.getState().groupByCommit && !!taskMeta && isWorktreeSession(taskMeta, projectRoot);
   if (grouped) {
     try {
       const [review, flat] = await Promise.all([
@@ -1715,7 +1805,12 @@ export async function refreshProviders() {
         modelRequestTargets.delete(id);
       }
     }
-    return { providers, modelCatalogs, modelRequestTargets };
+    return {
+      providers,
+      modelCatalogs,
+      modelRequestTargets,
+      draft: visibleDraft(s.draft, providers, s.hiddenProviders),
+    };
   });
   // Session tabs show their agent's logo.
   if ([...before, ...providers].some(({ id }) => agentIcon(id, before) !== agentIcon(id, providers)))
@@ -1971,6 +2066,7 @@ export async function startTask(
   // The agent the composer shows: a draft naming a removed agent falls back to the first one.
   const provider = selectedProvider();
   const providerId = provider?.id ?? draft.provider;
+  if (!providerId) return;
   const options = draftConfig(provider, draft);
   if (
     options.some(
@@ -2405,9 +2501,10 @@ function remember(text: string) {
   save(draftStorageKey(HISTORY_KEY), history);
 }
 
-/** Prompts sent from the project's other windows join this window's history. */
-export function trackPromptHistory(): () => void {
+/** Sync agent visibility from Settings and prompts from other project windows. */
+export function trackAgentPreferences(): () => void {
   const onStorage = (e: StorageEvent) => {
+    if (e.key === HIDDEN_PROVIDERS_KEY || e.key === null) applyHiddenProviders(loadHiddenProviders());
     if (e.key === draftStorageKey(HISTORY_KEY)) useAgents.setState({ history: load<string[]>(e.key, []) });
   };
   window.addEventListener("storage", onStorage);
@@ -3131,6 +3228,49 @@ export function appendToComposer(
   return files.length;
 }
 
+/**
+ * Formats all queued diff review comments for `taskId` using Send to Agent `@file:lines`
+ * references, appends them to that task's composer draft (never another task's), clears the
+ * sent comments, and opens/focuses the task's composer (#8979). Returns how many comments were sent.
+ */
+export function sendAgentDiffComments(taskId: string): number {
+  const s = useAgents.getState();
+  const task = s.tasks.get(taskId);
+  if (!task || task.status === "archived") return 0;
+  commitEditingAgentDiffComments(taskId);
+  const comments = taskDiffComments(taskId);
+  if (!comments.length) return 0;
+  const project = useProject.getState().project;
+  const root = task.cwd || project?.root || "";
+  const roots = {
+    root,
+    projectRoot: task.projectRoot ?? project?.root ?? root,
+    members: project?.workspace?.projects,
+  };
+  const grouped = s.groupedChanges.get(taskId);
+  const flat = s.changes.get(taskId);
+  const fileOrder = [
+    ...(flat?.map((c) => c.path) ?? []),
+    ...(grouped?.uncommitted.map((c) => c.path) ?? []),
+    ...(grouped?.commits.flatMap((c) => c.files.map((f) => f.path)) ?? []),
+  ];
+  const formatted = formatAgentDiffComments(comments, roots, fileOrder);
+  if (!formatted.text) return 0;
+  const current = composerDraft(taskId);
+  const prefix = current.text.trimEnd();
+  const text = `${prefix ? `${prefix}\n\n` : ""}${formatted.text}\n`;
+  const added = formatted.files.filter(
+    (f, i) =>
+      !current.files.some((c) => c.path === f.path && c.rel === f.rel) &&
+      formatted.files.findIndex((o) => o.path === f.path && o.rel === f.rel) === i,
+  );
+  updateComposer(taskId, { text, files: [...current.files, ...added] });
+  clearAgentDiffComments(taskId, { keepDrafts: true });
+  openTask(taskId);
+  focusComposer(taskId);
+  return formatted.count;
+}
+
 /** Stops the task's turn, or with `subagent` only that subagent's work. */
 export const cancelTask = (task: string, subagent: string | null = null) => call(commands.agentCancel(task, subagent));
 export const stopBackgroundTask = (task: string, background: string) =>
@@ -3144,8 +3284,7 @@ export const respond = (task: string, permission: number, option: string | null)
  * a form), which is left unanswered.
  */
 export async function denyPendingPermissions(task: string, denied: Set<number>): Promise<boolean> {
-  const entries =
-    useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
+  const entries = useAgents.getState().entries.get(task) ?? (await readEntries(task, null).catch(() => []));
   const pending = entries.filter(
     (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
       entry.type === "permission" && entry.chosen === null && !denied.has(entry.id),

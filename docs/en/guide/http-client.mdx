@@ -103,8 +103,11 @@ Dynamic variables:
 | `{{$random.alphanumeric(length)}}`      | `length` random letters, digits and underscores                                                      |
 | `{{$random.hexadecimal(length)}}`       | `length` random hexadecimal digits, `0`–`9` and `a`–`f`                                              |
 | `{{$random.email}}`                     | A random email address at `example.com`, a domain reserved for examples                              |
+| `{{$env.NAME}}`                         | The environment variable `NAME` of your operating system                                             |
 
 `length` is from 1 to 65536.
+
+`{{$env.NAME}}` also sees the variables your login shell sets. In a remote project it reads the remote host's variables. An unset variable is unresolved, so the request is not sent. In scripts, write `$env.NAME` without braces; an unset variable is `undefined`.
 
 ### Environments
 
@@ -148,12 +151,29 @@ You can also click the run icon in the gutter next to a request line. The editor
 - Starting a new run cancels the one in progress.
 - **Run All** runs requests in order. It stops if a request can't be prepared (for example, an unresolved variable); network errors are recorded and the next request runs.
 
+## gRPC requests
+
+```http
+### Say hello
+GRPC localhost:9003/example.Greeter/SayHello
+Authorization: Bearer {{token}}
+
+{ "name": "World" }
+```
+
+- The request line is `GRPC host:port/package.Service/Method`. Without a scheme, or with `grpc://` or `http://`, the connection is plaintext; `grpcs://` and `https://` use TLS.
+- Headers are sent as metadata. The body is the request message as JSON, with the field names of the `.proto` file or their camelCase form; an empty body sends an empty message. Variables and `< ./file` work as in HTTP requests. `>>` / `>>!` saves the JSON response to a file. Saved cookies are not sent, and `# @timeout` and `# @connection-timeout` do not apply.
+- Message types come from the server's reflection service. When the server has none, the IDE reads the `.proto` file in the project that declares the service; its imports resolve against the file's folder and each folder above it, up to the project root.
+- The response shows the gRPC status (`OK`, `NOT_FOUND: message`) in place of the HTTP status, and the message as JSON. A server-streaming method shows its messages as a JSON array once the stream ends; **Stop Request** cancels a stream that does not end. Trailers are listed after the headers under **Headers**.
+- **Convert to cURL and Copy** copies a `grpcurl` command.
+
 ## Responses
 
 The **HTTP Client** tab in the Services tool window lists past exchanges on the left, newest first, with status, method, name and time. For the selected one it shows:
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
-- **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
+- **Response**: the body. Streaming responses (such as Server-Sent Events `text/event-stream` and chunked transfers) display headers and text chunks live as they arrive; stopping a stream after headers arrive keeps the received portion in the viewer and history without running response handler scripts. Once complete, JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type, size and a **Save Response…** button (the response toolbar and context menu also offer **Save Response…** for any response, using the filename from `Content-Disposition` or the URL). Bodies over 16 MiB are cut off in the viewer; saving writes the full downloaded file (up to 256 MiB for responses without a redirect; the files of the oldest responses are dropped beyond 1 GiB per project).
+- To save a response directly to a file in the project without the viewer size limit, add `>> ./path/file.ext` (creates a numbered copy like `file-1.ext` if the file already exists) or `>>! ./path/file.ext` (overwrites) below the request. Paths support `{{variables}}` and must stay inside the project.
 - For an HTML body, **Preview** shows the rendered page. Scripts don't run and nothing is loaded over the network, so only styles and images inside the page show. **Open in Browser** opens the response in your default browser, where its scripts run (the collapsible nodes of Laravel's `dd()`, for example). Styles and scripts the page refers to by a relative address don't load there.
 - **Headers**: the response headers.
 - **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
@@ -231,14 +251,15 @@ Flask and FastAPI routes are indexed too, from the Python files that import eith
 
 ### Django
 
-Django routes are indexed too, from the project's URLconfs (virtualenvs and excluded folders are skipped):
+Django routes are indexed too, from the project's URLconfs and Django REST Framework routers and viewsets (virtualenvs and excluded folders are skipped):
 
 - The `path()`, `re_path()` and `url()` entries of `urlpatterns`, under the prefixes of the `include()`s that lead to them. An `include()` may name a module, or be given an imported module or a list of patterns.
 - URLs start at the `ROOT_URLCONF` of the settings, so a URLconf that nothing includes shows no routes. Without a `ROOT_URLCONF` in the project (a reusable app), they start at each URLconf that no other one includes.
 - `urlpatterns` may be put together with `+`, `+=`, `append`, `extend` and `*other`. Under `i18n_patterns()` the language is a parameter, `/{language_code}/about/`; with `prefix_default_language=False` the URL is the default language's, without a prefix.
 - Parameters are written `{name}` (`<int:pk>` and `(?P<pk>\d+)` become `{pk}`), an unnamed group of a regular expression `{var}`.
-- A route is left out rather than shown under a wrong URL when its path is only known at runtime (an f-string, `settings.BASE_PATH`) or its regular expression has no single form (`a|b`). Routes of installed packages, the admin and Django REST framework routers (`router.urls`) are not listed.
-- Django sends requests of any method to the view, so routes show the method `*` and generate a `GET` request.
+- Django REST Framework: `DefaultRouter` and `SimpleRouter` routers (also project subclasses) and their `register(prefix, ViewSet, ...)` calls, with `trailing_slash=False` when given, once `router.urls` is wired into `urlpatterns` (`include(router.urls)`, `urlpatterns = router.urls`, `+=` or `[*router.urls]`). Actions come from `ModelViewSet` / `ReadOnlyModelViewSet`, the mixins, methods of `ViewSet` / `GenericViewSet` and `@action` methods (`detail`, `methods`, `url_path`); `lookup_field` and `lookup_url_kwarg` name the detail parameter. Routers and ViewSets imported from another module are followed.
+- A route is left out rather than shown under a wrong URL when its path is only known at runtime (an f-string, `settings.BASE_PATH`) or its regular expression has no single form (`a|b`). Routes of installed packages and the admin are not listed; for DRF, the API root route, format suffixes and regular-expression router prefixes are not expanded.
+- Django sends requests of any method to a plain view, so those routes show the method `*` and generate a `GET` request. A DRF ViewSet action shows its own methods (for `@action`, those in `methods`, `GET` by default) and navigates to the action method.
 - The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files. Each gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:8000`, where `manage.py runserver` listens.
 
 ### Laravel and Symfony
@@ -444,11 +465,12 @@ Environment files are looked up from the destination's folder, so requests moved
 
 ## Not supported
 
-- Saving responses with `>>` / `>>!`, and `<>` references to previous responses (skipped).
+- `<>` references to previous responses (skipped).
 - Referring to another request's response, such as `{{login.response.body.token}}`. Pass the value through `client.global` in a response handler.
 - `$auth` and `Security` blocks.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
-- WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
+- WebSocket and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
+- gRPC methods that take a stream of messages (client and bidirectional streaming), and showing a server stream while it runs.
 - Per-request SSL options and client certificates.
 - DOM APIs for XML bodies, Crypto API in response handlers, shell `exec`, and ES module `import`.
 - In pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()`, and an array passed to `request.variables.set` (`collections are not supported`). Calling one ends the script with `… is not supported in pre-request scripts` (the array says `collections are not supported`), and the request is not sent.
@@ -457,4 +479,4 @@ Environment files are looked up from the destination's folder, so requests moved
 - Script paths outside the project, absolute paths, and `{{$projectRoot}}` in a script path.
 - Changing the request's URL, headers or body from the script, other than through variables.
 - Network and file access from a script.
-- Dynamic variables as JavaScript variables inside a pre-request script. `$uuid`, `$env` and `$random.*` fail with `is not supported` (`$uuid` suggests `{{$uuid}}`). `$isoTimestamp` and other names are a ReferenceError.
+- Dynamic variables as JavaScript variables inside a pre-request script. `$uuid` and `$random.*` fail with `is not supported` (`$uuid` suggests `{{$uuid}}`). `$isoTimestamp` and other names are a ReferenceError.

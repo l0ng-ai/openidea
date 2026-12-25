@@ -199,6 +199,7 @@ impl ConsoleTransactions {
         max_rows: usize,
         cancel: &CancellationToken,
         schema: Option<&str>,
+        force_cursor: bool,
     ) -> IdeResult<Option<QueryResult>> {
         let session = {
             let mut auto = self.auto.lock();
@@ -208,8 +209,18 @@ impl ConsoleTransactions {
             auto.entry(key(console)).or_default().clone()
         };
         // Boxed: the connect inside would double the size of every statement's future.
-        Box::pin(session.execute(pool, &self.auto_capacity, statement, skip, max_rows, cancel, schema, console.script))
-            .await
+        Box::pin(session.execute(
+            pool,
+            &self.auto_capacity,
+            statement,
+            skip,
+            max_rows,
+            cancel,
+            schema,
+            console.script,
+            force_cursor,
+        ))
+        .await
     }
 
     pub(super) async fn release_auto(&self, console: ConsoleId<'_>) {

@@ -268,6 +268,15 @@ export async function findPullRequest(number: number): Promise<GHPullRequest | n
   return data.repository?.pullRequest ?? null;
 }
 
+/** The subject and body github.com proposes for squashing the pull request; null when it has none. */
+export async function findSquashMessage(number: number): Promise<{ title: string; body: string } | null> {
+  const data = await graphql<{
+    repository: { pullRequest: { viewerMergeHeadlineText: string; viewerMergeBodyText: string } | null } | null;
+  }>(Q.pullRequestSquashMessage, { ...repoVariables(), number });
+  const pr = data.repository?.pullRequest;
+  return pr?.viewerMergeHeadlineText ? { title: pr.viewerMergeHeadlineText, body: pr.viewerMergeBodyText } : null;
+}
+
 export async function findPullRequestId(number: number): Promise<string | null> {
   return prField<string>(Q.findPullRequestId, number, "id");
 }

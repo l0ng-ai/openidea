@@ -103,8 +103,11 @@ Content-Type: application/json
 | `{{$random.alphanumeric(length)}}`      | `length` 个随机字母、数字或下划线                                         |
 | `{{$random.hexadecimal(length)}}`       | `length` 个随机十六进制数字（`0`–`9`、`a`–`f`）                           |
 | `{{$random.email}}`                     | `example.com`（保留给示例使用的域名）下的随机邮箱地址                     |
+| `{{$env.NAME}}`                         | 操作系统的环境变量 `NAME`                                                 |
 
 `length` 的取值范围是 1 到 65536。
+
+`{{$env.NAME}}` 也能读到登录 shell 设置的变量；远程项目读取的是远程主机上的变量。变量未设置时按未解析处理，请求不会发出。在脚本里写 `$env.NAME`，不加花括号；未设置的变量是 `undefined`。
 
 ### 环境
 
@@ -149,12 +152,29 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 - 开始新的运行会取消正在进行的运行。
 - **运行全部** 按顺序执行。某个请求无法准备（例如有未解析的变量）时停止；网络错误会被记录下来，然后继续下一个请求。
 
+## gRPC 请求
+
+```http
+### Say hello
+GRPC localhost:9003/example.Greeter/SayHello
+Authorization: Bearer {{token}}
+
+{ "name": "World" }
+```
+
+- 请求行写作 `GRPC host:port/package.Service/Method`。不写协议，或使用 `grpc://`、`http://` 时为明文连接；`grpcs://` 和 `https://` 使用 TLS。
+- 请求头作为元数据发送。请求体是 JSON 形式的请求消息，字段名可用 `.proto` 文件中的写法或其 camelCase 形式；请求体为空时发送空消息。变量和 `< ./file` 的用法与 HTTP 请求相同。`>>` / `>>!` 会把 JSON 响应保存到文件。不会发送已保存的 Cookie，`# @timeout` 和 `# @connection-timeout` 也不生效。
+- 消息类型来自服务器的反射服务。服务器没有反射服务时，IDE 读取项目中声明该服务的 `.proto` 文件；其导入相对于该文件所在目录及各级上层目录解析，直到项目根目录。
+- 响应显示 gRPC 状态（`OK`、`NOT_FOUND: message`）而不是 HTTP 状态，消息以 JSON 显示。服务端流式方法在流结束后以 JSON 数组显示全部消息；流不结束时可用**停止请求**取消。尾部元数据在**标头**中列在响应头之后。
+- **转换为 cURL 并复制** 会复制一条 `grpcurl` 命令。
+
 ## 响应
 
 服务工具窗口的 **HTTP 客户端** 标签页左侧按时间倒序列出历史请求，显示状态、方法、名称和耗时。选中某条后显示：
 
 - 状态码、HTTP 版本、总耗时（悬停可看收到响应头的时间）和大小。
-- **响应**：响应体。JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
+- **响应**：响应体。流式响应（如 SSE `text/event-stream` 和分块传输）在收到响应头后会实时增量展示响应头和正文分片；收到响应头后点击停止会保留已接收的内容并记入历史记录（不运行响应处理脚本）。响应接收完成后，JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应会显示类型、大小以及 **保存响应…** 按钮（响应工具栏与右键菜单也支持对任意响应执行 **保存响应…**，并自动从 `Content-Disposition` 或 URL 推导默认文件名）。超过 16 MiB 的响应体在预览中会被截断，但保存文件会写出完整内容（未写重定向时最多保留 256 MiB；每个项目合计超过 1 GiB 时，最早响应的文件会被删除）。
+- 要在发送请求时直接把响应流式保存到项目内文件（不受 16 MiB 预览截断限制），可在请求下方写 `>> ./path/file.ext`（目标已存在时自动生成 `file-1.ext` 等编号副本，不覆盖）或 `>>! ./path/file.ext`（覆盖已有文件）。路径支持 `{{变量}}`，且必须位于项目目录内。
 - 对于 HTML 响应体，**预览** 会显示渲染后的页面。预览不运行脚本，也不通过网络加载任何内容，因此只显示页面自带的样式和图片。**在浏览器中打开** 会用默认浏览器打开该响应，其中的脚本可以运行（例如 Laravel `dd()` 输出中可折叠的节点）。页面以相对地址引用的样式和脚本不会加载。
 - **标头**：响应头。
 - **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
@@ -232,14 +252,15 @@ Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框�
 
 ### Django
 
-Django 的路由也会建立索引，来源是项目的 URLconf（跳过虚拟环境和排除的文件夹）：
+Django 的路由也会建立索引，来源是项目的 URLconf 以及 Django REST Framework 的路由器和视图集（跳过虚拟环境和排除的文件夹）：
 
 - `urlpatterns` 中的 `path()`、`re_path()` 和 `url()` 条目，加上通向它们的各层 `include()` 的前缀。`include()` 可以写模块名，也可以传入导入的模块或模式列表。
 - URL 从设置中的 `ROOT_URLCONF` 开始，没有被包含的 URLconf 不会显示路由。项目中没有 `ROOT_URLCONF` 时（可复用应用），从每个未被其他 URLconf 包含的 URLconf 开始。
 - `urlpatterns` 可以用 `+`、`+=`、`append`、`extend` 和 `*other` 拼成。`i18n_patterns()` 下的语言是一个参数，如 `/{language_code}/about/`；设置 `prefix_default_language=False` 时，显示默认语言的 URL，不带前缀。
 - 参数写成 `{name}`（`<int:pk>` 和 `(?P<pk>\d+)` 变成 `{pk}`），正则表达式中未命名的分组写成 `{var}`。
-- 路径只有运行时才能确定（f-string、`settings.BASE_PATH`），或正则表达式没有唯一形式（`a|b`）的路由不会列出，以免显示错误的 URL。已安装软件包、admin 以及 Django REST framework 路由器（`router.urls`）的路由不会列出。
-- Django 会把任何方法的请求交给视图，因此路由的方法显示为 `*`，生成的是 `GET` 请求。
+- Django REST Framework：`DefaultRouter` 和 `SimpleRouter` 路由器（包括项目中的子类）及其 `register(prefix, ViewSet, ...)` 调用，带 `trailing_slash=False` 时按其设置，只要 `router.urls` 接入了 `urlpatterns`（`include(router.urls)`、`urlpatterns = router.urls`、`+=` 或 `[*router.urls]`）。动作来自 `ModelViewSet` / `ReadOnlyModelViewSet`、各个 mixin、`ViewSet` / `GenericViewSet` 的方法以及 `@action` 方法（`detail`、`methods`、`url_path`）；`lookup_field` 和 `lookup_url_kwarg` 决定详情路由的参数名。从其他模块导入的路由器和 ViewSet 也会顺着导入找到。
+- 路径只有运行时才能确定（f-string、`settings.BASE_PATH`），或正则表达式没有唯一形式（`a|b`）的路由不会列出，以免显示错误的 URL。已安装软件包和 admin 的路由不会列出；DRF 的 API 根路由、格式后缀和正则路由器前缀不会展开。
+- Django 会把任何方法的请求交给普通视图，因此这些路由的方法显示为 `*`，生成的是 `GET` 请求；DRF ViewSet 的动作显示自己的方法（`@action` 使用 `methods` 中的方法，默认为 `GET`），并跳转到对应的动作方法。
 - 这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `manage.py runserver` 监听的地址。
 
 ### Laravel 和 Symfony
@@ -447,11 +468,12 @@ client.global.set("token", response.body.token);
 
 ## 暂不支持
 
-- 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
+- 用 `<>` 引用之前的响应（会跳过）。
 - 引用另一个请求的响应，例如 `{{login.response.body.token}}`。请在响应处理脚本里通过 `client.global` 传递这个值。
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
-- 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
+- 在 `.http` 文件中发送 WebSocket 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
+- 接收消息流的 gRPC 方法（客户端流和双向流），以及在服务端流进行时实时显示消息。
 - 按请求配置 SSL 和客户端证书。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
@@ -460,4 +482,4 @@ client.global.set("token", response.body.token);
 - 项目之外的脚本路径、绝对路径，以及脚本路径中的 `{{$projectRoot}}`。
 - 除了通过变量，脚本不能直接改请求的 URL、请求头或请求体。
 - 脚本中的网络和文件访问。
-- 在请求前脚本里把动态变量当作 JavaScript 变量。`$uuid`、`$env` 和 `$random.*` 会报 `is not supported`（`$uuid` 会提示改用 `{{$uuid}}`）。`$isoTimestamp` 和其他名字是 ReferenceError。
+- 在请求前脚本里把动态变量当作 JavaScript 变量。`$uuid` 和 `$random.*` 会报 `is not supported`（`$uuid` 会提示改用 `{{$uuid}}`）。`$isoTimestamp` 和其他名字是 ReferenceError。

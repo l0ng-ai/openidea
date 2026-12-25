@@ -61,7 +61,7 @@ const editActive = async (insert: string) => {
 };
 
 describe("untitled editor input", () => {
-  it("Save All passes skipUntitled from an automatic save through to the controller", async () => {
+  it("Save All passes the options of an automatic save through to the controller", async () => {
     const { editorController } = await import("./controller");
     const { registerEditorActions } = await import("./actions");
     const { executeAction } = await import("@/platform/actions");
@@ -70,7 +70,7 @@ describe("untitled editor input", () => {
     try {
       await executeAction("file.save", { skipUntitled: true });
       await executeAction("file.save");
-      expect(saveAll.mock.calls).toEqual([[{ skipUntitled: true }], [undefined]]);
+      expect(saveAll.mock.calls).toEqual([[{ skipUntitled: true, keepDiskChanges: true }], [undefined]]);
     } finally {
       dispose();
       saveAll.mockRestore();

@@ -14,9 +14,9 @@ import {
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import {
+  dropLocations,
   MERGE_DISTANCE,
   recordLocation,
-  renameLocations,
   type DismissedLocation,
   type RecentLocation,
 } from "./locations";
@@ -170,11 +170,7 @@ export function installTracking(): () => void {
   });
   const unsubFs = onIdeEvent("fsChanged", (e) => {
     if (!e.removed.length) return;
-    useTracking.setState((s) => {
-      let locations = s.locations;
-      for (const p of e.removed) locations = renameLocations(locations, p, null);
-      return { locations };
-    });
+    useTracking.setState((s) => ({ locations: dropLocations(s.locations, e.removed) }));
   });
 
   return () => {

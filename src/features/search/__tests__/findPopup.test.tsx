@@ -158,6 +158,10 @@ describe("Find in Files popup", () => {
           { line: 1, col: 4 },
           { line: 4, col: 0 },
         ],
+        found: [
+          { line: 1, text: "val order = 1", ranges: [[4, 9]], textOffset: 0 },
+          { line: 4, text: "order()", ranges: [[0, 5]], textOffset: 0 },
+        ],
       },
     ]);
     // The next row still to replace is selected.
@@ -209,7 +213,8 @@ describe("Find in Files popup", () => {
     // Replace Selected (↵) takes the first row only; Replace All leaves it alone afterwards.
     fireEvent.keyDown(field(), { key: "Enter" });
     await settle();
-    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }] }]);
+    const found = [{ line: 0, text: "CAP_PROBE", ranges: [[0, 9]], textOffset: 0 }];
+    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }], found }]);
     fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
     await settle();
     expect(confirms).toHaveLength(asks ? 1 : 0);
@@ -221,7 +226,7 @@ describe("Find in Files popup", () => {
     expect(replaced[1]!.targets[0]).toEqual(
       allInScope
         ? { path: "/p/repeated.txt", skip: [{ line: 0, col: 0 }] }
-        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }] },
+        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }], found: [{ ...found[0], line: 1 }] },
     );
   });
 

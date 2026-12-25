@@ -202,6 +202,14 @@ pub(crate) mod hover_append_bindings {
     });
 }
 
+/// The optional editor tab title provider.
+pub(crate) mod editor_tab_title_bindings {
+    wasmtime::component::bindgen!({
+        world: "editor-tab-title-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional rendered-documentation export (API 1.25), bound on its own when present.
 pub(crate) mod rendered_doc_bindings {
     wasmtime::component::bindgen!({
@@ -1550,6 +1558,29 @@ impl editor::Host for StoreData {
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
     }
 
+    fn refresh_tab_titles(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-tab-titles", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_tab_titles(root, path.as_deref()).map_err(to_wit))
+    }
+
     fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
         if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
             return Ok(Err(to_wit(e)));
@@ -2336,6 +2367,25 @@ pub(crate) fn commit_draft_to_wit(d: crate::types::CommitDraft) -> commit::Commi
 }
 
 impl events::Host for StoreData {
+    fn current_input_method(&mut self) -> Fallible<Option<events::InputMethodSnapshot>> {
+        let read = || {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("current input method", 26).map_err(to_wit)?;
+            let Some(client) = self.client() else { return Ok(None) };
+            self.host
+                .current_input_method(client)
+                .map(|snapshot| {
+                    snapshot.map(|s| events::InputMethodSnapshot {
+                        source_id: s.source_id,
+                        language: s.language,
+                        ime_open: s.ime_open,
+                    })
+                })
+                .map_err(to_wit)
+        };
+        Ok(read())
+    }
+
     fn subscribe(&mut self, kind: String) -> Fallible<()> {
         let Some(kind) = EventKind::parse(&kind) else {
             return Ok(Err(wit::Error::Invalid(format!("no event kind {kind:?} in this OpenIDEA"))));
@@ -2362,7 +2412,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::ProblemsChangedPaths
+        if matches!(kind, EventKind::ProblemsChangedPaths | EventKind::WindowFocused)
             && let Err(e) = self.host.require_api(kind.name(), 26)
         {
             return Ok(Err(to_wit(e)));
@@ -3043,6 +3093,44 @@ fn to_process_options(opts: process::ProcessOptions) -> crate::types::ProcessOpt
 }
 
 impl process::Host for StoreData {
+    fn program_state(
+        &mut self,
+        program: String,
+        cwd: Option<Resource<ProjectRes>>,
+    ) -> Fallible<process::ProgramStatus> {
+        use crate::ProgramState;
+        use process::ProgramStatus;
+        if self.require(Capability::Process(program.clone())).is_err() {
+            return Ok(Ok(ProgramStatus::NotGranted));
+        }
+        let root = self.cwd_of(cwd)?.or_else(|| self.invocation.workspace_root.clone());
+        Ok(self
+            .host
+            .program_state(&self.subject, &program, root.as_deref())
+            .map(|state| match state {
+                ProgramState::NotGranted => ProgramStatus::NotGranted,
+                ProgramState::NotApproved => ProgramStatus::NotApproved,
+                ProgramState::Changed => ProgramStatus::Changed,
+                ProgramState::Ready => ProgramStatus::Ready,
+            })
+            .map_err(to_wit))
+    }
+
+    fn approve_program(&mut self, program: String) -> Fallible<process::ProgramStatus> {
+        let Some(client) = self.invocation.client.as_deref().filter(|_| self.user_invoked && self.interactive) else {
+            return Ok(Err(wit::Error::Invalid("requires a user action in a window".into())));
+        };
+        if let Err(error) = self.require(Capability::Process(program.clone())) {
+            return Ok(Err(error));
+        }
+        let started = Instant::now();
+        let result = self.host.approve_program(&self.subject, &program, client, &self.cancel.token());
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(result.map(|()| process::ProgramStatus::Ready).map_err(to_wit))
+    }
+
     fn run(
         &mut self,
         program: String,

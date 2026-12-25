@@ -32,11 +32,15 @@ import {
   memberAt,
   methodSignature,
   methodStop,
+  placeItem,
+  promptOutline,
   superMethods,
   topLevelTypeAt,
   withdrawnLevelsEmpty,
+  type CaretMember,
   type SuperDeps,
 } from "./structureNav";
+import { documentedMember, phpInheritDocNavigation } from "./phpInheritDoc";
 import { tx } from "@/platform/i18n";
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
@@ -104,10 +108,25 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
 
 async function superMethod(view: EditorView) {
   const ctx = docOf(view);
-  if (!ctx) return;
-  const at = await caretOutline(view, ctx);
-  if (!at) return;
-  const { method, type } = memberAt(at.outline, at.caret);
+  const at = ctx && (await caretOutline(view, ctx));
+  if (at) await openSuper(view, ctx, memberAt(at.outline, at.caret));
+}
+
+/** The super method whose comment `{@inheritDoc}` in the comment that ends at `commentEnd` inherits. */
+async function inheritedDoc(view: EditorView, commentEnd: number, superseded?: () => boolean) {
+  const ctx = docOf(view);
+  const at = ctx && (await caretOutline(view, ctx));
+  if (!at || superseded?.()) return;
+  const member = documentedMember(at.outline, offsetToPos(view.state.doc, commentEnd));
+  await openSuper(view, ctx, member ?? { method: null, type: null }, superseded);
+}
+
+async function openSuper(
+  view: EditorView,
+  ctx: EditorDocContext,
+  { method, type }: CaretMember,
+  superseded?: () => boolean,
+) {
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
   if (method && type)
@@ -119,9 +138,13 @@ async function superMethod(view: EditorView) {
     );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
-    locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
+    const placed = await Promise.all(
+      supers.map((s) => placeItem(s, (path) => withDoc(path, (doc) => promptOutline(outlineOf(doc))))),
+    );
+    locs = placed.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
   }
   if (!locs.length && method) locs = await superFallback(ctx, method.selection_range.start);
+  if (superseded?.()) return;
   locs = dedupeLocations(locs);
   const head = view.state.selection.main.head;
   if (!locs.length) {
@@ -375,6 +398,9 @@ export function registerNavigationActions(): () => void {
     unregisterStubs();
   };
 }
+
+/** Go to Declaration on PHPDoc's `{@inheritDoc}`. */
+export const phpInheritDoc = (ctx: EditorDocContext) => phpInheritDocNavigation(ctx, inheritedDoc);
 
 export { implementationGutter } from "./implementationGutter";
 export { springAopGutter } from "./springAopGutter";

@@ -20,6 +20,8 @@ interface Index {
   /** Includes the extra modules that supply route prefixes, even during the first read. */
   updated?: Promise<Map<string, PythonFile>>;
   routes: EndpointEntry[] | null;
+  /** The parsed routes (with Flask endpoints and handler positions), derived from `files`. */
+  parsed: PythonRoute[] | null;
   /** Paths tried for a module that a prefix names a value from or a router is imported through, found or not. */
   tried: Set<string>;
 }
@@ -39,7 +41,10 @@ export function registerPythonEndpointProvider(): () => void {
     if (!changes.size) return;
     for (const [path, change] of changes) pending.set(path, change);
     if (pending.size > MAX_FILE_UPDATES) reset();
-    else if (cached) cached.routes = null;
+    else if (cached) {
+      cached.routes = null;
+      cached.parsed = null;
+    }
     endpointsChanged();
   });
   return () => {
@@ -56,13 +61,25 @@ function reset() {
 }
 
 export async function pythonRouteIndex(root: string): Promise<EndpointEntry[]> {
+  const routes = await parsedRoutes(root);
+  const index = cached;
+  if (!index || index.parsed !== routes) return routes.map(entry);
+  return (index.routes ??= routes.map(entry));
+}
+
+/** The project's parsed Flask, FastAPI and Django routes (Flask routes carry their endpoint and handler position). */
+export async function pythonProjectRoutes(root: string): Promise<PythonRoute[]> {
+  return parsedRoutes(root);
+}
+
+async function parsedRoutes(root: string): Promise<PythonRoute[]> {
   const index = current(root);
-  if (index.routes && !pending.size) return index.routes;
+  if (index.parsed && !pending.size) return index.parsed;
   const read = updated(index, root);
   const files = await read;
-  if (cached !== index) return projectOf(root)?.trusted ? pythonRouteIndex(root) : [];
-  if (pending.size || read !== index.updated) return pythonRouteIndex(root);
-  return (index.routes ??= routesOf([...files.values()]).map(entry));
+  if (cached !== index) return projectOf(root)?.trusted ? parsedRoutes(root) : [];
+  if (pending.size || read !== index.updated) return parsedRoutes(root);
+  return (index.parsed ??= routesOf([...files.values()]));
 }
 
 /**
@@ -88,7 +105,7 @@ function current(root: string): Index {
       if (cached?.files === files) cached = null;
       throw error;
     });
-    cached = { key, files, routes: null, tried: new Set() };
+    cached = { key, files, routes: null, parsed: null, tried: new Set() };
   }
   return cached;
 }
@@ -110,6 +127,8 @@ async function update(index: Index, root: string, changes: Map<string, FileChang
   const files = await (index.updated ?? index.files);
   if (cached !== index) return files;
   if (changes.size) {
+    index.routes = null;
+    index.parsed = null;
     for (const path of changes.keys()) index.tried.delete(path);
     const texts = await Promise.all([...changes].map(([path, change]) => (change === "gone" ? null : readText(path))));
     [...changes.keys()].forEach((path, i) => {
@@ -158,7 +177,7 @@ async function addNamedModules(
 }
 
 /** The backend's filter: any other source declares no route. */
-const FRAMEWORK = /flask|fastapi|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
+const FRAMEWORK = /flask|fastapi|rest_framework|ViewSet|\.register|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
 const mentionsFramework = (text: string) => FRAMEWORK.test(text);
 
 /** `path` as a source of the project folder it belongs to; null outside the project or in installed packages. */

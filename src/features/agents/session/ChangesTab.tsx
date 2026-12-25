@@ -45,9 +45,26 @@ import {
   refreshSinceStartChanges,
   rollbackChanges,
   scheduleChanges,
+  sendAgentDiffComments,
   unacceptChanges,
   useAgents,
 } from "../store";
+import { AgentDiffReviewActions } from "../AgentDiffReview";
+import {
+  agentChangeReviewContextData,
+  clearAgentDiffComments,
+  matchesDiffScope,
+  useAgentDiffComments,
+  type AgentDiffBaseScope,
+  type AgentDiffComment,
+} from "../diffReviewComments";
+import {
+  claudeWorktreeLabel,
+  isReadOnlyChange,
+  isWorktreeSession,
+  sameClaudeWorktree,
+  sameFolder,
+} from "../worktreePath";
 
 /**
  * Current branch of the project's repository for a local-checkout task (`status` is
@@ -86,8 +103,9 @@ const KIND_COLOR: Partial<Record<AgentChange["kind"], string>> = {
 /** What a task's changes look like as the options show them: the files, commits, and recorded edits. */
 export function useTaskChanges(id: string) {
   // Grouping needs commits of the task's own: local checkouts keep the flat list.
-  const isolation = useAgents((s) => s.tasks.get(id)?.isolation);
-  const grouped = useChangesOptions((s) => s.groupByCommit) && isolation === "worktree";
+  const task = useAgents((s) => s.tasks.get(id));
+  const projectRoot = useProject((s) => s.project?.root ?? null);
+  const grouped = useChangesOptions((s) => s.groupByCommit) && !!task && isWorktreeSession(task, projectRoot);
   const sinceStart = useAgents((s) => s.changes.get(id));
   const review = useAgents((s) => s.groupedChanges.get(id));
   const recorded = useAgents((s) => s.recordedChanges.get(id));
@@ -109,10 +127,11 @@ export function useChangesRefresh(id: string) {
   const connected = useAgents((s) => s.loaded);
   const task = useAgents((s) => s.tasks.get(id));
   const projectRoot = useProject((s) => s.project?.root ?? null);
-  const refreshRoot = task?.isolation === "worktree" ? (task.projectRoot ?? projectRoot) : (task?.cwd ?? null);
+  const isWorktree = !!task && isWorktreeSession(task, projectRoot);
+  const refreshRoot = isWorktree ? (task.projectRoot ?? projectRoot) : (task?.cwd ?? null);
   useEffect(() => {
     if (connected) void refreshChanges(id);
-  }, [id, connected]);
+  }, [id, connected, isWorktree]);
   useEffect(() => {
     if (!connected) return;
     return onIdeEvent("vcsChanged", (e) => {
@@ -131,6 +150,8 @@ const NO_ITEMS: readonly CombinedDiffItem[] = [];
 
 const NO_SELECTION: ReadonlySet<string> = new Set();
 
+const NO_COMMENTS: readonly AgentDiffComment[] = [];
+
 /** A row of the Changes pane: a group, a commit, a repository, or a file. */
 type ChangeRow =
   | {
@@ -147,15 +168,20 @@ type ChangeRow =
   | { key: string; type: "file"; change: AgentChange; commit?: AgentCommit }
   | { key: string; type: "recorded"; recorded: AgentRecordedChange };
 
-/** `files` under a row per repository, when the task changed files in several. */
-function byRepository(files: ChangeRow[], prefix: string): ChangeRow[] {
+/** `files` under a row per repository, when the task changed files in several or in a nested Claude worktree. */
+function byRepository(files: ChangeRow[], prefix: string, projectRoot?: string | null): ChangeRow[] {
   const roots = new Map<string, ChangeRow[]>();
   for (const f of files) {
     const root = f.type === "file" ? f.change.repo : null;
     if (!root) return files;
     roots.set(root, [...(roots.get(root) ?? []), f]);
   }
-  if (roots.size < 2) return files;
+  const onlyRoot = roots.size === 1 ? [...roots.keys()][0]! : null;
+  const singleClaudeWorktree =
+    onlyRoot !== null &&
+    claudeWorktreeLabel(onlyRoot) !== null &&
+    (!projectRoot || (!sameFolder(onlyRoot, projectRoot) && !sameClaudeWorktree(onlyRoot, projectRoot)));
+  if (roots.size < 2 && !singleClaudeWorktree) return files;
   return [...roots].map(([root, children]) => ({
     key: `${prefix}repo:${root}`,
     type: "repo" as const,
@@ -201,11 +227,13 @@ function changeRows(
   commits: readonly AgentCommit[],
   grouped: boolean,
   extraRecorded: readonly AgentRecordedChange[] = [],
+  projectRoot?: string | null,
 ): ChangeRow[] {
   if (!grouped && !extraRecorded.length)
     return byRepository(
       uncommitted.map((change) => ({ key: change.path, type: "file" as const, change })),
       "",
+      projectRoot,
     );
   const roots: ChangeRow[] = [];
   if (uncommitted.length) {
@@ -218,6 +246,7 @@ function changeRows(
       children: byRepository(
         uncommitted.map((change) => ({ key: `uncommitted:${change.path}`, type: "file" as const, change })),
         "uncommitted:",
+        projectRoot,
       ),
     });
   }
@@ -338,8 +367,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   );
   const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
+  const isWorktree = isWorktreeSession(task, project?.root);
   const head = useLocalHead(
-    task.isolation === "local" ? task.status : null,
+    !isWorktree ? task.status : null,
     project?.workspace ? (task.projectRoot ?? project.root) : null,
   );
   const changes = scope === "turn" ? (lastTurn ?? null) : taskChanges;
@@ -382,21 +412,23 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     () =>
       showingRecorded
         ? extraRecorded.map((item): ChangeRow => ({ key: `recorded:${item.path}`, type: "recorded", recorded: item }))
-        : changeRows(changes ?? [], commits, grouped, extraRecorded),
-    [showingRecorded, extraRecorded, changes, commits, grouped],
+        : changeRows(changes ?? [], commits, grouped, extraRecorded, task.projectRoot ?? project?.root),
+    [showingRecorded, extraRecorded, changes, commits, grouped, task.projectRoot, project?.root],
   );
   const rowByKey = useMemo(() => indexChangeRows(rows), [rows]);
-  // Only the working files roll back; a commit's files and recorded history don't.
+  // Only non-read-only working files roll back; commits, recorded history, and read-only rows don't.
   const rollbackable = useMemo(() => {
     const out = new Map<string, AgentChange>();
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
-        if (!row.commit) out.set(row.key, row.change);
+        if (!row.commit && !isReadOnlyChange(task, row.change, project?.root)) out.set(row.key, row.change);
       } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
     return out;
-  }, [rows]);
+  }, [rows, task, project?.root]);
+  const hasReadOnlyChanges = Boolean(changes?.some((c) => isReadOnlyChange(task, c, project?.root)));
+  const showRollback = !hasReadOnlyChanges || rollbackable.size > 0;
   // Selection keys that no longer name a working file (a commit's file, a stale row) don't count.
   const picked = [...selected].flatMap((key) => rollbackable.get(key) ?? []);
   const added = showingRecorded
@@ -406,7 +438,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     ? recorded.reduce((n, c) => n + c.removed, 0)
     : (changes?.reduce((n, c) => n + c.removed, 0) ?? 0);
   const rollback = async (explicit?: readonly AgentChange[]) => {
-    const targetList = explicit ?? (picked.length ? picked : (changes ?? []));
+    const targetList = explicit ?? (picked.length ? picked : [...rollbackable.values()]);
     const count = targetList.length;
     if (!count || rollbackExpired) return;
     const ok = await confirm({
@@ -438,7 +470,11 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     });
     if (!ok) return;
     try {
-      const relPaths = explicit ? explicit.map((c) => c.relPath) : picked.length ? picked.map((c) => c.relPath) : null;
+      const relPaths = explicit
+        ? explicit.map((c) => c.relPath)
+        : picked.length || hasReadOnlyChanges
+          ? targetList.map((c) => c.relPath)
+          : null;
       await rollbackChanges(task.id, relPaths, scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart");
       setSelected(new Set());
     } catch (e) {
@@ -502,10 +538,17 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     }
   };
   // Running, the task is published again with every token count: its diffs only need these fields.
-  const { id: taskId, base, isolation, branch, cwd } = task;
+  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
   const diffTask = useMemo(
-    () => ({ id: taskId, base, isolation, branch, cwd }),
-    [taskId, base, isolation, branch, cwd],
+    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
+    [taskId, base, isolation, branch, cwd, projectRoot],
+  );
+  const taskComments = useAgentDiffComments((s) => s.comments.get(taskId) ?? NO_COMMENTS);
+  const workingBaseScope: AgentDiffBaseScope = scope === "turn" ? "lastTurn" : grouped ? "head" : "sinceStart";
+  const countComments = useCallback(
+    (path: string, commit: string | null, baseScope: AgentDiffBaseScope | null) =>
+      taskComments.filter((c) => matchesDiffScope(c, path, commit, baseScope)).length,
+    [taskComments],
   );
   const items = useDiffItems(diffTask, rows, grouped, scope);
   const diff = useRef<CombinedDiffHandle>(null);
@@ -536,7 +579,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           0,
           list.findIndex((f) => f.path === fileRow.change.path),
         );
-        await ensureTaskRepo(diffTask);
+        await ensureTaskRepo(
+          diffTask,
+          list.map((f) => f.repo),
+        );
         return withChain(
           list.map((f) => uncommittedDiffData(diffTask, f)),
           idx,
@@ -611,7 +657,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   : n.type === "commit"
                     ? n.commit.summary
                     : n.type === "repo"
-                      ? basename(n.root)
+                      ? (claudeWorktreeLabel(n.root) ?? basename(n.root))
                       : n.label
             }
             getChildren={(n) => (n.type === "file" || n.type === "recorded" ? undefined : n.children)}
@@ -732,7 +778,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
               const workingTargets = leaves.flatMap((leaf) =>
                 leaf.type === "file" && !leaf.commit ? [leaf.change] : [],
               );
-              if (workingTargets.length) {
+              const rollbackTargets = workingTargets.filter(
+                (change) => !isReadOnlyChange(diffTask, change, project?.root),
+              );
+              if (workingTargets.length && (diffTask.isolation === "worktree" || rollbackTargets.length > 0)) {
                 menuItems.push({ kind: "separator" });
                 if (diffTask.isolation === "worktree") {
                   menuItems.push({
@@ -743,13 +792,15 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                     run: () => void ctx.accept(workingTargets),
                   });
                 }
-                menuItems.push({
-                  id: "rollback-changes",
-                  label: "Rollback…",
-                  icon: "revert",
-                  disabled: ctx.rollbackExpired || ctx.busy,
-                  run: () => void ctx.rollback(workingTargets),
-                });
+                if (rollbackTargets.length > 0) {
+                  menuItems.push({
+                    id: "rollback-changes",
+                    label: "Rollback…",
+                    icon: "revert",
+                    disabled: ctx.rollbackExpired || ctx.busy,
+                    run: () => void ctx.rollback(rollbackTargets),
+                  });
+                }
               }
 
               showContextMenu(e, menuItems);
@@ -757,11 +808,25 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
             renderNode={(n) => {
               if (n.type === "recorded") {
                 const dir = relativeDir(diffTask.cwd, n.recorded.path);
+                const commentsOnFile = countComments(n.recorded.path, null, "beforeTask");
                 return (
                   <span className={styles.change} title={n.recorded.relPath}>
                     <Icon name={fileIconName(basename(n.recorded.path), n.recorded.path)} size={16} />
                     <span className={styles.changeName}>{basename(n.recorded.path)}</span>
                     <span className={styles.changeDir}>{dir}</span>
+                    {commentsOnFile > 0 && (
+                      <span
+                        className={styles.changeComments}
+                        title={
+                          commentsOnFile === 1
+                            ? tx("1 comment")
+                            : tx("{count} comments").replace("{count}", String(commentsOnFile))
+                        }
+                      >
+                        <Icon name="review-comment" size={12} />
+                        {commentsOnFile}
+                      </span>
+                    )}
                     <span className={styles.changeStat}>
                       {n.recorded.added > 0 && <span className={styles.added}>+{n.recorded.added}</span>}{" "}
                       {n.recorded.removed > 0 && <span className={styles.removed}>−{n.recorded.removed}</span>}
@@ -799,7 +864,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 return (
                   <span className={styles.changeGroup} title={n.root}>
                     <Icon name="folder" size={14} />
-                    <span className={styles.changeGroupName}>{basename(n.root)}</span>
+                    <span className={styles.changeGroupName}>{claudeWorktreeLabel(n.root) ?? basename(n.root)}</span>
                     <span
                       className={styles.muted}
                     >{`${files.length} ${tx(files.length === 1 ? "file" : "files")}`}</span>
@@ -827,6 +892,11 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   </span>
                 );
               }
+              const commentsOnFile = countComments(
+                n.change.path,
+                n.commit?.id ?? null,
+                n.commit ? null : workingBaseScope,
+              );
               return (
                 <span className={styles.change} title={n.change.relPath}>
                   <Icon name={fileIconName(basename(n.change.path), n.change.path)} size={16} />
@@ -834,6 +904,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                     {basename(n.change.path)}
                   </span>
                   <span className={styles.changeDir}>{changeDir(diffTask, n.change)}</span>
+                  {commentsOnFile > 0 && (
+                    <span
+                      className={styles.changeComments}
+                      title={
+                        commentsOnFile === 1
+                          ? tx("1 comment")
+                          : tx("{count} comments").replace("{count}", String(commentsOnFile))
+                      }
+                    >
+                      <Icon name="review-comment" size={12} />
+                      {commentsOnFile}
+                    </span>
+                  )}
                   <span className={styles.changeStat}>
                     {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
                     {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
@@ -844,7 +927,20 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           />
         </div>
       ),
-    [loading, view, rows, rowByKey, grouped, extraRecorded.length, selected, diffTask, openFileRowDiff],
+    [
+      loading,
+      view,
+      rows,
+      rowByKey,
+      grouped,
+      extraRecorded.length,
+      selected,
+      diffTask,
+      openFileRowDiff,
+      countComments,
+      workingBaseScope,
+      project?.root,
+    ],
   );
   const changeScope = (id: string) => {
     if (id === scope) return;
@@ -909,7 +1005,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       : picked.length
         ? "Rollback Selected Changes…"
         : "Rollback All Changes…",
-    disabled: rollbackExpired || !changes?.length || busy,
+    disabled: rollbackExpired || !rollbackable.size || busy,
     run: () => void rollback(),
   };
   const refreshAction: ReviewAction = {
@@ -917,8 +1013,43 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     label: "Refresh",
     run: () => void refreshChanges(task.id),
   };
+  const commentCount = taskComments.length;
+  const canSendComments = commentCount > 0 && task.status !== "archived";
+  const sendCommentsLabel =
+    commentCount === 1 ? tx("Send 1 comment") : tx("Send {count} comments").replace("{count}", String(commentCount));
+  const discardComments = async () => {
+    const ok = await confirm({
+      title: "Discard Comments",
+      message:
+        commentCount === 1
+          ? tx("Discard the queued comment?")
+          : tx("Discard all {count} queued comments?").replace("{count}", String(commentCount)),
+      ok: "Discard",
+      icon: "warning",
+    });
+    if (ok) clearAgentDiffComments(task.id, { keepDrafts: true });
+  };
+  const phoneCommentActions: MenuItem[] = canSendComments
+    ? [
+        {
+          id: "send-review-comments",
+          icon: "send",
+          label: sendCommentsLabel,
+          verbatim: true,
+          run: () => sendAgentDiffComments(task.id),
+        },
+        {
+          id: "discard-review-comments",
+          icon: "trash",
+          label: "Discard Comments",
+          danger: true,
+          run: () => void discardComments(),
+        },
+        { kind: "separator" },
+      ]
+    : [];
   const grouping: MenuItem[] =
-    task.isolation === "worktree" && scope === "task"
+    isWorktree && scope === "task"
       ? [
           { kind: "header", label: "Group By" },
           {
@@ -997,12 +1128,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         }
         phoneActions={
           phone
-            ? [refreshAction, ...actions, ...grouping, { kind: "separator" }, { ...rollbackAction, danger: true }]
+            ? [
+                ...phoneCommentActions,
+                refreshAction,
+                ...actions,
+                ...grouping,
+                ...(showRollback ? [{ kind: "separator" as const }, { ...rollbackAction, danger: true }] : []),
+              ]
             : undefined
         }
         toolbarEnd={
           <>
-            {[...actions, rollbackAction, refreshAction].map((action) => (
+            <AgentDiffReviewActions taskId={task.id} />
+            {[...actions, ...(showRollback ? [rollbackAction] : []), refreshAction].map((action) => (
               <IconButton
                 key={action.icon}
                 size="small"
@@ -1030,7 +1168,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
 }
 
 /** What a task's diffs are built from. */
-type DiffTask = Pick<AgentTask, "id" | "base" | "isolation" | "branch" | "cwd">;
+type DiffTask = Pick<AgentTask, "id" | "base" | "isolation" | "branch" | "cwd"> & {
+  projectRoot?: AgentTask["projectRoot"];
+};
 
 /** Key of the first file row at or under `row`: what the diff scrolls to for it. */
 function firstFile(row: ChangeRow): string | null {
@@ -1072,7 +1212,10 @@ function useDiffItems(
       return row.commit ? [row.commit.shortId, dir].filter(Boolean).join(" · ") : dir;
     };
     const build = async (): Promise<CombinedDiffItem[]> => {
-      if (grouped) await ensureTaskRepo(task);
+      if (grouped) {
+        const repos = files.flatMap((row) => (row.type === "file" && row.change.repo ? [row.change.repo] : []));
+        await ensureTaskRepo(task, repos);
+      }
       return Promise.all(
         files.map(async (row) => {
           if (row.type === "recorded") {
@@ -1115,6 +1258,10 @@ function useDiffItems(
 /** The folder of a changed file, as the tree names it. */
 function changeDir(task: Pick<AgentTask, "cwd">, change: AgentChange): string {
   if (!change.repo) return relativeDir(task.cwd, change.path);
+  if (claudeWorktreeLabel(change.repo)) {
+    const insideRepo = relativeDir(change.repo, change.path);
+    if (insideRepo !== change.path) return insideRepo;
+  }
   return change.relPath.includes("/") ? dirname(change.relPath) : "";
 }
 
@@ -1126,7 +1273,8 @@ async function changeDiffData(
   kind?: AgentChange["kind"],
 ): Promise<DiffData> {
   const baseLabel = scope === "turn" ? tx("Before Last Turn") : (task.base ?? "Base");
-  const right = task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree";
+  const windowRoot = useProject.getState().project?.root ?? null;
+  const right = isWorktreeSession(task, windowRoot) && task.branch ? branchLabel(task.branch) : "Working tree";
   // A file the task added or deleted has one side only, shown alone.
   const added = kind === "added" || kind === "untracked";
   let left: DiffData["left"];
@@ -1147,6 +1295,10 @@ async function changeDiffData(
         ? { type: "text", text: "", label: right, absent: true }
         : { type: "file", path, label: right },
     title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+    context: agentChangeReviewContextData(task.id, {
+      baseScope: scope === "turn" ? "lastTurn" : "sinceStart",
+      deleted: kind === "deleted",
+    }),
   };
 }
 
@@ -1159,6 +1311,7 @@ function recordedChangeDiffData(task: Pick<AgentTask, "id">, path: string): Diff
     left: { type: "agentBase", task: task.id, label: baseLabel, beforeTask: true },
     right: { type: "file", path, label: right },
     title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+    context: agentChangeReviewContextData(task.id, { baseScope: "beforeTask" }),
   };
 }
 
@@ -1288,29 +1441,47 @@ function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
       ? { type: "text", text: "", label: "(deleted)", absent: true }
       : {
           type: "worktree",
-          label: task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree",
+          label:
+            isWorktreeSession(task, useProject.getState().project?.root ?? null) && task.branch
+              ? branchLabel(task.branch)
+              : "Working tree",
         };
-  return { path: change.path, left, right };
+  return {
+    path: change.path,
+    left,
+    right,
+    context: agentChangeReviewContextData(task.id, { baseScope: "head", deleted: change.kind === "deleted" }),
+  };
 }
 
-/** Registration needed before a diff reads revisions inside the task's own worktree. */
-async function ensureTaskRepo(task: DiffTask) {
+/** Registration needed before a diff reads revisions inside the task's own or nested worktree. */
+async function ensureTaskRepo(task: DiffTask, extraRepos?: readonly (string | null | undefined)[]) {
   // A worktree is its own repository, outside the project's: `vcs_file_at` reads it only once
   // it is registered as an external log for this window.
-  if (task.isolation === "worktree") await call(commands.vcsOpenExternalLog(task.cwd)).catch(() => undefined);
+  const windowRoot = useProject.getState().project?.root ?? null;
+  const targets = new Set<string>();
+  if (isWorktreeSession(task, windowRoot)) targets.add(task.cwd);
+  const baseRoot = task.projectRoot ?? windowRoot ?? task.cwd;
+  for (const repo of extraRepos ?? []) {
+    if (repo && !sameFolder(repo, baseRoot)) targets.add(repo);
+  }
+  await Promise.all([...targets].map((repo) => call(commands.vcsOpenExternalLog(repo)).catch(() => undefined)));
 }
 
 /** Diff of a file of one of the task's commits: `parent ↔ commit`. */
 function commitFileDiff(task: DiffTask, commit: AgentCommit, file: AgentChange): DiffData {
-  return commitFileDiffData(
-    {
-      id: commit.id,
-      shortId: commit.shortId,
-      parents: commit.parent ? [commit.parent] : [],
-      repo: task.cwd,
-    },
-    { path: file.relPath, kind: file.kind, oldPath: file.oldPath },
-  );
+  return {
+    ...commitFileDiffData(
+      {
+        id: commit.id,
+        shortId: commit.shortId,
+        parents: commit.parent ? [commit.parent] : [],
+        repo: task.cwd,
+      },
+      { path: file.relPath, kind: file.kind, oldPath: file.oldPath },
+    ),
+    context: agentChangeReviewContextData(task.id, { commit: commit.id, deleted: file.kind === "deleted" }),
+  };
 }
 
 interface MatrixRow {
@@ -1451,6 +1622,16 @@ export function ComparisonChangesView({
     };
   }, [mode, activeAttempt, leftAttempt, rightAttempt, attempts, changesMap]);
 
+  const activeAttemptComments = useAgentDiffComments((s) =>
+    activeAttempt ? (s.comments.get(activeAttempt.id) ?? NO_COMMENTS) : NO_COMMENTS,
+  );
+  const activeAttemptCommentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of activeAttemptComments) {
+      if (matchesDiffScope(c, c.path, null, "sinceStart")) counts.set(c.path, (counts.get(c.path) ?? 0) + 1);
+    }
+    return counts;
+  }, [activeAttemptComments]);
   const attemptOptions = attempts.map((a, idx) => ({
     value: a.id,
     label: `#${idx + 1} · ${attemptDisplayLabel(a)}`,
@@ -1575,6 +1756,19 @@ export function ComparisonChangesView({
               <span className={compareStyles.matrixFileName} title={row.relPath}>
                 {basename(row.relPath)}
               </span>
+              {(() => {
+                const targetPath = mode === "base" && activeAttempt ? matrixRowTarget(row).path : null;
+                const count = targetPath ? (activeAttemptCommentCounts.get(targetPath) ?? 0) : 0;
+                return count > 0 ? (
+                  <span
+                    className={styles.changeComments}
+                    title={count === 1 ? tx("1 comment") : tx("{count} comments").replace("{count}", String(count))}
+                  >
+                    <Icon name="review-comment" size={12} />
+                    {count}
+                  </span>
+                ) : null;
+              })()}
               {row.diverges && (
                 <span className={compareStyles.matrixDiffers}>
                   <T>differs</T>
@@ -1651,6 +1845,7 @@ export function ComparisonChangesView({
         }
         toolbarEnd={
           <>
+            {mode === "base" && activeAttempt && <AgentDiffReviewActions taskId={activeAttempt.id} />}
             {targetForAccept && targetForAccept.isolation === "worktree" && (
               <>
                 {targetForAccept.applied ? (

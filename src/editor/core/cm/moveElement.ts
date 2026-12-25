@@ -13,14 +13,20 @@ const CLOSE = ")]}";
 const NOT_CODE = /String|Comment|Regexp|Char|Template/;
 /** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`). */
 const NOT_LIST = /lifetime|comment/i;
+const COMMENT = /comment/i;
+/** The start of a comment that ends with its line, not `--[[` (Lua) or `#=` (Julia). */
+const LINE_COMMENT = /^(?:\/\/|#(?!=)|--(?!\[=*\[)|['!%;])/;
+const COMMENT_CLOSE = /(?:\*\/|\*\)|-\}|\]=*\]|=#|#>)$/;
 /** Lists longer than this are not scanned. */
 const MAX_SCAN = 20_000;
 
-function inCode(state: EditorState, pos: number): boolean {
+/** Whether a bracket at `pos` counts; one in a stream parser's comment does when the comment reaches `until`. */
+function inCode(state: EditorState, pos: number, until: number): boolean {
   const tree = syntaxTree(state);
   const node = tree.resolveInner(pos, 1);
   // The document node is code even when named like a string (PHP's `Template`).
-  return !tree.length || node.type.isTop || !NOT_CODE.test(node.name);
+  if (!tree.length || node.type.isTop) return true;
+  return !NOT_CODE.test(node.name) && (!COMMENT.test(node.name) || node.to >= until);
 }
 
 /** `[open, close]` offsets of the innermost bracket pair around `pos` that holds a comma list. */
@@ -33,7 +39,7 @@ function enclosingList(state: EditorState, pos: number): [number, number] | null
     const close = CLOSE.indexOf(ch);
     const open = OPEN.indexOf(ch);
     if (close < 0 && open < 0) continue;
-    if (!inCode(state, p)) continue;
+    if (!inCode(state, p, pos)) continue;
     if (close >= 0) stack.push(OPEN[close]!);
     else if (stack.length) {
       if (stack.pop() !== ch) return null;
@@ -48,12 +54,16 @@ function enclosingList(state: EditorState, pos: number): [number, number] | null
 function matchingClose(state: EditorState, open: number, ch: string): number | null {
   const doc = state.doc;
   const want = CLOSE[OPEN.indexOf(ch)]!;
-  const max = Math.min(doc.length, open + MAX_SCAN);
+  const node = syntaxTree(state).resolveInner(open, 1);
+  // A list in a comment ends in it.
+  const comment = COMMENT.test(node.name);
+  const max = Math.min(comment ? node.to : doc.length, open + MAX_SCAN);
+  const until = comment ? open : Infinity;
   let depth = 0;
   for (let p = open + 1; p < max; p++) {
     const c = doc.sliceString(p, p + 1);
-    if (c === ch && inCode(state, p)) depth++;
-    else if (c === want && inCode(state, p)) {
+    if (c === ch && inCode(state, p, until)) depth++;
+    else if (c === want && inCode(state, p, until)) {
       if (depth === 0) return p;
       depth--;
     }
@@ -98,6 +108,49 @@ function angleEnd(state: EditorState, pos: number, to: number): number {
   return -1;
 }
 
+/** `pos` moved over whitespace and comments, no further than `limit`. */
+function skipTrivia(state: EditorState, pos: number, limit: number): number {
+  const side = limit < pos ? -1 : 1;
+  while (pos !== limit) {
+    const node = syntaxTree(state).resolveInner(pos, side);
+    if (/\s/.test(state.sliceDoc(Math.min(pos, pos + side), Math.max(pos, pos + side)))) pos += side;
+    else if (!COMMENT.test(node.name)) break;
+    else pos = side < 0 ? Math.max(node.from, limit) : Math.min(node.to, limit);
+  }
+  return pos;
+}
+
+/** The start of the first line comment in the whitespace and comments between `from` and `to`, or -1. */
+function lineCommentStart(state: EditorState, from: number, to: number): number {
+  // Stream parsers have a node for each line of a block comment.
+  let open = false;
+  for (let pos = from; pos < to;) {
+    const end = Math.min(syntaxTree(state).resolveInner(pos, 1).to, to);
+    if (/\s/.test(state.sliceDoc(pos, pos + 1))) pos++;
+    else {
+      const text = state.sliceDoc(pos, end);
+      if (!open && LINE_COMMENT.test(text)) return pos;
+      open = !COMMENT_CLOSE.test(text);
+      pos = end;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The element between two commas, null when there are only comments. A line comment at the end of a line stays
+ * there: moved along, `b // last` would take the comma after it into the comment. Others belong to the element.
+ */
+function withoutLineComments(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+  const codeFrom = skipTrivia(state, from, to);
+  if (codeFrom === to) return null;
+  const codeTo = skipTrivia(state, to, codeFrom);
+  const before = lineCommentStart(state, from, codeFrom);
+  const after = lineCommentStart(state, codeTo, to);
+  if (before >= 0 && !state.sliceDoc(from, before).includes("\n")) from = state.doc.lineAt(before).to;
+  return { from, to: after < 0 ? to : after };
+}
+
 /** The trimmed top-level elements between `from` and `to`. */
 export function listElements(state: EditorState, from: number, to: number): { from: number; to: number }[] {
   const text = state.sliceDoc(from, to);
@@ -109,10 +162,13 @@ export function listElements(state: EditorState, from: number, to: number): { fr
   let quote: string | null = null;
   let start = 0;
   const push = (end: number) => {
-    const raw = text.slice(start, end);
+    const whole = { from: from + start, to: from + end };
+    const item = inComment ? whole : withoutLineComments(state, whole.from, whole.to);
+    if (!item) return;
+    const raw = state.sliceDoc(item.from, item.to);
     const lead = raw.length - raw.trimStart().length;
     const trimmed = raw.trim();
-    if (trimmed) out.push({ from: from + start + lead, to: from + start + lead + trimmed.length });
+    if (trimmed) out.push({ from: item.from + lead, to: item.from + lead + trimmed.length });
   };
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;

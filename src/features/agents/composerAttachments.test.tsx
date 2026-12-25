@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ProjectInfo } from "@/bindings";
+import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
+import { setMachineRoute } from "@/platform/tauriCore";
 
 const mocks = vi.hoisted(() => ({
   tauri: true,
@@ -10,12 +13,17 @@ const mocks = vi.hoisted(() => ({
   openDialog: vi.fn(),
   invokeLocal: vi.fn(),
   agentStageAttachment: vi.fn(),
+  clipboardFileList: vi.fn(),
+  dragDrop: null as ((event: unknown) => void) | null,
   notify: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
-    onDragDropEvent: () => Promise.resolve(() => {}),
+    onDragDropEvent: (handler: (event: unknown) => void) => {
+      mocks.dragDrop = handler;
+      return Promise.resolve(() => {});
+    },
   }),
 }));
 
@@ -28,6 +36,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       fsProbe: async () => ({ status: "ok", data: null }),
       agentStageAttachment: (...args: unknown[]) => mocks.agentStageAttachment(...args),
+      clipboardFileList: () => mocks.clipboardFileList(),
     },
   };
 });
@@ -80,9 +89,13 @@ beforeEach(() => {
   mocks.tauri = true;
   mocks.remote = false;
   mocks.web = false;
+  setCommandsRunElsewhere(false);
+  setMachineRoute(null);
   mocks.openDialog.mockReset().mockResolvedValue(null);
   mocks.invokeLocal.mockReset().mockResolvedValue(null);
   mocks.agentStageAttachment.mockReset();
+  mocks.clipboardFileList.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  mocks.dragDrop = null;
   mocks.notify.mockReset();
   useProject.setState({ project: { root: "/workspace", trusted: true } as ProjectInfo, settings: null });
   useAgents.setState({
@@ -95,6 +108,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setCommandsRunElsewhere(false);
+  setMachineRoute(null);
+  useFormFactor.setState({ formFactor: "desktop", touch: false });
   cleanup();
 });
 
@@ -122,6 +138,7 @@ describe("Composer Attach File…", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
     expect(screen.queryByRole("menuitem", { name: "Attach Image…" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Reference a File (@)" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
 
     await waitFor(() => {
@@ -213,6 +230,137 @@ describe("Composer Attach File…", () => {
     expect(chip?.getAttribute("title")).toContain("PDF is sent as a file reference");
   });
 
+  describe("files of this computer in a remote window", () => {
+    // The first is a path the remote project also has: still this computer's file.
+    const paths = ["/workspace/notes.md", "/Users/me/spec.pdf"];
+
+    beforeEach(() => {
+      mocks.remote = true;
+      mocks.invokeLocal.mockImplementation((cmd: string, args: { path?: string }) => {
+        if (cmd !== "fs_read_range") return Promise.resolve(null);
+        if (args.path === "/Users/me/folder") return Promise.reject(new Error("Is a directory"));
+        const total = args.path === "/Users/me/huge.bin" ? 26 * 1024 * 1024 : 5;
+        return Promise.resolve({ offset: 0, data: btoa("bytes"), total });
+      });
+      mocks.agentStageAttachment.mockImplementation((_task: unknown, name: string) =>
+        Promise.resolve({ status: "ok", data: { path: `/remote/store/${name}`, name, size: 5, mimeType: null } }),
+      );
+    });
+
+    const renderComposer = () =>
+      render(
+        <Composer
+          id={ID}
+          placeholder="Ask"
+          root="/workspace"
+          projectRoot="/workspace"
+          commands={[]}
+          history={[]}
+          config={[]}
+          onSubmit={vi.fn()}
+        />,
+      ).container;
+
+    const paste = (container: HTMLElement) =>
+      fireEvent.paste(container.querySelector(".cm-content")!, {
+        clipboardData: {
+          files: [new File([], "spec.pdf", { type: "application/pdf" })],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+
+    const expectStaged = () =>
+      waitFor(() => {
+        expect(composerDraft(ID).files.map((f) => [f.path, f.staged])).toEqual([
+          ["/remote/store/notes.md", true],
+          ["/remote/store/spec.pdf", true],
+        ]);
+        expect(composerDraft(ID).text).toBe("");
+      });
+
+    it("uploads pasted files", async () => {
+      mocks.clipboardFileList.mockResolvedValue({ status: "ok", data: paths });
+      paste(renderComposer());
+      await expectStaged();
+      expect(mocks.agentStageAttachment).toHaveBeenCalledWith(null, "spec.pdf", btoa("bytes"));
+      expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it("uploads dropped files", async () => {
+      renderComposer();
+      await waitFor(() => expect(mocks.dragDrop).not.toBeNull());
+      mocks.dragDrop!({ payload: { type: "drop", paths, position: { x: 0, y: 0 } } });
+      await expectStaged();
+    });
+
+    it("reports a folder and a file over the limit, and uploads the rest", async () => {
+      mocks.clipboardFileList.mockResolvedValue({
+        status: "ok",
+        data: ["/Users/me/folder", "/Users/me/huge.bin", "/Users/me/spec.pdf"],
+      });
+      paste(renderComposer());
+      await waitFor(() => expect(composerDraft(ID).files.map((f) => f.rel)).toEqual(["spec.pdf"]));
+      expect(mocks.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
+        ["Cannot attach file", "folder"],
+        ["File too large", "huge.bin is over 25 MB."],
+      ]);
+    });
+  });
+
+  it("opens the local file input instead of the desktop/host dialog on paired mobile clients", async () => {
+    setCommandsRunElsewhere(true);
+    setMachineRoute(() => null);
+    mocks.agentStageAttachment.mockResolvedValue({
+      status: "ok",
+      data: {
+        path: "/host/store/_drafts.attachments/phone-report.pdf",
+        name: "report.pdf",
+        size: 16,
+        mimeType: "application/pdf",
+      },
+    });
+
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Ask"
+        root="/workspace"
+        projectRoot="/workspace"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, "click");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.openDialog).not.toHaveBeenCalled();
+
+    const pdf = new File(["%PDF-1.4\n%%EOF\n"], "report.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdf] } });
+
+    await waitFor(() => {
+      expect(mocks.agentStageAttachment).toHaveBeenCalledWith(null, "report.pdf", expect.any(String));
+      expect(composerDraft(ID).files).toEqual([
+        {
+          path: "/host/store/_drafts.attachments/phone-report.pdf",
+          rel: "report.pdf",
+          attached: true,
+          size: 16,
+          mimeType: "application/pdf",
+          staged: true,
+        },
+      ]);
+    });
+  });
+
   it("shows capability notices for unsupported media types and warns on oversized uploads", () => {
     const caps = {
       images: true,
@@ -261,5 +409,36 @@ describe("Composer Attach File…", () => {
     fireEvent.change(input, { target: { files: [huge] } });
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning", title: "File too large" }));
     expect(mocks.agentStageAttachment).not.toHaveBeenCalled();
+  });
+
+  it("enables autocorrect, sentence capitalization, and predictive text on touch devices while leaving desktop off", () => {
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Ask"
+        root="/workspace"
+        projectRoot="/workspace"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const content = container.querySelector<HTMLElement>(".cm-content")!;
+    expect(content.getAttribute("spellcheck")).toBe("false");
+    expect(content.getAttribute("autocorrect")).toBe("off");
+    expect(content.getAttribute("autocapitalize")).toBe("off");
+    expect(content.getAttribute("writingsuggestions")).toBe("false");
+    expect(content.getAttribute("enterkeyhint")).toBeNull();
+
+    act(() => useFormFactor.setState({ formFactor: "phone", touch: true }));
+    expect(content.getAttribute("spellcheck")).toBe("true");
+    expect(content.getAttribute("autocorrect")).toBe("on");
+    expect(content.getAttribute("autocapitalize")).toBe("sentences");
+    expect(content.getAttribute("writingsuggestions")).toBe("true");
+    expect(content.getAttribute("enterkeyhint")).toBe("send");
+
+    act(() => useProject.setState((s) => ({ ...s, settings: { agents: { sendWith: "modEnter" } } as never })));
+    expect(content.getAttribute("enterkeyhint")).toBe("enter");
   });
 });

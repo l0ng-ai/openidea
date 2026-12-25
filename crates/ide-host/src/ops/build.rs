@@ -326,6 +326,13 @@ pub(super) fn apply_cmake_toolchain_env(
     ide_sdk::env_script::apply_toolchain(env, toolchain)?;
     if name.is_some() && toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
         ide_sdk::msvc::apply_toolchain(env, toolchain)?;
+        if !env.contains_key("CMAKE_GENERATOR")
+            && std::env::var_os("CMAKE_GENERATOR").is_none()
+            && let Some(generator) =
+                env.get("VisualStudioVersion").and_then(|v| ide_run::cmake_toolchain::visual_studio_generator(v))
+        {
+            env.insert("CMAKE_GENERATOR".into(), generator.into());
+        }
     }
     Ok(())
 }
@@ -1120,7 +1127,7 @@ fn cached_maven_sources(
 /// background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 /// Returns the refreshed model, none with `skip_model` (a reload of several members wants only
 /// the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
-/// automatic reload) Maven runs only on the top-level projects whose inputs changed.
+/// automatic reload) a top-level Maven project with the inputs of a recent sync keeps its results.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_sync(

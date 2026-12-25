@@ -102,12 +102,26 @@ impl LogIndex {
         }
         let cg = repo.commit_graph_if_enabled().ok().flatten();
         let db = self.db.clone();
-        let txn = db.as_ref().and_then(|db| db.begin_read().ok());
-        let table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        let mut txn = db.as_ref().and_then(|db| db.begin_read().ok());
+        let mut table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        if table.is_none() {
+            // A fresh database has no table yet: the read transaction can't serve the walk,
+            // and holding it across `flush()` keeps redb from reusing pages.
+            txn = None;
+        }
         let mut stack: Vec<(ObjectId, Option<NodeEntry>)> =
             tips.iter().copied().filter(|id| !self.nodes.contains_key(id)).map(|id| (id, None)).collect();
         let mut visiting: HashSet<ObjectId> = HashSet::new();
         while let Some((id, state)) = stack.pop() {
+            if self.dirty.len() >= MAX_DIRTY_BATCH {
+                // Without a commit-graph the walk stores a record for every commit; a read
+                // transaction held across those writes keeps redb from reusing old pages.
+                drop(table.take());
+                drop(txn);
+                self.flush();
+                txn = db.as_ref().and_then(|db| db.begin_read().ok());
+                table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+            }
             if cancel.is_cancelled() {
                 return Err(ide_core::IdeError::cancelled());
             }
@@ -338,6 +352,11 @@ impl LogIndex {
     /// operation, not per commit.
     pub(crate) fn mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo) {
         let dirty = r.mailmap_dirty.swap(false, std::sync::atomic::Ordering::Acquire);
+        self.load_mailmap(repo, r, dirty);
+    }
+
+    /// [`Self::mailmap`] without taking the watcher's mark, which is for the shared index.
+    pub(crate) fn load_mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo, dirty: bool) {
         let files = r.mailmap_files();
         let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(&files)).collect();
         if dirty || stamp != self.mailmap_stamp {
@@ -699,6 +718,38 @@ mod tests {
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
         assert!(repo.mailmap_changed(&[file]));
         assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_list_leaves_the_log_index_and_its_mailmap_change_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let first = commit(&dir, "a.txt", "first");
+        let second = commit(&dir, "a.txt", "second");
+        let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+        repo.enable_log_index(&tmp.path().join("cache"));
+        let list = crate::LogQuery {
+            range: Some(format!("{first}..HEAD")),
+            list_only: true,
+            limit: 1000,
+            ..Default::default()
+        };
+        let index = repo.log_index.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (done, listed) = std::sync::mpsc::channel();
+            let (repo, list) = (&repo, &list);
+            scope.spawn(move || done.send(repo.log(list).unwrap()));
+            let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
+            // Before the assertions: a list that waits for the index must fail, not hang.
+            drop(index);
+            assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
+        });
+        assert!(
+            repo.mailmap_dirty.load(std::sync::atomic::Ordering::Acquire),
+            "the list took the mailmap change meant for the Log"
+        );
     }
 
     #[test]

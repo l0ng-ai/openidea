@@ -2872,10 +2872,13 @@ impl AutomationService {
         {
             return host.blocking(move || Ok(select(&entries))).await;
         }
-        if let Some(mgr) = local {
-            return host.blocking(move || mgr.read_entries(&task, subagent, select)).await;
+        let agents = match local {
+            Some(mgr) => mgr,
+            None => host.project(window)?.agents.clone(),
+        };
+        if subagent.is_none() {
+            agents.load_history(&task).await?;
         }
-        let agents = host.project(window)?.agents.clone();
         host.blocking(move || agents.read_entries(&task, subagent, select)).await
     }
 

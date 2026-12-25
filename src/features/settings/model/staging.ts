@@ -131,7 +131,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   pagesLoading: false,
 }));
 
-const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
+export const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
 /** Legacy settings page ids redirected into their consolidated targets. */
 const PAGE_ALIASES: Record<string, string> = {
@@ -650,89 +650,103 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
   useSettingsDialog.setState({ saving: true, error: null });
-  const root = useProject.getState().project?.root;
-  if (
-    deps.backend &&
-    root &&
-    changes.some(
-      (c) => c.scope === "project" && (c.key === "projectStructure" || c.key.startsWith("projectStructure.facets")),
-    )
-  ) {
-    try {
-      const ps = validateProjectStructure(stagedValue(initial, "project", "projectStructure"));
-      await createWebDescriptors(root, ps.facets);
-    } catch (e) {
-      useSettingsDialog.setState({ saving: false, error: e instanceof Error ? e.message : String(e) });
-      return false;
-    }
-  }
-  const result = await persistChanges(changes, deps);
-  const { written } = result;
-  let { error } = result;
-  const done = new Set(written);
-  // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
-  if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
-  const base = validateSettings(useProject.getState().settings);
-  useSettingsDialog.setState((st) => ({
-    base,
-    // Written global values right away; the backend's copy follows.
-    globalBase: useProject.getState().project
-      ? changes
-          .filter((c) => c.scope === "global" && done.has(stageKey(c.scope, c.key)))
-          .reduce((g, c) => putAt(g, c.key, c.value), st.globalBase)
-      : base,
-    projectHas: {
-      ...st.projectHas,
-      ...Object.fromEntries(
-        changes
-          .filter((c) => c.scope === "project" && done.has(stageKey(c.scope, c.key)))
-          .map((c) => [c.key, c.value !== null]),
-      ),
-    },
-    staged: Object.fromEntries(
-      Object.entries(st.staged).filter(([id, c]) => !done.has(stageKey(c.scope, c.key)) || initial.staged[id] !== c),
-    ),
-  }));
-  await loadGlobalBase();
-  if (!error) {
-    for (const [id, secret] of secrets) {
-      const current = useSettingsDialog.getState();
-      const config = current.globalBase.ssh.configs.find((c) => c.id === id);
-      // A removed configuration or discarded credential must never be written.
-      if (current.stagedSecrets[id] !== secret) continue;
+  let error: string | null = null;
+  try {
+    const root = useProject.getState().project?.root;
+    if (
+      deps.backend &&
+      root &&
+      changes.some(
+        (c) => c.scope === "project" && (c.key === "projectStructure" || c.key.startsWith("projectStructure.facets")),
+      )
+    ) {
       try {
-        if (config && config.auth !== "openSsh" && deps.backend) {
-          // oxlint-disable-next-line no-await-in-loop -- staged secrets are re-read from live state each iteration; the first failure stops the loop
-          await deps.setSecret(id, secret, config.saveSecret);
+        const ps = validateProjectStructure(stagedValue(initial, "project", "projectStructure"));
+        await createWebDescriptors(root, ps.facets);
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+        return false;
+      }
+    }
+    if (changes.length) {
+      const result = await persistChanges(changes, deps);
+      const { written } = result;
+      error = result.error;
+      const done = new Set(written);
+      // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
+      if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
+      const base = validateSettings(useProject.getState().settings);
+      useSettingsDialog.setState((st) => ({
+        base,
+        // Written global values right away; the backend's copy follows.
+        globalBase: useProject.getState().project
+          ? changes
+              .filter((c) => c.scope === "global" && done.has(stageKey(c.scope, c.key)))
+              .reduce((g, c) => putAt(g, c.key, c.value), st.globalBase)
+          : base,
+        projectHas: {
+          ...st.projectHas,
+          ...Object.fromEntries(
+            changes
+              .filter((c) => c.scope === "project" && done.has(stageKey(c.scope, c.key)))
+              .map((c) => [c.key, c.value !== null]),
+          ),
+        },
+        staged: Object.fromEntries(
+          Object.entries(st.staged).filter(
+            ([id, c]) => !done.has(stageKey(c.scope, c.key)) || initial.staged[id] !== c,
+          ),
+        ),
+      }));
+      if (written.length) {
+        if (secrets.length) await loadGlobalBase();
+        else void loadGlobalBase();
+      }
+    }
+    if (!error) {
+      for (const [id, secret] of secrets) {
+        const current = useSettingsDialog.getState();
+        const config = current.globalBase.ssh.configs.find((c) => c.id === id);
+        // A removed configuration or discarded credential must never be written.
+        if (current.stagedSecrets[id] !== secret) continue;
+        try {
+          if (config && config.auth !== "openSsh" && deps.backend) {
+            // oxlint-disable-next-line no-await-in-loop -- staged secrets are re-read from live state each iteration; the first failure stops the loop
+            await deps.setSecret(id, secret, config.saveSecret);
+          }
+          useSettingsDialog.setState((s) => {
+            const stagedSecrets = { ...s.stagedSecrets };
+            if (stagedSecrets[id] === secret) delete stagedSecrets[id];
+            return { stagedSecrets };
+          });
+        } catch (e) {
+          error = `SSH secret: ${e instanceof Error ? e.message : String(e)}`;
+          break;
         }
-        useSettingsDialog.setState((s) => {
-          const stagedSecrets = { ...s.stagedSecrets };
-          if (stagedSecrets[id] === secret) delete stagedSecrets[id];
-          return { stagedSecrets };
-        });
-      } catch (e) {
-        error = `SSH secret: ${e instanceof Error ? e.message : String(e)}`;
-        break;
       }
     }
-  }
-  if (!error) {
-    for (const [id, change] of external) {
-      if (useSettingsDialog.getState().stagedExternal[id] !== change) continue;
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- each change rechecks live staged state and publishes its applied value before the next
-        const value = await change.apply();
-        useSettingsDialog.setState((s) => {
-          const stagedExternal = { ...s.stagedExternal };
-          if (stagedExternal[id] === change) delete stagedExternal[id];
-          return { stagedExternal, externalApplied: { ...s.externalApplied, [id]: value } };
-        });
-      } catch (e) {
-        error = `${id}: ${e instanceof Error ? e.message : String(e)}`;
-        break;
+    if (!error) {
+      for (const [id, change] of external) {
+        if (useSettingsDialog.getState().stagedExternal[id] !== change) continue;
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- each change rechecks live staged state and publishes its applied value before the next
+          const value = await change.apply();
+          useSettingsDialog.setState((s) => {
+            const stagedExternal = { ...s.stagedExternal };
+            if (stagedExternal[id] === change) delete stagedExternal[id];
+            return { stagedExternal, externalApplied: { ...s.externalApplied, [id]: value } };
+          });
+        } catch (e) {
+          error = `${id}: ${e instanceof Error ? e.message : String(e)}`;
+          break;
+        }
       }
     }
+    return error === null;
+  } catch (e) {
+    error ??= e instanceof Error ? e.message : String(e);
+    return false;
+  } finally {
+    useSettingsDialog.setState({ saving: false, error });
   }
-  useSettingsDialog.setState({ saving: false, error });
-  return error === null;
 }

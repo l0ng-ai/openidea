@@ -264,3 +264,95 @@ describe("python members inserted into a one-line class", () => {
     );
   });
 });
+
+describe("python members inserted at the end of a class", () => {
+  const insert = (body: string[], after: string[], beforeMethods = false) => {
+    const lines = ["class A:", ...body, "", "", ...after];
+    const view = new EditorView({
+      state: EditorState.create({ doc: lines.join("\n"), extensions: indentUnit.of("    ") }),
+    });
+    const text = (indent: string, unit: string) => `${indent}def go(self):\n${indent}${unit}pass`;
+    insertMembers(view, lines, 1, text, [], beforeMethods);
+    return view.state.doc.toString().split("\n");
+  };
+  const method = ["    def f(self):", "        return 1"];
+  const go = ["    def go(self):", "        pass"];
+  const other = ["def other():", "    return 2"];
+
+  it.each([
+    ["a triple quote in a string", ['    QUOTE = \'"""\'', ...method]],
+    ["a triple quote in a comment", ['    # docstrings start with """', ...method]],
+    ["the other triple quote in a docstring", ['    """Not a \'\'\' string."""', ...method]],
+    ["an escaped quote in a docstring", ['    """Ends in \\""""', ...method]],
+    ["a comment left of the body", ["    def f(self):", "        x = 1", "# x = 2", "        return x"]],
+    ["a comment left of the body first", ["# x = 2", ...method]],
+    ["a bracket closed left of the body", ["    SQL = (", "  'a'", ")", ...method]],
+    ["a string continued left of the body", ["    x = 'a\\", "b'", ...method]],
+    ["an expression continued left of the body", ["    x = 1 + \\", "2", ...method]],
+    ["a bracket not closed yet", ["    x = (", ...method]],
+  ])("goes below the whole body with %s", (_, body) => {
+    expect(insert(body, other)).toEqual(["class A:", ...body, "", ...go, "", "", ...other]);
+  });
+
+  it.each([
+    ["a module-level statement", ["    x = ("], ['if __name__ == "__main__":', "    main()"]],
+    ["a decorated function", ["    x = ("], ["@app.route('/')", ...other]],
+    ["f-strings with their own quote inside", ["    def f(self):", '        print(f"{"#" * 10}")'], ["app = A()"]],
+    ["a bracket in such an f-string", ["    def f(self):", '        return f"{s.strip("(")}"'], ["app = A()"]],
+  ])("stays above %s when a bracket looks open", (_, body, after) => {
+    expect(insert(body, after)).toEqual(["class A:", ...body, "", ...go, "", "", ...after]);
+  });
+
+  it("goes before a decorated method below a bracket not closed yet", () => {
+    const body = ["    x = (", "    @property", ...method];
+    expect(insert(body, other, true).slice(1, 6)).toEqual(["    x = (", ...go, "", "    @property"]);
+  });
+
+  it("leaves comments below the class to the code they describe", () => {
+    const after = ["# The other one.", ...other];
+    expect(insert(method, after)).toEqual(["class A:", ...method, "", ...go, "", "", ...after]);
+  });
+
+  it("follows the indentation of the first statement, or of a lone comment", () => {
+    const narrow = ["", "  def go(self):", "      pass"];
+    expect(insert(["# note", "  x = 1"], other).slice(3, 6)).toEqual(narrow);
+    expect(insert(["# note", "  # todo"], other).slice(3, 6)).toEqual(narrow);
+  });
+
+  it("goes before the first method, not before a line of a string", () => {
+    const fields = ["    s = '''", "    def no(self):", "'''"];
+    expect(insert([...fields, ...method], other, true).slice(1, 9)).toEqual([...fields, ...go, "", ...method]);
+  });
+});
+
+describe("python members around strings and comments", () => {
+  it("reads methods outside strings only", () => {
+    const lines = ["class A:", '    """', "    def example(self): ...", '    """', "# old", "    def real(self): ..."];
+    expect(classMembers(lines, 1).map((m) => m.name)).toEqual(["real"]);
+    expect(enclosingClass(lines, 6, true)).toBe(1);
+  });
+
+  it("does not take a docstring line for a class around the methods below", () => {
+    const doc = ['    """Options.', "", '    class Foo: the default."""'];
+    const lines = ["class Real(Base):", ...doc, "    def f(self):", "        return 1"];
+    expect(enclosingClass(lines, 6)).toBe(1);
+  });
+
+  it("never copies half of a decorator, and keeps the others", () => {
+    const lines = [
+      "class A:",
+      "    @abstractmethod",
+      "    @cached(1,",
+      "        2)",
+      "    @staticmethod",
+      "    def f(): ...",
+    ];
+    const [f] = classMembers(lines, 1);
+    expect(f).toMatchObject({ abstract: true, lines: ["@staticmethod", "def f():"] });
+  });
+
+  it("finds a method below a line continued by mistake", () => {
+    const lines = ["class A:", "    x = 1 + \\", "    def f(self): ..."];
+    expect(classMembers(lines, 1).map((m) => m.name)).toEqual(["f"]);
+  });
+});

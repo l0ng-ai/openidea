@@ -171,6 +171,10 @@ interface editor {
     /// `rendered-doc` provider declaration.
     refresh-rendered-docs: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Recompute this plugin's cached tab titles in a trusted project (API 1.26).
+    /// A project-relative path targets one file; none targets all open matching tabs.
+    refresh-tab-titles: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

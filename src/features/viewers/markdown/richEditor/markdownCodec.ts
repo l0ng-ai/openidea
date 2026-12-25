@@ -718,8 +718,47 @@ function serializeTextRun(run: readonly JSONContent[], bracket: string, applied:
   return out;
 }
 
-function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell = false): string {
-  if (!nodes?.length) return "";
+/**
+ * `**Note:**text` is not bold: next to a letter, a delimiter must not have punctuation on its inner side.
+ * Takes that punctuation out of the mark, as `**Note**:text`.
+ */
+function movePunctuationOutside(nodes: readonly JSONContent[]): JSONContent[] {
+  const out: JSONContent[] = [];
+  const marksOf = (node: JSONContent) => (node.marks as MarkSpec[] | undefined) ?? [];
+  const isPlain = (node: JSONContent) => node.type === "text" && !marksOf(node).some((m) => m.type === "code");
+  /** `node` without the marks that end between it and `neighbor`. */
+  const unmarked = (node: JSONContent, neighbor: JSONContent) =>
+    marksOf(node).filter((m) => !(m.type in DELIMITERS) || marksOf(neighbor).some((other) => sameMark(m, other)));
+  const push = (text: string, marks: readonly MarkSpec[]) => {
+    const node = makeTextNode(text, marks);
+    if (node) out.push(node);
+  };
+  for (const node of nodes) {
+    const previous = out.at(-1);
+    if (!previous || !isPlain(previous) || !isPlain(node)) {
+      out.push(node);
+      continue;
+    }
+    const before = previous.text ?? "";
+    const after = node.text ?? "";
+    const closing = /^[^\s\p{P}\p{S}]/u.test(after) ? /[\p{P}\p{S}]+$/u.exec(before)?.[0] : undefined;
+    const opening = /[^\s\p{P}\p{S}]$/u.test(before) ? /^[\p{P}\p{S}]+/u.exec(after)?.[0] : undefined;
+    if (closing && unmarked(previous, node).length < marksOf(previous).length) {
+      out.pop();
+      push(before.slice(0, -closing.length), marksOf(previous));
+      push(closing, unmarked(previous, node));
+      out.push(node);
+    } else if (opening && unmarked(node, previous).length < marksOf(node).length) {
+      push(opening, unmarked(node, previous));
+      push(after.slice(opening.length), marksOf(node));
+    } else out.push(node);
+  }
+  return mergeAdjacentText(out);
+}
+
+function serializeInline(content: readonly JSONContent[] | undefined, inTableCell = false): string {
+  if (!content?.length) return "";
+  const nodes = movePunctuationOutside(content);
   // Code and math are written as they are, and the alt text of an image needs its `]` escaped.
   const closesMath =
     JSON.stringify(nodes).includes("\\\\]") ||

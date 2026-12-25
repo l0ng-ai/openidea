@@ -37,7 +37,8 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-const { _addEditor, dataFileMasks } = await import("@/editor/api");
+const { _addEditor } = await import("@/editor/api");
+const { dataFileMasks } = await import("@/editor/core/cm/languages");
 const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
 const { useProject } = await import("@/platform/project");
 const { fetchUsages } = await import("./usages");

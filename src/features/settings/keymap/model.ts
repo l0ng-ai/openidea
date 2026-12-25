@@ -3,7 +3,12 @@
  * (plugins' default shortcuts count as the preset's), add / remove / reset,
  * conflict detection with `when` overlap, and shortcut search.
  */
-import { shortcutFamilies, shortcutOverride, shortcutParent } from "@/platform/keymaps/shortcutInheritance";
+import {
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "@/platform/keymaps/shortcutInheritance";
 import { allActions, type Action } from "@/platform/actions";
 import { evaluateWhen, type ContextKeys } from "@/platform/context";
 import {
@@ -178,20 +183,22 @@ export function findConflicts(
   actions: readonly Pick<Action, "id" | "title" | "verbatim" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
 ): Conflict[] {
   const b = normalizeBinding(binding);
-  // A parent only dispatches in the contexts of children that still follow it.
-  const scopes = shortcutFamilies.has(actionId)
-    ? actions.filter((a) => shortcutParent(a.id, draft.overrides) === actionId).map((a) => effectiveKeyWhen(a, draft))
-    : [
-        effectiveKeyWhen(
-          actions.find((a) => a.id === actionId),
-          draft,
-          b,
-        ),
-      ];
+  // A parent also dispatches in the contexts of children that still follow it, a group only there.
+  const scopes = actions
+    .filter((a) => shortcutFamilies.has(actionId) && shortcutParent(a.id, draft.overrides) === actionId)
+    .map((a) => effectiveKeyWhen(a, draft));
+  if (!isShortcutGroup(actionId))
+    scopes.push(
+      effectiveKeyWhen(
+        actions.find((a) => a.id === actionId),
+        draft,
+        b,
+      ),
+    );
   const out: Conflict[] = [];
   for (const other of actions) {
     const parent = shortcutParent(other.id, draft.overrides);
-    if (other.id === actionId || shortcutFamilies.has(other.id)) continue;
+    if (other.id === actionId || isShortcutGroup(other.id)) continue;
     if (parent && (parent === actionId || parent === shortcutParent(actionId))) continue;
     for (const ob of resolveBindings(draft, other.id)) {
       const kind = ob === b ? "same" : ob.startsWith(b + " ") || b.startsWith(ob + " ") ? "prefix" : null;

@@ -61,8 +61,15 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
 #[command(trust = always)]
 pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -> IdeResult<bool> {
     let project = host.project(window)?;
+    let open = project.documents.snapshot(doc)?;
+    let copies = [ide_workspace::FileMove { from: open.path.clone(), to: path.clone().into() }];
+    let edit = super::refactor::copy_edits(&project, &copies, Some(open)).await;
+    let sink = host.window_sink(window);
     host.blocking(move || {
         let copied = project.documents.copy_as(doc, &path)?;
+        if copied {
+            super::refactor::update_copies(edit, &sink);
+        }
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);
         }

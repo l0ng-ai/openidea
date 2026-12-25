@@ -19,10 +19,17 @@ import {
   getAction,
   isActionEnabled,
   isActionKeyEnabled,
+  onActionExecuted,
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
-import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
+import {
+  dispatchOverrides,
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -243,6 +250,7 @@ interface MenuShortcutScope {
   ownsEvent(event: Event): boolean;
   reservesKey(event: KeyboardEvent): boolean;
   match(exact: readonly string[], prefixes: readonly string[]): MenuShortcutMatch | undefined;
+  dismiss(): void;
 }
 
 const menuShortcutScopes = new Set<MenuShortcutScope>();
@@ -251,6 +259,27 @@ const menuShortcutScopes = new Set<MenuShortcutScope>();
 export function registerMenuShortcuts(scope: MenuShortcutScope): () => void {
   menuShortcutScopes.add(scope);
   return () => void menuShortcutScopes.delete(scope);
+}
+
+function focusedMenu(e: KeyboardEvent): MenuShortcutScope | undefined {
+  if (e.defaultPrevented) return;
+  for (const scope of menuShortcutScopes) if (scope.ownsEvent(e)) return scope;
+}
+
+function executeKeyboardAction(id: string, arg?: unknown, menu?: MenuShortcutScope): void {
+  let ran = false;
+  const stop =
+    menu &&
+    onActionExecuted((action, _, source) => {
+      if (action === id && source === "keyboard") ran = true;
+    });
+  try {
+    void executeActionFrom("keyboard", id, arg);
+  } finally {
+    stop?.();
+  }
+  // Actions can read the source menu synchronously or wait on the popup they open.
+  if (ran && menu && menuShortcutScopes.has(menu)) menu.dismiss();
 }
 
 /**
@@ -332,7 +361,7 @@ function cachedBindings() {
   // so user overrides win over preset bindings on the same keystroke.
   const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(base).filter(([id]) => !isShortcutGroup(id) && !Object.hasOwn(dispatch, id)),
     ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
@@ -393,7 +422,7 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
   )
     return extensionCache.usable;
   const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
-  for (const id of shortcutFamilies.keys()) delete builtIn[id];
+  for (const id of Object.keys(builtIn).filter(isShortcutGroup)) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -866,9 +895,9 @@ export function shortcutKeyWhen(
 ): string | undefined {
   if (!action.sharedKeyWhen) return action.keyWhen;
   const parent = shortcutParent(action.id);
-  if (!binding || !parent) return action.sharedKeyWhen;
+  if (!binding || !(parent || shortcutFamilies.has(action.id))) return action.sharedKeyWhen;
   const preset = PRESETS[draft.preset];
-  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  const shared = [preset?.[action.id], ...(parent ? [preset?.[parent], draft.overrides[parent]] : [])];
   return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
     ? action.sharedKeyWhen
     : action.keyWhen;
@@ -965,10 +994,10 @@ export function isModifiedCharacter(
   return modifier && typesCharacter(event);
 }
 
-function runIfEnabled(id: string, binding: string): boolean {
+function runIfEnabled(id: string, binding: string, menu?: MenuShortcutScope): boolean {
   const action = actionForShortcut(id, binding);
   if (!action || !isActionKeyEnabled(action)) return false;
-  void executeActionFrom("keyboard", id);
+  executeKeyboardAction(id, undefined, menu);
   return true;
 }
 
@@ -1224,9 +1253,10 @@ export function installKeyboardDispatcher(
       const action = actionForShortcut(id, binding);
       if (!action || !actionEnabledForKey(action, e)) continue;
       return () => {
+        const menu = focusedMenu(e);
         e.preventDefault();
         e.stopPropagation();
-        void executeActionFrom("keyboard", id);
+        executeKeyboardAction(id, undefined, menu?.reservesKey(e) ? undefined : menu);
         reset();
       };
     }
@@ -1253,10 +1283,7 @@ export function installKeyboardDispatcher(
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
     if (!stroke) return;
-    const menu =
-      menuShortcutScopes.size && !restricted && !e.defaultPrevented && (pendingMenu || !pending.length)
-        ? [...menuShortcutScopes].find((scope) => scope.ownsEvent(e))
-        : undefined;
+    const menu = restricted ? undefined : focusedMenu(e);
     const reserved = menu?.reservesKey(e);
     if (pendingMenu && (menu !== pendingMenu || reserved)) reset();
     const chord = pending.length > 0;
@@ -1278,7 +1305,7 @@ export function installKeyboardDispatcher(
     // (Ctrl+Shift+G, then U with Ctrl+Shift down) finishes `Ctrl+Shift+G U`. A binding that
     // names those modifiers itself (`Ctrl+K Ctrl+C`) is matched first.
     const relaxedSeq = chord ? [...pending, withoutModifiersOf(stroke, pending.at(-1)!)].join(" ") : physicalSeq;
-    if (menu && !reserved) {
+    if (menu && !reserved && (pendingMenu || !chord)) {
       const { byBinding, byPrefix } = cachedBindings();
       for (const seq of new Set([
         physicalSeq,
@@ -1377,7 +1404,11 @@ export function installKeyboardDispatcher(
         // same key types a character such as `}`. The action re-inserts it when
         // no provider supports the feature, so typing is not blocked.
         const typedKey = id === "editor.inlineCompletion.trigger" ? typedCharacterOf(e) : undefined;
-        void executeActionFrom("keyboard", id, typedKey !== undefined ? { typedKey } : undefined);
+        executeKeyboardAction(
+          id,
+          typedKey !== undefined ? { typedKey } : undefined,
+          !reserved || chord ? menu : undefined,
+        );
         return;
       }
     }
@@ -1416,8 +1447,9 @@ export function installKeyboardDispatcher(
     if (suspended > 0) return;
     const binding = doubleModifier.keyUp(e);
     if (!binding) return;
+    const menu = focusedMenu(e);
     const ids = idsForBinding(binding);
-    for (const id of ids.reverse()) if (runIfEnabled(id, binding)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, binding, menu)) return;
   };
 
   const onMouseDown = (e: MouseEvent) => {

@@ -19,6 +19,7 @@ import {
   presetBindings,
   registerExtensionBindings,
   registerMenuShortcuts,
+  shortcutLabel,
   strokeOf,
   useKeymap,
   withBindings,
@@ -274,6 +275,55 @@ describe("keymap", () => {
       } finally {
         clearContext("projectViewFocus");
         clearContext("diffEditorFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("moves Show Diff to its new shortcut in every view (#13633)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const duplicates = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "analysis.duplicates.showDiff",
+          title: "Show Diff",
+          when: "activeToolWindow == 'duplicates'",
+          keyWhen: "activeToolWindow == 'duplicates'",
+          run: duplicates,
+        }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+        uninstall = installKeyboardDispatcher(window);
+        setContext("editorTextFocus", true);
+        press("KeyD");
+        expect(diff).not.toHaveBeenCalled();
+
+        useKeymap.setState({ overrides: { "vcs.showDiff": ["Ctrl+F8"] } });
+        for (const id of ["vcs.showDiff", "vcs.log.changes.showDiff", "diff.dirs.showDiff"])
+          expect(shortcutLabel(id)).toBe(formatBinding("Ctrl+F8"));
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        setContext("editorTextFocus", false);
+        setContext("activeToolWindow", "duplicates");
+        press("F8");
+        expect(duplicates).toHaveBeenCalledOnce();
+        expect(diff).toHaveBeenCalledOnce();
+        press("KeyD");
+        expect(duplicates).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("editorTextFocus");
+        clearContext("activeToolWindow");
         dispose.forEach((fn) => fn());
         useKeymap.setState(initial);
       }
@@ -958,13 +1008,14 @@ describe("keymap", () => {
       return event;
     };
 
-    function setup(menuBinding: string, globalBindings: string[]) {
+    function setup(menuBinding: string, globalBindings: string[], when?: string) {
       const global = vi.fn();
       const run = vi.fn();
+      const dismiss = vi.fn();
       const scope = { focused: true };
       useKeymap.setState({ overrides: { "t.menu": [menuBinding], "t.global": globalBindings } });
       release.push(
-        registerAction({ id: "t.global", title: "Global", run: global }),
+        registerAction({ id: "t.global", title: "Global", when, run: global }),
         registerMenuShortcuts({
           ownsEvent: () => scope.focused,
           reservesKey: (e) => e.key === "Escape",
@@ -972,14 +1023,15 @@ describe("keymap", () => {
             if (exact.includes("t.menu")) return run;
             if (prefixes.includes("t.menu")) return "prefix";
           },
+          dismiss,
         }),
         installKeyboardDispatcher(),
       );
-      return { global, run, scope };
+      return { global, run, dismiss, scope };
     }
 
-    it("completes a menu chord ahead of competing globals and swallows a wrong continuation", () => {
-      const { global, run } = setup("Ctrl+K C", ["Ctrl+K", "Ctrl+K Ctrl+C", "Ctrl+X", "Ctrl+Y Ctrl+X"]);
+    it("completes a menu chord ahead of competing globals and dismisses for a completed global chord", () => {
+      const { global, run, dismiss } = setup("Ctrl+K C", ["Ctrl+K", "Ctrl+K Ctrl+C", "Ctrl+X", "Ctrl+Y Ctrl+X"]);
       ctrl("k");
       ctrl("c");
       expect(run).toHaveBeenCalledOnce();
@@ -987,8 +1039,36 @@ describe("keymap", () => {
       expect(ctrl("x").defaultPrevented).toBe(true);
       expect(global).not.toHaveBeenCalled();
       ctrl("y");
+      expect(dismiss).not.toHaveBeenCalled();
       ctrl("x");
       expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the menu when the action registry declines a global match", () => {
+      // Keyboard dispatch supplies this context for popups, while action execution rechecks its own context.
+      setContext("popupOpen", true);
+      try {
+        const { global, dismiss } = setup("Ctrl+F8", ["Ctrl+F9"], "suspendEditorKeys");
+        expect(ctrl("F9").defaultPrevented).toBe(true);
+        expect(global).not.toHaveBeenCalled();
+        expect(dismiss).not.toHaveBeenCalled();
+      } finally {
+        clearContext("popupOpen");
+      }
+    });
+
+    it("dismisses after a global double Shift shortcut", () => {
+      const { global, dismiss } = setup("Ctrl+F8", ["Shift Shift"]);
+      const tap = () => {
+        ctrl("Shift", { ctrlKey: false, shiftKey: true });
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" }));
+      };
+      tap();
+      expect(dismiss).not.toHaveBeenCalled();
+      tap();
+      expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
     });
 
     it("cancels a menu chord on Escape, scope loss and timeout", () => {
