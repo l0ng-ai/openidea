@@ -6473,6 +6473,8 @@
   "Line comment": "行注释",
   "Line comment at first column": "在第一列添加行注释",
   "Line height": "行高",
+  "Line height unit": "行高单位",
+  "Line spacing": "行间距",
   "Line separator": "行分隔符",
   "Line separators": "行分隔符",
   "Line, %": "行，%",
@@ -16119,5 +16121,7 @@
   "Download plugin updates automatically": "自动下载插件更新",
   "Unresolved Django URL reference": "未解析的 Django URL 引用",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "报告 {% url %} 标签中引号内的字面 URL 名称中，项目任何 urls.py 文件都未定义的那些名称。对于命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称，不作提示。",
-  "URL name '{name}' not found": "未找到 URL 名称 '{name}'"
+  "URL name '{name}' not found": "未找到 URL 名称 '{name}'",
+  "px": "px",
+  "× font height": "× 字体高度"
 }
