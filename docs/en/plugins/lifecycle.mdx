@@ -45,6 +45,7 @@ impl Plugin for MyPlugin {
 | `files-changed`                                       | `events`       | Files are created, modified or removed in open projects, debounced (API 1.3)                                            |
 | `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)                                           |
 | `project-tree-expanded`                               | `events`       | Project view folders expanded, and those already open when the plugin subscribes (API 1.21)                             |
+| `index-settled`                                       | `events`       | Project file index startup or a subsequent rescan settled (API 1.27)                                                    |
 | `editor-focused`                                      | `events`       | The focused editor changes                                                                                              |
 | `window-focused`                                      | `events`       | Another window takes the focus, opens or shows another project; also once when the plugin subscribes (API 1.26)         |
 | `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                                                 |
@@ -61,6 +62,8 @@ Subscribe in code with `host::subscribe(EventKind::…)` (it lasts for the sessi
 Events arrive in batches at `Plugin::handle_events`, oldest first, per window. A running plugin gets them within a fraction of a second; an idle one collects them for 2 seconds before it is woken, so frequent events don't keep it alive.
 
 Kinds are strings, so later IDEs can add kinds without changing the API. An IDE refuses a kind it doesn't know with `invalid`; a kind newer than the plugin's SDK arrives as `Event::Other { kind, data }` with JSON data. Match the SDK's event enums with a `_` arm.
+
+API 1.27's `index-settled` is a project-scoped readiness notification, not a completion event for navigation batches. Subscribe with `host::subscribe(EventKind::IndexSettled)` or `activation = ["on-event:index-settled"]` and declare `engines.openidea = "^1.27"`. It runs in a window serving the project (on the owning host for a remote project), with `Event::IndexSettled(IndexSettled { project })`; the wire payload through `Event::Other` is JSON `{project}`, the absolute project root. It reports the latest successful index state after startup or a later foreground rescan or bulk update (the index's existing bulk threshold of at least 200 changed paths in a worker batch); an ordinary file edit, failed or cancelled scan does not report readiness. A subscriber arriving after startup catches up, rapid successful passes may coalesce to the newest settled state, and additional windows of the same project do not duplicate delivery. Closing and reopening the project creates a new index. Use the invoking project's handle for fresh queries.
 
 ## Background work
 

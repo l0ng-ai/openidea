@@ -1,0 +1,14 @@
+id = "test.index-settled"
+name = "Project file index settled fixture"
+version = "0.1.0"
+engines.openidea = "^1.27"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*", "on-event:index-settled"]
+
+[capabilities]
+required = ["storage"]
+optional = ["events", "project.read"]
+
+[[contributes.commands]]
+id = "events"
+title = "Read settled index observations"

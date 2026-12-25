@@ -142,9 +142,12 @@ fn paused_scan_resumes_or_closes_and_ignores_stale_requests() {
         index.set_scan_paused(ide_core::TaskId::next(), false);
         assert!(index.status().scan.unwrap().paused);
         assert!(!index.wait_idle(Duration::from_millis(50)));
+        assert_eq!(index.settled_revision(), None, "paused startup cannot settle");
         assert_eq!(index.status().files, 0);
         if close {
+            let shared = index.shared.clone();
             drop(index);
+            assert_eq!(shared.settled_revision(), None, "cancelled startup cannot settle");
         } else {
             let changed = fx.write("later.rs", "fn later() {}");
             index.update(&[changed], &[]);
@@ -152,8 +155,67 @@ fn paused_scan_resumes_or_closes_and_ignores_stale_requests() {
             assert!(index.wait_idle(WAIT));
             assert_eq!(index.status().files, 2);
             assert!(index.status().scan.is_none());
+            assert!(index.settled_revision().is_some());
         }
     }
+}
+
+#[test]
+fn settled_revision_tracks_successful_scans_but_not_ordinary_updates() {
+    let fx = Fixture::new(&[("first.rs", "fn first() {}")]);
+    let index = fx.open();
+    let startup = index.settled_revision().expect("cold startup settled");
+    assert_eq!(files(&index, "first.rs"), ["first.rs"]);
+    let edited = fx.write("second.rs", "fn second() {}");
+    index.update(&[edited], &[]);
+    assert!(index.wait_idle(WAIT));
+    assert_eq!(index.settled_revision(), Some(startup), "ordinary edits are not scans");
+
+    // A foreground full rescan, then an actual bulk filesystem reindex.
+    let late = fx.write("late.rs", "fn late() {}");
+    index.shared.enqueue(Job::Rescan);
+    assert!(index.wait_idle(WAIT));
+    let rescanned = index.settled_revision().expect("rescan settled");
+    assert!(rescanned > startup);
+    assert_eq!(index.files_named("late.rs"), [late]);
+    let bulk: Vec<_> = (0..250).map(|i| fx.write(&format!("many/{i}.rs"), "fn bulk() {}")).collect();
+    index.update(&bulk, &[]);
+    assert!(index.wait_idle(WAIT));
+    let updated = index.settled_revision().expect("bulk update settled");
+    assert!(updated > rescanned);
+    assert_eq!(index.files_named("249.rs"), [bulk[249].clone()]);
+    std::fs::remove_dir_all(fx.root.join("many")).unwrap();
+    index.update(&[], &[fx.root.join("many")]);
+    assert!(index.wait_idle(WAIT));
+    let removed = index.settled_revision().expect("bulk removal settled");
+    assert!(removed > updated);
+    assert!(index.files_named("249.rs").is_empty());
+    drop(index);
+
+    // New project incarnation, including fast/warm startup, has its own revision.
+    let reopened = fx.open();
+    assert!(reopened.settled_revision().unwrap() > removed);
+}
+
+#[test]
+fn warm_snapshot_reports_its_own_settle_without_a_scan_task() {
+    let f = Fixture::new(&[("warm.rs", "fn ready() {}")]);
+    let first = f.open();
+    let cold = first.settled_revision().unwrap();
+    assert!(first.shared.store.as_ref().unwrap().snapshot_exists());
+    drop(first);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = events.clone();
+    let warm = f.open_with(Arc::new(move |event| captured.lock().push(event)));
+    assert!(warm.settled_revision().unwrap() > cold);
+    assert_eq!(files(&warm, "warm.rs"), ["warm.rs"]);
+    assert!(
+        !events
+            .lock()
+            .iter()
+            .any(|event| matches!(event, IdeEvent::Task { title, done: false, .. } if title == "Indexing")),
+        "warm snapshot must not launch a full scan"
+    );
 }
 
 #[test]
@@ -1099,6 +1161,7 @@ fn unindexed_index_never_scans_or_persists() {
     let st = idx.status();
     assert!(!st.indexing);
     assert_eq!(st.files, 0);
+    assert_eq!(idx.settled_revision(), None, "loose files are never indexed");
     assert!(files(&idx, "a").is_empty());
     idx.mark_recent(&fx.root.join("a.rs"));
     assert!(idx.wait_idle(WAIT));

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Dedicated pool for background indexing and snapshot hydration: queries hold
@@ -108,6 +108,8 @@ pub(crate) struct Shared {
     pub cancelled: AtomicBool,
     /// Non-cached content reads, including binary/unsupported files; used by tests.
     pub parsed: std::sync::atomic::AtomicUsize,
+    /// Most recent successful foreground scan, unique across project incarnations.
+    settled_revision: AtomicU64,
     queue: Mutex<Queue>,
     scan_state: Mutex<Option<IndexScan>>,
     scan_resumed: Condvar,
@@ -148,6 +150,7 @@ impl Shared {
             indexing: AtomicBool::new(true),
             cancelled: AtomicBool::new(false),
             parsed: Default::default(),
+            settled_revision: AtomicU64::default(),
             queue: Mutex::default(),
             scan_state: Mutex::default(),
             scan_resumed: Condvar::new(),
@@ -224,6 +227,22 @@ impl Shared {
             }
         }
         true
+    }
+
+    /// A settled generation is observable only after the worker has drained the work
+    /// already queued for it. Ordinary incremental updates don't create generations.
+    pub(crate) fn settled_revision(&self) -> Option<u64> {
+        let queue = self.queue.lock();
+        if !queue.started || queue.busy || !queue.jobs.is_empty() || self.is_cancelled() {
+            return None;
+        }
+        let revision = self.settled_revision.load(Ordering::Acquire);
+        (revision != 0).then_some(revision)
+    }
+
+    fn mark_settled(&self) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.settled_revision.store(NEXT.fetch_add(1, Ordering::Relaxed), Ordering::Release);
     }
 
     fn emit_state(&self) {
@@ -500,6 +519,7 @@ impl Shared {
         );
         self.indexing.store(false, Ordering::SeqCst);
         self.emit_state();
+        self.mark_settled();
         let recent = store.load_recent_file().unwrap_or_else(|| {
             let recent = store.load_recent();
             let _ = store.save_recent_file(&recent);
@@ -958,6 +978,9 @@ impl Shared {
         self.emit_state();
         if self.is_cancelled() {
             return None;
+        }
+        if task.is_some() {
+            self.mark_settled();
         }
         laps.outcomes.not_processed += total - laps.outcomes.total();
         let counts = ScanCounts {
@@ -1465,6 +1488,10 @@ impl Shared {
             self.prune_excluded(&filter);
         }
         let mut touched = false;
+        // A large filesystem batch (e.g. a branch checkout) can reindex many
+        // files without showing the foreground progress task. Use the same
+        // threshold as a foreground subtree scan; small edits are not settles.
+        let mut changed_count = 0usize;
 
         // Removals first; a path removed then re-created shows up in `changed` too.
         let mut deletes = Vec::new();
@@ -1486,6 +1513,7 @@ impl Shared {
                     if d.remove_without_compact(&path).is_some() {
                         touched = true;
                         removed_any = true;
+                        changed_count += 1;
                         deletes.extend(filter.store_key(&path));
                     } else {
                         gone_dirs.insert(path);
@@ -1523,6 +1551,7 @@ impl Shared {
             if meta.is_dir() {
                 if self.data.read().slot(&path).is_some() && self.write_fair(|d| d.remove(&path).is_some()) {
                     touched = true;
+                    changed_count += 1;
                     deletes.extend(filter.store_key(&path));
                 }
                 let start = files.len();
@@ -1538,6 +1567,7 @@ impl Shared {
         if !gone_dirs.is_empty() {
             let gone = self.remove_trees(&gone_dirs);
             touched |= !gone.is_empty();
+            changed_count = changed_count.saturating_add(gone.len());
             deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
         }
         if !deletes.is_empty() {
@@ -1594,12 +1624,14 @@ impl Shared {
                 self.miscounted.lock().extend(futile.into_iter().map(|(dir, n)| (dir.to_owned(), n)));
                 if !gone.is_empty() {
                     touched = true;
+                    changed_count = changed_count.saturating_add(gone.len());
                     let keys: Vec<String> = gone.iter().filter_map(|p| filter.store_key(p)).collect();
                     self.persist(&[], &keys, false);
                 }
             }
             files.into_iter().zip(prev).filter_map(|(f, h)| h.map(|h| (f, h))).collect()
         };
+        changed_count = changed_count.saturating_add(files.len());
         if !files.is_empty() {
             touched = true;
             for chunk in files.chunks(CHUNK) {
@@ -1624,6 +1656,7 @@ impl Shared {
                     })
                     .collect()
             };
+            changed_count = changed_count.saturating_add(affected.len());
             if !affected.is_empty() {
                 touched = true;
                 for chunk in affected.chunks(CHUNK) {
@@ -1644,6 +1677,9 @@ impl Shared {
             self.persist(&[], &[], true);
             self.emit_state();
             self.schedule_snapshot();
+        }
+        if changed_count >= QUIET_SCAN_FILES && !self.is_cancelled() {
+            self.mark_settled();
         }
     }
 }

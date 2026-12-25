@@ -616,6 +616,37 @@ impl PluginWorkspace for HostWorkspace {
         self.0.upgrade()?.project(window).ok().map(|p| p.root.clone())
     }
 
+    fn settled_indexes(&self) -> Vec<(PathBuf, String, u64)> {
+        let Some(host) = self.0.upgrade() else { return Vec::new() };
+        host.projects()
+            .into_iter()
+            .filter_map(|project| {
+                if project.light {
+                    return None;
+                }
+                let revision = project.index.settled_revision()?;
+                let mut windows = host.windows_for_root(&project.root);
+                host.mcp_reports.most_recently_focused_first(&mut windows);
+                let window = windows.into_iter().find(|w| host.project(w).is_ok_and(|p| Arc::ptr_eq(&project, &p)))?;
+                Some((project.root.clone(), window, revision))
+            })
+            .collect()
+    }
+
+    fn settled_index_of(&self, window: &str, plugin: &str) -> Option<(PathBuf, u64)> {
+        let host = self.0.upgrade()?;
+        let project = host.project(window).ok()?;
+        if project.light {
+            return None;
+        }
+        let plugins = host.plugin_host()?;
+        let plugin = plugins.get(plugin).ok()?;
+        if !plugins.enabled_for_project(&plugin, Some(&project.root)) {
+            return None;
+        }
+        Some((project.root.clone(), project.index.settled_revision()?))
+    }
+
     fn project_windows(&self, root: &Path) -> Vec<String> {
         let Some(host) = self.0.upgrade() else { return Vec::new() };
         let mut windows = host.windows_for_root(root);

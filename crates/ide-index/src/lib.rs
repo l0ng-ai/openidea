@@ -246,6 +246,13 @@ impl ProjectIndex {
         self.shared.set_scan_paused(id, paused);
     }
 
+    /// The last successful startup/foreground rescan or bulk index update, once the index worker is idle.
+    /// Its process-local identity changes across scans and reopenings, but not ordinary
+    /// file updates. LightEdit and cancelled projects never report a revision.
+    pub fn settled_revision(&self) -> Option<u64> {
+        self.shared.settled_revision()
+    }
+
     pub fn status(&self) -> IndexStatus {
         let d = self.shared.data.read();
         IndexStatus {
