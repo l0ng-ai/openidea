@@ -219,6 +219,17 @@ it("carries the operator assignment inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the arrow function braces inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="JSArrowFunctionBracesCanBeRemoved" enabled="true" level="INFORMATION" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:js-arrow-function-braces": { enabled: true, severity: "none" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the Django close tag and broken line comment inspections over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

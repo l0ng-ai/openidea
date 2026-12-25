@@ -9525,5 +9525,8 @@
   "Closing tag without an opening tag": "Closing tag without an opening tag",
   "No opening tag for '{name}'": "No opening tag for '{name}'",
   "Start comment {# without ending #}": "Start comment {# without ending #}",
-  "End comment #} without starting {#": "End comment #} without starting {#"
+  "End comment #} without starting {#": "End comment #} without starting {#",
+  "Redundant braces around arrow function body": "Redundant braces around arrow function body",
+  "Remove braces around arrow function body": "Remove braces around arrow function body",
+  "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.": "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone."
 }

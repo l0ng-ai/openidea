@@ -362,6 +362,9 @@ export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-pro
 /** WebStorm's operator assignment inspection (`editor/lsp/semantic/javascript/operatorAssignment.ts`). */
 export const JS_OPERATOR_ASSIGNMENT_PRODUCER = "js-operator-assignment";
 export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment";
+/** WebStorm's arrow function braces inspection (`editor/lsp/semantic/javascript/arrowFunctionBraces.ts`). */
+export const JS_ARROW_FUNCTION_BRACES_PRODUCER = "js-arrow-function-braces";
+export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-braces";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -849,6 +852,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.",
     defaultLevel: "warning",
     defaultEnabled: false,
+  },
+  {
+    id: JS_ARROW_FUNCTION_BRACES_INSPECTION,
+    suppressId: "JSArrowFunctionBracesCanBeRemoved",
+    producer: JS_ARROW_FUNCTION_BRACES_PRODUCER,
+    name: "Redundant braces around arrow function body",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.",
+    defaultLevel: "none",
   },
   {
     id: DJANGO_CLOSE_TAG_INSPECTION,
