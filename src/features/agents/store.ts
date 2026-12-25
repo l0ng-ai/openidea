@@ -41,6 +41,7 @@ import {
   taskDiffComments,
 } from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
+import { forgetHiddenEdits } from "./hiddenEdits";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
@@ -1384,6 +1385,7 @@ function onEvent(e: AgentEvent) {
       });
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
+      forgetHiddenEdits(e.id);
       closeTaskTabs(e.id);
       break;
     }
