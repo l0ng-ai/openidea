@@ -9372,5 +9372,11 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Convert method to property": "Convert method to property",
+  "Cannot convert '{name}' to a property: its usages could not be searched": "Cannot convert '{name}' to a property: its usages could not be searched",
+  "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call": "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call",
+  "Cannot convert '{name}' to a property: usage at {location} could not be read": "Cannot convert '{name}' to a property: usage at {location} could not be read",
+  "Cannot convert '{name}' to a property: usage at {location} is not in a Python file": "Cannot convert '{name}' to a property: usage at {location} is not in a Python file",
+  "Cannot convert '{name}' to a property: the edit could not be applied": "Cannot convert '{name}' to a property: the edit could not be applied"
 }
