@@ -12372,8 +12372,6 @@ export type EditorSettings_Deserialize = {
 	/**  Colours the rainbow bracket depth cycles through (2–5). */
 	rainbowBracketColors?: number,
 	ligatures?: boolean,
-	/**  Editor › Font: every character of a monospaced font is a whole number of device pixels wide, as in IDEA. */
-	wholePixelWidth?: boolean,
 	/**  Editor › Font and Tools › Terminal › Font: the font pickers list only monospaced fonts. */
 	onlyMonospacedFonts?: boolean,
 	/**  Fallback font for glyphs the main font lacks; empty = none. */
@@ -12443,8 +12441,6 @@ export type EditorSettings_Serialize = {
 	/**  Colours the rainbow bracket depth cycles through (2–5). */
 	rainbowBracketColors: number,
 	ligatures: boolean,
-	/**  Editor › Font: every character of a monospaced font is a whole number of device pixels wide, as in IDEA. */
-	wholePixelWidth: boolean,
 	/**  Editor › Font and Tools › Terminal › Font: the font pickers list only monospaced fonts. */
 	onlyMonospacedFonts: boolean,
 	/**  Fallback font for glyphs the main font lacks; empty = none. */
