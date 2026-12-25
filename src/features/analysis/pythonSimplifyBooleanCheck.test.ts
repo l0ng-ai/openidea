@@ -111,7 +111,7 @@ describe("redundant boolean comparisons", () => {
 });
 
 describe("the inspection in the editor", () => {
-  let facts: PythonFacts = { classes: [], suppressions: [] };
+  let facts: PythonFacts = { classes: [], suppressions: [], shadowings: [] };
   const views: EditorView[] = [];
   const reported = (count = 1) => vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(count), { timeout: 2000 });
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,7 +138,7 @@ describe("the inspection in the editor", () => {
   };
 
   beforeEach(() => {
-    facts = { classes: [], suppressions: [] };
+    facts = { classes: [], suppressions: [], shadowings: [] };
     docPythonFacts.mockReset().mockImplementation(async () => ({ status: "ok" as const, data: facts }));
     useProject.setState({ project: null, settings: null });
   });
@@ -203,6 +203,7 @@ describe("the inspection in the editor", () => {
   it("drops comparisons covered by a # noinspection comment", async () => {
     facts = {
       classes: [],
+      shadowings: [],
       suppressions: [
         { ids: ["PySimplifyBooleanCheck"], range: { start: { line: 0, col: 0 }, end: { line: 3, col: 0 } } },
       ],

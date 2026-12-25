@@ -22,6 +22,7 @@ import { AnalysisDialogHost } from "./dialogs";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
+import { pythonShadowingExtension } from "./pythonShadowing";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
@@ -172,6 +173,7 @@ export function activate(): () => void {
       id: "analysis.python-single-quoted-docstring",
       extensions: pythonSingleQuotedDocstringExtension,
     }),
+    registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

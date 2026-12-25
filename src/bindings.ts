@@ -20335,6 +20335,8 @@ export type PythonFacts = {
 	classes: PythonClassFacts[],
 	/**  `# noinspection` comments, in source order. */
 	suppressions: PythonSuppression[],
+	/**  Names that shadow a binding from an outer scope, in source order. */
+	shadowings: PythonShadowing[],
 };
 
 /**  An import that binds a name: `from module import name`, or `import module` without `name`. */
@@ -20441,6 +20443,15 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
+};
+
+/**  A name that shadows a binding from an enclosing scope. */
+export type PythonShadowing = {
+	name: string,
+	/**  The shadowing identifier (selection range). */
+	selection: Range,
+	/**  The statement or definition the warning belongs to, for `# noinspection`. */
+	statement: Range,
 };
 
 export type PythonStubLinks = {

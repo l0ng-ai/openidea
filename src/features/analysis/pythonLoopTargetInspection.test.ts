@@ -159,7 +159,7 @@ const ctx: EditorDocContext = {
   readOnly: false,
   virtual: false,
 };
-const FACTS: PythonFacts = { classes: [], suppressions: [] };
+const FACTS: PythonFacts = { classes: [], suppressions: [], shadowings: [] };
 const ok = (data: PythonFacts = FACTS) => ({ status: "ok" as const, data });
 const docPythonFacts = vi.spyOn(commands, "docPythonFacts");
 const views: EditorView[] = [];
@@ -268,6 +268,7 @@ describe("the loop target inspection in the editor", () => {
     docPythonFacts.mockResolvedValue(
       ok({
         classes: [],
+        shadowings: [],
         suppressions: [
           {
             ids: ["PyAssignmentToLoopOrWithParameter"],
