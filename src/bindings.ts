@@ -9246,9 +9246,9 @@ export type Commit_Deserialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
@@ -9283,9 +9283,9 @@ export type Commit_Serialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
