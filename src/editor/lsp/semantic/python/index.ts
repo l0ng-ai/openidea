@@ -31,6 +31,7 @@ import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
 import { pythonMethodToPropertyIntentions } from "./methodToProperty";
@@ -103,6 +104,7 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeHintIntentions(view, signal),
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
+        pythonImportStyleIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,
