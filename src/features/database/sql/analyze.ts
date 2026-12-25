@@ -292,6 +292,11 @@ export function analyze(
   // Snowflake `col:path`: the keys of a VARIANT are not in the model.
   const variantPath = driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < nb ? st[pi + 1]!.from : prefix.from);
 
+  // `extract(year from x)` and `a is distinct from b` own their `FROM`; `with d as (delete from t)` does not.
+  const isOperandFrom =
+    (parens.parent[pi] !== block && !isW(st[pi - 1], "DELETE")) ||
+    (isW(st[pi - 1], "DISTINCT") && isW(st[pi - 2], "IS", "NOT"));
+
   let context: SqlContext;
   if (literal) context = { kind: "none" };
   else if (starAt(excludedStar)) {
@@ -301,8 +306,7 @@ export function analyze(
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
-    // The keyword must sit in the caret's block: `extract(year from x)` owns its `FROM`.
-    parens.parent[pi] === block &&
+    !(p.upper === "FROM" && isOperandFrom) &&
     !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };

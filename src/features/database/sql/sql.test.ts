@@ -475,6 +475,16 @@ describe("analysis", () => {
       clause: "select",
     });
     expect(at("select * from (select id from orders|) x").context).toEqual({ kind: "table", join: false });
+    expect(at("select id from users where id is not distinct from |id", "postgres").context.kind).toBe("column");
+  });
+
+  it("keeps tables in parenthesized joins and data-modifying CTEs", () => {
+    expect(at("select * from (users u join |orders o on o.user_id = u.id)").context).toEqual({
+      kind: "table",
+      join: true,
+    });
+    for (const sql of ["delete from |", "insert into |", "update |"])
+      expect(at(`with x as (${sql}) select 1`, "postgres").context).toEqual({ kind: "table", join: false });
   });
 
   it("resolves aliases, CTEs, derived tables and enclosing queries", () => {
