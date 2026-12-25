@@ -5,6 +5,7 @@ import { onIndexListChanged } from "@/platform/indexState";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { forgetTemplates, isTemplateSource, templateCompletionExtension, templateNavigation } from "./templates";
+import { jinjaTemplateInspectionExtension } from "./templateInspections";
 
 export function activate(): () => void {
   const disposers = [
@@ -19,6 +20,7 @@ export function activate(): () => void {
       return match && { ...match, from: base + match.from, to: base + match.to };
     }),
     registerEditorContribution({ id: "jinja.templateNames", extensions: templateCompletionExtension }),
+    registerEditorContribution({ id: "jinja.templateInspections", extensions: jinjaTemplateInspectionExtension }),
     onIdeEvent("fsChanged", (e) => {
       if ([...e.created, ...e.removed].some((p) => /[\\/]templates([\\/]|$)/.test(String(p)))) forgetTemplates();
     }),

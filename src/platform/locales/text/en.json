@@ -9372,5 +9372,7 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Unresolved Jinja2 template reference": "Unresolved Jinja2 template reference",
+  "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.": "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder."
 }

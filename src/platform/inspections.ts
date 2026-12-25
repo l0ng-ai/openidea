@@ -311,6 +311,10 @@ export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-d
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
 export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-template";
 
+/** Jinja2 template names in `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` that resolve to no template (`features/jinja/templateInspections.ts`). */
+export const JINJA_MISSING_TEMPLATE_PRODUCER = "jinja-missing-template";
+export const JINJA_MISSING_TEMPLATE_INSPECTION = "builtin:jinja-missing-template";
+
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
@@ -638,6 +642,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: JINJA_MISSING_TEMPLATE_INSPECTION,
+    producer: JINJA_MISSING_TEMPLATE_PRODUCER,
+    name: "Unresolved Jinja2 template reference",
+    group: "Django",
+    description:
+      "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.",
+    defaultLevel: "warning",
   },
 ];
 

@@ -8,9 +8,10 @@
 import { EditorState, type Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { invalidateNavigationProviders, type EditorDocContext, type NavigationMatch } from "@/editor/api";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, IpcError } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { editorService } from "@/workbench/contributions";
 
 /** How far back a tag or call may begin before its string. */
 const LOOKBACK = 400;
@@ -48,6 +49,36 @@ const ASSIGNED = new RegExp(`(?:\\b${DJANGO_NAME}|(?:^|[\\n(,])\\s*${DJANGO_NAME
 
 export const isTemplateSource = (language: string) =>
   language === "jinja" || language === "jinja-html" || language === "python";
+
+/** Whether `name` is a relative template name that may be created under `templates/`. */
+export function isTemplateName(name: string): boolean {
+  if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0")) return false;
+  if (/^[A-Za-z]:/.test(name)) return false;
+  return !name.split("/").includes("..");
+}
+
+/** The project's `templates/<name>` path, or null for a name that may not be created there. */
+export function createTemplatePath(root: string, name: string): string | null {
+  if (!isTemplateName(name)) return null;
+  const base = ipcPath(root).replace(/\/+$/, "");
+  return base ? `${base}/templates/${name}` : null;
+}
+
+/** Creates `<root>/templates/<name>` empty and opens it. */
+export async function createTemplate(root: string, name: string): Promise<string> {
+  const path = createTemplatePath(root, name);
+  if (!path) throw new Error(`Invalid template name: ${name}`);
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  try {
+    await call(commands.fsCreateDir(dir));
+  } catch (e) {
+    if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
+  }
+  await call(commands.fsCreateFile(path));
+  emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
+  await editorService().openFile(path, { focus: true });
+  return path;
+}
 
 /** Whether a string opening right after `before` names a template. */
 const namesTemplate = (language: string, before: string) => {
