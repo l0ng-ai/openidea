@@ -78,15 +78,15 @@ function spread<T>(tops: Array<[T, string]>, below: Map<T, Array<{ to: T; space:
 /** Up to the name: `reverse(`, `reverse(viewname=`, `redirect(to=`. */
 const CALL = /\b(?:(?:reverse|reverse_lazy)\(\s*(?:viewname\s*=\s*)?|(?:redirect|resolve_url)\(\s*(?:to\s*=\s*)?)$/;
 
-/** Offset of the bracket closing the one at `open` in the masked source, else -1. */
-function bracketEnd(bare: string, open: number): number {
+/** Offset of the `close` bracket closing the one at `open` in the masked source, else -1. */
+function bracketEnd(bare: string, open: number, close = "]"): number {
   let depth = 0;
   for (let i = open; i < bare.length; i++) {
     const c = bare[i];
     if (c === "[" || c === "(" || c === "{") depth++;
     else if (c === "]" || c === ")" || c === "}") {
       depth--;
-      if (depth === 0) return c === "]" ? i : -1;
+      if (depth === 0) return c === close ? i : -1;
       if (depth < 0) return -1;
     }
   }
@@ -95,7 +95,7 @@ function bracketEnd(bare: string, open: number): number {
 
 /**
  * Whether only whitespace follows the list literal at `from` up to `limit` (the end of its
- * argument), or, without `limit`, up to the end of its logical line (line continuations aside).
+ * argument), or, without `limit`, nothing but `+ static(…)` up to the end of its logical line.
  */
 function listOnly(bare: string, from: number, limit?: number): boolean {
   const end = bracketEnd(bare, from);
@@ -105,20 +105,47 @@ function listOnly(bare: string, from: number, limit?: number): boolean {
     for (; i < limit; i++) if (!/\s/.test(bare[i]!)) return false;
     return true;
   }
-  for (;;) {
-    while (i < bare.length && (bare[i] === " " || bare[i] === "\t" || bare[i] === "\r")) i++;
-    if (bare[i] === "\\" && bare[i + 1] === "\n") i += 2;
-    else if (bare[i] === "\\" && bare[i + 1] === "\r" && bare[i + 2] === "\n") i += 3;
-    else break;
-  }
-  return i >= bare.length || bare[i] === "\n";
+  return onlyStaticFiles(bare, i);
 }
 
-/** A list literal of patterns and nothing else: no `*` unpacking or comprehension inside. */
+const LINE_GAP = String.raw`(?:[ \t\r]|\\\r?\n)*`;
+/** `static(…)` and `staticfiles_urlpatterns()`: their patterns have no names. */
+const STATIC_FILES = new RegExp(`${LINE_GAP}(?:[\\w.]+\\.)?(?:static|staticfiles_urlpatterns)[ \\t]*\\(`, "y");
+const PLUS = new RegExp(`${LINE_GAP}\\+`, "y");
+const LINE_END = new RegExp(`${LINE_GAP}(?:\\n|$)`, "y");
+
+/** Offset after the match of the sticky `pattern` at `at`, else -1. */
+function matchEnd(pattern: RegExp, text: string, at: number): number {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? pattern.lastIndex : -1;
+}
+
+/** Whether the logical line goes on from `at` with nothing but `+ static(…)`. */
+function onlyStaticFiles(bare: string, at: number): boolean {
+  for (;;) {
+    if (matchEnd(LINE_END, bare, at) >= 0) return true;
+    const plus = matchEnd(PLUS, bare, at);
+    const end = plus < 0 ? -1 : staticFilesEnd(bare, plus);
+    if (end < 0) return false;
+    at = end;
+  }
+}
+
+/** Offset after the `static(…)` call at `at`, else -1. */
+function staticFilesEnd(bare: string, at: number): number {
+  const open = matchEnd(STATIC_FILES, bare, at) - 1;
+  const end = open < 0 ? -1 : bracketEnd(bare, open, ")");
+  return end < 0 ? -1 : end + 1;
+}
+
+/** A call the names are read from: any other (`crud_urls("item")`, `htmx_path(…)`) may define names of its own. */
+const ROUTE = /^(?:path|re_path|url)\s*\(/;
+
+/** A list literal of route calls and nothing else: no `*` unpacking, comprehension or other calls inside. */
 function plainList(code: string, bare: string, from: number, limit?: number): boolean {
   if (bare[from] !== "[" || !listOnly(bare, from, limit)) return false;
   return callArgs(code, bare, from).every(
-    (arg) => !arg.value.startsWith("*") && !/\bfor\b/.test(bare.slice(arg.from, arg.from + arg.value.length)),
+    (arg) => ROUTE.test(arg.value) && !/\bfor\b/.test(bare.slice(arg.from, arg.from + arg.value.length)),
   );
 }
 
@@ -250,7 +277,12 @@ export function parseUrls(path: string, text: string): UrlModule {
     const assigned = [...bare.matchAll(urlHead)];
     const dynamic =
       !assigned.some((m) => !m[2]) ||
-      assigned.some((m) => !m[3] || !plainList(code, bare, m.index! + m[0].length - 1)) ||
+      assigned.some((m) => {
+        const from = m.index! + m[0].length;
+        if (m[3]) return !plainList(code, bare, from - 1);
+        const end = staticFilesEnd(bare, from);
+        return end < 0 || !onlyStaticFiles(bare, end);
+      }) ||
       mutatesList(bare, "urlpatterns");
     if (dynamic) open.push("");
   }
@@ -393,6 +425,8 @@ export function urlNameAt(text: string, offset: number): { name: string; from: n
   return null;
 }
 
+const folder = (path: string) => path.slice(0, path.lastIndexOf("/"));
+
 let cache: Promise<UrlIndex> | null = null;
 /** Whether names were read since they were last forgotten: navigation answered from them. */
 let used = false;
@@ -408,8 +442,10 @@ export function onUrlNamesForgotten(listener: () => void): () => void {
 export function projectUrlIndex(): Promise<UrlIndex> {
   used = true;
   const read = (cache ??= (async () => {
-    const [urls, manage] = await Promise.all(["urls.py", "manage.py"].map((n) => call(commands.findFilesNamed(n))));
-    const manageDirs = manage!.map((p) => String(p).slice(0, -"/manage.py".length));
+    const [urls, manage, ...beside] = await Promise.all(
+      ["urls.py", "manage.py", "wsgi.py", "asgi.py", "settings.py"].map((n) => call(commands.findFilesNamed(n))),
+    );
+    const manageDirs = manage!.map((p) => folder(String(p)));
     const paths = urls!.map(String).filter((p) => !/\/(?:site-packages|node_modules|\.venv|venv)\//.test(p));
     const texts = await Promise.all(
       paths.map((p) =>
@@ -420,11 +456,17 @@ export function projectUrlIndex(): Promise<UrlIndex> {
       ),
     );
     const readFailed = texts.some((text) => text === null);
-    return resolveUrlIndex(
+    const index = resolveUrlIndex(
       paths.map((p, i) => parseUrls(p, texts[i] ?? "")),
       manageDirs,
       readFailed,
     );
+    // A root URLconf in a file of another name (`urls/__init__.py`, `routes.py`) is not read, nor what it includes.
+    const siteDirs = new Set(beside.flat().map((p) => folder(String(p))));
+    const roots = paths.map(folder).filter((dir) => siteDirs.has(dir));
+    const rootsRead =
+      roots.length > 0 && manageDirs.every((dir) => roots.some((r) => r === dir || r.startsWith(`${dir}/`)));
+    return rootsRead ? index : { ...index, openBare: true, complete: false };
   })().catch((): UrlIndex => ({
     names: [],
     openNamespaces: [],

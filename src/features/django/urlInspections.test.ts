@@ -119,6 +119,31 @@ urlpatterns = [path("api/", include((api_patterns, "api"))), path("", v, name="p
     expect(unresolvedUrlNames(PATH, `{% url 'missing' %}`, resolveUrlIndex([]))).toEqual([]);
   });
 
+  it("leaves bare names alone when a pattern list calls another helper", () => {
+    for (const urls of [
+      `urlpatterns = [path("", home, name="home"), htmx_path("x/", v, name="missing")]`,
+      `urlpatterns = [path("", home, name="home"), *crud_urls("item")]`,
+      `urlpatterns = [path("", home, name="home")] + crud_urls("item")`,
+      `urlpatterns = [path("", home, name="home")]\nurlpatterns += static("/m/") + crud_urls("item")`,
+    ])
+      expect(unresolvedUrlNames(PATH, `{% url 'missing' %}`, resolveUrlIndex([parseUrls("/p/urls.py", urls)]))).toEqual(
+        [],
+      );
+  });
+
+  it("reads past static files, whose patterns have no names", () => {
+    for (const urls of [
+      `urlpatterns = [path("", home, name="home")] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)`,
+      `urlpatterns = [\n    path("", home, name="home"),\n]\nif settings.DEBUG:\n    urlpatterns += static("/m/", document_root=ROOT)\n    urlpatterns += staticfiles_urlpatterns()\n`,
+    ]) {
+      const index = resolveUrlIndex([parseUrls("/p/urls.py", urls)]);
+      expect(index.complete).toBe(true);
+      expect(unresolvedUrlNames(PATH, `{% url 'missing' %}{% url 'home' %}`, index).map((p) => p.name)).toEqual([
+        "missing",
+      ]);
+    }
+  });
+
   it("skips empty, unclosed, filtered, dynamic and unusual names", () => {
     const index = shopIndex();
     for (const text of [
@@ -183,7 +208,7 @@ describe("the URL inspection in the editor", () => {
   const reported = () => vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1));
 
   it("warns about an unresolved quoted URL name with its range and message", async () => {
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     mount(`{% url 'missing' %}\n{% url 'home' %}`);
     await reported();
     expect(diagnosticsFor(PATH)).toMatchObject([
@@ -200,23 +225,29 @@ describe("the URL inspection in the editor", () => {
     mount(`{% url 'missing' %}`);
     await wait(450);
     expect(diagnosticsFor(PATH)).toEqual([]);
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1, symbols: 0 });
     await reported();
   });
 
   it("rechecks when a urlconf changes or the URL index is forgotten", async () => {
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     mount(`{% url 'missing' %}`);
     await reported();
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home"), path("x/", v, name="missing")]\n` };
+    files = {
+      "/p/wsgi.py": "",
+      "/p/urls.py": `urlpatterns = [path("", home, name="home"), path("x/", v, name="missing")]\n`,
+    };
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/urls.py"], removed: [] });
     await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
 
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     forgetUrlNames();
     await reported();
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home"), path("x/", v, name="missing")]\n` };
+    files = {
+      "/p/wsgi.py": "",
+      "/p/urls.py": `urlpatterns = [path("", home, name="home"), path("x/", v, name="missing")]\n`,
+    };
     forgetUrlNames();
     await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
   });
@@ -226,6 +257,7 @@ describe("the URL inspection in the editor", () => {
       "/p/api/urls.py": `urlpatterns = [path("", v, name="other")]\n`,
       "/p/back/manage.py": "",
       "/p/back/api/urls.py": `urlpatterns = [path("", v, name="item")]\n`,
+      "/p/back/site/settings.py": "",
       "/p/back/site/urls.py": `urlpatterns = [path("", include("api.urls", "v1"))]\n`,
     };
     mount(`{% url 'v1:other' %}`);
@@ -235,8 +267,19 @@ describe("the URL inspection in the editor", () => {
     await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
   });
 
+  it("reports nothing when the root URLconf is not a urls.py file", async () => {
+    files = {
+      "/p/config/wsgi.py": "",
+      "/p/config/urls/__init__.py": `urlpatterns = [path("", home, name="missing")]\n`,
+      "/p/shop/urls.py": `urlpatterns = [path("", v, name="products")]\n`,
+    };
+    mount(`{% url 'missing' %}`);
+    await wait(450);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
   it("rechecks after an edit", async () => {
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     const view = mount(`{% url 'missing' %}`);
     await reported();
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `{% url 'home' %}` } });
@@ -244,7 +287,7 @@ describe("the URL inspection in the editor", () => {
   });
 
   it("reports nothing when the inspection is off, and checks again when it is turned on", async () => {
-    files = { "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    files = { "/p/wsgi.py": "", "/p/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     const off = { "builtin:django-unresolved-url": { enabled: false } };
     const inspections = { profile: "default", default: off, project: {}, ideProfiles: {}, projectProfiles: {} };
     useProject.setState({ settings: { inspections } as never });

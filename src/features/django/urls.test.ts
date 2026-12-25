@@ -458,6 +458,7 @@ urlpatterns = [path("api/", include((api_patterns, "api")))]
 
   it("marks read failures incomplete and keeps the readable names", async () => {
     ipc.files = {
+      "/p/site/wsgi.py": "",
       "/p/site/urls.py": ROOT,
       "/p/shop/urls.py": SHOP,
       "/p/shop/api/urls.py": API,
@@ -474,7 +475,7 @@ urlpatterns = [path("api/", include((api_patterns, "api")))]
     expect(full).toMatchObject({ readFailed: false, complete: true });
     expect(full.names.map((u) => u.name)).toContain("shop:api:item");
 
-    ipc.files = { "/p/home/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
+    ipc.files = { "/p/home/wsgi.py": "", "/p/home/urls.py": `urlpatterns = [path("", home, name="home")]\n` };
     ipc.unreadable.add("/p/home/urls.py");
     forgetUrlNames();
     const failed = await projectUrlIndex();
