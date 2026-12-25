@@ -261,6 +261,7 @@ struct State {
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
     tab_title_refreshes: Vec<(String, Option<String>)>,
+    inlay_hint_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -936,6 +937,11 @@ impl MockHost {
     /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
     pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().line_marker_refreshes.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_inlay_hints`], in order.
+    pub fn inlay_hint_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().inlay_hint_refreshes.clone()
     }
 
     /// Refresh requests recorded for editor tab titles.
@@ -2402,6 +2408,11 @@ pub mod current {
 
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.inlay_hint_refreshes.push((p.root.clone(), path.map(str::to_owned))));
         Ok(())
     }
 

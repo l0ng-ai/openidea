@@ -36,6 +36,7 @@ import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
 import { pythonMethodToPropertyIntentions } from "./methodToProperty";
+import { pythonTemplateStringIntentions } from "./templateString";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -107,6 +108,7 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
         pythonImportStyleIntentions(view, signal),
+        pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,

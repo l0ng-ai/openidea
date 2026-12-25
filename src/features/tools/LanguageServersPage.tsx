@@ -299,7 +299,7 @@ function ToolTable({
             onClick={() => onSelect(t.name)}
           >
             <Badge dot tone={pending.has(t.name) ? "accent" : STATUS_TONE[t.status]}>
-              {pending.has(t.name) ? tx("New") : STATUS_LABEL[t.status]}
+              {pending.has(t.name) ? tx("New") : tx(STATUS_LABEL[t.status])}
             </Badge>
             <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{t.displayName}</span>
             {!leading && disabled(t) && (
