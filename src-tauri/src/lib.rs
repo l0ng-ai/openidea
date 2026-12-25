@@ -277,7 +277,7 @@ pub fn run() {
         if let Ok(cwd) = std::env::current_dir() {
             let args: Vec<_> = std::env::args().collect();
             match windows::external_launch(&args, &cwd, &state.ssh) {
-                Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", launch),
+                Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", *launch),
                 // Once the projects of the last session are open again.
                 Ok(Some(windows::ExternalLaunch::LinkedFile(_))) => {
                     windows::on_second_instance(app.handle(), args, String::new());

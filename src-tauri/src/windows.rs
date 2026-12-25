@@ -1169,7 +1169,7 @@ pub fn cli_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
 /// What the app's arguments ask for.
 #[derive(Debug, PartialEq)]
 pub enum ExternalLaunch {
-    Launch(Launch),
+    Launch(Box<Launch>),
     /// A link to a local file; the user may have to allow it ([`on_second_instance`] asks).
     LinkedFile(LocalFile),
 }
@@ -1180,11 +1180,11 @@ pub fn external_launch(args: &[String], cwd: &Path, ssh: &ide_ssh::SshManager) -
     let folder = match ide_cli::link::in_args(args.get(1..).unwrap_or_default()).map_err(IdeError::invalid)? {
         Some(Link::Folder(folder)) => folder,
         Some(Link::File(file)) => return Ok(Some(ExternalLaunch::LinkedFile(file))),
-        None => return Ok(cli_launch(args, cwd)?.map(ExternalLaunch::Launch)),
+        None => return Ok(cli_launch(args, cwd)?.map(|launch| ExternalLaunch::Launch(Box::new(launch)))),
     };
     let config = ssh.find_config(&folder.host)?.id;
     let remote = RemoteLaunch { target: RemoteTarget::Ssh { config }, path: folder.path };
-    Ok(Some(ExternalLaunch::Launch(Launch { remote: Some(remote), ..Default::default() })))
+    Ok(Some(ExternalLaunch::Launch(Box::new(Launch { remote: Some(remote), ..Default::default() }))))
 }
 
 /// A positional folder plus `--file` opens that file in its project. Without a folder,
@@ -2461,16 +2461,17 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
     }
     match external_launch(&args, Path::new(&cwd), &app.state::<AppState>().ssh) {
         Ok(Some(ExternalLaunch::LinkedFile(file))) => open_linked_file(app, file),
-        Ok(Some(ExternalLaunch::Launch(Launch { diff: Some(diff), .. }))) => {
-            if let Err(error) = open_diff_files_at(app, *diff, true) {
-                report_cli_error(app, error);
+        Ok(Some(ExternalLaunch::Launch(mut launch))) => {
+            if let Some(diff) = launch.diff.take() {
+                if let Err(error) = open_diff_files_at(app, *diff, true) {
+                    report_cli_error(app, error);
+                }
+                return;
             }
-        }
-        Ok(Some(ExternalLaunch::Launch(launch))) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
             let plan = plan_cli_launch(
-                launch,
+                *launch,
                 &window_holds_with_dormant(app, preferred.as_deref()),
                 cli::opens_in_new_window(&args),
             );
@@ -4791,7 +4792,8 @@ mod tests {
         let launch = |args: &[&str]| external_launch(&s(args), Path::new("/work"), &ssh);
         let remote = RemoteLaunch { target: RemoteTarget::Ssh { config: "ssh-1".into() }, path: "/srv/my app".into() };
         for link in ["openidea://open?ssh=me@devbox&project=/srv/my%20app", "ssh://DevBox/srv/my%20app"] {
-            let expected = ExternalLaunch::Launch(Launch { remote: Some(remote.clone()), ..Default::default() });
+            let expected =
+                ExternalLaunch::Launch(Box::new(Launch { remote: Some(remote.clone()), ..Default::default() }));
             assert_eq!(launch(&["openidea", link]).unwrap(), Some(expected), "{link}");
         }
         for link in [
@@ -4808,7 +4810,8 @@ mod tests {
         assert!(launch(&["openidea", link, "--file", "/etc/hosts"]).is_err());
         assert_eq!(launch(&["openidea"]).unwrap(), None);
         let diff = ["openidea", "diff", "a.txt", "b.txt"];
-        let compared = cli_launch(&s(&diff), Path::new("/work")).unwrap().map(ExternalLaunch::Launch);
+        let compared =
+            cli_launch(&s(&diff), Path::new("/work")).unwrap().map(|launch| ExternalLaunch::Launch(Box::new(launch)));
         assert_eq!(launch(&diff).unwrap(), compared);
         // A file is never launched right away, even one that doesn't exist.
         let root = if cfg!(windows) { "C:/srv" } else { "/srv" };
