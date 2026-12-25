@@ -8,6 +8,7 @@ import {
   fileItem,
   itemWeight,
   TEXT_WEIGHT,
+  TOP_HIT_WEIGHT,
   withoutWildcards,
   matchActions,
   matchOutsideFiles,
@@ -247,6 +248,83 @@ describe("matchActions", () => {
 
   it("returns nothing for an empty query", () => {
     expect(matchActions(actions, "  ", { isEnabled, recent: [] })).toEqual([]);
+  });
+
+  it("ranks an exact abbreviation match as a top hit above title matches", () => {
+    const list = [act("a.one", "Alpha One"), act("a.two", "Create Patch")];
+    const abbrevs = new Map([["cp", ["a.one"]]]);
+    const r = matchActions(list, "cp", {
+      isEnabled,
+      recent: [],
+      abbreviations: (abbr) => abbrevs.get(abbr),
+    });
+    expect(r.map((a) => a.id)).toEqual(["a.one", "a.two"]);
+    expect(r[0]).toMatchObject({ score: TOP_HIT_WEIGHT, indices: [], abbreviation: "cp" });
+    expect(r[1]!.abbreviation).toBeUndefined();
+    expect(r[1]!.indices.length).toBeGreaterThan(0);
+  });
+
+  it("supports several abbreviations per action and a shared abbreviation", () => {
+    const list = [act("a.one", "Alpha One"), act("a.two", "Beta Two")];
+    const abbrevs = new Map([
+      ["cp", ["a.one", "a.two"]],
+      ["picker", ["a.one"]],
+    ]);
+    const lookup = (abbr: string) => abbrevs.get(abbr);
+    expect(
+      matchActions(list, "picker", { isEnabled, recent: [], abbreviations: lookup }).map((a) => [a.id, a.abbreviation]),
+    ).toEqual([["a.one", "picker"]]);
+    expect(
+      matchActions(list, "cp", { isEnabled, recent: [], abbreviations: lookup }).map((a) => [
+        a.id,
+        a.abbreviation,
+        a.score,
+      ]),
+    ).toEqual([
+      ["a.one", "cp", TOP_HIT_WEIGHT],
+      ["a.two", "cp", TOP_HIT_WEIGHT],
+    ]);
+  });
+
+  it("matches abbreviations exactly and case-sensitively, not as substrings", () => {
+    const list = [act("a.one", "Alpha One")];
+    const lookup = (abbr: string) => (abbr === "cp" ? ["a.one"] : undefined);
+    expect(matchActions(list, "cp", { isEnabled, recent: [], abbreviations: lookup })[0]!.score).toBe(TOP_HIT_WEIGHT);
+    expect(matchActions(list, "CP", { isEnabled, recent: [], abbreviations: lookup })).toEqual([]);
+    expect(matchActions(list, "c", { isEnabled, recent: [], abbreviations: lookup })).toEqual([]);
+    expect(matchActions(list, "cp", { isEnabled, recent: [] })).toEqual([]);
+  });
+
+  it("excludes hidden actions even when they have the abbreviation", () => {
+    const list = [act("a.hidden", "Secret Action", { hidden: true })];
+    const lookup = () => ["a.hidden"];
+    expect(matchActions(list, "xx", { isEnabled, recent: [], abbreviations: lookup })).toEqual([]);
+  });
+
+  it("keeps the disabled penalty on an abbreviation top hit", () => {
+    const list = [act("a.disabled", "Alpha One", { when: "editorFocus" })];
+    const lookup = () => ["a.disabled"];
+    const r = matchActions(list, "cp", { isEnabled, recent: [], abbreviations: lookup });
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({
+      id: "a.disabled",
+      enabled: false,
+      abbreviation: "cp",
+      score: TOP_HIT_WEIGHT - 150,
+    });
+    expect(matchActions(list, "cp", { isEnabled, recent: [], abbreviations: lookup, includeDisabled: false })).toEqual(
+      [],
+    );
+  });
+
+  it("keeps the recent-action boost when several actions share an abbreviation", () => {
+    const list = [act("a.one", "Alpha One"), act("a.two", "Beta Two")];
+    const lookup = () => ["a.one", "a.two"];
+    const r = matchActions(list, "cp", { isEnabled, recent: ["a.two"], abbreviations: lookup });
+    expect(r.map((a) => [a.id, a.score])).toEqual([
+      ["a.two", TOP_HIT_WEIGHT + 40],
+      ["a.one", TOP_HIT_WEIGHT],
+    ]);
   });
 });
 

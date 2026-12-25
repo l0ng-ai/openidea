@@ -72,7 +72,11 @@ fn update(root: &Path, remove: impl Fn(&DataSource) -> bool, add: Option<&DataSo
     }
     let mut ranges = vec![];
     if let Some(tables) = doc.get("data-source").and_then(toml_edit::Item::as_array_of_tables) {
-        for (table, source) in tables.iter().zip(&old) {
+        // `old` has no entry for a table with a driver of a newer version.
+        let read = tables
+            .iter()
+            .filter(|table| table.get("driver").and_then(toml_edit::Item::as_str).is_none_or(source::is_known_driver));
+        for (table, source) in read.zip(&old) {
             if remove(source) {
                 spans(table, &text, &mut ranges);
             }
@@ -267,5 +271,39 @@ mod tests {
         db.save_sources(vec![source.clone()]).await.unwrap();
         assert!(db.upsert_plugin_source("plugin", "x", source.clone()).await.is_err());
         assert_eq!(db.sources().unwrap(), [source]);
+    }
+    #[tokio::test]
+    async fn an_entry_of_a_newer_version_does_not_shift_a_plugins_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let db = DbManager::new(
+            root.clone(),
+            tmp.path().join("passwords.json"),
+            tmp.path().join("history.json"),
+            std::sync::Arc::new(ide_ssh::SshManager::new(tmp.path().join("ssh.json"))),
+        );
+        let user = DataSource { id: "user".into(), name: "User".into(), ..Default::default() };
+        db.save_sources(vec![user.clone()]).await.unwrap();
+        let file = project_dir::path(&root, "data-sources.toml");
+        let newer = "[[data-source]]\nid = \"n\"\nname = \"New\"\ndriver = \"futuredb\"\n\n";
+        let original = format!("{newer}{}", std::fs::read_to_string(&file).unwrap());
+        std::fs::write(&file, &original).unwrap();
+
+        db.upsert_plugin_source("a", "x", DataSource { name: "Owned".into(), ..Default::default() }).await.unwrap();
+        assert_eq!(db.sources().unwrap().len(), 2);
+        db.remove_plugin_source("a", "x").await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+        // Saving keeps the entry in its folder too.
+        let folder = source::DbSourceFolder {
+            id: "f".into(),
+            name: "F".into(),
+            sources: vec!["n".into(), "gone".into()],
+            ..Default::default()
+        };
+        source::save_folders(&root, &[folder]).unwrap();
+        db.save_sources(vec![user]).await.unwrap();
+        assert_eq!(source::load_folders(&root).unwrap()[0].sources, ["n"]);
+        assert_eq!(db.skipped_sources().len(), 1);
     }
 }

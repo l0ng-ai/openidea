@@ -33,6 +33,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
+import { abbreviationsFor } from "@/platform/actionAbbreviations";
 import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
 import { PageContext, useSetting } from "../components/context";
 import { DEFAULT_SETTINGS, setAt, validateSettings } from "../model/schema";
@@ -637,6 +638,67 @@ describe("Settings dialog", () => {
       rect.mockRestore();
     },
   );
+
+  it("adds, lists and removes action abbreviations and applies them on OK", async () => {
+    registerAction({ id: "t.abbr", title: "Abbreviated Action", category: "Code", run: () => {} });
+    render(<ContextMenuHost />);
+    const dialog = await openDialog("keymap");
+    const actionRow = () => within(dialog).getByText("Abbreviated Action").closest<HTMLElement>('[role="treeitem"]')!;
+    const stagedAbbreviations = () =>
+      useSettingsDialog.getState().staged["global|actionAbbreviations"]?.value as Record<string, string[]> | undefined;
+
+    fireEvent.doubleClick(actionRow());
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .slice(0, 3)
+        .map((item) => item.textContent),
+    ).toEqual(["Add Keyboard Shortcut", "Add Mouse Shortcut", "Add Abbreviation"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Add Abbreviation" }));
+    const first = await screen.findByRole("dialog", { name: "Abbreviation" });
+    expect(within(first).getByText("Enter new abbreviation:")).toBeInTheDocument();
+    const firstInput = within(first).getByRole("textbox");
+    expect(within(first).getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.change(firstInput, { target: { value: "  aa  " } });
+    expect(within(first).getByRole("button", { name: "OK" })).toBeEnabled();
+    fireEvent.click(within(first).getByRole("button", { name: "OK" }));
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa"] });
+    expect(within(actionRow()).getByText("aa")).toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Abbreviation" }));
+    const second = await screen.findByRole("dialog", { name: "Abbreviation" });
+    const secondInput = within(second).getByRole("textbox");
+    fireEvent.change(secondInput, { target: { value: "cp" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa", "cp"] });
+    expect(within(actionRow()).getByText("cp")).toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Abbreviation" }));
+    const duplicate = await screen.findByRole("dialog", { name: "Abbreviation" });
+    const duplicateInput = within(duplicate).getByRole("textbox");
+    fireEvent.change(duplicateInput, { target: { value: "cp" } });
+    expect(within(duplicate).getByText("The action already has this abbreviation")).toBeInTheDocument();
+    expect(within(duplicate).getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.keyDown(duplicateInput, { key: "Enter" });
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa", "cp"] });
+    fireEvent.click(within(duplicate).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Abbreviation" })).not.toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove Abbreviation 'aa'" }));
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["cp"] });
+    expect(within(actionRow()).queryByText("aa")).not.toBeInTheDocument();
+    expect(within(actionRow()).getByText("cp")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+    });
+    expect(settingsSet).toHaveBeenCalledWith("global", "actionAbbreviations", '{"t.abbr":["cp"]}');
+    expect(abbreviationsFor("t.abbr")).toEqual(["cp"]);
+  });
 
   it("duplicates the keymap from the gear menu and edits the copy", async () => {
     render(<ContextMenuHost />);
