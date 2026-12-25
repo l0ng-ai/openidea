@@ -7,6 +7,34 @@
   border-radius: var(--radius-row);
 }
 
+/* Sync Now and its ▾ read as one control, as the toolbar's split buttons do. */
+.syncSplit {
+  display: inline-flex;
+  align-items: stretch;
+}
+.syncSplit .syncMain {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+/* The main button's right edge is the divider; the chevron closes the other three sides. */
+.syncSplit .syncChevron {
+  width: 28px;
+  height: var(--h-button, 28px);
+  border-radius: 0 var(--radius-control, 4px) var(--radius-control, 4px) 0;
+  box-shadow:
+    inset 0 1px 0 0 var(--border-button),
+    inset 0 -1px 0 0 var(--border-button),
+    inset -1px 0 0 0 var(--border-button);
+}
+.syncSplit .syncChevron:disabled {
+  opacity: 1;
+  color: var(--fg-faint);
+  box-shadow:
+    inset 0 1px 0 0 var(--border),
+    inset 0 -1px 0 0 var(--border),
+    inset -1px 0 0 0 var(--border);
+}
+
 .syncHint {
   color: var(--fg-subtle);
   font-size: var(--fs-small);

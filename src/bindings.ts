@@ -3322,7 +3322,10 @@ export const commands = {
 	 */
 	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 } | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
@@ -9255,9 +9258,9 @@ export type Commit_Deserialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
@@ -9292,9 +9295,9 @@ export type Commit_Serialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
@@ -22226,10 +22229,16 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
-/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+/**
+ *  The user's answer to [`SettingsSyncResult::needs_choice`], or an overwrite chosen in
+ *  Settings Sync, and the repository it is about.
+ */
 export type SettingsSyncAnswer = {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 };
 
