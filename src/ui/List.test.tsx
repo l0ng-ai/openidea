@@ -149,6 +149,26 @@ describe("List", () => {
     expect(scroll).toHaveBeenCalledOnce();
   });
 
+  it("keeps the row chosen with the keyboard while rows scroll under a resting pointer", () => {
+    const rows = Array.from({ length: 5 }, (_, i) => `Item ${i}`);
+    render(<List items={rows} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} hoverSelects />);
+    const row = (i: number) => screen.getByRole("option", { name: `Item ${i}` });
+    const at = { clientX: 40, clientY: 20 };
+    fireEvent.pointerMove(row(1), at);
+    expect(row(1)).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "End" });
+    // WebKit reports a move at the same place when another row scrolls there.
+    fireEvent.pointerMove(row(3), at);
+    expect(row(4)).toHaveAttribute("aria-selected", "true");
+    // Scrolling with the wheel selects the row that comes under the pointer.
+    fireEvent.wheel(row(3), at);
+    fireEvent.pointerMove(row(2), at);
+    expect(row(2)).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "End" });
+    fireEvent.pointerMove(row(3), { clientX: 41, clientY: 20 });
+    expect(row(3)).toHaveAttribute("aria-selected", "true");
+  });
+
   it("keeps the viewport where the user scrolled it while rows stream in (#9124)", () => {
     const rows = (n: number) => Array.from({ length: n }, (_, i) => `Item ${i}`);
     const { rerender } = render(<List items={rows(40)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);

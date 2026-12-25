@@ -1435,7 +1435,12 @@ fn program_started(
     json!({ "processId": pid })
 }
 
-/// One output pipe of the program, decoded as `encoding` (`\r\n` as `\n`; colours are kept).
+/// How long part of a line whose encoding is not known yet waits for the rest of the line.
+const HELD_LINE: Duration = Duration::from_millis(30);
+
+/// One output pipe of the program, decoded as the Run console decodes it: as `encoding`, on
+/// Windows with the system's code page for lines that are not UTF-8 (`\r\n` as `\n`; colours are
+/// kept).
 fn forward_piped_output(
     s: &Session,
     mut reader: impl std::io::Read + Send + 'static,
@@ -1444,33 +1449,66 @@ fn forward_piped_output(
 ) -> std::io::Result<()> {
     let session = s.id;
     let sink = s.owner.sink.clone();
-    let mut decoder = ide_run::OutputDecoder::for_label(encoding);
+    let decoder = ide_run::OutputDecoder::for_pipes(encoding);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
-        let emit = |output: String| {
-            if !output.is_empty() {
-                sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
-            }
-        };
+        decode_piped_output(&rx, decoder, |output| {
+            sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
+        });
+    })?;
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-read-{}", session.0)).spawn(move || {
         let mut buf = vec![0u8; 8192];
-        let mut text = String::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => decoder.decode_into(&buf[..n], &mut text),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     tracing::warn!(%session, "debuggee {category}: {e}");
                     break;
                 }
             }
-            // A `\r` at the end may start a `\r\n`.
-            let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
-            emit(std::mem::replace(&mut text, rest).replace("\r\n", "\n"));
         }
-        text.push_str(&decoder.finish());
-        emit(text.replace("\r\n", "\n"));
     })?;
     Ok(())
+}
+
+/// Emits what arrives on `rx` as text until its sender is gone.
+pub(crate) fn decode_piped_output(
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    mut decoder: ide_run::OutputDecoder,
+    emit: impl Fn(String),
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let emit = |text: String| {
+        let text = text.replace("\r\n", "\n");
+        if !text.is_empty() {
+            emit(text);
+        }
+    };
+    let mut text = String::new();
+    loop {
+        let bytes = if decoder.holds() {
+            rx.recv_timeout(HELD_LINE)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match bytes {
+            Ok(bytes) => decoder.decode_into(&bytes, &mut text),
+            // Nothing more came: show a held prompt.
+            Err(RecvTimeoutError::Timeout) => decoder.release(&mut text),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A `\r` at the end may start a `\r\n`.
+        let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
+        emit(std::mem::replace(&mut text, rest));
+    }
+    text.push_str(&decoder.finish());
+    emit(text);
 }
 
 /// A terminal's cursor position query (DSR). ConPTY sends one when it starts and runs the program

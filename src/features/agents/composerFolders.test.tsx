@@ -662,6 +662,62 @@ describe("Composer current file", () => {
     }
   });
 
+  it("sends the selected lines once and keeps explicit attachments (#13738)", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer("/worktree");
+      const text = "explain @src/main.ts:6-8 and @src/main.ts:12";
+      act(() =>
+        updateComposer(ID, {
+          text,
+          files: [
+            { path: "/worktree/src/main.ts", rel: "src/main.ts" },
+            { path: "/outside/main.ts", rel: "main.ts", attached: true },
+          ],
+        }),
+      );
+      expect(box).toHaveTextContent("6–8");
+      expect(screen.getByTitle("/outside/main.ts")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text,
+        files: ["/worktree/src/main.ts", "/outside/main.ts"],
+        images: [],
+      });
+      expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("restores the open file when switching files or clearing the selection reference", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer();
+      act(() => updateComposer(ID, { files: [{ path: "/p/src/main.ts", rel: "src/main.ts" }] }));
+      typeIn(box, "@src/main.ts:66 explain");
+      const openFile = () => screen.queryByRole("button", { name: "Remove Open File" });
+      expect(openFile()).toBeNull();
+      file.select("/p/test/main.ts");
+      expect(screen.getByTitle("test/main.ts")).toBeInTheDocument();
+      file.select("/p/src/main.ts");
+      expect(openFile()).toBeNull();
+      typeIn(box, "@src/main.ts explain");
+      expect(openFile()).toBeInTheDocument();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/src/main.ts", visible: true, dirty: false },
+      });
+    } finally {
+      file.dispose();
+    }
+  });
+
   it("uses the last open text tab in an agent editor, excluding slash commands", async () => {
     const file = editor(null);
     provideEditorService({

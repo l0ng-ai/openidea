@@ -4,9 +4,10 @@
  * in `editor/lsp`; the two talk only through actions.
  */
 import { alsoInDiff } from "@/editor/lsp/lsp";
+import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { isSwitchingTransport, projectLocation, useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
   registerMenuGroup,
@@ -61,18 +62,19 @@ function useErrorBadge(): number | null {
 }
 
 export function activate(): () => void {
-  let root = useProject.getState().project?.root ?? null;
+  let location = projectLocation(useProject.getState().project?.root);
   const resetProject = () => {
+    forgetInheritanceGraph();
     clearProblems();
     resetUsages();
     resetHierarchy();
   };
-  const unsubProject = useProject.subscribe((s) => {
-    const r = s.project?.root ?? null;
-    if (r !== root) {
-      root = r;
-      resetProject();
-    }
+  const unsubProject = useProject.subscribe((s, prev) => {
+    const from = location;
+    location = projectLocation(s.project?.root);
+    // Another host can have a project at the same path.
+    if (s.project?.root === prev.project?.root && (location === from || isSwitchingTransport())) return;
+    resetProject();
   });
   const unsubRemote = useRemote.subscribe((s, prev) => {
     if (!prev.session) return;

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconButton, Input, Popup, T } from "@/ui";
+import { IconButton, Input, pointerRests, Popup, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { loadSystemFonts, useSystemFonts } from "@/platform/systemFonts";
 import styles from "./FontPicker.module.css";
@@ -165,7 +165,7 @@ export function FontPicker({
               role="option"
               aria-selected={active === index}
               className={styles.option}
-              onMouseMove={() => setActive(index)}
+              onMouseMove={(e) => !pointerRests(e) && setActive(index)}
               onClick={() => choose(font.name)}
             >
               <span>{font.name}</span>
