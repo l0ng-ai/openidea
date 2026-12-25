@@ -39,6 +39,7 @@ import { targetName } from "./remote";
 import { saveEditedConfigs, selectConfig, useRun } from "./store";
 import { blankTemplate, COMPOUND, missingParams, newConfigOfType, templateId, typeFor, typeForConfig } from "./types";
 import { cacheRunTemplates } from "./runTemplates";
+import { globalCargoTestArgs, saveGlobalCargoTestArgs } from "./cargoType";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -162,6 +163,8 @@ function EditConfigsDialog() {
   const [mode, setMode] = useState<"configs" | "templates">("configs");
   const [templates, setTemplates] = useState<RunConfig[] | null>(() => (isTauri() ? null : []));
   const [templatesDirty, setTemplatesDirty] = useState(false);
+  const [savedCargoArgs, setSavedCargoArgs] = useState(globalCargoTestArgs);
+  const [cargoArgs, setCargoArgs] = useState(savedCargoArgs);
   const [extraFolders, setExtraFolders] = useState<Array<{ kind: string; name: string }>>([]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   // "Modify Run Configuration…": the would-be configuration is saved on OK even when unedited.
@@ -306,7 +309,11 @@ function EditConfigsDialog() {
 
   const add = (type: RunConfigTypeContribution) => {
     const folder = selection?.type === "folder" && selection.kind === type.id ? selection.name : null;
-    const c = newConfigOfType(type, draft, templateFor(type.id), folder);
+    let template = templateFor(type.id);
+    if (template?.kind === "cargo" && !template.params?.testArgs?.trim()) {
+      template = { ...template, params: { ...template.params, testArgs: cargoArgs } };
+    }
+    const c = newConfigOfType(type, draft, template, folder);
     setDraft((d) => [...d, c]);
     setSelection({ type: "config", id: c.id });
     setMode("configs");
@@ -413,6 +420,10 @@ function EditConfigsDialog() {
       if (templatesDirty && templates) {
         await call(commands.runSaveTemplates(templates));
         cacheRunTemplates(templates);
+      }
+      if (savedCargoArgs !== cargoArgs) {
+        saveGlobalCargoTestArgs(cargoArgs);
+        setSavedCargoArgs(cargoArgs);
       }
       setRemovedDetectedIds([]);
       setDirty(false);
@@ -543,7 +554,11 @@ function EditConfigsDialog() {
       buttons={[
         { label: "OK", role: "default", disabled: saving || invalid, onClick: () => void save(true) },
         { label: "Cancel", role: "cancel" },
-        { label: "Apply", disabled: !(dirty || templatesDirty) || saving || invalid, onClick: () => void save(false) },
+        {
+          label: "Apply",
+          disabled: !(dirty || templatesDirty || savedCargoArgs !== cargoArgs) || saving || invalid,
+          onClick: () => void save(false),
+        },
       ]}
     >
       <div className={styles.editBody} onKeyDown={onKeyDown}>
@@ -841,6 +856,20 @@ function EditConfigsDialog() {
                     <div className={styles.notice}>
                       <T>New configurations of this type start with these values.</T>
                     </div>
+                    {currentTemplate.kind === "cargo" && (
+                      <Field
+                        label="Global test arguments"
+                        hint="New and gutter tests use the project value below if set."
+                      >
+                        <Input
+                          mono
+                          aria-label="Global test arguments"
+                          placeholder="--nocapture"
+                          value={cargoArgs}
+                          onChange={(e) => setCargoArgs(e.target.value)}
+                        />
+                      </Field>
+                    )}
                     <ConfigForm
                       key={`template:${currentTemplate.kind}`}
                       config={currentTemplate}

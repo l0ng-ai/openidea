@@ -1,4 +1,10 @@
 {
+  "Cargo": "Cargo",
+  "Cargo command": "Cargo command",
+  "Global test arguments": "Global test arguments",
+  "Test arguments": "Test arguments",
+  "New and gutter tests use the project value below if set.": "New and gutter tests use the project value below if set.",
+  "Passed after -- for cargo test.": "Passed after -- for cargo test.",
   "1 comment": "1 comment",
   "Discard all {count} queued comments?": "Discard all {count} queued comments?",
   "Discard Comments": "Discard Comments",
