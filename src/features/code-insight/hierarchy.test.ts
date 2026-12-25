@@ -442,14 +442,15 @@ describe("type hierarchy", () => {
       // The user expands Striped64 before its look-ahead answers.
       const expanded = loadChildren(striped!);
       await vi.waitFor(() => expect(held).toHaveLength(2));
-      held[1]!();
-      await expanded;
+      held[0]!();
+      await vi.waitFor(() => expect(useHierarchy.getState().children.has(striped!.id)).toBe(true));
       const first = useHierarchy.getState().children.get(striped!.id)![0]!;
       prefetchLevel(first);
       await vi.waitFor(() => expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 50)).toHaveLength(1));
-      held[0]!();
-      await vi.waitFor(() => expect(useHierarchy.getState().children.get(striped!.id)![0]).not.toBe(first));
-      // The look-ahead's answer gave the row a new node: its level is not asked again.
+      held[1]!();
+      await expanded;
+      expect(useHierarchy.getState().children.get(striped!.id)![0]).not.toBe(first);
+      // The second answer gave the row a new node: its level is not asked again.
       prefetchLevel(useHierarchy.getState().children.get(striped!.id)![0]!);
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 50)).toHaveLength(1);
