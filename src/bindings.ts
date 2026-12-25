@@ -15238,6 +15238,8 @@ export type InlayHintsSettings = {
 	codeVision?: boolean,
 	/**  Code vision: usages above declarations. */
 	codeVisionUsages?: boolean,
+	/**  Code vision: counts of inheritors, implementations and overrides above declarations. */
+	codeVisionInheritors?: boolean,
 	/**  Code vision: last author of a declaration (VCS blame) beside its usages. */
 	codeVisionAuthor?: boolean,
 	/**  Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere). */
