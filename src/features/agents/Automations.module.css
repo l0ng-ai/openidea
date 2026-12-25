@@ -844,6 +844,13 @@
   font-size: var(--fs-small);
 }
 
+:global([data-agent-custom-chat]) .provenanceBanner {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
+}
+
 .provenanceLeft {
   display: flex;
   align-items: center;
@@ -856,6 +863,8 @@
 .provenanceActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: var(--space-1);
 }
 

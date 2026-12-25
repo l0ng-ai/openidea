@@ -365,7 +365,7 @@ export class SqlResolver {
         (this.driver === "snowflake" && (SNOWFLAKE_NOT_COLUMNS.has(t.upper) || t.upper.startsWith("METADATA$"))))
     )
       return null;
-    // `count(*) n`, `x total`: an alias after an expression.
+    // `count(*) n`, `case … end grp`: an alias after an expression.
     if (
       prev &&
       (prev.kind === "quoted" ||
@@ -373,7 +373,7 @@ export class SqlResolver {
         prev.kind === "string" ||
         isP(prev, ")") ||
         (prev.kind === "word" &&
-          !CLAUSE_WORDS.has(prev.upper) &&
+          (!CLAUSE_WORDS.has(prev.upper) || prev.upper === "END") &&
           !(this.driver === "duckdb" && prev.upper === "QUALIFY")))
     )
       return null;
@@ -518,6 +518,7 @@ export class SqlResolver {
       if (
         (prev.kind === "word" &&
           (prev.upper === "AS" ||
+            prev.upper === "END" ||
             (!CLAUSE_WORDS.has(prev.upper) && !(this.driver === "duckdb" && prev.upper === "QUALIFY")))) ||
         isP(prev, ")") ||
         prev.kind === "number" ||
