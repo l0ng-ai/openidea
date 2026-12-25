@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { clearClipboardHistory, clipboardHistory, recordClipboard } from "@/editor/core/clipboardHistory";
+import { PasteHistoryDialogHost, registerPasteHistoryActions } from "@/editor/core/view/PasteHistoryDialog";
 import { copySourceOf, noteCopySource } from "@/platform/clipboardSource";
 import { EditorView } from "@codemirror/view";
 import { trackEditorCopies } from "./references";
@@ -212,11 +214,17 @@ describe("Composer dropped paths", () => {
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/dir", "/p/src/a.ts"]);
   });
 
-  it("maps project files and folders into the task worktree, rejecting external paths", () => {
+  it("maps project files and folders into the task worktree and attaches external files", () => {
     const box = renderComposer("/worktree");
     drop(box, "/p/src/a.ts\n/p/src/dir/\n/external/a.ts\n/p-other/a.ts\n/p/../external/b.ts\nrelative.ts");
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
-    expect(toPrompt(composerDraft(ID)).files).toEqual(["/worktree/src/a.ts", "/worktree/src/dir"]);
+    expect(toPrompt(composerDraft(ID)).files).toEqual([
+      "/worktree/src/a.ts",
+      "/worktree/src/dir",
+      "/external/a.ts",
+      "/p-other/a.ts",
+      "/p/../external/b.ts",
+    ]);
   });
 
   describe("in a workspace", () => {
@@ -236,11 +244,11 @@ describe("Composer dropped paths", () => {
       ]);
     });
 
-    it("says why a path outside the projects is not added", () => {
+    it("says why a folder outside the projects is not added", () => {
       const notify = vi.fn();
       provideNotificationService({ notify } as never);
       const box = renderComposer();
-      drop(box, "/external/a.ts\n/front/b.ts");
+      drop(box, "/external/lib/\n/front/b.ts");
       expect(textOf(box)).toBe("@front/b.ts ");
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Only files of this window's projects can be referenced" }),
@@ -898,4 +906,40 @@ describe("Composer @ context and symbols", () => {
     expect(textOf(box)).toBe("@src/api/client.ts:12 ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/api/client.ts"]);
   });
+});
+
+it("copies composer text and inserts a chosen history entry at the caret without submitting", async () => {
+  const dispose = registerPasteHistoryActions();
+  clearClipboardHistory();
+  const box = renderComposer();
+  render(<PasteHistoryDialogHost />);
+  const view = EditorView.findFromDOM(box)!;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    act(() => {
+      view.focus();
+      view.dispatch({ changes: { from: 0, insert: "copied text" }, selection: { anchor: 0, head: 11 } });
+    });
+    fireEvent.copy(box, { clipboardData: { clearData() {}, setData() {} } });
+    expect(clipboardHistory()[0]?.text).toBe("copied text");
+    recordClipboard("other");
+    fireEvent.contextMenu(box);
+    const item = useContextMenuStore
+      .getState()
+      .menu?.items.find((entry) => "label" in entry && entry.label === "Paste from History…");
+    expect(item && "run" in item && item.run).toBeTruthy();
+    act(() => {
+      if (item && "run" in item) item.run?.();
+    });
+    fireEvent.click(screen.getByRole("option", { name: /other/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste as Plain Text" }));
+    expect(textOf(box)).toBe("other");
+    expect(composerDraft(ID).text).toBe("other");
+    expect(writeText).toHaveBeenCalledWith("other");
+  } finally {
+    dispose();
+    clearClipboardHistory();
+    useContextMenuStore.setState({ menu: null });
+  }
 });

@@ -748,7 +748,7 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       }
     }
   }
-  return [...routes, ...djangoRoutes(files, stringOf)];
+  return [...routes, ...djangoRoutes(files, stringOf, valueOf)];
 }
 
 export function lineStarts(text: string): number[] {

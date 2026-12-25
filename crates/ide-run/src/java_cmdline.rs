@@ -398,26 +398,8 @@ pub fn file_url(path: &str, dir: bool) -> String {
 pub fn manifest(entries: &[PathBuf]) -> String {
     let urls: Vec<String> = entries.iter().map(|e| file_url(&e.to_string_lossy(), e.is_dir())).collect();
     let mut out = String::from("Manifest-Version: 1.0\r\nCreated-By: OpenIDEA\r\n");
-    out.push_str(&wrap_header(&format!("Class-Path: {}", urls.join(" "))));
+    ide_core::jar_manifest::push_header(&mut out, &format!("Class-Path: {}", urls.join(" ")));
     out.push_str("\r\n");
-    out
-}
-
-/// One manifest header in lines of at most 72 bytes; `line` is ASCII (URLs are percent-encoded).
-fn wrap_header(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    let mut width = 72;
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_at(width.min(rest.len()));
-        if width == 71 {
-            out.push(' ');
-        }
-        out.push_str(head);
-        out.push_str("\r\n");
-        rest = tail;
-        width = 71;
-    }
     out
 }
 

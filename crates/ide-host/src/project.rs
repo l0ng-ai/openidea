@@ -379,6 +379,12 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            lsp.set_requests_blocked_hook(Box::new(move || {
+                settings.read_effective(|s| s.general.block_background_requests)
+            }));
+        }
+        {
+            let settings = settings.clone();
             let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
             let config_dir = self.config_dir.clone();
@@ -1417,7 +1423,7 @@ impl Host {
             sink.clone(),
         );
         notebooks.set_observer(Arc::new(NotebookLspObserver(lsp.clone())));
-        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self));
+        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self), !self.background_requests_blocked());
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &root);
         documents.add_observer(plugin_diagnostics.clone());

@@ -977,8 +977,10 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       // ⌘D duplicates the line inside a text editor, a diff or a preview; Git › Show Diff still
-      // works there. In the Git Log's changed files it shows the commit's diff instead.
-      keyWhen:
+      // works there, and so does a shortcut of the user's own. In the Git Log's changed files it
+      // shows the commit's diff instead.
+      keyWhen: "!vcsLogChangesFocus && !vcsLogRevisionFocus",
+      sharedKeyWhen:
         "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       run: async ({ arg, ctx }) => {
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
