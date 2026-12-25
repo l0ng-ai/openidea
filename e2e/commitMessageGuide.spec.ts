@@ -100,12 +100,17 @@ test("the editor keeps its background when it is narrower than the right margin"
   await openFromTree(page, "build.gradle.kts");
   const content = page.locator(".cm-content").first();
   await expect(content).toBeVisible();
-  const { box, contentWidth, guide, background } = await content.evaluate((el) => {
+  const { box, contentWidth, guide, background, guideColor } = await content.evaluate((el) => {
     const probe = document.createElement("span");
     probe.style.cssText = "position:absolute;visibility:hidden;width:120ch";
     el.append(probe);
     const guide = probe.getBoundingClientRect().width;
     probe.remove();
+    const color = document.createElement("span");
+    color.style.color = "var(--border-right-margin)";
+    el.append(color);
+    const guideColor = getComputedStyle(color).color;
+    color.remove();
     const c = el.getBoundingClientRect();
     const s = el.closest(".cm-scroller")!.getBoundingClientRect();
     return {
@@ -118,12 +123,13 @@ test("the editor keeps its background when it is narrower than the right margin"
       contentWidth: c.width,
       guide,
       background: getComputedStyle(el.closest(".cm-editor")!).backgroundColor,
+      guideColor,
     };
   });
   expect(guide).toBeGreaterThan(contentWidth);
   const png = await page.screenshot({ clip: box, animations: "disabled", scale: "css" });
   // Below the file's last line, near the visible right edge.
-  const painted = await content.evaluate(async (_, png) => {
+  const { painted, edge } = await content.evaluate(async (_, png) => {
     const image = new Image();
     image.src = `data:image/png;base64,${png}`;
     await image.decode();
@@ -132,7 +138,26 @@ test("the editor keeps its background when it is narrower than the right margin"
     canvas.height = image.height;
     const ctx = canvas.getContext("2d")!;
     ctx.drawImage(image, 0, 0);
-    return Array.from(ctx.getImageData(image.width - 8, image.height - 8, 1, 1).data.slice(0, 3));
+    const row = ctx.getImageData(0, image.height - 8, image.width, 1).data;
+    return {
+      painted: Array.from(row.slice((image.width - 8) * 4, (image.width - 8) * 4 + 3)),
+      // The right-margin guide that lies past the content is clamped to the last visible pixel.
+      edge: Array.from({ length: 4 }, (_, i) =>
+        Array.from(row.slice((image.width - 4 + i) * 4, (image.width - 4 + i) * 4 + 3)),
+      ),
+    };
   }, png.toString("base64"));
   expect(painted).toEqual(rgb(background));
+  const guideRgb = rgb(guideColor);
+  const backgroundRgb = rgb(background);
+  const nearGuide = edge.some((pixel) => {
+    let toGuide = 0;
+    let toBackground = 0;
+    for (const [i, value] of pixel.entries()) {
+      toGuide += Math.abs(value - guideRgb[i]!);
+      toBackground += Math.abs(value - backgroundRgb[i]!);
+    }
+    return toGuide < toBackground;
+  });
+  expect(nearGuide).toBe(true);
 });

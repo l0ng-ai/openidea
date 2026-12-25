@@ -238,10 +238,12 @@ export function marginGuides(columns: readonly number[]): Extension {
   if (!cols.length) return [];
   // 1px layers placed by position, not hard colour stops: WebKit paints a band's colour over the
   // whole content once the band ends past its right edge (content narrower than the guide).
+  // A guide past the content's right edge (`100%` = last pixel) stays at the edge, where soft-wrapped
+  // lines break and an unwrapped editor shows its right margin, instead of disappearing (#13785).
   const line = "linear-gradient(var(--border-right-margin, var(--border)), var(--border-right-margin, var(--border)))";
   const style = [
     `background-image: ${cols.map(() => line).join(", ")}`,
-    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${c}ch) 0`).join(", ")}`,
+    `background-position: ${cols.map((c) => `min(calc(${LINE_INSET}px + ${c}ch), 100%) 0`).join(", ")}`,
     "background-size: 1px 100%",
     "background-repeat: no-repeat",
   ].join("; ");
