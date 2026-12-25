@@ -466,18 +466,25 @@ fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option
 }
 
 fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Option<&Path>) -> Vec<BuildStep> {
-    let prefix = module
-        .and_then(|m| {
-            let rel = rel_str(root, m);
-            g.projects.iter().filter(|p| p.dir == rel).map(|p| p.path.clone()).next()
-        })
-        .filter(|p| p != ":")
-        .map(|p| format!("{p}:"))
-        .unwrap_or_default();
+    let project = module.and_then(|m| g.projects.iter().find(|p| p.dir == rel_str(root, m)));
+    let prefix = project.filter(|p| p.path != ":").map(|p| format!("{}:", p.path)).unwrap_or_default();
+    // AGP does not register the Java `classes`/`testClasses` tasks (#13911): build Android
+    // modules through the tasks AGP itself provides.
+    let android = project.map_or_else(|| g.projects.iter().any(|p| p.android), |p| p.android);
     let tasks: Vec<String> = match kind {
-        BuildKind::Build => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
+        BuildKind::Build => {
+            if android {
+                vec![format!("{prefix}assemble")]
+            } else {
+                vec![format!("{prefix}classes"), format!("{prefix}testClasses")]
+            }
+        }
         BuildKind::Rebuild => {
-            vec![format!("{prefix}clean"), format!("{prefix}classes"), format!("{prefix}testClasses")]
+            if android {
+                vec![format!("{prefix}clean"), format!("{prefix}assemble")]
+            } else {
+                vec![format!("{prefix}clean"), format!("{prefix}classes"), format!("{prefix}testClasses")]
+            }
         }
         BuildKind::Artifacts => vec![format!("{prefix}assemble")],
     };
@@ -3162,6 +3169,36 @@ mod tests {
         assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
         assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
         assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
+    }
+
+    #[test]
+    fn gradle_builds_android_modules_with_agp_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("g");
+        write(&root, "settings.gradle", "include 'app'");
+        write(&root, "build.gradle", "");
+        write(&root, "app/build.gradle", "plugins { id 'com.android.application' }");
+        let mut model = crate::load(&root, &tmp.path().join("cache"), None);
+        // The Android flag is set by the sync (`add_unit_test_tasks`).
+        model.gradle[0].projects[1].android = true;
+        let args = |module: Option<&Path>, kind| {
+            super::plan(&root, &model, kind, module, None, None, &CancellationToken::new()).unwrap().steps[0]
+                .args
+                .clone()
+        };
+        let app = root.join("app");
+        // AGP has no `classes`/`testClasses` tasks (#13911): use the tasks AGP provides.
+        assert_eq!(args(Some(&app), BuildKind::Build), ["--console=plain", ":app:assemble"]);
+        assert_eq!(args(Some(&app), BuildKind::Rebuild), ["--console=plain", ":app:clean", ":app:assemble"]);
+        assert_eq!(args(None, BuildKind::Build), ["--console=plain", "assemble"]);
+        // A Java module of the same build keeps the Java tasks.
+        model.gradle[0].projects[1].android = false;
+        let args = |module: Option<&Path>, kind| {
+            super::plan(&root, &model, kind, module, None, None, &CancellationToken::new()).unwrap().steps[0]
+                .args
+                .clone()
+        };
+        assert_eq!(args(Some(&app), BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
     }
 
     #[test]
