@@ -26,6 +26,12 @@ import { templateLoadInspectionExtension } from "./templateLoadInspections";
 import { forgetTemplateLibraries } from "./templatetags";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
+import {
+  djangoStaticCompletionExtension,
+  djangoStaticNavigation,
+  forgetStaticFiles,
+  isStaticFilesChange,
+} from "./staticFiles";
 
 /** What URL names are read from: a manage.py tells which folder modules are imported from. */
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
@@ -90,6 +96,11 @@ export function activate(): () => void {
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
       return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return djangoStaticNavigation(view.state.doc.toString(), offset);
+    }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
@@ -104,6 +115,7 @@ export function activate(): () => void {
       id: "django.templateLoadInspections",
       extensions: templateLoadInspectionExtension,
     }),
+    registerEditorContribution({ id: "django.staticPaths", extensions: djangoStaticCompletionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
@@ -113,6 +125,7 @@ export function activate(): () => void {
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
       if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
+      if (changed.some(isStaticFilesChange)) forgetStaticFiles();
     }),
     // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
     onIndexListChanged(() => {
@@ -122,6 +135,7 @@ export function activate(): () => void {
       forgetTemplates();
       forgetTemplateData();
       forgetTemplateLibraries();
+      forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
     }),
     // Another interpreter for the project.
@@ -135,6 +149,7 @@ export function activate(): () => void {
       forgetTemplates();
       forgetTemplateData();
       forgetTemplateLibraries();
+      forgetStaticFiles();
       resetStubs();
       if (s.project) void checkProject();
     }),
