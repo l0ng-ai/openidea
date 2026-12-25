@@ -5,15 +5,35 @@
 //! after a step over a suspension point, loses every later stop at that breakpoint; while
 //! stepping, breakpoints hit by other coroutines are skipped.
 
+use crate::connection::Connection;
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
+use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub const ADAPTER: &str = "kotlin-lsp";
 /// The `adapterID` its debug server expects in `initialize`.
 pub const DAP_ADAPTER_ID: &str = "intellij_jvm";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether the debug server on `port` refuses every session: since 271.6135 the free
+/// kotlin-server opens one, but answers `attach` and `launch` with "does not support debugging".
+/// Asks with an attach that names no program. The debug server ends with this connection.
+pub async fn refuses_debugging(port: u16) -> bool {
+    let probe = async {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let (reader, writer) = stream.into_split();
+        let (conn, _events) = Connection::start(reader, writer);
+        conn.request("initialize", json!({ "clientID": "openidea", "adapterID": DAP_ADAPTER_ID })).await.ok()?;
+        let refusal = conn.request("attach", json!({})).await.err()?;
+        conn.close();
+        Some(refusal.to_string().contains("does not support debugging"))
+    };
+    tokio::time::timeout(PROBE_TIMEOUT, probe).await.ok().flatten().unwrap_or(false)
+}
 
 /// The path of a `file:` URI, as kotlin-lsp reports some sources (percent-encoded); `None` for
 /// anything else, including a URI naming another host.
@@ -143,5 +163,47 @@ mod tests {
         assert!(quirks.check_thread(4, true, 2).is_ok() && quirks.check_thread(4, true, 7).is_ok());
         quirks.saw_threads(5, [9]);
         assert!(quirks.check_thread(5, true, 2).is_err());
+    }
+
+    /// A debug server that answers `attach` with `message`.
+    async fn debug_server(message: &'static str) -> u16 {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = BufReader::new(reader);
+            loop {
+                let (mut length, mut line) = (0, String::new());
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    if let Some(n) = line.trim().strip_prefix("Content-Length: ") {
+                        length = n.parse().unwrap();
+                    }
+                    line.clear();
+                }
+                if length == 0 {
+                    return;
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let attach = request["command"] == "attach";
+                let reply = json!({
+                    "seq": 1, "type": "response", "request_seq": request["seq"], "command": request["command"],
+                    "success": !attach, "message": if attach { message } else { "" }, "body": {},
+                })
+                .to_string();
+                let _ = writer.write_all(format!("Content-Length: {}\r\n\r\n{reply}", reply.len()).as_bytes()).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_debug_server_that_refuses_every_session_is_told_from_one_that_debugs() {
+        let refuses = "This language server does not support debugging. Run the program without debugging";
+        assert!(refuses_debugging(debug_server(refuses).await).await);
+        assert!(!refuses_debugging(debug_server("Missing required property 'port'").await).await);
     }
 }

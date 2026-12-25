@@ -12914,6 +12914,7 @@
   "This version asks for new permissions. It stays off until you allow them.": "此版本请求了新的权限。在你允许之前它保持停用。",
   "This version has no release notes.": "此版本没有发行说明。",
   "This version is signed with a different key than the installed one, and the publisher's earlier key doesn't vouch for it. Only continue if you know the publisher changed keys.": "此版本的签名密钥与已安装的版本不同，且发布者之前的密钥没有为它背书。只有在确认发布者更换了密钥时才继续。",
+  "This version of kotlin-lsp does not support debugging.": "此版本的 kotlin-lsp 不支持调试。",
   "This version of the JavaScript debugger does not report a page's requests.": "此版本的 JavaScript 调试器不报告页面的请求。",
   "This view is read-only": "此视图为只读",
   "This will reset the current branch head to the selected commit, and update the working tree and the index according to the selected mode:": "这会将当前分支头重置到所选提交，并根据所选模式更新工作树和索引：",
