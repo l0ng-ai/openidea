@@ -199,6 +199,8 @@ describe("plugin project view panes", () => {
     unregister();
     await vi.waitFor(() => expect(store.useProjectTree.getState().mode).toBe("project"));
 
+    store.setViewMode("project");
+    expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify("project"));
     store.setViewMode("projectFiles");
     expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify("projectFiles"));
     dispose.push(panes.registerProjectViewPane({ id, title: "Drop", weight: 10, modifyChildren: async () => null }));

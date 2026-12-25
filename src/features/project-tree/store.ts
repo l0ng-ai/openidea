@@ -871,7 +871,12 @@ export function showSolutionOnFirstOpen() {
  */
 export function setViewMode(mode: ViewMode, persist = true) {
   const s = get();
-  if (!modeAvailable(s, mode) || s.mode === mode) return;
+  if (!modeAvailable(s, mode)) return;
+  if (s.mode === mode) {
+    // Choosing Project while it stands in for a plugin pane that isn't loaded drops that pane.
+    if (persist) writeJson(MODE_KEY, mode);
+    return;
+  }
   cancelExpansion();
   if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
     modeExpanded.set(s.mode, s.expanded);
