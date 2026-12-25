@@ -17,6 +17,12 @@ import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplateNavigation, djangoTemplateUrlCompletionExtension, forgetTemplateData } from "./templates";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
+import {
+  djangoStaticCompletionExtension,
+  djangoStaticNavigation,
+  forgetStaticFiles,
+  isStaticFilesChange,
+} from "./staticFiles";
 
 /** What URL names are read from: a manage.py tells which folder modules are imported from. */
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
@@ -80,6 +86,11 @@ export function activate(): () => void {
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
       return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return djangoStaticNavigation(view.state.doc.toString(), offset);
+    }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
@@ -88,6 +99,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.templateUrls", extensions: djangoTemplateUrlCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
+    registerEditorContribution({ id: "django.staticPaths", extensions: djangoStaticCompletionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
@@ -96,6 +108,7 @@ export function activate(): () => void {
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
+      if (changed.some(isStaticFilesChange)) forgetStaticFiles();
     }),
     // A fresh open races the index: manage.py, urls.py, models.py and templates may be there once indexing ends.
     onIndexListChanged(() => {
@@ -104,6 +117,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
     }),
     // Another interpreter for the project.
@@ -116,6 +130,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetStaticFiles();
       resetStubs();
       if (s.project) void checkProject();
     }),
