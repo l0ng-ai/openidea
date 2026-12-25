@@ -457,7 +457,18 @@ impl Timeline {
             *model = v.as_str().map(str::to_owned);
         }
         if let Some(v) = update.get("context") {
-            *context = if v.is_null() { None } else { serde_json::from_value(v.clone()).ok() };
+            *context = if v.is_null() {
+                None
+            } else {
+                match serde_json::from_value(v.clone()) {
+                    Ok(parsed) => Some(parsed),
+                    // 1.1 Keep the last known context when the agent sends a malformed one.
+                    Err(error) => {
+                        tracing::warn!("subagent {id}: ignoring malformed context {v}: {error}");
+                        *context
+                    }
+                }
+            };
         }
         let mut stopped = false;
         let mut resumed = false;
@@ -814,7 +825,7 @@ fn tail(mut text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AgentImage;
+    use crate::model::{AgentImage, AgentSubagentContext};
     use serde_json::json;
 
     #[test]
