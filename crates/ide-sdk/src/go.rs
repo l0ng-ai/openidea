@@ -258,6 +258,7 @@ pub fn apply_to_debug(
     program_args: &mut Vec<String>,
     extra_json: &mut Option<String>,
     tags: &GoBuildTags,
+    elevated: bool,
 ) -> ide_core::IdeResult<()> {
     let mut extra: Value = extra_json
         .as_deref()
@@ -297,6 +298,12 @@ pub fn apply_to_debug(
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             merge_flags(&mut args, &flags);
+        }
+        if elevated && !args.iter().any(|arg| arg == "-buildvcs=false") {
+            // An elevated Delve can run Go as another user (root on Unix): git refuses the user's
+            // repository as "dubious ownership" during VCS stamping, so skip VCS metadata for
+            // this debug build.
+            args.push("-buildvcs=false".into());
         }
         resolve_debug_target(program, env, &mut extra, &mut args)?;
         if let Some(files) = extra.get("__goFiles").and_then(Value::as_array) {
@@ -363,12 +370,12 @@ mod command_tests {
         };
         let mut program = None;
         let mut extra = launch("example.com/debugtargets/a");
-        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.join("a").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert!(value.get("__goTargets").is_none());
         let error =
-            apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut launch("./..."), &GoBuildTags::default())
+            apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut launch("./..."), &GoBuildTags::default(), false)
                 .unwrap_err();
         assert!(error.to_string().contains("requires one package"), "{error}");
         std::fs::write(root.join("main.go"), "package main\nfunc main(){helper()}\n").unwrap();
@@ -377,7 +384,7 @@ mod command_tests {
             json!({"mode":"debug","__goBuildDir":root,"__goTargets":["main.go","helper.go"],"__goToolArgs":[]})
                 .to_string(),
         );
-        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.join("main.go").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -457,7 +464,7 @@ mod command_tests {
         let mut args = vec!["-test.run".into(), "^TestChosen$".into(), "-test.skip=Old".into()];
         let mut extra =
             Some(json!({"mode":"test","__goToolArgs":[],"__goFiles":[program.as_ref().unwrap()]}).to_string());
-        apply_to_debug(&mut env, &mut program, &mut args, &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut args, &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.to_str());
         assert_eq!(args, ["-test.skip", "Old|^(TestOther)$", "-test.run", "^TestChosen$"]);
         let extra: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
@@ -485,12 +492,12 @@ mod command_tests {
         let mut env = BTreeMap::from([("GOOS".into(), "darwin".into())]);
         let mut extra =
             Some(json!({"mode":"test", "__goUseTags":true, "__goToolArgs":["-tags", "explicit"]}).to_string());
-        apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &tags).unwrap();
+        apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &tags, false).unwrap();
         let extra: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert_eq!(extra["buildFlags"], json!(["-tags=project,explicit"]));
         assert!(extra.get("__goUseTags").is_none());
         assert_eq!(env["GOOS"], "darwin");
-        assert!(apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut Some("{".into()), &tags).is_err());
+        assert!(apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut Some("{".into()), &tags, false).is_err());
     }
 }
 
