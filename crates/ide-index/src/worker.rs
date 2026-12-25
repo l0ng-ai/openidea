@@ -7,7 +7,7 @@ use crate::store::Store;
 use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock, RwLockWriteGuard};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -38,6 +38,12 @@ const CHUNK: usize = 512;
 const BUSY_DIR: usize = 1_000;
 /// Insert/persist batch of the initial scan's streaming pass.
 const SCAN_BATCH: usize = 2048;
+/// Maximum files mutated under one `self.data.write()` hold during bulk updates so
+/// concurrent queries never wait behind an entire multi-thousand-file batch.
+const WRITE_SLICE_FILES: usize = 64;
+/// Maximum symbols inserted under one `self.data.write()` hold (at least one file is
+/// always inserted per slice so large generated files still make progress).
+const WRITE_SLICE_SYMBOLS: usize = 2_048;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 #[cfg(not(test))]
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
@@ -468,10 +474,12 @@ impl Shared {
         entries.sort_unstable_by_key(|&(_, file)| file);
         let hydrated = snapshot.len();
         let insert_started = Instant::now();
-        let mut d = self.data.write();
-        snapshot.load_into(&mut d, entries, root);
-        d.shrink();
-        drop(d);
+        // Build and shrink the fresh tables outside the lock so concurrent readers never
+        // block while a large snapshot is assembled or compacted.
+        let mut data = IndexData::default();
+        snapshot.load_into(&mut data, entries, root);
+        data.shrink();
+        self.replace_data(data);
         tracing::info!(
             mode = "snapshot",
             snapshot_hydrated = hydrated,
@@ -541,20 +549,22 @@ impl Shared {
                         })
                         .collect()
                 });
-                let mut d = self.data.write();
+                let mut built = IndexData::default();
                 let symbols = entries.iter().map(|(_, symbols)| symbols.len()).sum();
-                d.reserve(entries.len(), symbols, 0);
+                built.reserve(entries.len(), symbols, 0);
                 for (e, symbols) in entries {
-                    d.insert(e, symbols);
+                    built.insert(e, symbols);
                 }
+                let (file_count, symbol_count) = (built.file_count, built.symbol_count);
+                self.replace_data(built);
                 tracing::info!(
                     "index snapshot: hydrated {} files, {} symbols in {:?}",
-                    d.file_count,
-                    d.symbol_count,
+                    file_count,
+                    symbol_count,
                     started.elapsed()
                 );
                 #[cfg(test)]
-                eprintln!("index snapshot: hydrated {} files in {:?}", d.file_count, started.elapsed());
+                eprintln!("index snapshot: hydrated {} files in {:?}", file_count, started.elapsed());
             }
             None => match store.load() {
                 Ok(records) => {
@@ -572,16 +582,18 @@ impl Shared {
                             .map(|(rel, rec)| FileEntry::new(root.join(&rel), rel, rec))
                             .collect()
                     });
-                    let mut d = self.data.write();
+                    let mut built = IndexData::default();
                     let symbols = entries.iter().map(|(_, symbols)| symbols.len()).sum();
-                    d.reserve(entries.len(), symbols, 0);
+                    built.reserve(entries.len(), symbols, 0);
                     for (e, symbols) in entries {
-                        d.insert(e, symbols);
+                        built.insert(e, symbols);
                     }
+                    let (file_count, symbol_count) = (built.file_count, built.symbol_count);
+                    self.replace_data(built);
                     tracing::info!(
                         "index cache: hydrated {} files, {} symbols in {:?}",
-                        d.file_count,
-                        d.symbol_count,
+                        file_count,
+                        symbol_count,
                         started.elapsed()
                     );
                 }
@@ -619,9 +631,138 @@ impl Shared {
         found
     }
 
+    /// Acquires `self.data` for writing, runs `f`, and hands off fairly to any waiting readers.
+    fn write_fair<R>(&self, f: impl FnOnce(&mut IndexData) -> R) -> R {
+        let mut d = self.data.write();
+        let out = f(&mut d);
+        RwLockWriteGuard::unlock_fair(d);
+        out
+    }
+
+    /// Swaps in a pre-built `IndexData` under a brief write lock and frees the previous one outside it.
+    fn replace_data(&self, built: IndexData) {
+        let old = self.write_fair(|d| std::mem::replace(d, built));
+        drop(old);
+    }
+
+    /// Builds a compacted symbol table under a read lock and swaps it in under a brief
+    /// write lock if no mutation intervened, dropping the old table outside the lock.
+    /// Returns whether a compaction occurred.
+    fn compact_syms_off_lock(&self, threshold: bool, shrink: bool) -> bool {
+        for _ in 0..3 {
+            let built = {
+                let d = self.data.read();
+                d.syms_need_compact(threshold).then(|| d.build_compacted_syms(shrink))
+            };
+            let Some((expected_gen, compacted)) = built else { return false };
+            let mut slot = Some(compacted);
+            let old = self.write_fair(|d| d.install_compacted_syms(expected_gen, &mut slot));
+            drop(slot);
+            if let Some(old) = old {
+                drop(old);
+                return true;
+            }
+        }
+        // Fallback if a concurrent writer kept invalidating the read-built copy.
+        self.write_fair(|d| {
+            if !d.syms_need_compact(threshold) {
+                return false;
+            }
+            d.compact_syms_if_dead();
+            if shrink {
+                d.shrink_syms();
+            }
+            true
+        })
+    }
+
+    /// Runs deferred arena compaction after a bulk insert/remove batch, building compacted
+    /// symbol tables under a read lock instead of stalling queries inside a write slice.
+    fn compact_if_needed(&self) {
+        self.compact_syms_off_lock(true, false);
+        if self.data.read().text_arenas_need_compact() {
+            self.write_fair(IndexData::compact_text_arenas_if_needed);
+        }
+    }
+
+    /// Inserts entries in small fair-handed write slices bounded by both file and symbol counts.
+    fn insert_chunked(&self, inserts: Vec<(FileEntry, Vec<StoredSymbol>)>) {
+        let mut iter = inserts.into_iter().peekable();
+        while iter.peek().is_some() {
+            self.write_fair(|d| {
+                let mut files = 0usize;
+                let mut symbols = 0usize;
+                for (e, syms) in iter.by_ref() {
+                    symbols += syms.len();
+                    files += 1;
+                    d.insert_without_compact(e, syms);
+                    if files >= WRITE_SLICE_FILES || symbols >= WRITE_SLICE_SYMBOLS {
+                        break;
+                    }
+                }
+            });
+        }
+        self.compact_if_needed();
+    }
+
+    /// Removes `paths` in small fair-handed write slices.
+    fn remove_paths_chunked(&self, paths: &[PathBuf]) {
+        for chunk in paths.chunks(WRITE_SLICE_FILES) {
+            self.write_fair(|d| {
+                for path in chunk {
+                    d.remove_without_compact(path);
+                }
+            });
+        }
+        self.compact_if_needed();
+    }
+
+    /// Removes owned `paths` in small fair-handed write slices and returns those that were indexed.
+    fn remove_owned_paths_chunked(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut removed = Vec::with_capacity(paths.len());
+        let mut iter = paths.into_iter().peekable();
+        while iter.peek().is_some() {
+            self.write_fair(|d| {
+                for path in iter.by_ref().take(WRITE_SLICE_FILES) {
+                    if d.remove_without_compact(&path).is_some() {
+                        removed.push(path);
+                    }
+                }
+            });
+        }
+        if !removed.is_empty() {
+            self.compact_if_needed();
+        }
+        removed
+    }
+
+    /// Collects files under `dirs` under a read lock, then removes them in bounded write slices.
+    pub(crate) fn remove_trees(&self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        let doomed = self.data.read().paths_in_trees(dirs);
+        self.remove_owned_paths_chunked(doomed)
+    }
+
+    /// Collects stale files below `dirs` under a read lock, then removes them in bounded write slices.
+    fn remove_stale_below(&self, dirs: &HashMap<&Path, u32>, stale: impl Fn(&Path, &Path) -> bool) -> Vec<PathBuf> {
+        let doomed = self.data.read().stale_paths_below(dirs, stale);
+        self.remove_owned_paths_chunked(doomed)
+    }
+
+    /// Releases spare capacity in independent steps, handing off fairly to waiting readers between them.
+    pub(crate) fn shrink_data(&self) {
+        self.write_fair(IndexData::shrink_file_slots);
+        self.write_fair(IndexData::shrink_hot_files);
+        self.write_fair(IndexData::shrink_dirs);
+        if !self.compact_syms_off_lock(false, true) {
+            self.write_fair(IndexData::shrink_syms);
+        }
+        self.write_fair(IndexData::shrink_by_path);
+        self.write_fair(IndexData::shrink_by_name);
+    }
+
     fn full_scan(&self, found: Option<Vec<Found>>, guard: SystemTime) {
         self.scan(None, &[], found, guard);
-        self.data.write().shrink();
+        self.shrink_data();
         if let Some(store) = &self.store {
             store.release_db();
         }
@@ -688,10 +829,7 @@ impl Shared {
         };
         let classify = classify_started.elapsed();
         if !stale.is_empty() {
-            let mut d = self.data.write();
-            for path in &stale {
-                d.remove(path);
-            }
+            self.remove_paths_chunked(&stale);
         }
         let index_changed = !stale.is_empty() || !todo.is_empty();
         let stale: Vec<String> = stale.iter().filter_map(|p| filter.store_key(p)).collect();
@@ -946,26 +1084,38 @@ impl Shared {
                 }
             }
         }
-        let mut refreshed_records: Vec<(String, FileRecord)> = Vec::new();
-        {
-            let mut d = self.data.write();
-            for (e, symbols) in inserts {
-                d.insert(e, symbols);
-            }
-            for r in refreshes {
-                if let Some(rec) = d.refresh_metadata(&r.path, r.mtime, r.size, r.ignored) {
-                    laps.outcomes.record(Extraction::HashReused);
-                    if let Some(key) = r.key {
-                        refreshed_records.push((key, rec));
+        self.insert_chunked(inserts);
+        let mut refreshed_keys: Vec<(PathBuf, String)> = Vec::new();
+        let mut refresh_iter = refreshes.into_iter().peekable();
+        while refresh_iter.peek().is_some() {
+            self.write_fair(|d| {
+                for r in refresh_iter.by_ref().take(WRITE_SLICE_FILES) {
+                    if d.refresh_metadata_in_place(&r.path, r.mtime, r.size, r.ignored) {
+                        laps.outcomes.record(Extraction::HashReused);
+                        if let Some(key) = r.key {
+                            refreshed_keys.push((r.path, key));
+                        }
+                    } else {
+                        laps.outcomes.not_processed += 1;
                     }
-                } else {
-                    laps.outcomes.not_processed += 1;
                 }
-            }
+            });
         }
-        for (key, rec) in refreshed_records {
-            if let Ok(bytes) = postcard::to_allocvec(&rec) {
-                puts.push((key, bytes));
+        // Rebuilding persisted FileRecords only reads `self.data`, so keep it off the write lock.
+        let mut key_iter = refreshed_keys.into_iter().peekable();
+        while key_iter.peek().is_some() {
+            let records: Vec<(String, FileRecord)> = {
+                let d = self.data.read();
+                key_iter
+                    .by_ref()
+                    .take(WRITE_SLICE_FILES)
+                    .filter_map(|(path, key)| Some((key, d.record(d.get(&path)?))))
+                    .collect()
+            };
+            for (key, rec) in records {
+                if let Ok(bytes) = postcard::to_allocvec(&rec) {
+                    puts.push((key, bytes));
+                }
             }
         }
         laps.insert = started.elapsed();
@@ -1179,12 +1329,7 @@ impl Shared {
             d.paths().filter(|p| filter.is_excluded(p)).map(Path::to_path_buf).collect()
         };
         if !excluded.is_empty() {
-            {
-                let mut d = self.data.write();
-                for path in &excluded {
-                    d.remove(path);
-                }
-            }
+            self.remove_paths_chunked(&excluded);
             let deletes: Vec<String> = excluded.iter().filter_map(|p| filter.store_key(p)).collect();
             if !deletes.is_empty() {
                 self.persist(&[], &deletes, true);
@@ -1260,12 +1405,21 @@ impl Shared {
             }
         }
         if !rule_dirs.is_empty() {
-            {
+            // Reload ignore files outside the filter write lock; retry only if `set_scope`
+            // concurrently swapped the filter while ignore files were being read from disk.
+            loop {
+                let current = self.filter();
+                let reloaded = std::sync::Arc::new(current.reload());
                 let mut filter = self.filter.write();
-                let reloaded = std::sync::Arc::new(filter.reload());
+                if !std::sync::Arc::ptr_eq(&*filter, &current) {
+                    RwLockWriteGuard::unlock_fair(filter);
+                    continue;
+                }
                 // New ignore rules can change which folders are walked as roots of their own.
                 rescan |= filter.reopened(&reloaded).is_none();
                 *filter = reloaded;
+                RwLockWriteGuard::unlock_fair(filter);
+                break;
             }
             rule_dirs.sort();
             rule_dirs.dedup();
@@ -1304,17 +1458,31 @@ impl Shared {
         let mut deletes = Vec::new();
         // Paths that are not indexed files: removed directories (or files that were never indexed).
         let mut gone_dirs = HashSet::new();
+        let mut missing = Vec::new();
         for path in removed {
             if path.exists() {
                 changed.push(path);
-                continue;
-            }
-            if self.data.write().remove(&path).is_some() {
-                touched = true;
-                deletes.extend(filter.store_key(&path));
             } else {
-                gone_dirs.insert(path);
+                missing.push(path);
             }
+        }
+        let mut removed_any = false;
+        let mut missing_iter = missing.into_iter().peekable();
+        while missing_iter.peek().is_some() {
+            self.write_fair(|d| {
+                for path in missing_iter.by_ref().take(WRITE_SLICE_FILES) {
+                    if d.remove_without_compact(&path).is_some() {
+                        touched = true;
+                        removed_any = true;
+                        deletes.extend(filter.store_key(&path));
+                    } else {
+                        gone_dirs.insert(path);
+                    }
+                }
+            });
+        }
+        if removed_any {
+            self.compact_if_needed();
         }
         let mut files: Vec<Found> = Vec::new();
         let mut seen = HashSet::new();
@@ -1341,7 +1509,7 @@ impl Shared {
                 continue;
             }
             if meta.is_dir() {
-                if self.data.write().remove(&path).is_some() {
+                if self.data.read().slot(&path).is_some() && self.write_fair(|d| d.remove(&path).is_some()) {
                     touched = true;
                     deletes.extend(filter.store_key(&path));
                 }
@@ -1356,7 +1524,7 @@ impl Shared {
             }
         }
         if !gone_dirs.is_empty() {
-            let gone = self.data.write().remove_trees(&gone_dirs);
+            let gone = self.remove_trees(&gone_dirs);
             touched |= !gone.is_empty();
             deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
         }
@@ -1402,7 +1570,7 @@ impl Shared {
             if !replaced.is_empty() {
                 // Anything this batch found stays, whichever walk or listing found it.
                 let seen: HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-                let gone = self.data.write().remove_stale_below(&replaced, |path, dir| {
+                let gone = self.remove_stale_below(&replaced, |path, dir| {
                     !seen.contains(path) && filter.root_of(path) == filter.root_of(dir)
                 });
                 let mut futile = replaced;
@@ -1913,14 +2081,14 @@ mod metric_tests {
         assert_eq!(shared.data.read().file_count, 41);
 
         std::fs::remove_dir_all(root.join("gone")).unwrap();
-        shared.data.write().key_scans = 0;
+        shared.data.read().reset_key_scans();
         // The watcher's batches are sorted: each directory precedes its children.
         shared.process(vec![Job::Removed(batch.into_iter().collect())]);
 
         let data = shared.data.read();
         assert_eq!(data.file_count, 1);
         assert!(data.get(&root.join("keep.txt")).is_some());
-        assert!(data.key_scans <= 1, "{} full key scans for one removed subtree", data.key_scans);
+        assert!(data.key_scans() <= 1, "{} full key scans for one removed subtree", data.key_scans());
     }
 
     #[test]
@@ -3214,6 +3382,208 @@ mod metric_tests {
             times.sort();
             eprintln!("{label}: save_snapshot min {:?}, median {:?}, max {:?}", times[0], times[4], times[8]);
         }
+    }
+
+    #[test]
+    fn readers_interleave_during_batch_publish_and_subtree_removal() {
+        const TOTAL: usize = SCAN_BATCH;
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let shared = Arc::new(shared(&root));
+        let syms: Vec<StoredSymbol> = (0..12)
+            .map(|j| StoredSymbol {
+                name: format!("sym_{j}"),
+                kind: ide_core::SymbolKind::Function,
+                container: None,
+                range: ide_core::Range::default(),
+                definition: true,
+                bases: Vec::new(),
+                flavor: None,
+            })
+            .collect();
+        let batch: Vec<ParsedFile> = (0..TOTAL)
+            .map(|i| {
+                let rel = format!("sub/file_{i}.rs");
+                ParsedFile {
+                    path: root.join(&rel),
+                    rel,
+                    key: None,
+                    outcome: ParsedOutcome::New {
+                        rec: FileRecord {
+                            mtime: 1,
+                            size: 64,
+                            hash: [i as u8; 32],
+                            symbols: syms.clone(),
+                            ignored: false,
+                        },
+                        bytes: None,
+                        extraction: Extraction::Symbols,
+                    },
+                }
+            })
+            .collect();
+
+        // Hold a shared read gate so the writer deterministically parks on slice 0's write lock
+        // (`try_read()` fails once `WRITER_BIT` is set) and a queued reader is already parked
+        // behind slice 0 before the gate drops, avoiding any OS-scheduler race even on 1 CPU core.
+        fn observe_after_first_slice(shared: &Arc<Shared>, write_op: impl FnOnce() + Send) -> usize {
+            let entering = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let gate = shared.data.read();
+                let writer = scope.spawn(write_op);
+                while shared.data.try_read().is_some() {
+                    std::thread::yield_now();
+                }
+                let reader = scope.spawn(|| {
+                    entering.store(true, Ordering::Release);
+                    shared.data.read().file_count as usize
+                });
+                while !entering.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                // Give the reader thread time to enter `data.read()` and park behind `WRITER_BIT`.
+                std::thread::sleep(Duration::from_millis(5));
+                drop(gate);
+                let observed = reader.join().unwrap();
+                writer.join().unwrap();
+                observed
+            })
+        }
+
+        // 1. Queued reader must observe slice 0's partial progress instead of waiting for all SCAN_BATCH files.
+        let observed = observe_after_first_slice(&shared, || {
+            shared.publish(batch.into_iter());
+        });
+        assert!(
+            observed > 0 && observed < TOTAL,
+            "expected queued reader to interleave mid-publish, observed file_count={observed}/{TOTAL}"
+        );
+        assert_eq!(shared.data.read().file_count as usize, TOTAL);
+
+        // 2. Queued reader must also interleave mid-removal during bulk subtree removal.
+        let gone: HashSet<PathBuf> = [root.join("sub")].into_iter().collect();
+        let mut removed_count = 0usize;
+        let observed = observe_after_first_slice(&shared, || {
+            removed_count = shared.remove_trees(&gone).len();
+        });
+        assert_eq!(removed_count, TOTAL);
+        assert!(
+            observed > 0 && observed < TOTAL,
+            "expected queued reader to interleave mid-remove_trees, observed file_count={observed}/{TOTAL}"
+        );
+        assert_eq!(shared.data.read().file_count, 0);
+    }
+
+    #[test]
+    fn insert_chunked_handles_symbol_capped_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let make_syms = |count: usize, prefix: &str| -> Vec<StoredSymbol> {
+            (0..count)
+                .map(|i| StoredSymbol {
+                    name: format!("{prefix}_{i}"),
+                    kind: ide_core::SymbolKind::Function,
+                    container: None,
+                    range: ide_core::Range::default(),
+                    definition: true,
+                    bases: Vec::new(),
+                    flavor: None,
+                })
+                .collect()
+        };
+        let mut inserts = Vec::new();
+        // One oversized file (> WRITE_SLICE_SYMBOLS) plus several large files (< WRITE_SLICE_FILES).
+        for (idx, count) in [(0, WRITE_SLICE_SYMBOLS + 500), (1, 1_500), (2, 1_500), (3, 1_500)] {
+            let rel = format!("big_{idx}.rs");
+            let rec = FileRecord {
+                mtime: 1,
+                size: 100,
+                hash: [idx as u8; 32],
+                symbols: make_syms(count, &format!("f{idx}")),
+                ignored: false,
+            };
+            inserts.push(FileEntry::new(root.join(&rel), rel, rec));
+        }
+        shared.insert_chunked(inserts);
+        let d = shared.data.read();
+        assert_eq!(d.file_count, 4);
+        assert_eq!(d.symbol_count as usize, WRITE_SLICE_SYMBOLS + 500 + 4_500);
+    }
+
+    #[test]
+    fn metadata_refresh_persists_records_with_symbols_off_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let file = root.join("lib.rs");
+        std::fs::write(&file, "pub fn alpha() {}\npub fn beta() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        {
+            let mut idx = shared(&root);
+            idx.store = Some(Store::open(&cache, &root, "refresh-test").unwrap());
+            idx.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
+            let bumped = SystemTime::now() + Duration::from_secs(60);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(bumped).unwrap();
+            let counts = idx.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
+            assert_eq!(counts.outcomes.hash_reused, 1);
+            assert_eq!(counts.outcomes.symbol_extractions, 0);
+        }
+        // Drop the snapshot so reopening must hydrate from redb (verifying the read-side
+        // `d.record` + `puts` path actually persisted the refreshed mtime and symbols).
+        let mut reopened = shared(&root);
+        let store = Store::open(&cache, &root, "refresh-test").unwrap();
+        store.remove_snapshot();
+        let records = store.load().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1.symbols.len(), 2);
+        reopened.store = Some(store);
+        let found = reopened.walk_roots(None);
+        reopened.load_persisted(&found);
+        let counts = reopened.scan(None, &[], Some(found), SystemTime::now() + Duration::from_secs(2)).unwrap();
+        assert_eq!((counts.discovered, counts.metadata_reused, counts.scheduled), (1, 1, 0));
+        assert_eq!(reopened.data.read().symbol_count, 2);
+    }
+
+    #[test]
+    fn bulk_removal_and_shrink_compact_symbols_off_write_lock() {
+        const TOTAL: usize = 600;
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let syms: Vec<StoredSymbol> = (0..12)
+            .map(|j| StoredSymbol {
+                name: format!("sym_{j}"),
+                kind: ide_core::SymbolKind::Function,
+                container: None,
+                range: ide_core::Range::default(),
+                definition: true,
+                bases: Vec::new(),
+                flavor: None,
+            })
+            .collect();
+        let inserts: Vec<(FileEntry, Vec<StoredSymbol>)> = (0..TOTAL)
+            .map(|i| {
+                let rel = if i < 450 { format!("drop/f_{i}.rs") } else { format!("keep/f_{i}.rs") };
+                let rec = FileRecord { mtime: 1, size: 64, hash: [i as u8; 32], symbols: syms.clone(), ignored: false };
+                FileEntry::new(root.join(&rel), rel, rec)
+            })
+            .collect();
+        shared.insert_chunked(inserts);
+        // Remove 75% (>50% threshold with >4096 dead symbol rows): deferred off-lock compaction runs once.
+        let gone: HashSet<PathBuf> = [root.join("drop")].into_iter().collect();
+        assert_eq!(shared.remove_trees(&gone).len(), 450);
+        assert_eq!(shared.data.read().file_count, 150);
+        assert_eq!(shared.data.read().symbol_count, 150 * 12);
+        // Delete another 10 files (below 50% threshold) and verify `shrink_data` compacts remaining dead rows.
+        let extra: Vec<PathBuf> = (450..460).map(|i| root.join(format!("keep/f_{i}.rs"))).collect();
+        shared.remove_paths_chunked(&extra);
+        shared.shrink_data();
+        let d = shared.data.read();
+        assert_eq!(d.file_count, 140);
+        assert_eq!(d.symbol_count, 140 * 12);
+        assert!(!d.syms_need_compact(false), "shrink_data must leave zero dead symbol rows");
     }
 }
 
