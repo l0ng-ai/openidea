@@ -517,7 +517,8 @@ impl PluginHost {
         // A user action, not the edit path: allow the command budget (a cold instance may be compiling).
         let timeout = self.limits.timeout;
         let started = Instant::now();
-        let result = actor.call(Some(timeout), move |rt| rt.select_tests(id, tests, invocation, timeout));
+        let result =
+            actor.call_soft("test-results.select", timeout, move |rt| rt.select_tests(id, tests, invocation, timeout));
         let args = self.finish_provider_call(&plugin, &actor, started, result).flatten();
         Ok(args.filter(|args| args.len() <= 10000 && args.iter().map(String::len).sum::<usize>() <= 4 << 20))
     }
@@ -541,8 +542,9 @@ impl PluginHost {
         let invocation = ide_plugin::Invocation { workspace_root: Some(root.clone()), ..Default::default() };
         let (id, hard) = (id.to_owned(), self.limits.edit_hard);
         let started = Instant::now();
-        let result =
-            actor.call(Some(self.limits.edit_soft), move |rt| rt.parse_test_results(id, chunk, invocation, hard));
+        let result = actor.call_soft("test-results.parse", self.limits.edit_soft, move |rt| {
+            rt.parse_test_results(id, chunk, invocation, hard)
+        });
         let mut events = self.finish_provider_call(&plugin, &actor, started, result);
         if let Some(events) = &mut events {
             if serde_json::to_vec(&*events).is_ok_and(|b| b.len() > 4 << 20) {

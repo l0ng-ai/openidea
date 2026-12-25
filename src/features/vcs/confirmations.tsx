@@ -7,9 +7,10 @@ import { onFileOperation, type FileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { loadSettings } from "@/platform/project";
+import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask } from "@/workbench/messages";
+import { createExternalAdditions } from "./externalAdditions";
 import { addFilesTitle, effectiveKind, relTo, rootOf, stripSlash, vcsNameOf } from "./model";
 import { runOp } from "./ops";
 import { refreshNow, useVcs } from "./store";
@@ -135,9 +136,25 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
 
 export function installFileConfirmations(): () => void {
   const metadata = createUnityMetadataStaging();
-  const stopFiles = onFileOperation((op) => void handle(op, metadata));
+  const external = createExternalAdditions();
+  const stopFiles = onFileOperation((op) => {
+    if (op.kind === "created") {
+      const project = useProject.getState().project;
+      const assets = project?.unity ? `${ipcPath(project.root).replace(/\/+$/, "")}/Assets` : null;
+      external.ignore(
+        op.paths.flatMap((path) => {
+          const key = stripSlash(ipcPath(path));
+          return assets && key !== assets && isSameOrInside(key, assets) && !key.toLowerCase().endsWith(".meta")
+            ? [path, `${key}.meta`]
+            : [path];
+        }),
+      );
+    }
+    void handle(op, metadata);
+  });
   return () => {
     stopFiles();
+    external.dispose();
     metadata.dispose();
   };
 }
