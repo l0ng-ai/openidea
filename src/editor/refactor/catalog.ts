@@ -201,6 +201,8 @@ export function classifyAction(action: Pick<CodeAction, "kind" | "title"> & { da
     if (id) return id;
   }
   const generic = kind === "refactor" || kindIs(kind, "refactor.rewrite");
+  // pylsp-rope's "Convert local variable to field" (kind refactor.rewrite) is IDEA's Introduce Field.
+  if (/\blocal variable to field\b/i.test(title)) return "extractField";
   if (kindIs(kind, "refactor.extract") || (generic && /^(extract|introduce)\b/i.test(title))) {
     const sub = kind.slice("refactor.extract".length);
     const is = (re: RegExp) => re.test(sub) || re.test(title);
