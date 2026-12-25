@@ -28,8 +28,8 @@ fn spread(hash: u32) -> u64 {
 pub(crate) struct NameTable {
     /// The slot of each name that one file has.
     single: HashTable<Hashed<u32>>,
-    /// The slots of each name that a second file joined, until its last file goes. Never
-    /// empty; the name is read from the row of the first slot.
+    /// The slots of each name that several files have, so never fewer than two. The name is read
+    /// from the row of the first slot.
     shared: HashTable<Hashed<Vec<u32>>>,
     hasher: RandomState,
 }
@@ -70,17 +70,17 @@ impl NameTable {
 
     pub(crate) fn remove(&mut self, slot: u32, files: &HotFiles) {
         let name = files.name(slot);
-        let hash = spread(self.hash(name));
-        if let Ok(mut entry) = self.shared.find_entry(hash, |entry| files.name(entry.slots[0]) == name) {
+        let hash = self.hash(name);
+        if let Ok(mut entry) = self.shared.find_entry(spread(hash), |entry| files.name(entry.slots[0]) == name) {
             let slots = &mut entry.get_mut().slots;
             if let Some(pos) = slots.iter().position(|&s| s == slot) {
                 slots.swap_remove(pos);
             }
-            // At once: the name is read from the first slot.
-            if slots.is_empty() {
+            if let [last] = slots[..] {
                 entry.remove();
+                self.single.insert_unique(spread(hash), Hashed { hash, slots: last }, Hashed::spread);
             }
-        } else if let Ok(entry) = self.single.find_entry(hash, |entry| entry.slots == slot) {
+        } else if let Ok(entry) = self.single.find_entry(spread(hash), |entry| entry.slots == slot) {
             entry.remove();
         }
     }
@@ -98,9 +98,16 @@ impl NameTable {
         self.single.len() + self.shared.len()
     }
 
+    /// The names that hold a list.
     #[cfg(test)]
-    pub(crate) fn capacity(&self) -> usize {
-        self.single.capacity() + self.shared.capacity()
+    pub(crate) fn lists(&self) -> usize {
+        self.shared.len()
+    }
+
+    /// The buckets allocated. `capacity()` leaves out those that removals used up.
+    #[cfg(test)]
+    pub(crate) fn buckets(&self) -> usize {
+        self.single.num_buckets() + self.shared.num_buckets()
     }
 }
 

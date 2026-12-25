@@ -1427,6 +1427,8 @@ mod tests {
             }
         }
         assert_eq!(d.by_name.len(), expected_by_name.len(), "by_name keys match live files");
+        let shared = expected_by_name.values().filter(|slots| slots.len() > 1).count();
+        assert_eq!(d.by_name.lists(), shared, "only a name of several files holds a list");
         for (name, mut want) in expected_by_name {
             let mut got = d.slots_named(name).to_vec();
             want.sort();
@@ -1560,8 +1562,34 @@ mod tests {
             assert!(d.slots_named(&format!("f{i}.rs")).is_empty());
         }
         d.shrink();
-        assert!(d.by_name.capacity() < 100, "{} names fit after a shrink", d.by_name.capacity());
+        assert!(d.by_name.buckets() < 100, "{} buckets after a shrink", d.by_name.buckets());
         (0..20).for_each(|i| resolves(&d, i));
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn a_name_left_with_one_file_holds_no_list() {
+        let mut d = IndexData::default();
+        for folder in ["a", "b"] {
+            for i in 0..200 {
+                insert(&mut d, &format!("{folder}/f{i}.rs"), 0);
+            }
+        }
+        // Leaves no room in the table of single names, so it grows as names come back to it.
+        d.shrink();
+        assert_eq!(d.by_name.lists(), 200);
+        for i in 0..200 {
+            assert!(d.remove(Path::new(&format!("/r/a/f{i}.rs"))).is_some());
+        }
+        assert_eq!(d.by_name.lists(), 0);
+        let resolves = |d: &IndexData| {
+            (0..200).for_each(|i| assert_eq!(d.slots_named(&format!("f{i}.rs")), [200 + i]));
+        };
+        resolves(&d);
+        d.shrink();
+        resolves(&d);
+        insert(&mut d, "c/f0.rs", 0);
+        assert_eq!(d.by_name.lists(), 1);
         assert_consistent(&d);
     }
 

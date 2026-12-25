@@ -95,9 +95,12 @@ fn files(c: &mut Criterion) {
     g.bench_function("insert", |b| b.iter_batched(every, SyntheticIndex::insert_all, BatchSize::LargeInput));
     // Each removal starts from the whole index: what it took is put back outside the timing.
     let index = RefCell::new(SyntheticIndex::insert_all(every()));
-    // 1,000 files with names of their own.
+    // 1,000 files. Every second one shares its name with a file that stays.
     let spread = all.copy_where(|i| i < 100_000 && i.is_multiple_of(100));
     let paths: Vec<PathBuf> = spread.paths().map(Path::to_path_buf).collect();
+    for path in paths.iter().step_by(2) {
+        index.borrow_mut().insert(namesakes(path.file_name().unwrap().to_str().unwrap(), 1));
+    }
     assert_eq!((paths.len(), index.borrow_mut().remove(&paths)), (1_000, 1_000));
     g.bench_function("remove", |b| {
         b.iter_batched(
@@ -110,7 +113,7 @@ fn files(c: &mut Criterion) {
 
     g.sample_size(20);
     let index = index.into_inner();
-    assert_eq!(index.file_count(), 101_000);
+    assert_eq!(index.file_count(), 101_500);
     // A tenth of the lookups miss.
     let lookups: Vec<PathBuf> = paths
         .iter()
