@@ -63,7 +63,7 @@ const PYTHON_PATHS: &str = "import json,sys,sysconfig;p=sysconfig.get_paths();\
 print(json.dumps([p.get(k) for k in ('stdlib','platstdlib','purelib','platlib')]));\
 print(json.dumps([x for x in sys.path if isinstance(x,str) and x]))";
 
-const JAVA_MANIFESTS: &[&str] =
+pub(crate) const JAVA_MANIFESTS: &[&str] =
     &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
 const PYTHON_MANIFESTS: &[&str] =
     &["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "environment.yml", ".python-version"];

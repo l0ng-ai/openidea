@@ -106,42 +106,41 @@ function SizeRow() {
   };
 
   return (
-    <div ref={rowRef}>
-      <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
-        <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
-        <span className={styles.inline}>
-          <label htmlFor={lineId} className={styles.inlineLabel}>
-            <SearchLabel text="Line height" />
-          </label>
-          {spacing > 0 ? (
-            <NumberInput
-              key="font-height"
-              id={lineId}
-              value={spacing}
-              onChange={changeSpacing}
-              {...LINE_SPACING_LIMITS}
-              aria-label="Line height"
-            />
-          ) : (
-            <NumberInput
-              key="pixels"
-              id={lineId}
-              value={line}
-              onChange={setLine}
-              {...LIMITS.lineHeight}
-              aria-label="Line height"
-            />
-          )}
-          <Select
-            className={styles.lineUnit}
-            value={spacing > 0 ? "font" : "px"}
-            options={LINE_HEIGHT_UNITS}
-            onChange={(unit) => void changeUnit(unit)}
-            aria-label="Line height unit"
+    <>
+      <div ref={rowRef}>
+        <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
+          <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
+        </Row>
+      </div>
+      <Row label="Line height" htmlFor={lineId} className={styles.fontRow}>
+        {spacing > 0 ? (
+          <NumberInput
+            key="font-height"
+            id={lineId}
+            value={spacing}
+            onChange={changeSpacing}
+            {...LINE_SPACING_LIMITS}
+            aria-label="Line height"
           />
-        </span>
+        ) : (
+          <NumberInput
+            key="pixels"
+            id={lineId}
+            value={line}
+            onChange={setLine}
+            {...LIMITS.lineHeight}
+            aria-label="Line height"
+          />
+        )}
+        <Select
+          className={styles.lineUnit}
+          value={spacing > 0 ? "font" : "px"}
+          options={LINE_HEIGHT_UNITS}
+          onChange={(unit) => void changeUnit(unit)}
+          aria-label="Line height unit"
+        />
       </Row>
-    </div>
+    </>
   );
 }
 

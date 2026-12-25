@@ -39,6 +39,7 @@ import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
+import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -87,7 +88,7 @@ import {
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
-/** Languages the JavaScript grammar reads: their shorthand object properties are inspected. */
+/** Languages the JavaScript grammar reads: their shorthand properties and operator assignments are inspected. */
 const JS_FAMILY = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"]);
 
 const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
@@ -113,7 +114,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     usagesLensExtension(),
     implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
-    ...(JS_FAMILY.has(ctx.language ?? "") ? [shorthandPropertyExtension()] : []),
+    ...(JS_FAMILY.has(ctx.language ?? "") ? [shorthandPropertyExtension(), operatorAssignmentExtension()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
