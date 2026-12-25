@@ -154,6 +154,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可改用相反的运算符：**将“\<”取反为“>=”**把 `a < b` 变为 `not a >= b`，也可把 `not a >= b` 变回 `a < b`。支持的运算符与翻转比较相同，但不支持 `a < b < c` 这样的链式比较。对于集合和 NaN，`a < b` 和 `a >= b` 可能都不成立，因此结果可能不同；NumPy 数组和 pandas Series 不支持 `not`，也不适用。
 
+### 冗余的布尔变量检查
+
+在 `if`、`elif` 或 `while` 的条件中，使用 `==` 或 `!=` 与 `True`、`False` 或 `[]` 进行的比较如果可以写得更简单，会报告为弱警告：`x == True` 和 `x != False` 可写成 `x`，`x == False` 和 `x != True` 可写成 `not x`。该检查还会检查 `and`、`or`、`not` 和括号内的比较。将光标放在比较中，按 `⌥⏎` / `Alt+Enter` 可选择 **将布尔表达式替换为 '…'** 来应用修改。`x == 0` 这样与 `0` 进行的比较仅在 **忽略与零的比较** 关闭时报告（该选项默认开启）；选项位于 **设置 › 编辑器 › 检查**。两侧都是字面量的比较以及 `a < b == True` 这样的链式比较不作报告。该检查只读取语法树，因此不报告 `is` 和 `is not` 比较。
+
 ### 拆分与合并 if 语句
 
 光标位于 `if` 或 `elif` 条件中的 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**拆分为 2 个 if 语句**。`if a and b:` 变为 `if a:` 并在其中嵌套 `if b:`；`if a or b:` 变为 `if a:` 和 `elif b:`，两者各有一份相同的代码块。如果后面还有 `elif` 或 `else`，或者条件中括号之外还有 `or`，则不能在 `and` 处拆分。
@@ -163,6 +167,12 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 ### 将 lambda 转换为函数
 
 光标位于 `lambda` 中时，`⌥⏎` / `Alt+Enter` 提供**将 lambda 转换为函数**。`f = lambda x: x + 1` 变为 `def f(x):` 和 `return x + 1`。其他位置的 lambda（如 `sorted(users, key=lambda u: u.age)`）会移到该语句上方的 `def` 中，新名称在两处同时选中，可直接输入其他名称。如果函数放在那里无法正常工作，则不提供该操作，例如 lambda 使用了外层推导式的变量、带有 `q[0]` 或 `[]` 这样的默认值，或该语句不在行首。
+
+### 将方法转换为属性
+
+光标位于类的方法中时，`⌥⏎` / `Alt+Enter` 提供**将方法转换为属性**。它会在方法上方添加 `@property`，并把所有文件中对它的调用 `obj.m()`、`self.m()`、`C().m()` 改为 `obj.m`、`self.m`、`C().m`。该操作要求方法只有一个普通的 `self` 或 `cls` 参数（可带类型注解或尾随逗号，但不能有默认值、`*` 或 `/`）、没有装饰器、名称不是 `__init__` 这类双下划线名称、类中没有其他同名直接成员，且方法定义独占一行（前面只能有缩进）。方法自身的函数体（不进入嵌套的函数、lambda 和类）中必须包含带返回值的 `return`，或者是生成器（`yield` / `yield from`）。类存在语法错误时不提供该操作；如果无法完整搜索用法，或任一用法不是无参数的成员调用（如 `f = obj.m` 这样的属性读取、赋值目标、带参数调用、裸名称、重写定义，或用法位于非 Python 或无法读取的文件中），则拒绝转换且不修改任何文件。所有调用点都会在应用编辑前检查。
+
+属性是一种描述符：读取 `obj.m` 会直接调用方法而无需括号，而给 `obj.m` 赋值需要额外定义 setter（`@m.setter`），否则会失败。
 
 ### yield from
 
@@ -179,6 +189,14 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 ### 三引号字符串
 
 将光标放在不是文档字符串的三引号字符串中，按 `⌥⏎` / `Alt+Enter` 会提供**将三引号字符串转换为单引号字符串**。单行的 `"""abc"""` 会变为 `"abc"`。多行字符串会拆分为相邻的带引号字符串，并在括号内用 `\n` 转义表示换行：`"""a\nb"""` 会变为 `("a\n"\n"b")`。原始字符串会拆分为交替使用引号字符的片段，并用非原始的 `'\n'` 连接各行；行尾有奇数个反斜杠的原始字符串不会转换。隐式拼接会转换所有部分。文档字符串和模板字符串不会转换，带替换字段的原始 f-string 也不会转换。
+
+### 相对导入与绝对导入
+
+将光标放在 `from … import` 语句上，按 `⌥⏎` / `Alt+Enter` 会提供**将相对导入转换为绝对导入**和**将绝对导入转换为相对导入**。在 `one/two/test.py` 中，`from .three import foo` 会变为 `from one.two.three import foo`，反之亦然；在包的 `__init__.py` 中，`from .lib import foo` 会变为 `from pkg.lib import foo`，反之亦然。该操作使用文件在项目中的 Python 模块名，不会检查目标模块是否存在。只有模块路径会改变：导入的名称、别名、括号、注释和格式均保持原样。以下情况不提供该操作：普通 `import` 语句、`from __future__` 导入、没有可导入模块名或位于顶层而不属于任何包的文件、首段不是该文件所属包的绝对导入（例如标准库或第三方导入）、超出顶层包的相对导入、不需要点号的自导入，以及模块路径中包含空白或换行的语句。
+
+### 列表推导式
+
+将光标放在作为赋值语句整个值的列表推导式中，按 `⌥⏎` / `Alt+Enter` 会提供 **将列表推导式转换为 for 循环**：`result = [x * 2 for x in items if x > 0]` 变为 `result = []`，并在其下依次嵌套 `for x in items:` 和 `if x > 0:`，最内层为 `result.append(x * 2)`。多个 `for` 和 `if` 子句按书写顺序嵌套。目标、可迭代对象、条件和元素都保持原样，语句末尾的注释保留在 `result = []` 这一行。以下情况不提供该操作：集合、字典或生成器推导式，元组或链式赋值（`a, b = …`、`a = b = …`），带类型注解的赋值，推导式只是值的一部分，推导式内部含注释，以及 `async for`。
 
 ## 运行与测试
 
@@ -259,21 +277,23 @@ Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django �
 
 ### Django 模板
 
-Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 和文本文件以 **Django Template** 打开：模板标签、变量、过滤器和注释在 HTML 之上高亮，块标签（`{% block %}`、`{% if %}`、`{% for %}`、`{% with %}` 以及 Django 和其 contrib 库的其他块标签）可以折叠、缩进内容并高亮对应的结束标签。输入 `{%`、`{{` 或 `{#` 会自动补全成对符号，写完块标签会自动添加结束标签，输入 `{% end` 会补全当前打开块的结束标签。**使用行注释** 会把每一行放进各自的 `{# … #}`，多行的 **使用块注释** 则用 `{% comment %}`。HTML 语言服务器和 Emmet 在标签之间的标记中照常工作。
+Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 和文本文件以 **Django Template** 打开：模板标签、变量、过滤器和注释在 HTML 之上高亮，块标签（`{% block %}`、`{% if %}`、`{% for %}`、`{% with %}` 以及 Django 和其 contrib 库的其他块标签）可以折叠、缩进内容并高亮对应的结束标签。输入 `{%`、`{{` 或 `{#` 会自动补全成对符号，写完块标签会自动添加结束标签，输入 `{% end` 会补全当前打开块的结束标签。**使用行注释** 会把每一行放进各自的 `{# … #}`，多行的 **使用块注释** 则用 `{% comment %}`。HTML 语言服务器和 Emmet 在标签之间的标记中照常工作。**包围方式…**（`⌥⌘T` / `Ctrl+Alt+T`）可以把选区包进 `{% if %}`、`{% for %}`、`{% with %}` 或 `{% block %}` 标签，把行内选区包进 `{{ }}`。
 
 安装 **Django Template LSP**（`djlsp`，在 **设置 › 语言和框架 › 语言服务器** 中安装）后，项目的模板标签、过滤器、模板名（`{% extends %}`、`{% include %}`）、静态文件和 URL 名可以补全、悬停查看文档，**转到声明** 会打开对应模板或标签的 Python 源码。它通过项目解释器运行 Django 读取这些信息，因此解释器中需要装有 Django。
 
+Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。带有 `#partial` 后缀的模板名（如 `{% include 'card.html#item' %}`）在导航、缺失模板警告和创建模板时会解析为基础模板 `card.html`。在 Django 6 的局部模板（partial）中，`{% partial name %}` 会补全当前模板的 `{% partialdef %}` 名称，对名称使用 **转到声明** 会打开同一模板中匹配的 `{% partialdef %}`。同一模板中没有对应 `{% partialdef name %}` 的 `{% partial name %}` 会标记为警告，按 Alt+Enter 可以选择 **创建局部模板 '…'**，在该标签之后插入 `{% partialdef name %}{% endpartialdef %}`。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
+Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。`{% block %}` 中会补全当前模板通过字面量 `{% extends %}` 链继承的模板所定义的块名（从最近的基础模板开始，排除当前模板已定义的块名），`{% endblock %}` 中会补全最内层打开的 `{% block %}` 的名称。
 Django 模板的导航、**转到声明**、`{% extends %}` 和 `{% include %}` 中引号内的模板名补全以及 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% extends 'name' %}` 和 `{% include 'name' %}` 中引号内的模板名会从项目和各应用的 `templates` 文件夹中的模板补全，名称相对于 `templates` 根目录（如 `shop/item.html`），不包含正在编辑的模板。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
 
 其他位置含有 Django 标签的 HTML 文件会显示一个横幅，可以切换为 Django Template 或保留为 HTML；两种选择都会成为该文件的 **覆盖文件类型**。
 
 ### Jinja2 模板
 
-`.jinja`、`.jinja2` 和 `.j2` 文件以 Jinja2 模板打开，标签之间是什么由前面的扩展名决定：`page.html.j2`、`base.html.jinja` 以及其他 `.html.*` / `.htm.*` 文件是 **Jinja2 HTML**，其他文件（`nginx.conf.j2`、`values.yaml.jinja2`、`base.jinja`）是纯文本的 **Jinja2 Template**。标签、表达式、过滤器和注释会高亮，块语句（`{% block %}`、`{% if %}`、`{% for %}`、`{% macro %}` 等）可以折叠并缩进内容，Jinja 的标签、过滤器和测试可以补全。在花括号之间输入 `%` 会变成 `{% %}`。**使用行注释** 和 **使用块注释** 都用 `{# … #}`。在 Jinja2 HTML 中，标记也会高亮，标签成对闭合、成对重命名，HTML 语言服务器和 Emmet 在模板标签之间照常工作。两种模板中的断点都会让 Python 调试配置暂停。要把其他文件当作 Jinja2 模板打开（例如内容是 HTML 的 `base.jinja`），使用该文件的 **覆盖文件类型**。
+`.jinja`、`.jinja2` 和 `.j2` 文件以 Jinja2 模板打开，标签之间是什么由前面的扩展名决定：`page.html.j2`、`base.html.jinja` 以及其他 `.html.*` / `.htm.*` 文件是 **Jinja2 HTML**，其他文件（`nginx.conf.j2`、`values.yaml.jinja2`、`base.jinja`）是纯文本的 **Jinja2 Template**。标签、表达式、过滤器和注释会高亮，块语句（`{% block %}`、`{% if %}`、`{% for %}`、`{% macro %}` 等）可以折叠并缩进内容，Jinja 的标签、过滤器和测试可以补全。在花括号之间输入 `%` 会变成 `{% %}`。**使用行注释** 和 **使用块注释** 都用 `{# … #}`。在 Jinja2 HTML 中，标记也会高亮，标签成对闭合、成对重命名，HTML 语言服务器和 Emmet 在模板标签之间照常工作。两种模板中的断点都会让 Python 调试配置暂停。**包围方式…**（`⌥⌘T` / `Ctrl+Alt+T`）可以把选区包进 `{% if %}`、`{% for %}`、`{% with %}` 或 `{% block %}` 标签，把行内选区包进 `{{ }}`。要把其他文件当作 Jinja2 模板打开（例如内容是 HTML 的 `base.jinja`），使用该文件的 **覆盖文件类型**。
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。被导入模板中以 `{% macro %}` 定义的宏可以在 `{% from "path.html" import … %}` 的导入列表中补全，也可以在 `{% import "path.html" as alias %}` 的 `alias.` 之后补全。对导入的宏名或 `alias.macro` 使用 ⌘ 单击或 **转到声明** 会打开该模板中的 `{% macro %}` 定义。
 
 ### Celery
 
@@ -286,6 +306,6 @@ Django 模板的导航、**转到声明**、`{% extends %}` 和 `{% include %}` 
 ## 限制
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
-- 代码智能和诊断都来自语言服务器，IDE 自身不做 Python 分析。
+- 代码智能和诊断主要来自语言服务器；IDE 自身也计算少量基于语法的检查，例如上面的冗余布尔变量检查和 Python 继承检查。
 - 覆盖率和性能分析需要你的环境中装有 coverage.py（性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
 - 左侧栏的运行图标基于逐行扫描，不常见的测试写法可能没有图标，但仍可以通过 pytest 配置运行。

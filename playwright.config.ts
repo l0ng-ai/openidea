@@ -40,6 +40,7 @@ export default defineConfig({
         "selectionDomDuringDrag.spec.ts",
         "agentChipAlignment.spec.ts",
         "agentSelectionDrag.spec.ts",
+        "agentSubagentChipFocus.spec.ts",
         "debugValueLayout.spec.ts",
         "findInFilesArrows.spec.ts",
         "gitInlineBlameLayout.spec.ts",

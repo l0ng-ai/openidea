@@ -12,8 +12,10 @@ import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
+import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
+import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
 import {
   djangoTemplateNameCompletionExtension,
   djangoTemplateNavigation,
@@ -94,6 +96,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.templateNames", extensions: djangoTemplateNameCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
+    registerEditorContribution({ id: "django.templateBlocks", extensions: djangoTemplateBlockCompletionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
@@ -125,6 +128,12 @@ export function activate(): () => void {
       resetStubs();
       if (s.project) void checkProject();
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
+    }),
+    registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
   ];
   if (useProject.getState().project) void checkProject();
   return () => disposers.reverse().forEach((d) => d());

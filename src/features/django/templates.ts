@@ -304,6 +304,12 @@ export function pythonOwnerName(text: string, offset: number): string | null {
   return owner;
 }
 
+/** A template name without its `#partial` suffix (`file.html#partial` names `file.html`). */
+export function templateFileOf(name: string): string {
+  const hash = name.indexOf("#");
+  return hash > 0 ? name.slice(0, hash) : name;
+}
+
 /**
  * Django template files `name` means from `from`: the project `templates` folder first when it
  * holds the name, then the app's own or closest `templates` folder.
@@ -314,7 +320,7 @@ export function resolveDjangoTemplate(
   files: readonly string[],
   root: string | null = projectRoot(),
 ): string[] {
-  return resolveTemplateInProject(name, from, files, root);
+  return resolveTemplateInProject(templateFileOf(name), from, files, root);
 }
 
 function templateTargetsFor(

@@ -28,7 +28,13 @@ import { call, commands, emitLocalIdeEvent, IpcError, onIdeEvent } from "@/platf
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
-import { isTemplateName, parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } from "./templates";
+import {
+  isTemplateName,
+  parseDjangoTemplate,
+  resolveDjangoTemplate,
+  templateFileOf,
+  type TemplateReference,
+} from "./templates";
 
 export { isTemplateName };
 
@@ -66,7 +72,7 @@ export function missingTemplates(
   const out: MissingTemplate[] = [];
   for (const ref of djangoTemplateReferences(text)) {
     if (resolveDjangoTemplate(ref.name, path, files, root).length) continue;
-    out.push({ name: ref.name, from: ref.from, to: ref.to });
+    out.push({ name: templateFileOf(ref.name), from: ref.from, to: ref.to });
   }
   return out;
 }
