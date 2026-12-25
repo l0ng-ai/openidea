@@ -179,6 +179,10 @@ export interface GeneralExtras {
   /** System Settings › Updates › Update channel; defaults to the running build's channel. */
   updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
+  /** System Settings › Updates › Plugins: announce newer versions of installed plugins. */
+  autoCheckPluginUpdates: boolean;
+  /** Download them without asking; they are installed the next time OpenIDEA starts. */
+  autoDownloadPluginUpdates: boolean;
   /** System Settings: no network requests the user did not ask for. */
   blockBackgroundRequests: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
@@ -311,6 +315,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   updateSource: "auto",
   updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
+  autoCheckPluginUpdates: true,
+  autoDownloadPluginUpdates: false,
   blockBackgroundRequests: false,
   showWhatsNewAfterUpdate: true,
   lastRunVersion: "",
@@ -474,6 +480,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
+    autoCheckPluginUpdates: bool(g.autoCheckPluginUpdates, d.autoCheckPluginUpdates),
+    autoDownloadPluginUpdates: bool(g.autoDownloadPluginUpdates, d.autoDownloadPluginUpdates),
     blockBackgroundRequests: bool(g.blockBackgroundRequests, d.blockBackgroundRequests),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),
     lastRunVersion: typeof g.lastRunVersion === "string" ? g.lastRunVersion : d.lastRunVersion,

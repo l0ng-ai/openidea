@@ -34,7 +34,7 @@ import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -73,6 +73,7 @@ import {
   T,
   type DragSession,
   type IconName,
+  type MenuItem,
   type TreeHandle,
   type TreeRowState,
   type WindowLeaveWatch,
@@ -1227,9 +1228,17 @@ export function ProjectView() {
     }
     const menuPath = group?.menuPath;
     if (menuPath) {
-      // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
-      const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
-      if (items.length) showContextMenu(e, items);
+      // A solution group: Jump to Source opens the `.sln`, then the contributed items of its `.sln`
+      // (Build, Add Existing Project…).
+      const jump: MenuItem = {
+        id: "jumpToSource",
+        label: "Jump to Source",
+        icon: "edit",
+        shortcut: shortcutLabel("project.open", "F4"),
+        run: () => void openFile(menuPath),
+      };
+      const contributed = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      showContextMenu(e, contributed.length ? [jump, { kind: "separator" }, ...contributed] : [jump]);
       return;
     }
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;

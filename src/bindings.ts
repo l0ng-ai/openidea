@@ -2305,6 +2305,16 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**
+	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+	 */
+	pluginDownloadUpdate: (id: string) => typedError<{
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+} | null, IdeError>(__TAURI_INVOKE("plugin_download_update", { id })),
 	/**  Optional plugin label and tooltip. The editor shows the normal title while this runs. */
 	pluginEditorTabTitle: (path: string) => typedError<{
 	title: string | null,
@@ -2528,6 +2538,11 @@ export const commands = {
 	 *  window does not have, or an invalid snapshot answers with no marks.
 	 */
 	pluginSyntaxDecorations: (request: RequestId, doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { request, doc, ranges, nodes, epoch })),
+	/**
+	 *  The plugin updates downloaded ahead, for the first window of this process to install;
+	 *  later calls get none, so updates downloaded while the IDE runs wait for the next start.
+	 */
+	pluginTakeDownloadedUpdates: () => typedError<DownloadedPluginUpdate[], IdeError>(__TAURI_INVOKE("plugin_take_downloaded_updates")),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
@@ -12024,6 +12039,14 @@ export type DownloadProgress = {
 	total: number,
 };
 
+/**  A plugin update downloaded ahead, installed from `dir` (its checked package). */
+export type DownloadedPluginUpdate = {
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+};
+
 export type DuplicateGroup = {
 	tokens: number,
 	/**  Lines of the first fragment. */
@@ -13417,6 +13440,13 @@ export type GeneralSettings = {
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
 	updateChannel?: string,
 	autoCheckUpdates?: boolean,
+	/**
+	 *  System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+	 *  plugins. The daily marketplace read (revocations) happens either way.
+	 */
+	autoCheckPluginUpdates?: boolean,
+	/**  Download those updates without asking; they are installed the next time OpenIDEA starts. */
+	autoDownloadPluginUpdates?: boolean,
 	/**
 	 *  System Settings › Block background network requests: OpenIDEA itself connects only for what
 	 *  the user opened or started. The settings of the individual checks keep their values.

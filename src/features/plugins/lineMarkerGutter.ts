@@ -4,7 +4,15 @@
  * their lines in between. A click opens the marker's target. They sit in the shared icon
  * area, which takes no width while no source has icons.
  */
-import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import {
+  Facet,
+  RangeSet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, onEditorEvent, shownAgain, type EditorDocContext } from "@/editor/api";
 import { CoalescedRefresh } from "@/editor/coalescedRefresh";
@@ -13,7 +21,7 @@ import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
 import { isSameOrInside } from "@/platform/paths";
 import { projectFolder, useProject } from "@/platform/project";
-import { commands, type LineMarkerInfo } from "@/platform/ipc";
+import { commands, type LineMarkerInfo, type Location } from "@/platform/ipc";
 import { gutterIconMarkup, isIconName } from "@/ui/icons";
 import { onMarkerIconsChanged, resolveMarkerIcon } from "./markerIcons";
 import styles from "@/editor/navigation/LineMarkers.module.css";
@@ -56,10 +64,10 @@ function targetKey(marker: LineMarkerInfo): string {
     : JSON.stringify([marker.pluginId, marker.tooltip]);
 }
 
-function markerTooltip(markers: readonly LineMarkerInfo[]): string {
+function markerTooltip(markers: readonly LineMarkerInfo[], extra: number): string {
   const descriptions = [...new Set(markers.map((marker) => marker.tooltip).filter(Boolean))];
-  if (markers.length === 1) return descriptions[0] ?? "";
-  return [`${tx("Related targets")} (${markers.length})`, ...descriptions.slice(0, 5)].join("\n");
+  if (markers.length + extra === 1) return descriptions[0] ?? "";
+  return [`${tx("Related targets")} (${markers.length + extra})`, ...descriptions.slice(0, 5)].join("\n");
 }
 
 const setMarkers = StateEffect.define<Placed[]>();
@@ -104,8 +112,49 @@ function shownMarkers(doc: Text, shown: readonly Placed[], plugins: ReadonlySet<
   );
 }
 
+/** The targets a plugin's document index has for the line at a position, which its line marker there takes over. */
+export const indexedTargets = Facet.define<(state: EditorState, plugin: string, pos: number) => readonly Location[]>();
+
+/** The plugins with a line marker to click, by the start of its line. */
+export function markedLines(state: EditorState): Map<number, Set<string>> {
+  const lines = new Map<number, Set<string>>();
+  for (const { pos, markers } of state.field(markersField, false) ?? [])
+    for (const { pluginId, target } of markers) {
+      if (!target) continue;
+      const plugins = lines.get(pos);
+      if (plugins) plugins.add(pluginId);
+      else lines.set(pos, new Set([pluginId]));
+    }
+  return lines;
+}
+
+/** Both name one place: the index points at a statement's id, the line marker at the whole statement. */
+const samePlace = (a: Location, b: Location) =>
+  a.path === b.path && a.range.start.line <= b.range.end.line && b.range.start.line <= a.range.end.line;
+
+/** The shown markers, the first of each plugin on a line with the indexed targets it doesn't have itself. */
+function withIndexedTargets(state: EditorState): PluginMarker[] {
+  const taken = new Set<string>();
+  return state.field(markersField).map((placed) => {
+    const own = placed.markers.flatMap((marker) => marker.target ?? []);
+    const extra: Location[] = [];
+    for (const plugin of new Set(placed.markers.filter((m) => m.target).map((m) => m.pluginId))) {
+      const key = `${placed.pos}:${plugin}`;
+      if (taken.has(key)) continue;
+      taken.add(key);
+      for (const targets of state.facet(indexedTargets))
+        for (const target of targets(state, plugin, placed.pos))
+          if (![...own, ...extra].some((t) => samePlace(t, target))) extra.push(target);
+    }
+    return new PluginMarker(placed, extra);
+  });
+}
+
 class PluginMarker extends GutterMarker {
-  constructor(readonly placed: Placed) {
+  constructor(
+    readonly placed: Placed,
+    readonly extra: readonly Location[],
+  ) {
     super();
   }
   override eq(other: GutterMarker): boolean {
@@ -113,6 +162,7 @@ class PluginMarker extends GutterMarker {
       other instanceof PluginMarker &&
       other.placed.icon === this.placed.icon &&
       other.placed.markers.length === this.placed.markers.length &&
+      JSON.stringify(other.extra) === JSON.stringify(this.extra) &&
       other.placed.markers.every((marker, index) => {
         const current = this.placed.markers[index]!;
         return marker.tooltip === current.tooltip && targetKey(marker) === targetKey(current);
@@ -120,8 +170,8 @@ class PluginMarker extends GutterMarker {
     );
   }
   override toDOM(): Node {
-    const targets = this.placed.markers.flatMap((marker) => (marker.target ? [marker.target] : []));
-    const tooltip = markerTooltip(this.placed.markers);
+    const targets = [...this.placed.markers.flatMap((marker) => marker.target ?? []), ...this.extra];
+    const tooltip = markerTooltip(this.placed.markers, this.extra.length);
     const el = targets.length ? navigationButton(targets, this.placed.icon, tooltip) : document.createElement("span");
     el.className = `${styles.marker} cm-plugin-mapping-button`;
     el.title = tooltip;
@@ -261,7 +311,7 @@ const markerSource = iconAreaSource.of({
   order: 60,
   markers: (view) =>
     RangeSet.of(
-      view.state.field(markersField).map((m) => new PluginMarker(m).range(m.pos)),
+      withIndexedTargets(view.state).map((m) => m.range(m.placed.pos)),
       true,
     ),
 });

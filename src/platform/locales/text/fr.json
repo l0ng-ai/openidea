@@ -6011,5 +6011,12 @@
   "Use small font for labels": "Utiliser une petite police pour les libellés",
   "Focus on Subtree": "Se concentrer sur le sous-arbre",
   "Reset Focus": "Réinitialiser le focus",
-  "Focused on {name}": "Focus sur {name}"
+  "Focused on {name}": "Focus sur {name}",
+  "Check for plugin updates": "Vérifier les mises à jour des plugins",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "Une fois par jour, quand OpenIDEA lit le marketplace. Les plugins révoqués sont désactivés dans tous les cas.",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "Les mises à jour téléchargées sont installées au prochain démarrage d'OpenIDEA. Celles qui demandent de nouvelles permissions attendent votre confirmation.",
+  "Plugin updates are ready to install": "Des mises à jour de plugins sont prêtes à être installées",
+  "Plugins updated": "Plugins mis à jour",
+  "Plugin updates need your confirmation": "Des mises à jour de plugins demandent votre confirmation",
+  "Download plugin updates automatically": "Télécharger automatiquement les mises à jour des plugins"
 }
