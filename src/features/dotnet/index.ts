@@ -38,9 +38,12 @@ import {
   addProjectsToSolution,
   cancelDotnetEdit,
   editItems,
+  newSolutionFolder,
   newSolutionProject,
   removeProjectFromSolution,
   removeProjectReference,
+  removeSolutionFolderAt,
+  renameSolutionFolderAt,
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
@@ -163,6 +166,36 @@ export function activate() {
         run: ({ arg }) => {
           const a = arg as { solution: string; project: string };
           return removeProjectFromSolution(a.solution, a.project);
+        },
+      },
+      {
+        id: "dotnet.solution.newFolder",
+        title: "New Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder?: string[] };
+          return newSolutionFolder(a.solution, a.folder);
+        },
+      },
+      {
+        id: "dotnet.solution.renameFolder",
+        title: "Rename Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder: string[] };
+          return renameSolutionFolderAt(a.solution, a.folder);
+        },
+      },
+      {
+        id: "dotnet.solution.removeFolder",
+        title: "Remove Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder: string[] };
+          return removeSolutionFolderAt(a.solution, a.folder);
         },
       },
       {
