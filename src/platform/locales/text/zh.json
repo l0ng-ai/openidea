@@ -16233,5 +16233,9 @@
   "assigned variable": "赋值变量",
   "loop object": "循环对象",
   "loop property": "循环属性",
-  "loop counter": "循环计数器"
+  "loop counter": "循环计数器",
+  "Too complex chained comparisons": "过于复杂的链式比较",
+  "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.": "报告共享同一个操作数、可以写成一条比较链的 'and' 比较链，例如 'a < b and b < c' 可写成 'a < b < c'。已有的比较链会被展平，当共享操作数位于左侧时会反转运算符。不报告与 'in'、'is'、'not in' 和 'is not' 的比较、带括号的比较以及包含注释或换行的链。除非开启 '忽略中间含常量的语句'，否则会报告共享操作数为常量的比较链。按 Alt+Enter 可简化该链。",
+  "Simplify chained comparison": "简化链式比较",
+  "Ignore statements with a constant in the middle": "忽略中间含常量的语句"
 }
