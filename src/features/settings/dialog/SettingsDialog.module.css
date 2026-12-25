@@ -198,8 +198,16 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
+.pageViewport {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
 .pageBody {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   /* ConfigurableEditor content border: 11, 16, 16, 16. */
@@ -210,6 +218,25 @@
 .pageBodyBleed {
   padding: 0;
   overflow: hidden;
+}
+/* Settings search: dim the page and keep matching options lit above the scrim (#13871). */
+.searchScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: none;
+  background: var(--bg-scrim);
+  pointer-events: none;
+}
+.searching:has([data-search-match]) .searchScrim {
+  display: block;
+}
+.searching:has([data-search-match]) .pageBody [data-search-match] {
+  position: relative;
+  z-index: 2;
+  background: var(--bg-dialog, var(--bg-elev));
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .groupPage {
