@@ -397,6 +397,8 @@ export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
+export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -958,6 +960,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_DICT_CREATION_INSPECTION,
+    suppressId: "PyDictCreation",
+    producer: PYTHON_DICT_CREATION_PRODUCER,
+    name: "Dictionary initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
     defaultLevel: "weakWarning",
   },
 ];
