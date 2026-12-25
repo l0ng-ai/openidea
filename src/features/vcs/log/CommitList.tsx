@@ -620,10 +620,15 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     <div className={styles.listWrap}>
       {earlier && (
         <div className={styles.newer}>
-          <button type="button" disabled={loading} onClick={() => void loadNewer(scope ?? undefined)}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={loading}
+            onClick={() => void loadNewer(scope ?? undefined)}
+          >
             {tx("Load Newer Commits")}
           </button>
-          <button type="button" onClick={() => void goToLogTop(scope ?? undefined)}>
+          <button type="button" className={styles.linkButton} onClick={() => void goToLogTop(scope ?? undefined)}>
             {tx("Go to Top")}
           </button>
         </div>
