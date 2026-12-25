@@ -3,7 +3,7 @@
  * simulation in plain-browser development and tests (no network, ever).
  */
 import { Channel } from "@tauri-apps/api/core";
-import type { InstallEvent, RequestId, ToolInfo, ToolUpdate } from "@/bindings";
+import type { InstallEvent, RequestId, ToolCatalogEntry, ToolInfo, ToolUpdate } from "@/bindings";
 import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
 
@@ -17,6 +17,8 @@ export interface LanguageChoice {
 
 export interface ToolsBackend {
   list(): Promise<ToolInfo[]>;
+  /** Static language and tool list, without probing installed executables. */
+  catalog(): Promise<ToolCatalogEntry[]>;
   install(name: string, request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolInfo>;
   uninstall(name: string): Promise<ToolInfo>;
   /** Newer versions of the tools the IDE installed (release downloads and npm packages). */
@@ -36,6 +38,7 @@ export interface ToolsBackend {
 
 export const tauriToolsBackend: ToolsBackend = {
   list: () => call(commands.toolsList()),
+  catalog: () => call(commands.toolsCatalog()),
   install: (name, request, onEvent) => {
     const channel = new Channel<InstallEvent>();
     channel.onmessage = onEvent;
@@ -185,6 +188,18 @@ export class MemoryToolsBackend implements ToolsBackend {
 
   async list() {
     return this.tools.map((t) => ({ ...t }));
+  }
+
+  async catalog(): Promise<ToolCatalogEntry[]> {
+    return this.tools.map((t) => ({
+      name: t.name,
+      displayName: t.displayName,
+      kind: t.kind,
+      command: t.command,
+      languages: [...t.languages],
+      alternatives: [...t.alternatives],
+      companion: t.companion,
+    }));
   }
 
   async updates() {

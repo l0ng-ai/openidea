@@ -61,7 +61,7 @@ function recentVendors(): DbVendor[] {
   const seen = new Set<string>();
   const recent: DbVendor[] = [];
   const add = (vendor: DbVendor) => {
-    if (seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
+    if (!VENDORS.includes(vendor) || seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
     seen.add(vendor.id);
     recent.push(vendor);
   };
