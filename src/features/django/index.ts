@@ -24,6 +24,7 @@ import {
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { djangoTemplateTagFilterCompletionExtension } from "./templateTagFilterCompletion";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
 import { staticReferenceInspectionExtension } from "./staticReferenceInspections";
@@ -184,6 +185,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "django.templateSyntaxInspections",
       extensions: templateSyntaxInspectionExtension,
+    }),
+    registerEditorContribution({
+      id: "django.templateTagFilterCompletion",
+      extensions: djangoTemplateTagFilterCompletionExtension,
     }),
     registerEditorContribution({
       id: "django.staticReferenceInspections",

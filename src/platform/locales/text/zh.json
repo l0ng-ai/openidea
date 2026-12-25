@@ -16271,6 +16271,13 @@
   "No opening tag for '{name}'": "'{name}' 没有起始标签",
   "Start comment {# without ending #}": "起始注释 {# 没有结束 #}",
   "End comment #} without starting {#": "结束注释 #} 没有起始 {#",
+  "Duplicated block names": "重复的块名称",
+  "Reports duplicated block names in Django templates.": "报告 Django 模板中重复的块名称。",
+  "Django endblock name doesn't match the block name": "Django 结束块名称与块名称不匹配",
+  "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.": "报告结束块名称不正确的情况，例如 {% endblock other %} 结束 {% block name %}。",
+  "Block name '{name}' is duplicated": "块名称 '{name}' 重复",
+  "End block name doesn't match": "结束块名称不匹配",
+  "End partialdef name doesn't match": "结束 partialdef 名称不匹配",
   "Unresolved static reference": "未解析的 static 引用",
   "Reports unresolved references to static resources.": "报告未解析的静态资源引用。",
   "Unresolved static reference '{name}'": "未解析的 static 引用 '{name}'"
