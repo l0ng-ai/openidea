@@ -2473,7 +2473,6 @@
   "Zoom Out IDE": "Diminuir zoom da IDE",
   "a dollar sign. Leading tabs are indent units.": "um cifrão. Tabulações no início são unidades de recuo.",
   "any number of nodes (arguments, statements). A placeholder used twice must match equal code.": "qualquer número de nós (argumentos, instruções). Um placeholder usado duas vezes deve corresponder ao mesmo código.",
-  "any, rust, typescript…": "any, rust, typescript…",
   "cargo run configurations and rust-analyzer use this toolchain (PATH, RUSTUP_TOOLCHAIN).": "As configurações de execução do cargo e o rust-analyzer usam esta toolchain (PATH, RUSTUP_TOOLCHAIN).",
   "chord prefix": "prefixo de acorde",
   "command line tool. Install it, then run": "ferramenta de linha de comando. Instale-a e execute",
