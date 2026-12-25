@@ -5168,6 +5168,7 @@ dependencies = [
  "criterion",
  "dunce",
  "globset",
+ "hashbrown 0.17.1",
  "ide-core",
  "ide-index",
  "ide-language",
