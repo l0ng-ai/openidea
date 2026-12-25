@@ -1,5 +1,10 @@
 import { writeClipboardText } from "@/platform/clipboard";
-import { onSearchCategoriesChanged, onEndpointsChanged } from "@/workbench/contributions";
+import {
+  onSearchCategoriesChanged,
+  onEndpointsChanged,
+  useFileDecoration,
+  useSearchPlugins,
+} from "@/workbench/contributions";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { useRowHeight } from "@/ui/density";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
@@ -39,7 +44,6 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { useFileDecoration } from "@/workbench/contributions";
 import { onLibraryRootsChanged } from "@/editor/api";
 import { isClassFile } from "@/platform/classFiles";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
@@ -62,6 +66,7 @@ import {
   groupJump,
   isSectionRow,
   parseCommand,
+  pluginRows,
   stableIndex,
   topResultSettled,
   type SeRow,
@@ -193,6 +198,7 @@ function SearchEverywhereDialog() {
   const caseSensitive = useFindPopup((s) => s.caseSensitive);
   const wholeWord = useFindPopup((s) => s.wholeWord);
   const isRegex = useFindPopup((s) => s.isRegex);
+  const { plugins, ready: pluginsReady, toggle: togglePlugin } = useSearchPlugins();
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -318,14 +324,20 @@ function SearchEverywhereDialog() {
     setSel(INITIAL_SELECTION);
   }
 
-  // "/fi" lists scope commands instead of searching.
-  const listing = useMemo(() => {
-    const c = custom ? null : parseCommand(query);
-    return c?.kind === "list" ? c.rows : null;
-  }, [query, custom]);
-  const searchQuery = !custom && parseCommand(searchedQuery)?.kind === "list" ? "" : searchedQuery;
+  // "/fi" lists scope commands and "/plugins ..." lists plugins instead of searching.
+  const command = useMemo(() => (custom ? null : parseCommand(query)), [query, custom]);
+  const listing = command?.kind === "list" ? command.rows : null;
+  const pluginsMode = command?.kind === "plugins";
+  const pluginsQuery = command?.kind === "plugins" ? command.rest : "";
+  const searchedCommand = useMemo(() => (custom ? null : parseCommand(searchedQuery)), [searchedQuery, custom]);
+  const searchQuery =
+    !custom && (searchedCommand?.kind === "list" || searchedCommand?.kind === "plugins") ? "" : searchedQuery;
 
   useEffect(() => {
+    if (pluginsMode) {
+      controller.dispose();
+      return;
+    }
     if (custom && query !== searchedQuery) {
       controller.dispose();
       return;
@@ -356,6 +368,7 @@ function SearchEverywhereDialog() {
     endpointVersion,
     filesVersion,
     tabs,
+    pluginsMode,
   ]);
 
   useEffect(() => {
@@ -370,13 +383,17 @@ function SearchEverywhereDialog() {
   );
   // The All tab interleaves its sources by relevance once there is a query.
   const mix = tab === "all" ? parsed.text : undefined;
-  const rows = useMemo(
+  const rows = useMemo<SeRow[]>(
     () =>
-      listing ??
-      (snap && (!custom || (snap.tab === tab && snap.query === query))
-        ? buildRows(snap.sections, { headers: !parsed.text.trim() && !custom, mix })
-        : []),
-    [listing, snap, parsed.text, mix, custom, tab, query],
+      pluginsMode
+        ? pluginsReady
+          ? pluginRows(plugins, pluginsQuery)
+          : []
+        : (listing ??
+          (snap && (!custom || (snap.tab === tab && snap.query === query))
+            ? buildRows(snap.sections, { headers: !parsed.text.trim() && !custom, mix })
+            : [])),
+    [pluginsMode, pluginsReady, plugins, pluginsQuery, listing, snap, parsed.text, mix, custom, tab, query],
   );
   const active = stableIndex(rows, sel.key, sel.lead, sel.moved);
   const activeRow = active >= 0 ? rows[active] : undefined;
@@ -384,7 +401,7 @@ function SearchEverywhereDialog() {
   // Enter on a visible match needn't wait for slower providers. A section can
   // still be showing the previous query until its first batch arrives.
   const fresh = current && activeRow && "section" in activeRow && !snap.sections.get(activeRow.section)?.stale;
-  const settled = current && topResultSettled(snap.sections, mix);
+  const settled = pluginsMode || (snap !== null && !!current && topResultSettled(snap.sections, mix));
   const pendingEnter = useRef<{ side: boolean } | null>(null);
   const opening = useRef(false);
 
@@ -442,17 +459,30 @@ function SearchEverywhereDialog() {
     close();
     setTimeout(fn, 0);
   };
+  const togglePluginRow = (id: string, enabled: boolean) => {
+    void togglePlugin(id, enabled).catch(() => {});
+  };
 
   const activate = (row: SeRow | undefined, side = false) => {
     if (!row) return;
     const isResult = row.kind !== "section" && row.kind !== "more" && row.kind !== "command";
-    if (isResult && !(row.kind === "action" && !row.enabled)) pushSearchHistory(tab, query);
+    if (isResult && !(row.kind === "action" && !row.enabled) && !(row.kind === "plugin" && row.busy))
+      pushSearchHistory(tab, query);
     switch (row.kind) {
       case "section":
         return;
       case "command":
-        selectSearchEverywhereTab(row.tab, { query: "" });
-        inputRef.current?.focus();
+        if (row.tab) {
+          selectSearchEverywhereTab(row.tab, { query: "" });
+          inputRef.current?.focus();
+        } else {
+          setQuery(row.name);
+          inputRef.current?.focus();
+        }
+        return;
+      case "plugin":
+        if (row.busy) return;
+        togglePluginRow(row.id, !row.enabled);
         return;
       case "more": {
         const step = tab === "all" ? MORE_STEP_ALL : MORE_STEP_TAB;
@@ -497,6 +527,10 @@ function SearchEverywhereDialog() {
   };
 
   useEffect(() => {
+    if (pluginsMode) {
+      pendingEnter.current = null;
+      return;
+    }
     const pending = pendingEnter.current;
     if (!pending || !settled) return;
     pendingEnter.current = null;
@@ -559,7 +593,9 @@ function SearchEverywhereDialog() {
 
   const openIntentions = () => {
     const row = activeRow;
-    if (!row || row.kind === "section" || row.kind === "more" || row.kind === "command") return;
+    if (!row || row.kind === "section" || row.kind === "more" || row.kind === "command" || row.kind === "plugin") {
+      return;
+    }
     if (row.kind === "action") return row.run ? undefined : assignShortcut(row.id);
     const anchor = listRef.current?.querySelector('[data-lead="true"]') ?? inputRef.current;
     if (!anchor) return;
@@ -593,6 +629,13 @@ function SearchEverywhereDialog() {
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (pluginsMode) {
+        if (!e.altKey && !e.shiftKey && !hasPrimaryModifier(e)) {
+          pendingEnter.current = null;
+          activate(activeRow);
+        }
+        return;
+      }
       if (e.altKey) openIntentions();
       else if (hasPrimaryModifier(e) && tab === "text")
         closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
@@ -627,22 +670,26 @@ function SearchEverywhereDialog() {
   };
 
   // While a query is typed the list keeps a minimum height so the popup doesn't jump with every keystroke.
-  const minList = parsed.text.trim() && !listing ? MIN_LIST_ROWS * rowHeight : 0;
+  const minList = parsed.text.trim() && !listing && !pluginsMode ? MIN_LIST_ROWS * rowHeight : 0;
   const listHeight = Math.max(minList, rows.length * rowHeight);
   const previewTarget = previewOf(activeRow);
+  const previewShown = preview && rows.length > 0 && !pluginsMode;
   const emptyQuery = !parsed.text.trim();
-  const showEmpty = !rows.length && snap && !snap.loading && (!emptyQuery || tab !== "all");
+  const showEmpty = !pluginsMode && !rows.length && snap !== null && !snap.loading && (!emptyQuery || tab !== "all");
+  const pluginEmpty = pluginsMode && !rows.length;
+  const emptyShown = showEmpty || pluginEmpty;
   // Nothing in the project: retry everywhere (IDEA), unless the user picked the scope.
   const nothingInProject =
     !custom &&
-    !!showEmpty &&
+    !pluginsMode &&
+    showEmpty &&
     tab !== "actions" &&
     !emptyQuery &&
     !listing &&
     !includeNonProject &&
     query === searchedQuery &&
-    snap.query === searchQuery &&
-    snap.tab === tab;
+    snap?.query === searchQuery &&
+    snap?.tab === tab;
   useEffect(() => {
     if (nothingInProject) widenSearchEverywhere(searchQuery);
   }, [nothingInProject, searchQuery]);
@@ -659,7 +706,9 @@ function SearchEverywhereDialog() {
       ref={listRef}
       className={styles.results}
       style={
-        rows.length && !preview && !phone ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined
+        rows.length && !previewShown && !phone
+          ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties)
+          : undefined
       }
     >
       {rows.length > 0 && (
@@ -694,19 +743,26 @@ function SearchEverywhereDialog() {
               repeat={sameFile(rows[state.index - 1], r)}
               toggleTick={toggleTick}
               onToggled={bumpToggles}
+              onTogglePlugin={togglePluginRow}
             />
           )}
         />
       )}
-      {showEmpty && (
+      {emptyShown && (
         <div className={styles.empty}>
-          {tx(
-            emptyQuery
-              ? "Type to search"
-              : custom || includeNonProject || tab === "actions"
-                ? "Nothing found"
-                : "Nothing found in project files",
-          )}
+          {pluginsMode
+            ? !pluginsReady
+              ? tx("Loading plugins")
+              : plugins.length === 0
+                ? tx("No plugins installed.")
+                : tx("Nothing found")
+            : tx(
+                emptyQuery
+                  ? "Type to search"
+                  : custom || includeNonProject || tab === "actions"
+                    ? "Nothing found"
+                    : "Nothing found in project files",
+              )}
         </div>
       )}
     </div>
@@ -874,16 +930,16 @@ function SearchEverywhereDialog() {
               />
             </div>
           )}
-          {snap?.loading && !emptyQuery && <Spinner size={14} className={styles.spinner} />}
-          {hint && (
+          {snap?.loading && !emptyQuery && !pluginsMode && <Spinner size={14} className={styles.spinner} />}
+          {hint && !pluginsMode && (
             <span className={styles.hint} aria-hidden>
               {hint}
             </span>
           )}
         </div>
       </div>
-      <div className={clsx(styles.content, preview && rows.length > 0 && styles.withPreview)}>
-        {preview && rows.length > 0 ? (
+      <div className={clsx(styles.content, previewShown && styles.withPreview)}>
+        {previewShown ? (
           <SplitGroup
             orientation="vertical"
             storageKey="openidea.search.everywhere.layout"
@@ -904,7 +960,7 @@ function SearchEverywhereDialog() {
               />
             </SplitPanel>
           </SplitGroup>
-        ) : rows.length > 0 || showEmpty ? (
+        ) : rows.length > 0 || emptyShown ? (
           results
         ) : null}
         {!rows.length && <div id="se-results" hidden />}
@@ -958,6 +1014,8 @@ function describe(row: SeRow | undefined, assignShortcut: string): string {
     case "more":
     case "command":
       return "";
+    case "plugin":
+      return row.description;
     case "action": {
       if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
@@ -1025,12 +1083,14 @@ function ResultRow({
   repeat,
   toggleTick,
   onToggled,
+  onTogglePlugin,
 }: {
   row: SeRow;
   active: boolean;
   repeat: boolean;
   toggleTick: number;
   onToggled: () => void;
+  onTogglePlugin: (id: string, enabled: boolean) => void;
 }) {
   const tx = useTx();
   const tone = "strong";
@@ -1112,6 +1172,32 @@ function ResultRow({
               </span>
             )
           )}
+        </span>
+      );
+    }
+    case "plugin": {
+      const label = row.enabled ? tx`Disable ${row.name}` : tx`Enable ${row.name}`;
+      return (
+        <span
+          className={clsx(styles.actionRow, row.busy && styles.disabled)}
+          aria-disabled={row.busy || undefined}
+          title={row.description || row.name}
+        >
+          <span className={styles.icon}>
+            <Icon name="plugin" size={16} />
+          </span>
+          <span className={styles.main}>
+            <HighlightedText className={styles.name} text={row.name} indices={row.nameIndices} tone={tone} />
+          </span>
+          <span className={styles.right}>{row.version}</span>
+          <span className={styles.toggle} onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.preventDefault()}>
+            <Toggle
+              checked={row.enabled}
+              disabled={row.busy}
+              aria-label={label}
+              onChange={(next) => onTogglePlugin(row.id, next)}
+            />
+          </span>
         </span>
       );
     }

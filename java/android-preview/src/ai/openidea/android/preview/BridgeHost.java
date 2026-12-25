@@ -720,6 +720,11 @@ public final class BridgeHost {
                     RenderSessionCleaner.collectHotReloadErrors(classLoader, log);
                 }
                 if (result == null || !result.isSuccess()) {
+                    // A layout that did not inflate renders as ERROR_NOT_INFLATED without a message:
+                    // the reason is in the result of creating the session.
+                    if (createResult != null && !createResult.isSuccess()) {
+                        result = createResult;
+                    }
                     String status = result != null ? String.valueOf(result.getStatus()) : "null";
                     String msg = result != null ? result.getErrorMessage() : "null result";
                     Throwable ex = result != null ? result.getException() : null;

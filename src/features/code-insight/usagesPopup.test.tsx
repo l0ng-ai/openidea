@@ -76,7 +76,7 @@ function open() {
 const { useUsageAccessOptions, useUsageFileSets } = await import("./UsageAccessFilter");
 const { useProject } = await import("@/platform/project");
 const { useProjectRoots } = await import("@/platform/projectRoots");
-afterEach(() =>
+afterEach(() => {
   act(() => {
     useUsageFileSets.setState({}, true);
     useProject.setState({ project: null });
@@ -85,9 +85,9 @@ afterEach(() =>
     dismissUsagesPopup();
     useUsageAccessOptions.setState({ read: true, write: true, imports: true });
     localStorage.removeItem("openidea.usages.accessFilter.v1");
-    localStorage.removeItem("openidea.usages.popupSize.v1");
-  }),
-);
+  });
+  localStorage.removeItem("openidea.usages.popupSize.v1");
+});
 
 describe("Show Usages popup", () => {
   it("filters by typing; Esc clears the filter, then closes", () => {
@@ -221,6 +221,242 @@ describe("Show Usages popup", () => {
       expect(parseFloat(popup.style.getPropertyValue("--usages-width"))).toBeGreaterThan(360);
     } finally {
       localStorage.removeItem("openidea.usages.popupSize.v1");
+    }
+  });
+
+  it("keeps width and columns fixed while growing height downward during streaming", () => {
+    render(<UsagesPopup />);
+    // Opening empty while loading does not lock yet (all-at-once searches stay smart-sized).
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: true,
+        groups: [],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+    expect(popup.style.getPropertyValue("--usages-width")).toBe("360px");
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("160px");
+
+    // First partial batch arrives while still loading: width and columns lock; height fits the batch.
+    act(() =>
+      useUsagesPopup.setState({
+        groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 10, "foo(LocalPlayer)")] }],
+        loading: true,
+      }),
+    );
+    const lockedW = popup.style.getPropertyValue("--usages-width");
+    const batch1H = parseFloat(popup.style.getPropertyValue("--usages-popup-height"));
+    const lockedFileW = content.style.getPropertyValue("--usages-file-width");
+    const lockedLineW = content.style.getPropertyValue("--usages-line-width");
+    expect(parseFloat(lockedW)).toBeGreaterThanOrEqual(360);
+    expect(batch1H).toBe(160);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    // Large batch with long filenames and long code lines arrives: width/columns stay fixed, height grows.
+    const many = Array.from({ length: 40 }, (_, i) => ({
+      path: `/p/VeryLongGeneratedSystemFileNameNumber${i}.cs`,
+      usages: [
+        usage(
+          `/p/VeryLongGeneratedSystemFileNameNumber${i}.cs`,
+          i + 1,
+          `var filter${i} = World.Filter.With<Player>().With<LocalPlayer>().With<AccessLevelChanged>().Build();`,
+        ),
+      ],
+    }));
+    act(() => useUsagesPopup.setState({ groups: many, loading: true }));
+    expect(popup.style.getPropertyValue("--usages-width")).toBe(lockedW);
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(lockedFileW);
+    expect(content.style.getPropertyValue("--usages-line-width")).toBe(lockedLineW);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+    const grownH = parseFloat(popup.style.getPropertyValue("--usages-popup-height"));
+    expect(grownH).toBeGreaterThan(batch1H);
+
+    // Search completes: size stays as-is (no refit) and never shrinks when fewer rows match.
+    act(() => useUsagesPopup.setState({ loading: false }));
+    expect(popup.style.getPropertyValue("--usages-width")).toBe(lockedW);
+    expect(parseFloat(popup.style.getPropertyValue("--usages-popup-height"))).toBe(grownH);
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(lockedFileW);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    // Closing without manually resizing never writes the automatic size to localStorage.
+    act(() => dismissUsagesPopup());
+    expect(localStorage.getItem("openidea.usages.popupSize.v1")).toBeNull();
+  });
+
+  it("keeps smart sizing for a search that opens loading and answers all at once", () => {
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "foo",
+        loading: true,
+        groups: [],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    act(() =>
+      useUsagesPopup.setState({
+        loading: false,
+        groups: [{ path: "/p/A.ts", usages: [usage("/p/A.ts", 1, "foo()"), usage("/p/A.ts", 2, "foo()")] }],
+      }),
+    );
+    const width = parseFloat(popup.style.getPropertyValue("--usages-width"));
+    expect(width).toBeGreaterThanOrEqual(360);
+    expect(width).toBeLessThan(600);
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("160px");
+    act(() => dismissUsagesPopup());
+    expect(localStorage.getItem("openidea.usages.popupSize.v1")).toBeNull();
+  });
+
+  it("respects a saved size during streaming and keeps columns calm across scope switches", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 500, h: 240 }));
+    const { unmount } = render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: true,
+        groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] }],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    expect(popup.style.getPropertyValue("--usages-width")).toBe("500px");
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("240px");
+    unmount();
+    act(() => dismissUsagesPopup());
+    // Saved size is preserved and not overwritten by automatic layout.
+    expect(JSON.parse(localStorage.getItem("openidea.usages.popupSize.v1")!)).toEqual({ w: 500, h: 240 });
+    localStorage.removeItem("openidea.usages.popupSize.v1");
+
+    // Non-streaming popup whose scope switches keeps current columns while waiting, then locks on new partial batch.
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "foo",
+        loading: false,
+        groups,
+        note: null,
+      }),
+    );
+    const reopenedPopup = screen.getByRole("dialog", { name: "Usages" });
+    const reopenedContent = reopenedPopup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+    const widthBeforeScopeSwitch = reopenedPopup.style.getPropertyValue("--usages-width");
+    const heightBeforeScopeSwitch = parseFloat(reopenedPopup.style.getPropertyValue("--usages-popup-height"));
+    const fileWBeforeScopeSwitch = reopenedContent.style.getPropertyValue("--usages-file-width");
+    const lineWBeforeScopeSwitch = reopenedContent.style.getPropertyValue("--usages-line-width");
+
+    // Switching scope sets loading: true while keeping previous groups — columns must not jump yet.
+    act(() => useUsagesPopup.setState({ loading: true, scope: "libraries" }));
+    expect(reopenedPopup.style.getPropertyValue("--usages-width")).toBe(widthBeforeScopeSwitch);
+    expect(reopenedContent.style.getPropertyValue("--usages-file-width")).toBe(fileWBeforeScopeSwitch);
+    expect(reopenedContent.style.getPropertyValue("--usages-line-width")).toBe(lineWBeforeScopeSwitch);
+
+    // First real partial batch for the new scope arrives: width stays stable and height grows downward.
+    act(() =>
+      useUsagesPopup.setState({
+        loading: true,
+        groups: Array.from({ length: 30 }, (_, i) => ({
+          path: `/p/ScopeExpandedFileName${i}.cs`,
+          usages: [usage(`/p/ScopeExpandedFileName${i}.cs`, i + 1, "veryLongScopeExpandedUsageCall(foo, bar, baz);")],
+        })),
+      }),
+    );
+    expect(reopenedPopup.style.getPropertyValue("--usages-width")).toBe(widthBeforeScopeSwitch);
+    expect(parseFloat(reopenedPopup.style.getPropertyValue("--usages-popup-height"))).toBeGreaterThanOrEqual(
+      heightBeforeScopeSwitch,
+    );
+  });
+
+  it("keeps column widths intact when manually resizing a popup", () => {
+    render(<UsagesPopup />);
+    // Start in non-streaming mode so the test specifically proves manuallyResized protects column CSS vars.
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: false,
+        groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] }],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+    const fileWBefore = content.style.getPropertyValue("--usages-file-width");
+    const lineWBefore = content.style.getPropertyValue("--usages-line-width");
+    const codeWBefore = content.style.getPropertyValue("--usages-code-width");
+
+    // Popup triggers onResizeStart on the first pointermove with buttons=1.
+    const handle = screen.getByRole("separator", { name: "Resize" });
+    fireEvent.pointerDown(handle, { clientX: 600, clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 660, clientY: 340, buttons: 1, pointerId: 1 });
+    expect(popup).toHaveAttribute("data-resized");
+
+    act(() =>
+      useUsagesPopup.setState({
+        groups: [
+          { path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] },
+          {
+            path: "/p/MuchLongerFileNameAfterResizeStart.cs",
+            usages: [
+              usage(
+                "/p/MuchLongerFileNameAfterResizeStart.cs",
+                12345,
+                "veryLongLineAfterManualResizeStarted(LocalPlayer, a, b, c, d, e);",
+              ),
+            ],
+          },
+        ],
+        loading: true,
+      }),
+    );
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(fileWBefore);
+    expect(content.style.getPropertyValue("--usages-line-width")).toBe(lineWBefore);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe(codeWBefore);
+    fireEvent.pointerUp(window, { pointerId: 1 });
+  });
+
+  it("recovers streaming file column width when a narrow viewport is enlarged", () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 480 });
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 400 }));
+    try {
+      render(<UsagesPopup />);
+      act(() =>
+        useUsagesPopup.setState({
+          open: true,
+          anchor: { x: 0, y: 0 },
+          symbol: "LocalPlayer",
+          loading: true,
+          groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] }],
+          note: null,
+        }),
+      );
+      const popup = screen.getByRole("dialog", { name: "Usages" });
+      const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+      expect(popup.style.getPropertyValue("--usages-width")).toBe("468px");
+      expect(parseFloat(content.style.getPropertyValue("--usages-file-width"))).toBeLessThanOrEqual(211);
+
+      // Enlarging the window recovers both the saved popup width (900) and its target file column width (252).
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(popup.style.getPropertyValue("--usages-width")).toBe("900px");
+      expect(parseFloat(content.style.getPropertyValue("--usages-file-width"))).toBe(252);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
     }
   });
 

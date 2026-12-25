@@ -1,17 +1,18 @@
 import { conversationOf } from "@/test/conversation";
 import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { originalImages } from "./mobileImages";
@@ -2427,6 +2428,38 @@ describe("conversation loading", () => {
     expect(screen.getByText("Answer A")).toBe(answer);
     expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
     expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
+
+  it("opens a remote conversation at its latest page, then reads the rest once", async () => {
+    const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile"] };
+    act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
+    onTestFinished(() => useRemote.setState({ session: null }));
+    const history = backend.entries.get("A")!;
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    let finish!: () => void;
+    const rest = new Promise<void>((resolve) => (finish = resolve));
+    const request = vi.mocked(commands.agentEntriesMobile).mockClear();
+    request.mockResolvedValueOnce(page(1, history)).mockImplementationOnce(async () => {
+      await rest;
+      return page(0, older);
+    });
+    backend.fetched = [];
+    render(<SessionEditor input={input("A")} />);
+    const answer = await screen.findByText("Answer A");
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    await act(async () => finish());
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(request.mock.calls).toEqual([
+      ["A", null, null, null],
+      ["A", null, 1, 0],
+    ]);
+    expect(backend.fetched).toEqual([]);
   });
 
   it("reads the images a long conversation leaves out when they are needed", async () => {

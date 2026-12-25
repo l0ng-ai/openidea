@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
@@ -11,6 +10,7 @@ import type { CommitCheckResult } from "./commitCheckRegistry";
 import { committedSnapshots } from "./commitContents";
 import { checkCommittedTodos, type CommitTodoRules } from "./commitTodo";
 import { runCommitTests } from "./commitTests";
+import { logOf } from "./store";
 
 interface PostCommitCheck {
   ids: string[];
@@ -87,16 +87,7 @@ async function commitsToCheck(repo: string, id: string, previous: string[], repl
   if (!previous.length) return [id];
   const prior = replaced === previous.at(-1) ? previous.slice(0, -1) : previous;
   if (!prior.length) return [id];
-  const commits = await call(
-    commands.vcsLog(repo, {
-      branch: id,
-      path: null,
-      author: null,
-      text: null,
-      skip: 0,
-      limit: 1,
-    }),
-  ).catch(() => []);
+  const commits = await logOf(id, 1, null, repo).catch(() => []);
   return commits[0]?.id === id && commits[0].parents[0] === prior.at(-1) ? [...prior, id] : [id];
 }
 

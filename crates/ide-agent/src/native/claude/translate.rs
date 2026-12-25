@@ -43,6 +43,12 @@ struct Child {
     /// Permission requests can overlap. Each decrements the count when answered or cancelled,
     /// even after finish_child closes the run.
     requests: usize,
+    /// The model its latest message reported.
+    model: Option<String>,
+    /// Tokens in its context window as its latest message counted them.
+    used: Option<u64>,
+    /// The context window last reported for its model.
+    window: Option<u64>,
 }
 
 struct ChildRun {
@@ -239,13 +245,19 @@ impl Translator {
                 if let Some(id) = event.pointer("/message/id").and_then(Value::as_str) {
                     self.streaming.insert(session.clone(), id.to_owned());
                 }
-                if parent.is_none() {
+                if let Some(id) = parent {
+                    out.extend(self.note_child(id, event.pointer("/message/model"), event.pointer("/message/usage")));
+                } else {
                     self.note_usage(event.pointer("/message/usage"), event.pointer("/message/model"));
                 }
             }
-            Some("message_delta") if parent.is_none() => {
-                self.note_usage(event.get("usage"), None);
-                out.extend(self.usage_update());
+            Some("message_delta") => {
+                if let Some(id) = parent {
+                    out.extend(self.note_child(id, None, event.get("usage")));
+                } else {
+                    self.note_usage(event.get("usage"), None);
+                    out.extend(self.usage_update());
+                }
             }
             Some("content_block_start") => {
                 let block = event.get("content_block").cloned().unwrap_or_default();
@@ -327,7 +339,9 @@ impl Translator {
                 _ => {}
             }
         }
-        if parent.is_none() {
+        if let Some(id) = parent {
+            out.extend(self.note_child(id, message.get("model"), message.get("usage")));
+        } else {
             out.extend(self.usage_update());
         }
         out
@@ -826,13 +840,53 @@ impl Translator {
         if let Some(m) = model.and_then(Value::as_str).filter(|m| *m != "<synthetic>") {
             self.model = Some(m.to_owned());
         }
-        let Some(u) = usage else { return };
-        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let total =
-            n("input_tokens") + n("output_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
-        if total > 0 {
+        if let Some(total) = usage.and_then(usage_total) {
             self.used = Some(total);
         }
+    }
+
+    /// Reports subagent `id`'s model and context use, as a message or usage update gives them.
+    fn note_child(&mut self, id: &str, model: Option<&Value>, usage: Option<&Value>) -> Option<Update> {
+        let model = model.and_then(Value::as_str).filter(|m| *m != "<synthetic>");
+        let used = usage.and_then(usage_total);
+        let windows = &self.windows;
+        let child = self.children.get_mut(id)?;
+        let mut changed = false;
+        if let Some(model) = model
+            && child.model.as_deref() != Some(model)
+        {
+            child.model = Some(model.to_owned());
+            changed = true;
+        }
+        if let Some(used) = used
+            && child.used != Some(used)
+        {
+            child.used = Some(used);
+            changed = true;
+        }
+        let window = child.model.as_deref().and_then(|m| model_window(windows, m));
+        if window != child.window {
+            child.window = window;
+            changed = true;
+        }
+        changed.then(|| child_update(id, child)).flatten()
+    }
+
+    /// Reports the model windows a `result` just taught to the cards of subagents that reported usage.
+    fn child_window_updates(&mut self) -> Vec<Update> {
+        let windows = &self.windows;
+        self.children
+            .iter_mut()
+            .filter_map(|(id, child)| {
+                let model = child.model.as_deref()?;
+                let window = model_window(windows, model);
+                if window == child.window {
+                    return None;
+                }
+                child.window = window;
+                child.used.is_some().then(|| child_update(id, child)).flatten()
+            })
+            .collect()
     }
 
     /// Learns the context window of the models a `result` reports; returns the usage then.
@@ -846,7 +900,10 @@ impl Translator {
             self.cost_usd = Some(cost);
         }
         let tokens = self.tokens_update(result);
-        self.stop_compaction().into_iter().chain(self.usage_update()).chain(tokens).collect()
+        let mut out: Vec<Update> = self.stop_compaction().into_iter().chain(self.usage_update()).collect();
+        out.extend(self.child_window_updates());
+        out.extend(tokens);
+        out
     }
 
     /// What the session used since the last `result`, as a [`crate::TOKENS_UPDATE`]. `modelUsage`
@@ -891,14 +948,9 @@ impl Translator {
         let used = self.used?;
         let own = self.context_max.as_ref().filter(|(model, _)| *model == self.model).map(|(_, size)| size);
         let size = own
-            .or_else(|| {
-                self.model.as_ref().and_then(|m| {
-                    self.windows
-                        .get(m)
-                        .or_else(|| self.windows.iter().find(|(k, _)| k.starts_with(m.as_str())).map(|(_, v)| v))
-                })
-            })
-            .or_else(|| (self.windows.len() == 1).then(|| self.windows.values().next()).flatten())?;
+            .copied()
+            .or_else(|| self.model.as_deref().and_then(|m| model_window(&self.windows, m)))
+            .or_else(|| (self.windows.len() == 1).then(|| self.windows.values().next().copied()).flatten())?;
         let mut update = json!({ "sessionUpdate": "usage_update", "used": used, "size": size });
         if let Some(amount) = self.cost_usd {
             update["cost"] = json!({ "amount": amount, "currency": "USD" });
@@ -942,6 +994,38 @@ pub(super) fn usage_limits(response: &Value) -> Value {
         }
     }
     json!({"limits":limits, "partial":true})
+}
+
+/// Tokens in the context a message's `usage` counted, when it counted any.
+fn usage_total(usage: &Value) -> Option<u64> {
+    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let total =
+        n("input_tokens") + n("output_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    (total > 0).then_some(total)
+}
+
+/// The context window reported for `model`, by its id or a longer id it names.
+fn model_window(windows: &HashMap<String, u64>, model: &str) -> Option<u64> {
+    windows.get(model).copied().or_else(|| windows.iter().find(|(k, _)| k.starts_with(model)).map(|(_, v)| *v))
+}
+
+/// A subagent card update with what `child` reported of its model and context use.
+fn child_update(id: &str, child: &Child) -> Option<Update> {
+    let mut update = json!({ "sessionUpdate": "subagent_update", "sessionId": id });
+    let mut reported = false;
+    if let Some(model) = &child.model {
+        update["model"] = json!(model);
+        reported = true;
+    }
+    if let Some(used) = child.used {
+        let mut context = json!({ "used": u32::try_from(used).unwrap_or(u32::MAX) });
+        if let Some(size) = child.window {
+            context["size"] = json!(u32::try_from(size).unwrap_or(u32::MAX));
+        }
+        update["context"] = context;
+        reported = true;
+    }
+    reported.then(|| Update { session: child.parent.clone(), update })
 }
 
 fn chunk(session: &str, thought: bool, text: &str) -> Update {
