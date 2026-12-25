@@ -226,7 +226,7 @@ function LogStream(
         {toggles.map((t) => (
           <Toggle key={t.id} checked={on.has(t.id)} onChange={(checked) => toggle(t.id, checked)} label={t.label} />
         ))}
-        <Toggle checked={wrap} onChange={setWrap} label="Soft-wrap" />
+        <Toggle checked={wrap} onChange={setWrap} label={tx("Soft-wrap")} />
         <span className={styles.flex} />
         {props.actions}
         <IconButton

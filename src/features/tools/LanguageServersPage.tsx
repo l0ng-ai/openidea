@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { ToolInfo } from "@/bindings";
+import type { ToolCatalogEntry, ToolInfo } from "@/bindings";
 import {
   Badge,
   Button,
@@ -29,7 +29,7 @@ import {
 import { useFormFactor } from "@/platform/formFactor";
 import { PhoneStack } from "@/ui/PhoneStack";
 import { sampleFileName } from "@/platform/fileTypes";
-import type { LanguageChoice } from "./backend";
+import { toolsBackend, type LanguageChoice } from "./backend";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useSettingsForm, useSettingsPageFocus } from "@/workbench/contributions";
@@ -184,6 +184,31 @@ export function filterLanguages(langs: readonly LanguageEntry[], query: string, 
     .map(([l]) => l);
 }
 
+/** Sidebar-only tool entry before `tools_list` has probed status, install paths and versions. */
+function catalogTool(t: ToolCatalogEntry): ToolInfo {
+  return {
+    name: t.name,
+    displayName: t.displayName,
+    kind: t.kind,
+    command: t.command,
+    languages: t.languages,
+    status: "onPath",
+    path: null,
+    version: null,
+    installMethod: null,
+    canInstall: false,
+    unavailableReason: null,
+    canUninstall: false,
+    installHint: null,
+    homepage: null,
+    customError: null,
+    defaultArgs: [],
+    defaultInitializationOptions: null,
+    alternatives: t.alternatives,
+    companion: t.companion,
+  };
+}
+
 /** A server added in this dialog, listed before Apply checks its executable. */
 function pendingTool(name: string, entry: ServerEntry, languages: string[]): ToolInfo {
   return {
@@ -274,7 +299,7 @@ function ToolTable({
             onClick={() => onSelect(t.name)}
           >
             <Badge dot tone={pending.has(t.name) ? "accent" : STATUS_TONE[t.status]}>
-              {pending.has(t.name) ? tx("New") : STATUS_LABEL[t.status]}
+              {pending.has(t.name) ? tx("New") : tx(STATUS_LABEL[t.status])}
             </Badge>
             <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{t.displayName}</span>
             {!leading && disabled(t) && (
@@ -678,6 +703,7 @@ export function LanguageServersPage() {
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
   const [selectedTool, setSelectedTool] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const known = useLanguageChoices();
   const staged = form.useValue("languageServers") as Record<string, ServerEntry> | undefined;
@@ -685,20 +711,39 @@ export function LanguageServersPage() {
   const applied = useProject((s) => s.settings?.languageServers);
 
   useEffect(() => {
+    let live = true;
+    const loadCatalog = () => {
+      void toolsBackend()
+        .catalog()
+        .then((entries) => {
+          if (live) setCatalog(entries);
+        })
+        .catch(() => {});
+    };
     void refreshTools();
+    loadCatalog();
     // Asks each install source once per session; the refresh button asks again.
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
-    return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key))
+    const off = onIdeEvent("settingsChanged", (e) => {
+      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key)) {
         void refreshTools();
+        loadCatalog();
+      }
     });
+    return () => {
+      live = false;
+      off();
+    };
   }, []);
+
+  // The sidebar renders the static catalog until the full status list arrives.
+  const sidebarTools = useMemo(() => (loaded ? tools : (catalog ?? []).map(catalogTool)), [loaded, tools, catalog]);
 
   // The backend's list, minus servers removed here and plus servers added here (until Apply).
   const { all, pending } = useMemo(() => {
     const isCustom = (e: ServerEntry | undefined) => (e?.languages?.length ?? 0) > 0;
-    const list = tools.filter((t) => !isCustom(applied?.[t.name]) || isCustom(servers[t.name]));
+    const list = sidebarTools.filter((t) => !isCustom(applied?.[t.name]) || isCustom(servers[t.name]));
     const added = new Set<string>();
     for (const [name, entry] of Object.entries(servers)) {
       if (!isCustom(entry) || list.some((t) => t.name === name)) continue;
@@ -706,11 +751,15 @@ export function LanguageServersPage() {
       added.add(name);
     }
     return { all: list, pending: added };
-  }, [tools, servers, applied, known]);
+  }, [sidebarTools, servers, applied, known]);
 
   const locale = useI18n((s) => s.locale);
   const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
-  const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
+  const shown = useMemo(
+    () => filterLanguages(languages, query, needsSetup && loaded),
+    [languages, query, needsSetup, loaded],
+  );
+  const listReady = loaded || catalog !== null;
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);
   const selected =
@@ -833,7 +882,8 @@ export function LanguageServersPage() {
           icon="filter"
           size="small"
           title="Show Only Languages Missing Tools"
-          pressed={needsSetup}
+          disabled={!loaded}
+          pressed={needsSetup && loaded}
           onClick={() => setNeedsSetup(!needsSetup)}
         />
       </div>
@@ -868,12 +918,12 @@ export function LanguageServersPage() {
             </button>
           </li>
         ))}
-        {loaded && shown.length === 0 && (
+        {listReady && shown.length === 0 && (
           <li className={styles.listEmpty}>
             <T>No languages match.</T>
           </li>
         )}
-        {!loaded && !error && (
+        {!listReady && !error && (
           <li className={styles.listEmpty}>
             <T>Checking installed tools…</T>
           </li>
@@ -882,16 +932,20 @@ export function LanguageServersPage() {
     </div>
   );
   const detail = selected ? (
-    <LanguageDetails
-      key={selected.name}
-      language={selected}
-      selectedTool={selectedTool}
-      pending={pending}
-      servers={servers}
-      known={known}
-      onSelectTool={setSelectedTool}
-      removeButton={phone && removable ? removeButton : null}
-    />
+    loaded ? (
+      <LanguageDetails
+        key={selected.name}
+        language={selected}
+        selectedTool={selectedTool}
+        pending={pending}
+        servers={servers}
+        known={known}
+        onSelectTool={setSelectedTool}
+        removeButton={phone && removable ? removeButton : null}
+      />
+    ) : (
+      <EmptyState className={styles.detailsEmpty} title="Loading…" />
+    )
   ) : null;
 
   return (

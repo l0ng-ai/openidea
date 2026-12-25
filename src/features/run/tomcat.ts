@@ -149,7 +149,7 @@ export const tomcatType: RunConfigTypeContribution = {
       config.params?.buildArtifact === "true" &&
       !config.beforeLaunch?.some((task) => task.kind === TOMCAT_BUILD_TASK)
     )
-      await buildTomcatArtifact(config, { report: options?.report });
+      await buildTomcatArtifact(config, { report: options?.report, signal: options?.signal });
     return config;
   },
 };
@@ -247,6 +247,8 @@ export interface BuildTomcatOptions {
   deploymentIndex?: number;
   /** Echoes build steps into the owning launch console while the build runs. */
   report?: (text: string, kind?: "system" | "stderr") => void;
+  /** Cancels the build in progress and skips the deployments after it. */
+  signal?: AbortSignal;
 }
 
 /** Builds the WAR of every artifact deployment that is out of date, streaming progress to Build & status bar. */
@@ -258,10 +260,13 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
       : deployments.slice(options.deploymentIndex, options.deploymentIndex + 1);
   for (const deployment of selected) {
     if ((deployment.params?.deployment ?? "artifact") !== "artifact") continue;
+    options.signal?.throwIfAborted();
     const request = nextRequestId();
     const follower = followLaunchBuild(request, tx`Build before launch: ${config.name}`, options.report);
     const channel = new Channel<BuildEvent>();
     channel.onmessage = (event) => follower.onEvent(event);
+    const cancel = () => void commands.cancelRequest(request).catch(() => undefined);
+    options.signal?.addEventListener("abort", cancel, { once: true });
     let build: RunConfig | null;
     try {
       follower.onEvent({ kind: "progress", message: tx("Resolving WAR artifact…"), fraction: null });
@@ -271,7 +276,10 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
     } catch (e) {
       follower.finish(isCancelled(e) ? "cancelled" : "failed");
       throw e;
+    } finally {
+      options.signal?.removeEventListener("abort", cancel);
     }
+    options.signal?.throwIfAborted();
     // oxlint-disable-next-line no-await-in-loop
     if (build) await runUpdateBuild(build);
   }

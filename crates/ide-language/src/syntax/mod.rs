@@ -42,7 +42,9 @@ pub use literals::{Literal, LiteralKind, SpellingKind, SpellingRegion};
 pub use outline::{merge_flavors, merge_impl_traits, merge_kinds, merge_visibility};
 pub use php_align::PhpAlignment;
 pub use property_keys::PropertyKey;
-pub use python_facts::{MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression};
+pub use python_facts::{
+    MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
+};
 pub use python_fixtures::{
     PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport, PytestModule,
     resolve_fixture, visible_fixtures,
