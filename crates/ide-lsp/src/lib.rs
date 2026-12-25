@@ -7334,9 +7334,19 @@ impl LspManager {
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|_| true)
+    }
+
+    /// The servers something has needed so far, also those that are down again or failed to start.
+    pub fn used_servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|s| s.generation() > 0)
+    }
+
+    fn server_infos(&self, listed: impl Fn(&Server) -> bool) -> Vec<ServerInfo> {
         self.servers
             .lock()
             .iter()
+            .filter(|s| listed(s))
             .map(|s| ServerInfo {
                 id: s.id,
                 name: s.name.clone(),
@@ -7354,6 +7364,8 @@ impl LspManager {
         self.docs.lock().get(&doc).map(|d| d.servers.iter().map(|a| a.server.id).collect()).unwrap_or_default()
     }
 
+    /// Starts `server` again. One nothing has needed yet stays down: its first start uses the
+    /// current settings anyway.
     pub async fn restart(&self, server: ide_core::ServerId) -> IdeResult<()> {
         let s = {
             // Only the restart itself holds the lock: a start can take minutes (a Gradle or
@@ -7372,6 +7384,9 @@ impl LspManager {
                     s.name,
                     s.root.display()
                 )));
+            }
+            if s.generation() == 0 {
+                return Ok(());
             }
             self.stop_instance(&s, false).await;
             s.reset_for_restart();
