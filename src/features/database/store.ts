@@ -2,7 +2,6 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
-import { toBase64 } from "@/platform/base64";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -2769,8 +2768,8 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
  * this machine otherwise. */
 async function writeDdlFile(path: string, text: string): Promise<void> {
   if (isRemoteWindow()) {
-    await call(commands.fsDelete(path, true)).catch(() => undefined);
-    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
+    // Create Patch's writer: it replaces a file in one step, so a failed write keeps the old one.
+    await call(commands.vcsWritePatch(path, text, null));
     return;
   }
   await call(commands.dbExportFile(path, text));
