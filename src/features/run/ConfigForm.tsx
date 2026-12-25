@@ -463,7 +463,7 @@ export function ConfigForm({
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
           (id !== "watch" || watchApplies) &&
-          (id !== "elevated" || elevatedSupported || !!config.elevated),
+          (id !== "elevated" || elevatedSupported || isRemoteWindow() || !!config.elevated),
       )
       .map((id): MenuItem => ({
         label: OPTION_LABELS[id],

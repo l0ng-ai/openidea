@@ -61,6 +61,8 @@ pub struct AdapterSpec {
     pub shared: bool,
     /// Start the adapter (and everything it launches) as administrator.
     pub elevated: bool,
+    /// One-shot remote sudo password for an elevated adapter.
+    pub elevation_password: Option<ide_core::elevated::ElevationPassword>,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -206,6 +208,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         resolve_lazy_variables: config.resolve_lazy_variables,
         shared: false,
         elevated: false,
+        elevation_password: None,
     }
 }
 
@@ -1104,6 +1107,7 @@ async fn elevated_adapter_process(
 ) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
+    let elevation_password = spec.elevation_password.clone();
     let request = ide_core::elevated::LaunchRequest {
         program: binary.to_string_lossy().into_owned(),
         args: args.to_vec(),
@@ -1114,10 +1118,12 @@ async fn elevated_adapter_process(
         stdin_file: None,
         tcp_target,
     };
-    tokio::task::spawn_blocking(move || ide_core::elevated::ElevatedProcess::spawn(&exe, request))
-        .await
-        .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
-        .map(Arc::new)
+    tokio::task::spawn_blocking(move || {
+        ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+    })
+    .await
+    .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
+    .map(Arc::new)
 }
 
 async fn spawn_elevated_adapter(

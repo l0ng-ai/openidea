@@ -368,6 +368,7 @@ debug_set_next_statement                     trusted            project_host bin
 debug_set_variable                           trusted            project_host bindings async
 debug_stack_trace                            trusted            project_host bindings async
 debug_start                                  trusted            project_host bindings async
+debug_start_elevated                         trusted            project_host bindings async
 debug_step                                   trusted            project_host bindings async
 debug_step_in_target                         trusted            project_host bindings async
 debug_step_in_targets                        trusted            project_host bindings async
@@ -954,6 +955,7 @@ run_resize                                   trusted            project_host bin
 run_save_configs                             trusted            project_host bindings async
 run_save_templates                           trusted            project_host bindings async
 run_start                                    trusted            project_host bindings async
+run_start_elevated                           trusted            project_host bindings async
 run_stdin                                    trusted            project_host bindings sync
 run_stop                                     always             project_host bindings sync
 run_system_env                               always             project_host bindings sync
