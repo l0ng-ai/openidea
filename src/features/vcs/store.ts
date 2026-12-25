@@ -148,6 +148,10 @@ export function currentRepo(): string | null {
   return useVcs.getState().repo;
 }
 
+/** Commits for a list that draws no graph, read without waiting for a Git Log that is loading. */
+export const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
+  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
+
 /**
  * Hook: the version control system of `root`, or of the selected repository (the `vcsKind`
  * context key). Actions of the selected repository go by it; actions over every repository
