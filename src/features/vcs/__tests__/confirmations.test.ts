@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   mode: "ask",
   onDelete: "never",
+  external: false,
+  gitWork: 0,
+  gitListeners: new Set<(active: boolean) => void>(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -19,18 +22,48 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
 vi.mock("@/platform/workflowSettings", () => ({
-  workflowSettings: () => ({ vcs: { confirmation: { onCreate: mocks.mode, onDelete: mocks.onDelete } } }),
+  workflowSettings: () => ({
+    vcs: {
+      confirmation: {
+        onCreate: mocks.mode,
+        applyToExternalFiles: mocks.external,
+        onDelete: mocks.onDelete,
+      },
+    },
+  }),
+  onWorkflowSettingsChange: () => () => {},
 }));
 vi.mock("../store", async () => {
   const { create } = await import("zustand");
-  return { useVcs: create(() => ({})), refreshNow: mocks.refresh, beginGitWork: () => () => {} };
+  const useVcs = create(() => ({}));
+  return {
+    useVcs,
+    refreshNow: mocks.refresh,
+    beginGitWork: () => {
+      if (mocks.gitWork++ === 0) for (const listener of mocks.gitListeners) listener(true);
+      let ended = false;
+      return () => {
+        if (ended) return;
+        ended = true;
+        if (--mocks.gitWork === 0) for (const listener of mocks.gitListeners) listener(false);
+      };
+    },
+    localChangesMayBeAside: () => {
+      const state = useVcs.getState() as { operations?: Record<string, string> };
+      return mocks.gitWork > 0 || Object.keys(state.operations ?? {}).length > 0;
+    },
+    onGitWorkChange: (listener: (active: boolean) => void) => {
+      mocks.gitListeners.add(listener);
+      return () => mocks.gitListeners.delete(listener);
+    },
+  };
 });
 import { notifyFileOperation } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { installFileConfirmations } from "../confirmations";
 import { clearConsole } from "../ops";
-import { useVcs } from "../store";
+import { beginGitWork, useVcs } from "../store";
 
 const asset = "/p/Assets/New.cs";
 const meta = asset + ".meta";
@@ -53,6 +86,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.mode = "ask";
   mocks.onDelete = "never";
+  mocks.external = false;
+  mocks.gitWork = 0;
+  mocks.gitListeners.clear();
   mocks.ask.mockResolvedValue({ button: "ok", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
   mocks.stage.mockImplementation(async (paths: string[]) => {
@@ -73,8 +109,10 @@ beforeEach(() => {
     repo: "/p",
     kinds: {},
     statusLoaded: true,
+    rootsSettled: true,
     loading: false,
     error: null,
+    version: 0,
     status: [file(asset)],
   });
   dispose = installFileConfirmations();
@@ -501,5 +539,124 @@ describe("Unity new-file Git confirmations", () => {
     complete();
     await settle();
     expect(mocks.stage.mock.calls.map(([paths]) => paths)).toEqual([[asset, other], [meta]]);
+  });
+});
+
+describe("files created outside OpenIDEA", () => {
+  const existing = "/p/Existing.cs";
+  const added = "/p/External.cs";
+  const enable = () => {
+    mocks.mode = "silently";
+    mocks.external = true;
+  };
+
+  it.each([
+    { mode: "ask", external: true, adds: 0 },
+    { mode: "never", external: true, adds: 0 },
+    { mode: "silently", external: false, adds: 0 },
+    { mode: "silently", external: true, adds: 1 },
+  ])("is active only with Add silently and the option on ($mode, $external)", async ({ mode, external, adds }) => {
+    mocks.mode = mode;
+    mocks.external = external;
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.stage).toHaveBeenCalledTimes(adds);
+    if (adds) expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("does not add files in the initial snapshot when enabled at project open", async () => {
+    enable();
+    dispose();
+    useVcs.setState({ statusLoaded: false, rootsSettled: false, loading: false, error: null, version: 0, status: [] });
+    dispose = installFileConfirmations();
+    publish(file(existing));
+    useVcs.setState({ statusLoaded: true, rootsSettled: true });
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    publish(file(existing), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("leaves files that were already unversioned before the option was enabled", async () => {
+    publish(file(asset), file(existing));
+    await settle();
+    enable();
+    publish(file(asset), file(existing), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("never adds ignored files", async () => {
+    enable();
+    const ignored = "/p/build/External.bin";
+    publish(file(asset), file(ignored, null, "ignored"));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    publish(file(asset), file(ignored, null, "ignored"), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("stages a batch of new files with one call", async () => {
+    enable();
+    const more = "/p/More.cs";
+    publish(file(asset), file(added), file(more));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added, more]);
+  });
+
+  it("does not add files seen while an IDE Git operation is running or on its follow-up refresh", async () => {
+    enable();
+    const generated = "/p/Restored.cs";
+    const end = beginGitWork();
+    publish(file(asset), file(generated));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    end();
+    publish(file(asset), file(generated));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    publish(file(asset), file(generated), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("does not add files while a merge or rebase operation is paused", async () => {
+    enable();
+    const conflict = "/p/Conflict.cs";
+    useVcs.setState({ operations: { "/p": "merge" } });
+    publish(file(asset), file(conflict));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    useVcs.setState({ operations: {} });
+    publish(file(asset), file(conflict));
+    publish(file(asset), file(conflict));
+    await settle();
+    publish(file(asset), file(conflict), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("reports a failure once and does not retry on every refresh", async () => {
+    enable();
+    mocks.stage.mockRejectedValueOnce(new Error("index locked"));
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "index locked" }));
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps IDE-created Unity files in the existing paired staging flow", async () => {
+    enable();
+    mocks.refresh.mockImplementationOnce(async () => publish(file(asset), file(meta)));
+    createFile();
+    await settle();
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([asset, meta]);
   });
 });

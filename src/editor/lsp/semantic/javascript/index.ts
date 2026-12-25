@@ -8,14 +8,17 @@ import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 import { conditionalIntentions } from "./conditional";
+import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
+import { quotePropertyNamesIntentions } from "./quotePropertyNames";
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
@@ -212,12 +215,15 @@ const javascriptSemantics: LanguageSemantics = {
     ...deMorganIntentions(view),
     ...flipComparisonIntentions(view),
     ...conditionalIntentions(view),
+    ...controlFlowBracesIntentions(view),
     ...splitIfIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),
     ...nullishCoalescingIntentions(view),
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
+    ...stringQuotesIntentions(view),
+    ...quotePropertyNamesIntentions(view),
   ],
   quickFixes: shorthandPropertyFixes,
 };

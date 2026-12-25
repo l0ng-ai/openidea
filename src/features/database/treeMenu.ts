@@ -13,7 +13,15 @@ import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
-import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type DbObjectRef, type ScriptKind } from "./objects";
+import {
+  SCRIPT_LABELS,
+  canDrop,
+  canModifyTable,
+  canRename,
+  runsSql,
+  type DbObjectRef,
+  type ScriptKind,
+} from "./objects";
 import {
   connectedTargets,
   createsDatabases,
@@ -61,7 +69,7 @@ function recentVendors(): DbVendor[] {
   const seen = new Set<string>();
   const recent: DbVendor[] = [];
   const add = (vendor: DbVendor) => {
-    if (!VENDORS.includes(vendor) || seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
+    if (seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
     seen.add(vendor.id);
     recent.push(vendor);
   };
@@ -350,6 +358,23 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
       refresh,
       { label: "Copy/Paste", submenu: [copyRef] },
       navigation(),
+    ];
+  }
+
+  if (!runsSql(driver)) {
+    if (n.kind !== "source") return [refresh, ...(o ? [{ label: "Copy/Paste", submenu: [copyRef] }] : [])];
+    return [
+      act("db.properties", n, { label: "Properties" }),
+      sep,
+      { label: "New", icon: "plus", submenu: dataSourceItems() },
+      { label: "Copy/Paste", submenu: [copyRef, act("db.duplicateSource", n)] },
+      moveSourcesMenu([n]),
+      refresh,
+      act("db.disconnect", n, { disabled: !connectedTargets(n.source.id ?? "").length }),
+      sep,
+      rename,
+      sep,
+      act("db.drop", n, { label: "Remove Data Source…" }),
     ];
   }
 

@@ -22,7 +22,7 @@ interface GhInstallHandle {
 async function getGhToolInfo(): Promise<ToolInfo | null> {
   if (!isTauri()) return null;
   try {
-    const tools = await call(commands.toolsList());
+    const tools = await call(commands.toolsList([GH_TOOL_NAME]));
     return tools.find((tool) => tool.name === GH_TOOL_NAME) ?? null;
   } catch {
     return null;

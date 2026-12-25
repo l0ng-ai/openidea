@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, TryLockError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn subdir(root: &Path, rel: &str) -> PathBuf {
     root.join(rel).components().collect()
@@ -76,6 +76,9 @@ pub struct JavaBuildService {
     installed_jdks: Option<fn() -> Vec<PathBuf>>,
 }
 
+/// A source set that takes longer is logged with what it spent the time on.
+const SLOW_SET: Duration = Duration::from_secs(3);
+
 impl JavaBuildService {
     pub fn new(installed_jdks: fn() -> Vec<PathBuf>) -> Self {
         Self { installed_jdks: Some(installed_jdks), ..Self::default() }
@@ -93,6 +96,8 @@ impl JavaBuildService {
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
     ) -> IdeResult<IncrementalOutcome> {
+        let started = Instant::now();
+        let (mut javac_time, mut rounds) = (Duration::ZERO, 0);
         if set.clean {
             remove_classes(&set.output, &set.resource_classes);
             let _ = std::fs::remove_dir_all(&set.generated_dir);
@@ -132,7 +137,7 @@ impl JavaBuildService {
         let mut upstream_names = BTreeSet::new();
         let mut upstream_all = false;
         for (entry, up_state_file) in &set.upstream_states {
-            let state = incremental::load_state(up_state_file);
+            let state = incremental::ApiLog::load(up_state_file);
             let generation = state.as_ref().map_or(0, |s| s.generation);
             upstream.insert(entry.clone(), generation);
             let recorded = previous.as_ref().and_then(|p| p.upstream.get(entry)).copied();
@@ -399,6 +404,7 @@ impl JavaBuildService {
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut imports: HashMap<PathBuf, Vec<String>> = HashMap::new();
+            let asked = Instant::now();
             let result =
                 server.as_ref().expect("started").compile(options, &files, set.encoding, cancel, |reply| match reply {
                     Reply::Output { path, source } => written.push((path.clone(), source.clone())),
@@ -424,6 +430,8 @@ impl JavaBuildService {
                     }
                     Reply::Done { .. } => {}
                 });
+            javac_time += asked.elapsed();
+            rounds += 1;
             if !matches!(result, Ok(true)) {
                 for (path, _) in &written {
                     let _ = std::fs::remove_file(path);
@@ -569,6 +577,20 @@ impl JavaBuildService {
         written_classes.sort();
         written_classes.dedup();
         written_classes.retain(|path| path.is_file());
+        let took = started.elapsed();
+        if took >= SLOW_SET {
+            tracing::info!(
+                module = set.module_name,
+                set = set.set_name,
+                files = compiled.len(),
+                rounds,
+                upstream = set.upstream_states.len(),
+                libraries = set.libraries.len(),
+                javac_ms = javac_time.as_millis(),
+                total_ms = took.as_millis(),
+                "java build: slow source set"
+            );
+        }
         Ok(IncrementalOutcome {
             failed: false,
             compiled_files: compiled.len(),

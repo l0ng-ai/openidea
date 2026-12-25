@@ -42,6 +42,7 @@ import {
   fileSourceName,
   newSourceId,
   parseSourceUrl,
+  splitMongoPassword,
   sshConfigOf,
   sshLabel,
   sshTunnelReady,
@@ -89,6 +90,10 @@ const SSL: Array<SelectOption<DbSslMode>> = [
   { value: "verifyCa", label: "Verify CA" },
   { value: "verifyFull", label: "Verify Full" },
 ];
+
+/** The mode for a MongoDB source that had `ssl` as another type: the closest one its driver has. */
+const mongoSsl = (ssl: DbSslMode | undefined): DbSslMode =>
+  ssl === "verifyCa" ? "verifyFull" : ssl === "require" || ssl === "verifyFull" ? ssl : "disable";
 
 const CONNECTION_METHODS: Array<SelectOption<ConnectionMethod>> = [
   { value: "direct", label: "Direct" },
@@ -160,6 +165,10 @@ const PROPERTIES: Record<string, { names: string[]; hint: string }> = {
   sqlServer: {
     names: ["connect_timeout"],
     hint: "Connection settings for SQL Server.",
+  },
+  mongodb: {
+    names: ["authSource", "authMechanism", "replicaSet", "directConnection", "readPreference", "connect_timeout"],
+    hint: "Added to the connection string as options, e.g. authSource. TLS is set in the SSH/SSL tab. connect_timeout is in seconds.",
   },
   snowflake: {
     names: [
@@ -262,7 +271,8 @@ function builtInTarget(s: DataSource, driver: DataSource["driver"], root: string
     jdbcUrlPlaceholder.test(target) || target.includes("#") || /[;,\s]/.test(target.split("?", 1)[0] ?? "")
       ? null
       : parseSourceUrl(target)?.source;
-  if (parsed?.driver !== driver || !parsed?.host) return { host: "", port: null, database: "", ssl: "verifyFull" };
+  if (parsed?.driver !== driver || !parsed?.host || parsed.urlOnly)
+    return { host: "", port: null, database: "", ssl: "verifyFull" };
   return {
     host: parsed.host,
     port: parsed.port,
@@ -305,7 +315,9 @@ function blank(): DataSource {
 
 function initialSource(initial: DataSource | null, preset: Partial<DataSource> | undefined): DataSource {
   const defaults = initial || preset ? {} : vendorPreset(vendorById("postgres")!);
-  return { ...blank(), ...defaults, ...preset, ...initial };
+  const s = { ...blank(), ...defaults, ...preset, ...initial };
+  // A MongoDB URL that doesn't mention TLS means none.
+  return !initial && s.driver === "mongodb" && !preset?.ssl ? { ...s, ssl: "disable" } : s;
 }
 
 async function pickFile(title: string): Promise<string | null> {
@@ -659,6 +671,7 @@ export function SourceDialog({
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  const mongodb = s.driver === "mongodb";
   // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
   const externalAvailable =
     !sqlite && !snowflake && !jdbc && isTauri() && !remote && !hasMachineRoute() && !s.pluginOwner;
@@ -837,6 +850,9 @@ export function SourceDialog({
             (!sshOn || sshTunnelReady(ssh, sshConfigs)) &&
             (!snowflake || (!!s.user?.trim() && (sf.auth !== "keyPair" || !!sf.privateKeyFile?.trim())))));
   const sslOn = (s.ssl ?? "prefer") !== "disable";
+  // The URL is saved in the data source file, which can be shared: its password goes with the other passwords.
+  const mongoUrl = mongodb && urlOnly ? splitMongoPassword(s.url ?? "") : null;
+  const secretToUse = mongoUrl?.password ?? password;
 
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
@@ -863,6 +879,11 @@ export function SourceDialog({
           },
         }
       : { duckLake: null }),
+    ...(mongodb && {
+      url: mongoUrl?.url ?? s.url,
+      sslKeyFile: "",
+      options: { ...options, transaction: "auto" as const, startupScript: "", defaultSchema: "", timeZone: "" },
+    }),
   });
 
   const setType = (id: string, builtIn = false) => {
@@ -936,7 +957,7 @@ export function SourceDialog({
         port,
         database,
         ...(v.driver !== "postgres" && x.externalTunnel ? { externalTunnel: null } : {}),
-        ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : x.ssl),
+        ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : v.driver === "mongodb" ? mongoSsl(x.ssl) : x.ssl),
         ...(v.driver === "sqlite" && x.driver !== "jdbc" ? { options: { ...x.options, keepAliveSecs: null } } : {}),
         ...(v.driver === "snowflake"
           ? { host: x.host === "localhost" ? "" : x.host, snowflake: { ...blankSnowflake(), ...x.snowflake } }
@@ -968,6 +989,15 @@ export function SourceDialog({
     setUrlDraft(text);
     const p = parseSourceUrl(text);
     if (!p || p.source.driver !== s.driver) return;
+    if (p.source.urlOnly) {
+      // Only the whole URL says how to reach an SRV record or several hosts.
+      set(p.source);
+      if (p.password) setPassword(p.password);
+      return;
+    }
+    const added = mongodb ? (p.source.properties ?? []) : [];
+    if (added.length)
+      set({ properties: [...properties.filter((x) => !added.some((a) => a.name === x.name)), ...added] });
     const { host: h, port, database: db, user, ssl, sslCaFile, sslCertFile, sslKeyFile, vendor: v } = p.source;
     if (p.source.snowflake) setSnowflake(p.source.snowflake);
     if (p.source.options?.defaultSchema) setOptions({ defaultSchema: p.source.options.defaultSchema });
@@ -990,7 +1020,8 @@ export function SourceDialog({
       const auth = (on ? parseSourceUrl(url)?.source.snowflake?.auth : undefined) ?? sf.auth;
       if (auth !== snowflakeAuth) setPassword("");
     }
-    set({ url, urlOnly: on });
+    const ssl = mongodb && on ? parseSourceUrl(url)?.source.ssl : undefined;
+    set({ url, urlOnly: on, ...(ssl ? { ssl } : {}) });
   };
   const setUrlOnly = (on: boolean) => setConnectionUrl(on && !s.url?.trim() ? sourceUrl(s) : (s.url ?? ""), on);
 
@@ -1018,7 +1049,7 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (password ?? null), secret)
+            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (secretToUse ?? null), secret)
             : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
@@ -1061,7 +1092,7 @@ export function SourceDialog({
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
       await saveSource(
         source,
-        lakeMode || windowsAuth ? null : sqlite || password === undefined ? undefined : password || null,
+        lakeMode || windowsAuth ? null : sqlite || secretToUse === undefined ? undefined : secretToUse || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
@@ -1581,7 +1612,13 @@ export function SourceDialog({
               <Input
                 id="db-database"
                 value={s.database ?? ""}
-                placeholder={oracle ? "Service name, e.g. ORCLPDB1" : undefined}
+                placeholder={
+                  oracle
+                    ? "Service name, e.g. ORCLPDB1"
+                    : mongodb
+                      ? "Signs in here unless authSource is set; admin when empty"
+                      : undefined
+                }
                 onChange={(e) => set({ database: e.target.value })}
               />
               {snowflake && (
@@ -1722,7 +1759,7 @@ export function SourceDialog({
           <T>For read-only access, use a database account with read-only privileges.</T>
         </span>
       ) : null}
-      {!jdbc && (
+      {!jdbc && !mongodb && (
         <>
           <span className={styles.formLabel}>
             <T>Transaction control:</T>
@@ -1763,7 +1800,7 @@ export function SourceDialog({
           />
         </>
       )}
-      {!sqlite && !jdbc && (
+      {!sqlite && !jdbc && !mongodb && (
         <>
           <label className={styles.formLabel} htmlFor="db-time-zone">
             <T>Time zone:</T>
@@ -1804,7 +1841,7 @@ export function SourceDialog({
           />
         </>
       )}
-      {!jdbc && (
+      {!jdbc && !mongodb && (
         <>
           <label className={styles.formLabel} htmlFor="db-startup">
             <T>Startup script:</T>
@@ -2089,7 +2126,13 @@ export function SourceDialog({
         aria-label="SSL mode"
         className={styles.narrowSelect}
         value={s.ssl ?? "prefer"}
-        options={clickhouse ? SSL.filter((mode) => mode.value !== "prefer") : SSL}
+        options={
+          mongodb
+            ? SSL.filter((mode) => mode.value !== "prefer" && mode.value !== "verifyCa")
+            : clickhouse
+              ? SSL.filter((mode) => mode.value !== "prefer")
+              : SSL
+        }
         onChange={(ssl) => {
           const secure = ssl !== "disable" && ssl !== "prefer";
           const oldSecure = s.ssl !== "disable" && s.ssl !== "prefer";
@@ -2114,18 +2157,21 @@ export function SourceDialog({
         id="db-ssl-cert"
         label="Client certificate file:"
         value={s.sslCertFile ?? ""}
+        placeholder={mongodb ? "PEM file with the certificate and its key" : undefined}
         disabled={!sslOn}
         title="Client Certificate File"
         onChange={(sslCertFile) => set({ sslCertFile })}
       />
-      <FileField
-        id="db-ssl-key"
-        label="Client key file:"
-        value={s.sslKeyFile ?? ""}
-        disabled={!sslOn}
-        title="Client Key File"
-        onChange={(sslKeyFile) => set({ sslKeyFile })}
-      />
+      {!mongodb && (
+        <FileField
+          id="db-ssl-key"
+          label="Client key file:"
+          value={s.sslKeyFile ?? ""}
+          disabled={!sslOn}
+          title="Client Key File"
+          onChange={(sslKeyFile) => set({ sslKeyFile })}
+        />
+      )}
       {valid && externalTunnel && (
         <div className={styles.tunnelReview} role="group" aria-labelledby="db-tunnel-review" ref={reviewPanel}>
           <div className={styles.formSection} id="db-tunnel-review">
@@ -2206,8 +2252,8 @@ export function SourceDialog({
           />
         )}
         <NamePicker
-          allLabel={s.driver === "mysql" ? tx("All schemas (databases)") : tx("All schemas")}
-          addLabel={s.driver === "mysql" ? tx("Add schemas (databases) pattern") : tx("Add schemas pattern")}
+          allLabel={s.driver === "mysql" || mongodb ? tx("All schemas (databases)") : tx("All schemas")}
+          addLabel={s.driver === "mysql" || mongodb ? tx("Add schemas (databases) pattern") : tx("Add schemas pattern")}
           all={intro.allSchemas !== false}
           chosen={intro.schemas ?? []}
           known={knownSchemas}

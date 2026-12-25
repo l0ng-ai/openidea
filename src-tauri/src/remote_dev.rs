@@ -1309,6 +1309,24 @@ pub async fn remote_connect(
     window: Window,
     state: State<'_, AppState>,
     target: RemoteTarget,
+    path: String,
+    replace: bool,
+    switching: bool,
+    on_progress: Channel<RemoteProgress>,
+) -> IdeResult<RemoteProject> {
+    let location = remote_location(&target, &path);
+    // A window that reconnects in the background shows none of these failures.
+    connect(window, state, target, path, replace, switching, on_progress).await.inspect_err(|e| {
+        if e.kind != ide_core::error::ErrorKind::Cancelled {
+            tracing::warn!(kind = ?e.kind, "cannot connect to {location}: {e}");
+        }
+    })
+}
+
+async fn connect(
+    window: Window,
+    state: State<'_, AppState>,
+    target: RemoteTarget,
     mut path: String,
     replace: bool,
     switching: bool,
@@ -1358,9 +1376,17 @@ pub async fn remote_connect(
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
-            let server = ensure_server(&state, &session, progress.clone()).await?;
-            progress(RemoteStage::Starting, None);
-            let peer = attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await?;
+            let attach = async {
+                let server = ensure_server(&state, &session, progress.clone()).await?;
+                progress(RemoteStage::Starting, None);
+                attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await
+            };
+            let peer = attach.await.inspect_err(|e| {
+                // The shared session may have lost its network without noticing yet: try again on another.
+                if e.kind == ide_core::error::ErrorKind::TimedOut {
+                    state.ssh.forget(id, &session);
+                }
+            })?;
             (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
