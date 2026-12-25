@@ -33,6 +33,9 @@ struct FakeGitHub {
     trees: BTreeMap<String, GitTree>,
     blobs: BTreeMap<String, Vec<u8>>,
     commit_trees: BTreeMap<String, String>,
+    // Refs (branches) that resolve to a distinct commit SHA; models the real GitHub
+    // behavior where a commit SHA and its root tree SHA are different objects.
+    commit_shas: BTreeMap<String, String>,
 }
 
 impl FakeGitHub {
@@ -56,7 +59,7 @@ impl FakeGitHub {
         let mut trees = BTreeMap::new();
         trees.insert("main".into(), tree.clone());
         trees.insert(tree_sha.to_owned(), tree);
-        Self { branch: "main".into(), trees, blobs, commit_trees: BTreeMap::new() }
+        Self { branch: "main".into(), trees, blobs, commit_trees: BTreeMap::new(), commit_shas: BTreeMap::new() }
     }
 }
 
@@ -65,12 +68,32 @@ impl SkillSourceFetcher for FakeGitHub {
         Ok(self.branch.clone())
     }
     fn git_tree(&self, target: RepoRef<'_>, _cancel: &CancellationToken) -> IdeResult<GitTree> {
-        self.trees
-            .get(target.git_ref)
-            .cloned()
-            .ok_or_else(|| IdeError::not_found(format!("missing tree {}", target.git_ref)))
+        if let Some(tree) = self.trees.get(target.git_ref) {
+            return Ok(tree.clone());
+        }
+        // Real GitHub: `GET /git/trees/{ref}` echoes the requested ref in `sha`,
+        // even when the ref is a commit SHA (whose object is a commit, not a tree).
+        if let Some(commit_sha) = self.commit_shas.get(target.git_ref)
+            && let Some(tree_sha) = self
+                .commit_trees
+                .get(commit_sha)
+                .cloned()
+                .or_else(|| self.trees.get(commit_sha).map(|tree| tree.sha.clone()))
+        {
+            let mut tree = self
+                .trees
+                .get(&tree_sha)
+                .cloned()
+                .ok_or_else(|| IdeError::not_found(format!("missing tree {tree_sha}")))?;
+            tree.sha = target.git_ref.to_owned();
+            return Ok(tree);
+        }
+        Err(IdeError::not_found(format!("missing tree {}", target.git_ref)))
     }
     fn git_commit_sha(&self, target: RepoRef<'_>, _cancel: &CancellationToken) -> IdeResult<String> {
+        if let Some(commit_sha) = self.commit_shas.get(target.git_ref) {
+            return Ok(commit_sha.clone());
+        }
         self.trees
             .get(target.git_ref)
             .map(|tree| tree.sha.clone())
@@ -1117,6 +1140,74 @@ fn marketplace_browse_preview_and_pinned_native_install_roundtrip() {
 }
 
 #[test]
+fn remote_preview_pins_the_commit_root_tree_not_the_commit_sha() {
+    // Real GitHub serves `/git/trees/{commit_sha}` with `sha` set to the requested
+    // commit SHA, so a preview that records that value as the tree SHA can never
+    // satisfy install's `git_commit_tree_sha` comparison. The fake models that
+    // quirk with a commit whose SHA differs from its root tree.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let tree_v1 = "1111111111111111111111111111111111111111";
+    let commit_v1 = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    let mkt_json = br#"{"name":"acme-mkt","owner":{"name":"Acme"},"plugins":[{"name":"cloud-ops","source":"./plugins/cloud-ops","description":"Cloud toolkit","version":"1.0.0"}]}"#;
+    let plug_json = br#"{"name":"cloud-ops","version":"1.0.0","description":"Cloud toolkit"}"#;
+    let gh = FakeGitHub::new(
+        &[
+            (".claude-plugin/marketplace.json", mkt_json, "100644"),
+            ("plugins/cloud-ops/.claude-plugin/plugin.json", plug_json, "100644"),
+        ],
+        tree_v1,
+    );
+    let mut gh = gh;
+    gh.commit_shas.insert("main".into(), commit_v1.to_owned());
+    gh.commit_trees.insert(commit_v1.to_owned(), tree_v1.to_owned());
+
+    let cancel = CancellationToken::new();
+    let preview = preview_plugin(
+        &gh,
+        "acme/plugins",
+        Some("plugins/cloud-ops"),
+        Some("acme-mkt"),
+        Some(&home),
+        Some(&ws),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(preview.commit_sha.as_deref(), Some(commit_v1));
+    assert_eq!(
+        preview.tree_sha.as_deref(),
+        Some(tree_v1),
+        "preview must pin the commit's root tree, not the commit SHA"
+    );
+
+    let req = InstallAgentPluginRequest {
+        source_kind: "github".into(),
+        owner: Some("acme".into()),
+        repo: Some("plugins".into()),
+        git_ref: preview.git_ref.clone(),
+        tree_sha: preview.tree_sha.clone(),
+        commit_sha: preview.commit_sha.clone(),
+        subpath: "plugins/cloud-ops".into(),
+        local_path: None,
+        marketplace: Some("acme-mkt".into()),
+        marketplace_source: preview.marketplace_source.clone(),
+        scope: McpScope::User,
+        harness: "claude".into(),
+        approve_capabilities: false,
+        approved_capability_hash: None,
+        confirm_warnings: true,
+        overwrite: false,
+    };
+    install_plugin(&gh, &req, Some(&home), Some(&ws), &cancel).unwrap_or_else(|e| {
+        panic!("install must succeed with the previewed values; got {e}");
+    });
+}
+
+#[test]
 fn versioned_plugin_caches_pick_the_highest_non_semver_version() {
     let tmp = tempfile::tempdir().unwrap();
     for version in ["v2.0", "v10.0", "v9.5"] {
@@ -1526,4 +1617,13 @@ fn marketplace_browse_and_preview_resolve_explicit_bundled_local_and_avatar_icon
 
     let local_preview = preview_plugin(&gh, local_plugin.to_str().unwrap(), None, None, None, None, &cancel).unwrap();
     assert!(local_preview.icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,")));
+}
+
+#[test]
+fn a_configured_claude_directory_is_the_one_of_the_users_own_home() {
+    let (own, other) = (Path::new("/home/me"), Path::new("/home/other"));
+    let configured = || Some(PathBuf::from("/data/claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), configured()), Path::new("/data/claude"));
+    assert_eq!(claude_config_dir_of(other, Some(own), configured()), Path::new("/home/other/.claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), None), Path::new("/home/me/.claude"));
 }

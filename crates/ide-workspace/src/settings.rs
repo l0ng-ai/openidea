@@ -114,6 +114,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["keymap"],
     &["keymapOverrides"],
     &["customKeymaps"],
+    // Abbreviations go with the shortcuts.
+    &["actionAbbreviations"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1959,6 +1961,32 @@ mod tests {
         let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
         assert_eq!(loaded_with_proj.effective().quick_lists.len(), 1);
         assert_eq!(loaded_with_proj.effective().quick_lists[0].id, "my-tools");
+    }
+
+    #[test]
+    fn action_abbreviations_round_trip_globally_and_reject_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().action_abbreviations.is_empty());
+
+        store
+            .set(SettingsScope::Global, "actionAbbreviations", json!({"file.save": ["sv"], "vcs.commit": ["cm", "ci"]}))
+            .unwrap();
+
+        let reloaded = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(reloaded.effective().action_abbreviations["file.save"], vec!["sv"]);
+        assert_eq!(reloaded.effective().action_abbreviations["vcs.commit"], vec!["cm", "ci"]);
+
+        assert!(reloaded.set(SettingsScope::Project, "actionAbbreviations", json!({"file.save": ["evil"]})).is_err());
+
+        // Even if hand-edited into a project settings file, project abbreviations must not override global ones.
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(proj.join(".openidea/settings.toml"), "[actionAbbreviations]\n\"file.save\" = [\"evil\"]\n")
+            .unwrap();
+        let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(loaded_with_proj.effective().action_abbreviations["file.save"], vec!["sv"]);
     }
 
     #[test]

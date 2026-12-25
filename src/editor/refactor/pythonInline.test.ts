@@ -1,0 +1,335 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Extension } from "@codemirror/state";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { history, undo } from "@codemirror/commands";
+import { languages } from "@codemirror/language-data";
+import type { EditorDocContext } from "@/editor/api";
+import { completedSyntaxState } from "@/test/syntax";
+import { lspDoc } from "@/editor/lsp/lsp";
+import { useProject } from "@/platform/project";
+import { canInlinePythonVariable, inlinePythonVariable, pythonInlineFallback, pythonInlinePlan } from "./pythonInline";
+
+const { showHint } = vi.hoisted(() => ({ showHint: vi.fn() }));
+vi.mock("@/editor/lsp/hint", () => ({ showHint }));
+
+const { streamSearch } = vi.hoisted(() => ({ streamSearch: vi.fn() }));
+vi.mock("@/platform/textSearch", () => ({ streamSearch }));
+
+const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
+const ctx: EditorDocContext = { doc: 3, path: "/p/m.py", language: "python", uiMode: "Python", readOnly: false };
+const views: EditorView[] = [];
+
+afterEach(() => {
+  for (const view of views.splice(0)) view.destroy();
+  showHint.mockReset();
+  streamSearch.mockReset();
+  useProject.setState({ project: null });
+});
+
+function makeState(
+  doc: string,
+  selection: { anchor: number; head?: number },
+  context: EditorDocContext = ctx,
+  extensions: Extension[] = [],
+) {
+  return completedSyntaxState(
+    EditorState.create({
+      doc,
+      selection: { anchor: selection.anchor, head: selection.head ?? selection.anchor },
+      extensions: [python, lspDoc.of(context), ...extensions],
+    }),
+  );
+}
+
+/** `marked` with the caret at `|`. */
+function caretState(marked: string, context: EditorDocContext = ctx, extensions: Extension[] = []) {
+  const anchor = marked.indexOf("|");
+  if (anchor < 0) throw new Error("caret marker missing");
+  return makeState(marked.slice(0, anchor) + marked.slice(anchor + 1), { anchor }, context, extensions);
+}
+
+function mount(marked: string, context: EditorDocContext = ctx) {
+  const view = new EditorView({ state: caretState(marked, context, [history()]) });
+  views.push(view);
+  return view;
+}
+
+function planned(state: EditorState) {
+  const plan = pythonInlinePlan(state);
+  if (!plan) throw new Error("expected an Inline Variable plan");
+  return plan;
+}
+
+function applyEdits(doc: string, edits: { from: number; to: number; insert: string }[]) {
+  let out = doc;
+  for (const edit of [...edits].sort((a, b) => b.from - a.from || b.to - a.to)) {
+    out = out.slice(0, edit.from) + edit.insert + out.slice(edit.to);
+  }
+  return out;
+}
+
+function inlined(marked: string) {
+  const state = caretState(marked);
+  const plan = planned(state);
+  return { plan, text: applyEdits(state.doc.toString(), plan.edits) };
+}
+
+function inlinedSelection(doc: string, selected: string) {
+  const from = doc.indexOf(selected);
+  if (from < 0) throw new Error("selection missing");
+  const state = makeState(doc, { anchor: from, head: from + selected.length });
+  const plan = planned(state);
+  return { plan, text: applyEdits(state.doc.toString(), plan.edits) };
+}
+
+describe("Python Inline Variable planner", () => {
+  it("inlines a local variable and replaces every later reference", () => {
+    const result = inlined("def f():\n    |x = price + 2\n    total = x * 3\n    print(x)\n");
+    expect(result.plan).toMatchObject({ name: "x", scope: "function", uses: 2 });
+    expect(result.text).toBe("def f():\n    total = (price + 2) * 3\n    print(price + 2)\n");
+  });
+
+  it("plans module-level variables and works from a reference", () => {
+    const moduleState = caretState("x = price + 2\ntotal = |x * 3\n");
+    const modulePlan = planned(moduleState);
+    expect(modulePlan).toMatchObject({ name: "x", scope: "module", uses: 1 });
+    expect(applyEdits(moduleState.doc.toString(), modulePlan.edits)).toBe("total = (price + 2) * 3\n");
+
+    const local = caretState("def f():\n    x = 1\n    return |x\n");
+    expect(planned(local)).toMatchObject({ name: "x", scope: "function", uses: 1 });
+    expect(applyEdits(local.doc.toString(), planned(local).edits)).toBe("def f():\n    return 1\n");
+  });
+
+  it("inlines a selected variable name", () => {
+    const result = inlinedSelection("total = 1\nprint(total)\n", "total");
+    expect(result.plan).toMatchObject({ name: "total", scope: "module", uses: 1 });
+    expect(result.text).toBe("print(1)\n");
+  });
+
+  it("inlines an annotated simple assignment", () => {
+    expect(inlined("|x: int = 1\ny = x\n").text).toBe("y = 1\n");
+  });
+
+  it("moves a trailing end-of-line comment above the removed definition", () => {
+    expect(inlined("def f():\n    |x = 1  # keep\n    return x\n").text).toBe("def f():\n    # keep\n    return 1\n");
+    expect(inlined("|x = 1 # note\ny = x\n").text).toBe("# note\ny = 1\n");
+  });
+
+  const precedence: [string, string, string][] = [
+    ["higher precedence on the left", "|x = a * b\ny = x + c\n", "y = a * b + c\n"],
+    ["lower precedence on the left", "|x = a + b\ny = x * c\n", "y = (a + b) * c\n"],
+    ["keeps right-operand grouping", "|x = a + b\ny = c - x\n", "y = c - (a + b)\n"],
+    ["power binds tighter than unary on its left", "|x = -a ** 2\ny = x ** 3\n", "y = (-a ** 2) ** 3\n"],
+    ["power allows unary on its right", "|x = -a\ny = 2 ** x\n", "y = 2 ** -a\n"],
+    ["power is right-associative on its right", "|x = a ** b\ny = c ** x\n", "y = c ** a ** b\n"],
+    ["not wraps lower-precedence operands", "|x = a or b\ny = not x\n", "y = not (a or b)\n"],
+    ["not before a comparison needs no parentheses", "|x = a == b\ny = not x\n", "y = not a == b\n"],
+    ["unary before power needs no parentheses", "|x = a ** b\ny = -x\n", "y = -a ** b\n"],
+    ["comparisons do not chain", "|x = a < b\ny = x < c\n", "y = (a < b) < c\n"],
+    ["conditional binds lower than arithmetic", "|x = a if b else c\ny = x + 1\n", "y = (a if b else c) + 1\n"],
+    [
+      "conditional inside a conditional",
+      "|x = a if b else c\ny = x if d else e\n",
+      "y = (a if b else c) if d else e\n",
+    ],
+    ["and wraps or", "|x = a or b\ny = x and c\n", "y = (a or b) and c\n"],
+    ["or keeps and", "|x = a and b\ny = x or c\n", "y = a and b or c\n"],
+    ["lambda callee is parenthesized", "|x = lambda: 1\ny = x()\n", "y = (lambda: 1)()\n"],
+    ["lambda argument needs no parentheses", "|x = lambda: 1\nf(x)\n", "f(lambda: 1)\n"],
+    [
+      "await receiver is parenthesized",
+      "async def f():\n    |x = await get()\n    return x.attr\n",
+      "async def f():\n    return (await get()).attr\n",
+    ],
+    [
+      "await operand is parenthesized",
+      "async def f():\n    |x = await get()\n    return await x\n",
+      "async def f():\n    return await (await get())\n",
+    ],
+    ["subscript receiver is parenthesized", "|x = a + b\ny = x[0]\n", "y = (a + b)[0]\n"],
+    ["subscript index parentheses lower precedence", "|x = a if b else c\nd[x]\n", "d[(a if b else c)]\n"],
+    ["integer attribute receiver is parenthesized", "|x = 1\ny = x.real\n", "y = (1).real\n"],
+    ["list star operand needs bitwise precedence", "|x = a or b\ny = [*x]\n", "y = [*(a or b)]\n"],
+    ["call star argument allows an or expression", "|x = a or b\nf(*x)\n", "f(*a or b)\n"],
+    ["dict key parentheses lower precedence", "|x = a if b else c\nd = {x: 1}\n", "d = {(a if b else c): 1}\n"],
+    ["walrus value parentheses lower precedence", "|x = a if b else c\nf(y := x)\n", "f(y := (a if b else c))\n"],
+    ["bare tuple initializer is wrapped", "|x = a, b\nf(x)\n", "f((a, b))\n"],
+    ["bare tuple initializer as subscript receiver", "|x = a, b\ny = x[0]\n", "y = (a, b)[0]\n"],
+    ["conditional tuple element needs no parentheses", "|x = a if b else c\ny = x, 2\n", "y = a if b else c, 2\n"],
+    ["walrus initializer parentheses are kept", "|x = (y := 1)\nz = x\n", "z = (y := 1)\n"],
+  ];
+  it.each(precedence)("parenthesizes by precedence: %s", (_name, marked, expected) => {
+    expect(inlined(marked).text).toBe(expected);
+  });
+
+  it("inlines into simple f-string expressions when the initializer is safe", () => {
+    expect(inlined('|x = 1\ns = f"{x}"\n').text).toBe('s = f"{1}"\n');
+    expect(inlined('|x = a + b\ns = f"{x}"\n').text).toBe('s = f"{a + b}"\n');
+    expect(inlined('|x = a if b else c\ns = f"{x}"\n').text).toBe('s = f"{(a if b else c)}"\n');
+    expect(inlined('|x = 1\ns = f"{x!r}"\n').text).toBe('s = f"{1!r}"\n');
+  });
+
+  it("applies the inline as one undoable transaction and places the caret at the first inlined use", async () => {
+    const view = mount("|x = 1\ny = x + 2\n");
+    expect(canInlinePythonVariable(view)).toBe(true);
+    const plan = planned(view.state);
+    expect(plan).toMatchObject({ name: "x", scope: "module", uses: 1, caret: 4 });
+    await expect(inlinePythonVariable(view)).resolves.toBe(true);
+    expect(showHint).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("y = 1 + 2\n");
+    expect(view.state.selection.main.head).toBe(4);
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("x = 1\ny = x + 2\n");
+  });
+});
+
+describe("Python Inline Variable refusals", () => {
+  const refusals: [string, string, string][] = [
+    ["never used", "|x = 1\n", "Variable is never used"],
+    ["reassigned", "|x = 1\nx = 2\ny = x\n", "Variable is reassigned"],
+    ["multiple definitions", "x = 1\n|x = 2\ny = x\n", "Variable has more than one definition"],
+    ["branch definition", "if ok:\n    |x = 1\ny = x\n", "Variable is defined in a branch"],
+    ["tuple assignment", "a, |b = 1, 2\nprint(b)\n", "Only a simple single-line assignment can be inlined"],
+    ["chained assignment", "|a = b = 1\nprint(a)\n", "Only a simple single-line assignment can be inlined"],
+    ["augmented assignment", "|x += 1\n", "Only a simple single-line assignment can be inlined"],
+    ["annotation without value", "|x: int\n", "Only a simple single-line assignment can be inlined"],
+    ["walrus target", "f(|y := 1)\n", "Only a simple single-line assignment can be inlined"],
+    ["multiline definition", "|x = (1 +\n    2)\ny = x\n", "The definition spans several lines"],
+    ["shared-line definition", "a = 1; |x = 2\ny = x\n", "The definition shares its line with another statement"],
+    ["self reference", "|x = x + 1\ny = x\n", "Variable is used in its own initializer"],
+    ["use before definition", "y = x\n|x = 1\n", "Variable is used before its definition"],
+    [
+      "nested function capture",
+      "def outer():\n    |x = 1\n    def inner():\n        return x\n    return inner\n",
+      "Variable is used in a nested function, lambda, or comprehension",
+    ],
+    [
+      "lambda capture",
+      "def f():\n    |x = 1\n    return lambda: x\n",
+      "Variable is used in a nested function, lambda, or comprehension",
+    ],
+    [
+      "comprehension capture",
+      "def f():\n    |x = 1\n    return [x for i in range(3)]\n",
+      "Variable is used in a nested function, lambda, or comprehension",
+    ],
+    ["class body use", "|x = 1\nclass C:\n    y = x\n", "Variable is used in a class body"],
+    [
+      "f-string format spec",
+      '|x = 1\ns = f"{x:>10}"\n',
+      "The variable is used in an f-string that cannot be inlined safely",
+    ],
+    [
+      "f-string self documenting",
+      '|x = 1\ns = f"{x=}"\n',
+      "The variable is used in an f-string that cannot be inlined safely",
+    ],
+    [
+      "f-string nested spec",
+      '|x = 1\ns = f"{x:{x}}"\n',
+      "The variable is used in an f-string that cannot be inlined safely",
+    ],
+    [
+      "f-string quoted initializer",
+      '|name = "hi"\ns = f"{name}"\n',
+      "The variable is used in an f-string that cannot be inlined safely",
+    ],
+    ["decorator use", "|x = f\n@x\ndef g():\n    pass\n", "Variable is used in an unsupported context"],
+    ["type alias use", "|x = int\ntype A = x\n", "Variable is used in an unsupported context"],
+  ];
+  it.each(refusals)("refuses %s with an IDEA-style hint", async (_name, marked, reason) => {
+    const view = mount(marked);
+    expect(canInlinePythonVariable(view)).toBe(false);
+    await expect(inlinePythonVariable(view)).resolves.toBe(true);
+    expect(showHint).toHaveBeenCalledWith(view, `Cannot perform refactoring. ${reason}`);
+  });
+
+  it("keeps the document unchanged when refusing", async () => {
+    const view = mount("|x = 1\n");
+    await expect(pythonInlineFallback(view)).resolves.toBe(true);
+    expect(showHint).toHaveBeenCalledWith(view, "Cannot perform refactoring. Variable is never used");
+    expect(view.state.doc.toString()).toBe("x = 1\n");
+  });
+});
+
+describe("Python Inline Variable ownership and document checks", () => {
+  const unowned: [string, string][] = [
+    ["function definition", "def |helper():\n    pass\nprint(helper())\n"],
+    ["function call", "def helper():\n    pass\nprint(|helper())\n"],
+    ["parameter", "def f(|x):\n    return x\n"],
+    ["import", "import os\nprint(|os)\n"],
+    ["class attribute", "class C:\n    |x = 1\n    y = x\n"],
+    ["class reference", "class C:\n    x = 1\ny = |C().x\n"],
+    ["keyword argument name", "x = 1\ndef f(a=0):\n    pass\nf(|x=1)\n"],
+    ["unresolved name", "total = |price * 2\n"],
+  ];
+  it.each(unowned)("returns false for %s so the server or install prompt handles it", async (_name, marked) => {
+    const view = mount(marked);
+    expect(canInlinePythonVariable(view)).toBe(false);
+    await expect(inlinePythonVariable(view)).resolves.toBe(false);
+    await expect(pythonInlineFallback(view)).resolves.toBe(false);
+    expect(showHint).not.toHaveBeenCalled();
+  });
+
+  it("handles read-only files and non-Python documents", async () => {
+    const readOnly = mount("|x = 1\ny = x\n", { ...ctx, readOnly: true });
+    expect(canInlinePythonVariable(readOnly)).toBe(false);
+    await expect(inlinePythonVariable(readOnly)).resolves.toBe(true);
+    expect(showHint).toHaveBeenCalledWith(readOnly, "Cannot perform refactoring. The file is read-only");
+
+    showHint.mockReset();
+    const rust = mount("|x = 1\ny = x\n", { ...ctx, path: "/p/m.rs", language: "rust", uiMode: "Rust" });
+    expect(canInlinePythonVariable(rust)).toBe(false);
+    await expect(inlinePythonVariable(rust)).resolves.toBe(true);
+    expect(showHint).toHaveBeenCalledWith(
+      rust,
+      "Cannot perform refactoring. Inline Variable is not supported for Rust",
+    );
+
+    showHint.mockReset();
+    await expect(pythonInlineFallback(rust)).resolves.toBe(false);
+    expect(showHint).not.toHaveBeenCalled();
+  });
+
+  it("refuses a module-level variable that other files mention", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const found = (paths: string[]) =>
+      streamSearch.mockImplementation(async (_id, _query, onFile: (file: { path: string }) => void) => {
+        for (const path of paths) onFile({ path });
+        return {};
+      });
+
+    found(["/p/m.py", "/p/other.py"]);
+    const other = mount("|value = 1\nprint(value)\n");
+    await expect(inlinePythonVariable(other)).resolves.toBe(true);
+    expect(streamSearch.mock.calls[0]![1]).toMatchObject({ pattern: "value", wholeWord: true });
+    expect(showHint).toHaveBeenCalledWith(other, "Cannot perform refactoring. Variable is used in other files");
+    expect(other.state.doc.toString()).toBe("value = 1\nprint(value)\n");
+
+    showHint.mockReset();
+    found(["/p/m.py"]);
+    const alone = mount("|value = 1\nprint(value)\n");
+    await expect(inlinePythonVariable(alone)).resolves.toBe(true);
+    expect(showHint).not.toHaveBeenCalled();
+    expect(alone.state.doc.toString()).toBe("print(1)\n");
+
+    showHint.mockReset();
+    streamSearch.mockResolvedValue(null);
+    const unknown = mount("|value = 1\nprint(value)\n");
+    await expect(inlinePythonVariable(unknown)).resolves.toBe(true);
+    expect(showHint).toHaveBeenCalledWith(
+      unknown,
+      "Cannot perform refactoring. Other files could not be searched for 'value'",
+    );
+    expect(unknown.state.doc.toString()).toBe("value = 1\nprint(value)\n");
+  });
+
+  it("does not search other files for a local variable", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const view = mount("def f():\n    |x = 1\n    return x\n");
+    await expect(inlinePythonVariable(view)).resolves.toBe(true);
+    expect(streamSearch).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("def f():\n    return 1\n");
+  });
+});
