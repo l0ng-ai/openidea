@@ -942,7 +942,12 @@ export function startProjectViewPanes(): () => void {
       setViewMode("project", false);
     } else {
       const stored = readJson<string>(MODE_KEY);
-      if (stored !== mode && isPluginProjectViewPane(stored) && useProjectViewPanes.getState().panes.has(stored))
+      if (
+        stored &&
+        stored !== mode &&
+        isPluginProjectViewPane(stored) &&
+        useProjectViewPanes.getState().panes.has(stored)
+      )
         setViewMode(stored, false);
     }
     if (!active || !root) return;
