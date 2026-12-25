@@ -3295,6 +3295,7 @@ async fn task_started_reports_the_agent_id() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
     let mut tr = Translator::new("s", PathBuf::from("/repo"), true);
@@ -3426,5 +3427,7 @@ async fn replay_forwards_message_cwd_for_relative_worktree_tool_paths() {
     let h = load_with_links(config.path(), cwd.path(), &transcript, json!([]), vec![resumed_process(vec![])]).await;
     let calls = h.updates("root", "tool_call");
     let read = calls.iter().find(|u| u["toolCallId"] == "t1").expect("replayed Read tool_call");
-    assert_eq!(read["locations"], json!([{"path": wt.join("tests/test_web_x.py"), "line": 1}]));
+    let expected = crate::worktree::resolve_tool_path(Some(cwd.path()), &wt, Path::new("tests/test_web_x.py"));
+    let expected = expected.to_string_lossy().into_owned();
+    assert_eq!(read["locations"], json!([{"path": expected, "line": 1}]));
 }

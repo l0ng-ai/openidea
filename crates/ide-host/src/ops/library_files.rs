@@ -244,7 +244,8 @@ mod tests {
         let mut shown: Vec<_> = found.iter().map(|m| m.rel_path.as_str()).collect();
         shown.sort_unstable();
         assert_eq!(shown, ["python3.13/asyncio/tasks.py", "site-packages/celery/tasks.py"]);
-        assert!(entries(&found).contains(&site.join("celery").join("tasks.py").to_string_lossy().into_owned()));
+        let expected: String = site.join("celery").join("tasks.py").to_string_lossy().replace('\\', "/");
+        assert!(entries(&found).iter().any(|entry| entry.replace('\\', "/") == expected));
 
         // An installed package is found.
         std::fs::create_dir(site.join("redis")).unwrap();
