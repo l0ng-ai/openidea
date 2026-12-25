@@ -3300,7 +3300,10 @@ export const commands = {
 	 */
 	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 } | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
@@ -22131,10 +22134,16 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
-/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+/**
+ *  The user's answer to [`SettingsSyncResult::needs_choice`], or an overwrite chosen in
+ *  Settings Sync, and the repository it is about.
+ */
 export type SettingsSyncAnswer = {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 };
 
