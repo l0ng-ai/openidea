@@ -123,6 +123,7 @@ const { clearLevelCache } = await import("./projectLevel");
 // --- editor ---------------------------------------------------------------------
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 
 function editor(doc: string, language: string, path: string, sel: { anchor: number; head?: number }) {
   text = doc;
@@ -133,6 +134,7 @@ function editor(doc: string, language: string, path: string, sel: { anchor: numb
       extensions: [history(), lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false })],
     }),
   });
+  views.push(view);
   return view;
 }
 
@@ -161,7 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   useLspPopup.setState({ popup: null });
   showHint.mockClear();

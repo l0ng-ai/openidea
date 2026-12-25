@@ -72,6 +72,9 @@ vi.mock("./extractInterface", () => ({ EXTRACT_INTERFACE_LANGUAGES: new Set(["ja
 const canInvertBoolean = vi.fn(() => false);
 const invertBoolean = vi.fn();
 vi.mock("./invertBoolean", () => ({ canInvertBoolean, invertBoolean }));
+const canInlinePythonVariable = vi.fn(() => false);
+const pythonInlineFallback = vi.fn(async (_view: EditorView) => false);
+vi.mock("./pythonInline", () => ({ canInlinePythonVariable, pythonInlineFallback }));
 const canIntroducePythonField = vi.fn(() => false);
 vi.mock("./pythonField", () => ({ canIntroducePythonField }));
 
@@ -100,23 +103,26 @@ const answer =
     ok({ actions, advertisedKinds } satisfies CodeActionQuery);
 
 let view: EditorView | null = null;
-function editor(text = "fn main() { let total = price * 2; }", language = "rust") {
+const views: EditorView[] = [];
+function editor(text = "fn main() { let total = price * 2; }", language = "rust", caretAt = "price", readOnly = false) {
+  const at = text.indexOf(caretAt);
   view = new EditorView({
     state: EditorState.create({
       doc: text,
-      selection: { anchor: text.indexOf("price") + 1 },
+      selection: { anchor: at >= 0 ? at + 1 : 0 },
       extensions: [
         lspDoc.of({
           doc: 1,
           path: `/p/a.${language === "java" ? "java" : "rs"}`,
           language,
           uiMode: null,
-          readOnly: false,
+          readOnly,
         }),
         inplaceRenameExtension(),
       ],
     }),
   });
+  views.push(view);
   return view;
 }
 const labels = () => {
@@ -131,10 +137,12 @@ beforeEach(() => {
   candidates = [];
   onApply = null;
   canInvertBoolean.mockReturnValue(false);
+  canInlinePythonVariable.mockReturnValue(false);
+  pythonInlineFallback.mockResolvedValue(false);
   canIntroducePythonField.mockReturnValue(false);
 });
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   closePopup();
   vi.clearAllMocks();
@@ -341,6 +349,41 @@ describe("Refactor This", () => {
     expect(labels()).toEqual(["Introduce Variable…", "Introduce Constant…"]);
   });
 
+  it("offers Inline in IDEA order when the Python server has no inline action and runs the fallback", async () => {
+    canInlinePythonVariable.mockReturnValue(true);
+    prepare = ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } });
+    query = answer([]);
+    const v = editor("value = 1\nprint(value)", "python", "value");
+    await refactorThis(v, vi.fn());
+    expect(labels()).toEqual(["Rename…", "Change Signature…", "Inline…", "Safe Delete…"]);
+    expect(canInlinePythonVariable).toHaveBeenCalledWith(v);
+    const items = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    items.find((i) => i.label === "Inline…")!.run();
+    expect(pythonInlineFallback).toHaveBeenCalledWith(v);
+
+    // A server rope action still wins over the fallback.
+    closePopup();
+    pythonInlineFallback.mockClear();
+    query = answer([action("Inline variable", "refactor.inline")]);
+    await refactorThis(v, vi.fn());
+    expect(labels()).toEqual(["Rename…", "Change Signature…", "Inline…", "Safe Delete…"]);
+    const serverItems = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    serverItems.find((i) => i.label === "Inline…")!.run();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lspExecuteCodeAction).toHaveBeenCalledOnce();
+    expect(pythonInlineFallback).not.toHaveBeenCalled();
+
+    // The server being down does not hide the fallback (no server means no Rename/Safe Delete either).
+    closePopup();
+    pythonInlineFallback.mockClear();
+    query = async () => unavailable;
+    await refactorThis(v, vi.fn());
+    expect(labels()).toEqual(["Inline…"]);
+    const downItems = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    downItems.find((i) => i.label === "Inline…")!.run();
+    expect(pythonInlineFallback).toHaveBeenCalledWith(v);
+  });
+
   it("says so when nothing applies", async () => {
     const v = editor();
     await refactorThis(v, vi.fn());
@@ -462,8 +505,11 @@ describe("Refactor menu actions", () => {
     });
     try {
       const py = editor("total = price * 2", "python");
-      // oxlint-disable-next-line no-await-in-loop -- the test asserts the order of the install prompts
-      for (const id of ["extractMethod", "inline", "extractParameter"] as const) await runRefactoring(py, id);
+      const call = editor("def helper():\n    pass\nprint(helper())", "python", "helper()");
+      await runRefactoring(py, "extractMethod");
+      // A function call is not an inlineable variable: the fallback declines and the prompt remains.
+      await runRefactoring(call, "inline");
+      await runRefactoring(py, "extractParameter");
       expect(prompt.mock.calls.map((c) => c[0])).toEqual([
         { name: "pylsp", refactoring: "Extract Method" },
         { name: "pylsp", refactoring: "Inline" },
@@ -479,6 +525,70 @@ describe("Refactor menu actions", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("falls back to Python Inline Variable when the server is down, fails, or has no inline action", async () => {
+    const prompt = vi.fn();
+    const dispose = registerAction({
+      id: "tools.promptInstall",
+      title: "Install Missing Tool",
+      run: ({ arg }) => prompt(arg),
+    });
+    try {
+      pythonInlineFallback.mockResolvedValueOnce(true);
+      query = async () => unavailable;
+      const down = editor("value = 1\nprint(value)", "python", "value");
+      await runRefactoring(down, "inline");
+      expect(pythonInlineFallback).toHaveBeenCalledWith(down);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(showHint).not.toHaveBeenCalled();
+
+      pythonInlineFallback.mockClear();
+      pythonInlineFallback.mockResolvedValueOnce(true);
+      query = answer([]);
+      const empty = editor("value = 1\nprint(value)", "python", "value");
+      await runRefactoring(empty, "inline");
+      expect(pythonInlineFallback).toHaveBeenCalledWith(empty);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(showHint).not.toHaveBeenCalled();
+
+      pythonInlineFallback.mockClear();
+      pythonInlineFallback.mockResolvedValueOnce(true);
+      query = async () => ({ status: "error", error: { kind: "internal", message: "boom" } });
+      const failed = editor("value = 1\nprint(value)", "python", "value");
+      await runRefactoring(failed, "inline");
+      expect(pythonInlineFallback).toHaveBeenCalledWith(failed);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(showHint).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("runs Python Inline fallback even when the server answered with other refactorings only", async () => {
+    query = answer([action("Extract method", "refactor.extract")]);
+    pythonInlineFallback.mockResolvedValueOnce(true);
+    const v = editor("value = 1\nprint(value)", "python", "value");
+    await runRefactoring(v, "inline");
+    expect(pythonInlineFallback).toHaveBeenCalledWith(v);
+    expect(lspExecuteCodeAction).not.toHaveBeenCalled();
+    expect(showHint).not.toHaveBeenCalled();
+  });
+
+  it("prefers the server's Inline action over the Python fallback", async () => {
+    query = answer([action("Inline method/variable/parameter", "refactor.inline")]);
+    const v = editor("value = 1\nprint(value)", "python", "value");
+    await runRefactoring(v, "inline");
+    expect(lspExecuteCodeAction).toHaveBeenCalledOnce();
+    expect(pythonInlineFallback).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the server or run the Python fallback in a read-only document", async () => {
+    const v = editor("value = 1\nprint(value)", "python", "value", true);
+    await runRefactoring(v, "inline");
+    expect(showHint).toHaveBeenCalledWith(v, cannotPerform("The file is read-only"));
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+    expect(pythonInlineFallback).not.toHaveBeenCalled();
   });
 
   it("run Invert Boolean locally without asking the language server", async () => {
