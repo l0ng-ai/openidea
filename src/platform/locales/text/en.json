@@ -9443,5 +9443,10 @@
   "Variable is used in other files": "Variable is used in other files",
   "Other files could not be searched for '{name}'": "Other files could not be searched for '{name}'",
   "Inline Variable is not supported for {name}": "Inline Variable is not supported for {name}",
-  "Name for the new field": "Name for the new field"
+  "Name for the new field": "Name for the new field",
+  "Add Abbreviation": "Add Abbreviation",
+  "Abbreviation": "Abbreviation",
+  "Enter new abbreviation:": "Enter new abbreviation:",
+  "Remove Abbreviation '{abbreviation}'": "Remove Abbreviation '{abbreviation}'",
+  "The action already has this abbreviation": "The action already has this abbreviation"
 }

@@ -16190,5 +16190,9 @@
   "Variable is used in other files": "变量在其他文件中使用",
   "Other files could not be searched for '{name}'": "无法搜索其他文件中的 '{name}'",
   "Inline Variable is not supported for {name}": "{name} 不支持内联变量",
-  "Name for the new field": "新字段的名称"
+  "Name for the new field": "新字段的名称",
+  "Add Abbreviation": "添加缩写",
+  "Enter new abbreviation:": "输入新缩写：",
+  "Remove Abbreviation '{abbreviation}'": "移除缩写 '{abbreviation}'",
+  "The action already has this abbreviation": "该操作已有此缩写"
 }

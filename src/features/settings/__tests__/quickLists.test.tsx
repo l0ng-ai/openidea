@@ -143,6 +143,7 @@ describe("Settings › Appearance & Behavior › Quick Lists", () => {
           },
         },
         quickLists: [{ id: "doomed", name: "Doomed", description: "", actions: ["test.alpha"] }],
+        actionAbbreviations: { [actionId]: ["ql"], "test.alpha": ["a"] },
       } as never,
     });
     openSettings("quickLists");
@@ -178,6 +179,7 @@ describe("Settings › Appearance & Behavior › Quick Lists", () => {
     expect(saved.get("customKeymaps")).toEqual({
       "custom-1": { name: "Custom", parent: "intellij-windows", overrides: { "test.beta": ["Alt+D"] } },
     });
+    expect(saved.get("actionAbbreviations")).toEqual({ "test.alpha": ["a"] });
 
     // Even if a dead chord override remains in settings.toml after quickLists is empty,
     // the keyboard dispatcher must not swallow its prefix.
