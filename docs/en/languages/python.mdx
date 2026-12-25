@@ -164,6 +164,12 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
 
+### Convert method to property
+
+With the caret in a method of a class, `⌥⏎` / `Alt+Enter` offers **Convert method to property**. `@property` is added above the method, and every call of it — `obj.m()`, `self.m()`, `C().m()` — is changed to `obj.m`, `self.m`, `C().m` in all files where it is called. The action requires a method with exactly one plain parameter named `self` or `cls` (a type annotation and a trailing comma are allowed, but not a default, `*` or `/`), no decorators, a name that is not a dunder such as `__init__`, no other direct member of the class with the same name, and a method definition that starts its own line (only indentation before it). The method must return a value somewhere in its own body (nested functions, lambdas and classes are not counted) or be a generator (`yield` / `yield from`). It is not offered when the class has syntax errors, and is refused when the usages cannot be searched completely or any usage is not a zero-argument member call — an attribute read such as `f = obj.m`, an assignment target, a call with arguments, a bare name, an overriding definition, or a usage in a file that is not Python or cannot be read. All changed call sites are checked before the edit is applied.
+
+A property is a descriptor: reading `obj.m` calls the method without parentheses, and assigning to `obj.m` fails unless a setter (`@m.setter`) is added.
+
 ### Yield from
 
 With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
