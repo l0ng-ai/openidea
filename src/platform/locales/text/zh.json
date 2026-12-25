@@ -16044,5 +16044,8 @@
   "Create template '{name}'": "创建模板 '{name}'",
   "Cannot create template '{name}'": "无法创建模板 '{name}'",
   "Unresolved Django template reference": "未解析的 Django 模板引用",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。"
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。",
+  "Search for text occurrences": "搜索文本匹配项",
+  "Skip results tab with one usage": "只有一个用法时跳过结果标签页",
+  "Find Usages Settings": "查找用法设置"
 }

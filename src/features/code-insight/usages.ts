@@ -11,8 +11,9 @@ import { incompleteNote } from "@/editor/lsp/lsp";
 import { followEdits } from "@/editor/resultPositions";
 import { dedupeLocations } from "@/editor/lsp/navigation";
 import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overriddenReferences";
-import { commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
+import { commands, IpcError, isCancelled, nextRequestId, type FileMatches } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { streamSearch } from "@/platform/textSearch";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
@@ -31,7 +32,8 @@ import {
   type CaretContext,
 } from "./ipc";
 import { currentRoots } from "@/platform/projectRoots";
-import { currentUsageFileSet, filterUsageAccess } from "./UsageAccessFilter";
+import { currentUsageFileSet, filterUsageAccess, useUsageAccessOptions } from "./UsageAccessFilter";
+import { useFindUsagesOptions, type FindUsagesScope } from "./findUsagesOptions";
 import { syntaxUsages } from "./syntaxUsages";
 
 const ALL_ACCESS = { read: true, write: true, imports: true };
@@ -290,6 +292,92 @@ function sparseLines(cached: ReadonlyMap<number, string>, read?: readonly string
   return lines;
 }
 
+interface TextOccurrenceResult {
+  locs: Location[];
+  lines: Map<string, Map<number, string>>;
+  limitHit: boolean;
+  cancelled: boolean;
+}
+
+const emptyTextOccurrences = (cancelled = false): TextOccurrenceResult => ({
+  locs: [],
+  lines: new Map(),
+  limitHit: false,
+  cancelled,
+});
+
+function textMatchesToLocations(files: readonly FileMatches[]): Pick<TextOccurrenceResult, "locs" | "lines"> {
+  const locs: Location[] = [];
+  const lines = new Map<string, Map<number, string>>();
+  const seen = new Set<string>();
+  for (const file of files) {
+    const path = file.path;
+    for (const match of file.matches) {
+      if (match.textOffset === 0) {
+        let fileLines = lines.get(path);
+        if (!fileLines) lines.set(path, (fileLines = new Map()));
+        if (!fileLines.has(match.line)) fileLines.set(match.line, match.text);
+      }
+      for (const [start, end] of match.ranges) {
+        const col = match.textOffset + start;
+        const endCol = match.textOffset + end;
+        const key = `${path}:${match.line}:${col}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        locs.push({ path, range: { start: { line: match.line, col }, end: { line: match.line, col: endCol } } });
+      }
+    }
+  }
+  return { locs, lines };
+}
+
+/** Whole-word, case-sensitive text occurrences across the project. */
+async function textOccurrences(word: string | null, signal?: AbortSignal): Promise<TextOccurrenceResult> {
+  if (!word) return emptyTextOccurrences();
+  if (signal?.aborted) return emptyTextOccurrences(true);
+  const request = nextRequestId();
+  const files: FileMatches[] = [];
+  try {
+    const summary = await streamSearch(
+      request,
+      {
+        pattern: word,
+        isRegex: false,
+        caseSensitive: true,
+        wholeWord: true,
+        include: [],
+        exclude: [],
+        scope: { kind: "project" },
+        maxMatches: 0,
+        context: "any",
+        skipLargeFiles: true,
+      },
+      (file) => files.push(file),
+      signal,
+    );
+    if (signal?.aborted || summary?.cancelled) return emptyTextOccurrences(true);
+    if (!summary) return emptyTextOccurrences();
+    return { ...textMatchesToLocations(files), limitHit: summary.limitHit, cancelled: false };
+  } catch (e) {
+    if (signal?.aborted || isCancelled(e)) return emptyTextOccurrences(true);
+    // Text occurrences are supplementary: a server or host without text search must not fail Find Usages.
+    console.debug("[usages] text occurrences", e);
+    return emptyTextOccurrences();
+  }
+}
+
+function mergeTextOccurrences(locs: readonly Location[], text: readonly Location[]): Location[] {
+  const seen = new Set(locs.map((l) => `${l.path}:${l.range.start.line}:${l.range.start.col}`));
+  const out = [...locs];
+  for (const l of text) {
+    const key = `${l.path}:${l.range.start.line}:${l.range.start.col}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+  }
+  return out;
+}
+
 /**
  * The server's references across the project (files outside its analysis scope
  * included); when it is not ready or fails, the syntax fallback (an empty server
@@ -322,6 +410,8 @@ export async function fetchUsages(
     const lines = await readLinesAt(contributed, request);
     return { groups: groupUsages(contributed, lines, []), note: null, librariesSkipped: false };
   }
+  const textSearch =
+    c.word && useFindUsagesOptions.getState().searchTextOccurrences ? textOccurrences(c.word, signal) : null;
   let settled = false;
   // Partial results repeat those found before: lines read from disk are kept for the search.
   const fromDisk = new Map<string, Map<number, string>>();
@@ -420,10 +510,30 @@ export async function fetchUsages(
     note = fb.note;
   }
   if (signal?.aborted) throw new IpcError({ kind: "cancelled", message: "cancelled" });
+  const text = textSearch ? await textSearch : null;
+  if (signal?.aborted || text?.cancelled) throw new IpcError({ kind: "cancelled", message: "cancelled" });
+  if (text?.locs.length) locs = mergeTextOccurrences(locs, text.locs);
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
   const needed = locationsToRead(locs, classified);
   // The search's request only now that the server has answered: reusing it sooner would cancel the search.
   const files = await (reading ? readLines(needed, request) : readLinesAt(needed, request));
+  if (text?.lines.size) {
+    for (const [path, cached] of text.lines) {
+      const existing = files.get(path);
+      if (!existing) {
+        files.set(path, sparseLines(cached));
+        continue;
+      }
+      let copy: string[] | null = null;
+      for (const [line, value] of cached) {
+        if (existing[line] === undefined) {
+          if (!copy) copy = existing.slice();
+          copy[line] = value;
+        }
+      }
+      if (copy) files.set(path, copy);
+    }
+  }
   return { groups: groupUsages(locs, files, classified), note, librariesSkipped, librariesSearched };
 }
 
@@ -469,7 +579,8 @@ export async function findUsages(c: CaretContext | null = caretContext()) {
     hint("Open a file to find usages");
     return;
   }
-  await searchUsages(c, (fetch) => fetch(c), startsInLibraries(c.path), inJdtls(c.path));
+  const preferLibraries = useFindUsagesOptions.getState().scope === "libraries";
+  await searchUsages(c, (fetch) => fetch(c), startsInLibraries(c.path) || preferLibraries, inJdtls(c.path));
 }
 
 /** A past Find Usages search, run again by Recent Find Usages. */
@@ -505,6 +616,43 @@ export async function rerunRecentUsages(search: RecentUsageSearch) {
 /** Runs `fetch` with the caret of a search: the editor's, or one in a document opened for each run. */
 type InDocument = <T>(fetch: (c: CaretContext) => Promise<T>) => Promise<T>;
 
+/** Usages left after the active file-set and read/write/import filters. */
+function visibleSearchUsages(groups: readonly UsageGroup[], scope: UsageScope | null): Usage[] {
+  const fileSet = currentUsageFileSet(scope);
+  const options = useUsageAccessOptions.getState();
+  if (fileSet === "all" && options.read && options.write && options.imports) return groups.flatMap((g) => g.usages);
+  const roots = currentRoots();
+  return groups.flatMap((g) => filterUsageAccess(g.usages, options, fileSet, roots));
+}
+
+/** Removes a search's tab after navigating to its single usage, restoring a tab it replaced; never closes pinned tabs. */
+function dropSkippedUsageTab(id: number, restore?: UsageSearch) {
+  let hidden = false;
+  useUsages.setState((s) => {
+    const i = s.tabs.findIndex((t) => t.id === id);
+    if (i < 0) return s;
+    const ours = s.tabs[i]!;
+    if (ours.pinned) return s;
+    if (restore) {
+      return {
+        tabs: s.tabs.map((t) => (t === ours ? restore : t)),
+        active: s.active === id ? restore.id : s.active,
+      };
+    }
+    const tabs = s.tabs.filter((t) => t !== ours);
+    const active = s.active === id ? (tabs[Math.min(i, tabs.length - 1)]?.id ?? null) : s.active;
+    if (!tabs.length) hidden = true;
+    return { tabs, active };
+  });
+  if (hidden) {
+    try {
+      toolWindowService().hide("usages", { removeFromStripe: true });
+    } catch {
+      // Workbench not ready (tests).
+    }
+  }
+}
+
 /** Searches the usages at `c` into the tool window. */
 async function searchUsages(
   c: Pick<CaretContext, "path" | "line" | "col" | "word">,
@@ -529,6 +677,11 @@ async function searchUsages(
     };
     const scope: UsageScope | null = widenable ? (libraries ? "libraries" : "project") : null;
     const loading = { ...base, loading: true, groups: [], error: null, note: null, scope };
+    const before = useUsages.getState();
+    const restoreTab =
+      prev === null && !useUsagesOptions.getState().openInNewTab
+        ? before.tabs.find((t) => t.id === before.active && !t.pinned)
+        : undefined;
     if (prev !== null) cancelSearch(prev);
     if (prev === null || !replaceUsageTab(prev, loading)) openUsageTab(loading);
     toolWindowService().show("usages");
@@ -556,8 +709,25 @@ async function searchUsages(
           ),
         ),
       );
+      if (inflight.get(id)?.request !== request) return;
       const scope = searchedScope(libraries, found, widenable);
-      replaceUsageTab(id, { ...base, loading: false, groups: found.groups, error: null, note: found.note, scope });
+      const finished = { ...base, loading: false, groups: found.groups, error: null, note: found.note, scope };
+      if (useFindUsagesOptions.getState().skipSingle) {
+        const visible = visibleSearchUsages(found.groups, scope);
+        if (visible.length === 1) {
+          const tab = useUsages.getState().tabs.find((t) => t.id === id);
+          if (!tab) return;
+          if (tab.pinned) replaceUsageTab(id, finished);
+          else dropSkippedUsageTab(id, restoreTab);
+          try {
+            await openLocation(visible[0]!.path, visible[0]!.line, visible[0]!.col);
+          } catch (e) {
+            reportError(e);
+          }
+          return;
+        }
+      }
+      replaceUsageTab(id, finished);
     } catch (e) {
       // Cancelled here (closed tab, rerun): a newer state already replaced it.
       if (isCancelled(e) && !inflight.has(id)) return;
@@ -627,6 +797,21 @@ useUsagesPopup.subscribe((s) =>
   setContext("usagesWidenable", s.open && s.scope === "project" && !!popupTarget?.widenable),
 );
 
+/** Whether the server at `path` can widen a search to Project and Libraries. */
+export function canWidenUsagesAt(path: string | null | undefined): boolean {
+  return !!path && (inJdtls(path) || isLibraryPath(path));
+}
+
+/** Whether the dialog opened from the current popup/search/editor may offer Project and Libraries. */
+export function currentUsagesAllowLibraries(): boolean {
+  const popup = useUsagesPopup.getState();
+  if (popup.open) return popup.scope !== null;
+  const active = activeUsageSearch(useUsages.getState());
+  if (active) return active.scope !== null;
+  if (useFindUsagesOptions.getState().scope === "libraries") return true;
+  return canWidenUsagesAt(caretContext()?.path);
+}
+
 export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
   const target = widenableTarget();
   if (target) {
@@ -637,14 +822,31 @@ export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
     hint("Open a file to show usages");
     return;
   }
-  await searchPopup(c, startsInLibraries(c.path), inJdtls(c.path));
+  const preferLibraries = useFindUsagesOptions.getState().scope === "libraries";
+  await searchPopup(c, startsInLibraries(c.path) || preferLibraries, inJdtls(c.path));
 }
 
 /** The popup's scope chooser: searches its symbol again in `scope`. */
-export function setUsagesPopupScope(scope: UsageScope) {
+export function setUsagesPopupScope(scope: UsageScope, force = false) {
   const target = popupTarget;
-  if (!target || scope === useUsagesPopup.getState().scope) return;
+  if (!target || (!force && scope === useUsagesPopup.getState().scope)) return;
   void searchPopup(target.c, scope === "libraries", target.widenable);
+}
+
+/** Re-runs the Show Usages search after Find Usages Settings changed, reopening the popup. */
+export function rerunShownUsagesPopup(scope?: FindUsagesScope) {
+  const target = popupTarget;
+  const chosen = scope ?? useFindUsagesOptions.getState().scope;
+  if (target) {
+    void searchPopup(target.c, chosen === "libraries", target.widenable);
+    return;
+  }
+  const popup = useUsagesPopup.getState();
+  if (popup.open) {
+    const libraries = chosen === "libraries";
+    if (libraries !== (popup.scope === "libraries")) setUsagesPopupScope(libraries ? "libraries" : "project", true);
+    else setUsagesPopupScope(popup.scope === "libraries" ? "libraries" : "project", true);
+  }
 }
 
 function searchPopup(c: CaretContext, libraries: boolean, widenable: boolean): Promise<void> {

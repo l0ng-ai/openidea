@@ -84,6 +84,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Meta+Alt+Shift+F7"],
   "find.highlightUsages": ["Meta+Shift+F7"],
 
   // Code

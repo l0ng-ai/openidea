@@ -9285,5 +9285,10 @@
   "Create template '{name}'": "Create template '{name}'",
   "Cannot create template '{name}'": "Cannot create template '{name}'",
   "Unresolved Django template reference": "Unresolved Django template reference",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.",
+  "Find Usages": "Find Usages",
+  "Open results in new tab": "Open results in new tab",
+  "Search for text occurrences": "Search for text occurrences",
+  "Skip results tab with one usage": "Skip results tab with one usage",
+  "Find Usages Settings": "Find Usages Settings"
 }
