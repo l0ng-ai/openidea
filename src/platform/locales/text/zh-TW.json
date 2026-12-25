@@ -3476,7 +3476,6 @@
   "Zoom Out IDE": "縮小 IDE",
   "a dollar sign. Leading tabs are indent units.": "美元符號。前導製表符表示縮排單位。",
   "any number of nodes (arguments, statements). A placeholder used twice must match equal code.": "符合任意數量的節點（引數、陳述式）。使用兩次的佔位符必須符合相同的程式碼。",
-  "any, rust, typescript…": "any、rust、typescript…",
   "cargo run configurations and rust-analyzer use this toolchain (PATH, RUSTUP_TOOLCHAIN).": "cargo 執行組態和 rust-analyzer 使用此工具鏈（PATH、RUSTUP_TOOLCHAIN）。",
   "chord prefix": "組合鍵字首",
   "command line tool. Install it, then run": "命令列工具。請安裝它，然後執行",
