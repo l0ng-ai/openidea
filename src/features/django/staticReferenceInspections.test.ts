@@ -44,6 +44,7 @@ describe("unresolvedStaticReferences", () => {
       text,
       roots,
       exists(["/p/shop/static/img/a.png", "/p/assets/dark.css"]),
+      exists(["/p/shop/static/css"]),
     );
     const first = text.indexOf("css/missing.css");
     const second = text.indexOf("css/other.css");
@@ -51,6 +52,12 @@ describe("unresolvedStaticReferences", () => {
       { name: "css/missing.css", from: first, to: first + "css/missing.css".length },
       { name: "css/other.css", from: second, to: second + "css/other.css".length },
     ]);
+  });
+
+  it("leaves paths alone in folders the project doesn't have", async () => {
+    const text = "{% static 'admin/css/base.css' %}{% static 'missing.png' %}{% static 'img/missing.png' %}";
+    const found = await unresolvedStaticReferences(text, roots, exists([]), exists(["/p/assets/img"]));
+    expect(found.map((ref) => ref.name)).toEqual(["missing.png", "img/missing.png"]);
   });
 
   it("reports nothing when there are no static roots", async () => {

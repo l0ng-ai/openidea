@@ -1,7 +1,8 @@
 /**
  * Django template static reference inspection: quoted `{% static '…' %}` paths that resolve to
  * no file under the project's static roots (the apps' `static` folders and `STATICFILES_DIRS`,
- * excluding `STATIC_ROOT`).
+ * excluding `STATIC_ROOT`). A path in a folder that none of them has is left alone: it may come
+ * from an installed app.
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
@@ -22,6 +23,7 @@ import {
   projectStaticRoots,
   relativeStaticPath,
   staticFileExists,
+  staticFolderExists,
   staticRefs,
   type StaticReference,
 } from "./staticFiles";
@@ -65,6 +67,7 @@ export async function unresolvedStaticReferences(
   text: string,
   roots: readonly string[],
   exists: (path: string) => Promise<boolean> = staticFileExists,
+  hasFolder: (path: string) => Promise<boolean> = staticFolderExists,
 ): Promise<UnresolvedStaticReference[]> {
   if (!roots.length) return [];
   const candidates = staticReferenceCandidates(text);
@@ -80,10 +83,24 @@ export async function unresolvedStaticReferences(
     }
     return pending;
   };
+  const folders = new Map<string, Promise<boolean>>();
+  const known = (name: string) => {
+    let pending = folders.get(name);
+    if (!pending) {
+      pending = Promise.all(roots.map((root) => hasFolder(`${root}/${name}`).catch(() => false))).then((found) =>
+        found.some(Boolean),
+      );
+      folders.set(name, pending);
+    }
+    return pending;
+  };
   const found = await Promise.all(
     candidates.map(async (ref) => {
       const relative = staticReferencePath(ref.name);
       if (!relative || (await resolves(relative))) return null;
+      // An installed app (`admin/…`) or a build brings folders of its own: only the project's are known.
+      const slash = relative.indexOf("/");
+      if (slash > 0 && !(await known(relative.slice(0, slash)))) return null;
       return { name: ref.name, from: ref.from, to: ref.to };
     }),
   );

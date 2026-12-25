@@ -496,6 +496,15 @@ export function djangoStaticCompletionExtension(doc: EditorDocContext): Extensio
     : [];
 }
 
+/** Whether the folder at `path` exists. */
+export async function staticFolderExists(path: string): Promise<boolean> {
+  const slash = path.lastIndexOf("/");
+  if (slash <= 0) return false;
+  const entries = await call(commands.fsReadDir(path.slice(0, slash))).catch(() => []);
+  const name = path.slice(slash + 1);
+  return entries.some((entry) => entry.name === name && (entry.kind === "dir" || entry.targetKind === "dir"));
+}
+
 /** Whether the file at `path` exists (a folder of the same name does not count). */
 export async function staticFileExists(path: string): Promise<boolean> {
   const slash = path.lastIndexOf("/");
