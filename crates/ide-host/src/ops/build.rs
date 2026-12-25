@@ -326,6 +326,13 @@ pub(super) fn apply_cmake_toolchain_env(
     ide_sdk::env_script::apply_toolchain(env, toolchain)?;
     if name.is_some() && toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
         ide_sdk::msvc::apply_toolchain(env, toolchain)?;
+        if !env.contains_key("CMAKE_GENERATOR")
+            && std::env::var_os("CMAKE_GENERATOR").is_none()
+            && let Some(generator) =
+                env.get("VisualStudioVersion").and_then(|v| ide_run::cmake_toolchain::visual_studio_generator(v))
+        {
+            env.insert("CMAKE_GENERATOR".into(), generator.into());
+        }
     }
     Ok(())
 }
