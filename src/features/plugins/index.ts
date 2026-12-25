@@ -21,6 +21,7 @@ import { registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
+import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
@@ -32,11 +33,13 @@ import { startWorkspaceContains } from "./workspaceContains";
 import { startPluginDecorations } from "./decorations";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
+import { startPluginTabTitles } from "./tabTitles";
 import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
 import { startReviewNews } from "./reviewNews";
+import { startSearchPlugins } from "./searchPlugins";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
   installFromDisk,
@@ -139,7 +142,9 @@ export function activate(): () => void {
       },
     ]),
     startPluginBridge(),
+    installDownloadedUpdatesAtStart(),
     startReviewNews(),
+    startSearchPlugins(),
     startPluginNavigation(),
     startOneDarkNotice(),
     startIndexedMarkers(),
@@ -147,6 +152,7 @@ export function activate(): () => void {
     startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
     startPluginRenderedDocs(),
+    startPluginTabTitles(),
     // Plugin custom editors (tab kind) and context menu entries.
     startViewUi((input) => void editorService().openInput(input)),
     // "Run/Debug with <title>" of plugins whose Java agent is bound to an executor.

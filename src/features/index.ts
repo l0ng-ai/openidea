@@ -241,7 +241,7 @@ function activation() {
       finishFeaturesReady();
       // Features register their prefetched views while activating; start the idle prefetch
       // after that so those views are warm before the first time they are opened.
-      if (typeof window !== "undefined") prefetchLazyComponents();
+      if (typeof window !== "undefined") push(prefetchLazyComponents());
     },
     dispose() {
       disposed = true;

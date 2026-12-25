@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,7 @@ import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
@@ -20,6 +22,7 @@ import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
   loadEarlierEntries,
+  readEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -93,6 +96,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentEntriesMobile: vi.fn(),
+    agentEntryImage: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
@@ -114,6 +118,9 @@ vi.mock("@/platform/ipc", async (original) => ({
         ],
       },
     })),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async (id: string, sub: string | null) => {
       const key = sub ? `${id}/${sub}` : id;
       backend.fetched.push(key);
@@ -2420,6 +2427,26 @@ describe("conversation loading", () => {
     expect(screen.getByText("Answer A")).toBe(answer);
     expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
     expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
+
+  it("reads the images a long conversation leaves out when they are needed", async () => {
+    const image = { data: "", mimeType: "image/png", name: "shot.png" };
+    const entries: AgentEntry[] = [
+      { type: "agent", text: "Earlier answer" },
+      { type: "user", text: "Look", attachments: [], images: [image] },
+    ];
+    const ref = { entry: 1, index: 0, hash: "h1", width: 960, height: 480 };
+    const conversation: typeof commands.agentConversation = async () => ({
+      status: "ok",
+      data: { entries, images: [ref] },
+    });
+    vi.spyOn(commands as { agentConversation: unknown }, "agentConversation", "get").mockReturnValue(conversation);
+    const read = vi.mocked(commands.agentEntryImage).mockResolvedValue({ status: "ok", data: "cG5n" });
+    const loaded = await readEntries("A", null);
+    expect(read).not.toHaveBeenCalled();
+    const [, prompt] = loaded;
+    expect(prompt?.type === "user" && (await originalImages(prompt.images!))).toEqual([{ ...image, data: "cG5n" }]);
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", null, ref, false);
   });
 
   it.each(["Remote host disconnected", ""])(

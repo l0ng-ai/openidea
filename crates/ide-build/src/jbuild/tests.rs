@@ -348,8 +348,12 @@ impl Fixture {
         out
     }
 
+    /// `<groupId>.<artifactId>/classes/…` in the project's output folder.
     fn out(&self, rel: &str) -> PathBuf {
-        model::output_root(&self.cache, self.key).join(rel)
+        let Some(maven) = &self.model.maven else { return model::output_root(&self.cache, self.key).join(rel) };
+        let (project, rel) = rel.split_once('/').unwrap();
+        let project = maven.projects.iter().find(|p| format!("{}.{}", p.group_id, p.artifact_id) == project).unwrap();
+        subdir(&self.root, &project.dir).join("target").join(rel)
     }
 
     /// Builds the launch of `app` (its tests when `test`).
@@ -415,6 +419,47 @@ impl Fixture {
         assert_eq!(built.failure, None, "{:?}", built.messages);
         self.steps()
     }
+}
+
+#[test]
+fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
+    let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
+    let fixtures = APP_POM
+        .replace("<artifactId>app</artifactId>", "<artifactId>fixtures</artifactId><version>3.1.0-local</version>")
+        .replace(
+            "</build>",
+            "<plugins><plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+             <executions><execution><phase>package</phase><goals><goal>test-jar</goal></goals></execution></executions>
+             </plugin></plugins></build>",
+        );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>fixtures</artifactId><version>3.1.0-local</version>
+         <type>test-jar</type><scope>test</scope></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("fixtures/pom.xml", &fixtures),
+        ("fixtures/src/test/java/Helper.java", "public class Helper { Lib lib; }"),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("lib/src/test/java/Bad.java", "class Bad { Missing error; }"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; }"),
+        ("app/src/test/java/Bad.java", "class Bad { Missing error; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let cancel = CancellationToken::new();
+    let built = crate::compile::build_for_launch(&f.root, &f.model, &module, false, BuildKind::Build, &cancel, &|_| {})
+        .unwrap();
+    assert_eq!(built.failure, None);
+    assert!(module.join("target/classes/App.class").is_file());
+    assert!(f.root.join("fixtures/target/test-classes/Helper.class").is_file());
+    assert!(!f.root.join("fixtures/target/fixtures-3.1.0-local-tests.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(!cp.contains("test-classes"), "{cp}");
 }
 
 #[test]
@@ -566,14 +611,14 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
         return;
     };
 
-    // First build: Maven prepares the model, javac compiles lib then app into the IDE's outputs.
+    // First build: Maven prepares the model, javac compiles lib then app into their outputs.
     let first = f.launch(false);
     assert_eq!(first.failure, None, "{:?}", first.messages);
     assert_eq!(first.class_paths[0], f.out("t.app/classes"));
     assert!(first.class_paths.contains(&f.out("t.lib/classes")), "{:?}", first.class_paths);
     assert!(f.out("t.app/classes/a/A.class").is_file());
     assert!(f.out("t.lib/classes/l/L.class").is_file());
-    assert!(!f.root.join("app/target/classes/a/A.class").exists());
+    assert!(!model::output_root(&f.cache, f.key).exists());
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
     let steps = f.steps();
     assert!(steps[0].contains("process-resources"), "{steps:?}");
@@ -785,7 +830,7 @@ fn maps_resources_to_the_output_paths_the_build_tool_writes() {
 }
 
 #[test]
-fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
+fn follows_interpolated_resource_targets_in_a_resource_only_maven_module() {
     let lib = LIB_POM.replace(
         "</project>",
         r#"<build>
@@ -821,15 +866,14 @@ fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
     assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=1");
     assert!(f.out("t.lib/test-classes/config/test.properties").is_file());
     assert!(f.root.join("lib/target/export/data.txt").is_file());
-    assert!(!f.root.join("lib/target/classes/jdbc.properties").exists());
 
     f.write("lib/src/main/resources/jdbc.properties", "port=22");
     let steps = f.steps_of_launch();
     assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains(MAVEN_RESOURCES)), "{steps:?}");
     assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=22");
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
-    let recorded: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
-    assert_eq!(recorded, BTreeSet::from([jdbc]));
+    let recorded: ResourceOutputs = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    assert_eq!(recorded, BTreeMap::from([(jdbc.clone(), file_stamp(&jdbc))]));
     assert!(f.steps_of_launch().is_empty());
 }
 
@@ -844,15 +888,174 @@ fn repairs_resource_records_outside_the_output_without_deleting_the_files() {
     assert_eq!(f.launch(false).failure, None);
     let jdbc = f.out("t.lib/classes/jdbc.properties");
     fs::remove_file(&jdbc).unwrap();
-    f.write("lib/target/classes/jdbc.properties", "terminal build");
-    let external = f.root.join("lib/target/classes/jdbc.properties");
+    f.write("elsewhere/jdbc.properties", "another build");
+    let external = f.root.join("elsewhere/jdbc.properties");
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
     model::write_json(&state, &[&external]).unwrap();
 
     assert!(f.steps_of_launch().iter().any(|s| s.contains(MAVEN_RESOURCES)));
-    assert_eq!(fs::read_to_string(external).unwrap(), "terminal build");
+    assert_eq!(fs::read_to_string(external).unwrap(), "another build");
     assert_eq!(fs::read_to_string(jdbc).unwrap(), "port=1");
     assert!(f.steps_of_launch().is_empty());
+}
+
+const PRINTS_LIB: &str =
+    "package a;\npublic class A { public static void main(String[] args) { System.out.println(l.L.name()); } }\n";
+
+fn lib_named(name: &str) -> String {
+    format!("package l;\npublic class L {{ public static String name() {{ return \"{name}\"; }} }}\n")
+}
+
+#[test]
+fn a_launch_repairs_what_a_terminal_build_did_to_the_output() {
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/java/l/L.java", &lib_named("one")),
+        ("app/src/main/java/a/A.java", PRINTS_LIB),
+        ("app/src/main/java/a/Other.java", "package a;\nclass Other {}\n"),
+        ("app/src/main/resources/app.properties", "version=${project.version}\n"),
+    ]) else {
+        return;
+    };
+    let (_, mvn) = tools().unwrap();
+    let mvn = |args: &[&str]| {
+        let args = ["-q", "-B"].iter().chain(args);
+        let status = std::process::Command::new(&mvn).args(args).current_dir(&f.root).status().unwrap();
+        assert!(status.success());
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let run = || run_app(&built.class_paths);
+    assert_eq!(run(), "one");
+
+    // `mvn clean` leaves nothing: everything is compiled and copied again.
+    mvn(&["clean"]);
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s == "javac app (main, 2 files)"), "{steps:?}");
+    assert_eq!(run(), "one");
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
+    assert!(f.steps_of_launch().is_empty());
+
+    // A terminal build of the same sources writes the same classes: nothing to do.
+    mvn(&["clean", "compile"]);
+    let steps = f.steps_of_launch();
+    assert!(!steps.iter().any(|s| s.starts_with("javac")), "{steps:?}");
+    assert!(f.steps_of_launch().is_empty());
+
+    // Classes of other sources: the ones that differ are compiled again, the unknown ones go.
+    f.write("lib/src/main/java/l/L.java", &lib_named("two"));
+    f.write("lib/src/main/java/l/Added.java", "package l;\npublic class Added {}\n");
+    mvn(&["compile"]);
+    assert_eq!(run(), "two");
+    fs::remove_file(f.root.join("lib/src/main/java/l/Added.java")).unwrap();
+    f.write("lib/src/main/java/l/L.java", &lib_named("three"));
+    assert_eq!(f.steps_of_launch(), ["javac lib (main, 1 file)"]);
+    assert_eq!(run(), "three");
+    assert!(!f.out("t.lib/classes/l/Added.class").exists());
+
+    // One class replaced and a resource filtered by another build, with the sources unchanged.
+    fs::copy(f.out("t.app/classes/a/Other.class"), f.out("t.app/classes/a/A.class")).unwrap();
+    f.write("app/target/classes/app.properties", "version=another\n");
+    let steps = f.steps_of_launch();
+    assert!(steps[0].contains(MAVEN_RESOURCES), "{steps:?}");
+    assert_eq!(steps[1..], ["javac app (main, 1 of 2 files)"]);
+    assert_eq!(run(), "three");
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
+fn a_class_among_the_resources_stays_in_the_output() {
+    let Some(f) = Fixture::new(&[
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+        ("app/src/main/resources/templates/T.class", "bytes"),
+    ]) else {
+        return;
+    };
+    f.steps_of_launch();
+    let copy = f.out("t.app/classes/templates/T.class");
+    assert!(copy.is_file());
+    assert!(f.steps_of_launch().is_empty());
+    assert!(copy.is_file());
+}
+
+#[test]
+fn a_class_another_plugin_put_into_the_output_stays_there() {
+    let Some(f) =
+        Fixture::new(&[("lib/src/main/java/l/L.java", &lib_named("one")), ("app/src/main/java/a/A.java", PRINTS_LIB)])
+    else {
+        return;
+    };
+    f.steps_of_launch();
+    // As `dependency:unpack` does: no source of the module compiles to it.
+    let unpacked = f.out("t.app/classes/l/L.class");
+    fs::create_dir_all(unpacked.parent().unwrap()).unwrap();
+    fs::copy(f.out("t.lib/classes/l/L.class"), &unpacked).unwrap();
+    assert!(f.steps_of_launch().is_empty());
+    assert!(unpacked.is_file());
+
+    let on_event = |_: BuildEvent| {};
+    let app = f.root.join("app");
+    let target = Target::Launch { module: &app, test: false, include_provided: false };
+    let rebuilt = f.java_build(&[]).build(target, BuildKind::Rebuild, &CancellationToken::new(), &on_event).unwrap();
+    assert!(matches!(rebuilt, Built::Done(outputs) if outputs.failure.is_none()));
+    assert!(unpacked.is_file());
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+}
+
+#[test]
+fn projects_that_share_an_output_folder_keep_folders_of_their_own_in_the_cache() {
+    let shared = |pom: &str| {
+        let build = "<build><outputDirectory>${project.basedir}/../classes</outputDirectory>";
+        if pom.contains("<build>") {
+            pom.replace("<build>", build)
+        } else {
+            pom.replace("</project>", &format!("{build}</build></project>"))
+        }
+    };
+    let Some(f) = Fixture::new(&[
+        ("lib/pom.xml", &shared(LIB_POM)),
+        ("app/pom.xml", &shared(APP_POM)),
+        ("lib/src/main/java/l/L.java", &lib_named("one")),
+        ("app/src/main/java/a/A.java", PRINTS_LIB),
+        ("app/src/main/resources/app.properties", "a=1\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let out = model::output_root(&f.cache, f.key);
+    assert_eq!(built.class_paths[..2], [out.join("t.app/classes"), out.join("t.lib/classes")]);
+    assert_eq!(run_app(&built.class_paths), "one");
+    assert!(!f.root.join("classes").exists());
+    // The resources step runs for one project alone and must write to the same place.
+    f.write("app/src/main/resources/app.properties", "a=22\n");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(out.join("t.app/classes/app.properties")).unwrap(), "a=22\n");
+    assert!(!f.root.join("classes").exists());
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
+fn a_project_the_language_server_compiles_in_place_moves_to_the_cache_and_back() {
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/java/l/L.java", &lib_named("one")),
+        ("app/src/main/java/a/A.java", PRINTS_LIB),
+        ("lib/.project", "<projectDescription/>"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let cached = model::output_root(&f.cache, f.key).join("t.lib/classes");
+    assert_eq!(built.class_paths[..2], [f.out("t.app/classes"), cached.clone()]);
+    assert_eq!(run_app(&built.class_paths), "one");
+
+    fs::remove_file(f.root.join("lib/.project")).unwrap();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(built.class_paths[..2], [f.out("t.app/classes"), f.out("t.lib/classes")]);
+    assert_eq!(run_app(&built.class_paths), "one");
+    assert!(!cached.exists(), "the output nothing uses any more is removed");
 }
 
 #[test]
@@ -1080,6 +1283,8 @@ impl LibraryFixture {
             cwd: self.root.clone(),
             sources: sources_of(&self.root.join("src")),
             output,
+            maven_build_dir: None,
+            resource_classes: BTreeSet::new(),
             options,
             libraries: libraries.iter().map(|l| (*l).clone()).collect(),
             upstream_states: Vec::new(),
@@ -1799,7 +2004,6 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
 }
 
 /// The `.java` files `java_sources` lists for one source root.
-#[cfg(unix)]
 fn sources_of(root: &Path) -> Vec<PathBuf> {
     let set = SourceSet { source_roots: vec![root.to_path_buf()], ..Default::default() };
     java_sources(&set, &CancellationToken::new()).unwrap()
@@ -2222,6 +2426,52 @@ fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
     assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
 }
 
+#[test]
+fn a_resource_that_an_annotation_processor_writes_too_settles() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (env.processingOver())\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"both.txt\").openWriter()) {{ w.write(\"processor\"); }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &app_pom_with_processor(&dir)),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/resources/both.txt", "resource"),
+        ("app/src/main/resources/other.txt", "1"),
+    ]) else {
+        return;
+    };
+    let both = f.out("t.app/classes/both.txt");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&both).unwrap(), "processor");
+    assert!(f.steps_of_launch().is_empty());
+
+    f.write("app/src/main/resources/other.txt", "22");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&both).unwrap(), "processor");
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
+fn a_maven_build_waits_for_the_ides_java_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = BuildPlan { system: BuildSystem::Maven, title: String::new(), steps: Vec::new() };
+    let outputs = crate::compile::maven_outputs(tmp.path());
+    let building = outputs.read().unwrap();
+    // Cancelled as it reports that it waits.
+    let cancel = CancellationToken::new();
+    let waited = crate::compile::run(tmp.path(), &plan, &cancel, &|_| cancel.cancel());
+    assert_eq!(waited.unwrap_err().kind, ErrorKind::Cancelled);
+    drop(building);
+    assert!(crate::compile::run(tmp.path(), &plan, &CancellationToken::new(), &|_| {}).unwrap().success);
+}
+
 fn assert_read_only_processor_output_is_not_tracked(resource: &str, contents: Option<&str>) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
@@ -2469,7 +2719,7 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
     let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
     // The SNAPSHOT is in the local repository too, built from older sources.
     let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
-    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    let core_out = f.out("t.core/classes");
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     // The workspace project is built (it never was) and runs from its output, not the installed jar.
@@ -2507,6 +2757,38 @@ fn a_launch_builds_a_linked_project_that_was_never_installed() {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+/// #13601: the build state of a project linked from outside the root was written into the project.
+#[test]
+fn a_project_linked_from_outside_the_root_gets_no_build_state() {
+    let cache = Path::new("cache");
+    let base = cache.join("java-build");
+    assert_eq!(model::reactor_dir(cache, ""), base.join("_root"));
+    assert_eq!(model::reactor_dir(cache, "a/b"), base.join("a/b"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let core = ide_core::canonicalize(elsewhere.path()).unwrap().join("core").to_string_lossy().replace('\\', "/");
+    let outside = [core.as_str(), "../core", "../other"].map(|dir| model::reactor_dir(cache, dir));
+    for dir in &outside {
+        assert_eq!(dir.parent(), Some(base.join("_linked").as_path()));
+    }
+    assert!(outside[0] != outside[1] && outside[1] != outside[2]);
+
+    let projects = [
+        (core.as_str(), standalone_pom("core", "1.0-SNAPSHOT", &[])),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let source = format!("{core}/src/main/java/c/C.java");
+    let files = [(source.as_str(), CORE_SRC), SOURCES[1]];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let mut left: Vec<_> =
+        fs::read_dir(&core).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["pom.xml", "src", "target"]);
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
 }
 
 #[test]
@@ -2757,8 +3039,8 @@ fn keeps_the_installed_tests_jar(from: &str, to: &str) {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert!(built.class_paths.iter().any(|p| p.ends_with("core-1.0-SNAPSHOT-tests.jar")), "{:?}", built.class_paths);
-    assert!(built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/classes")));
-    assert!(!built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/test-classes")));
+    assert!(built.class_paths.contains(&f.out("t.core/classes")));
+    assert!(!built.class_paths.contains(&f.out("t.core/test-classes")));
 }
 
 #[test]
@@ -2861,7 +3143,7 @@ fn a_launch_builds_a_workspace_project_of_another_reactor() {
     let Some(f) = workspace(&projects, std::slice::from_ref(&core), &files) else { return };
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
-    let out = model::output_root(&f.cache, "libs").join("t.core/classes");
+    let out = f.out("t.core/classes");
     assert!(built.class_paths.contains(&out), "{:?}", built.class_paths);
     assert_eq!(run_app(&built.class_paths), "workspace");
 }
@@ -3363,7 +3645,7 @@ fn a_launch_discovers_transitive_workspace_reactor_through_installed_jar() {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert_eq!(run_app(&built.class_paths), "workspace");
-    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    let core_out = f.out("t.core/classes");
     assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
 
@@ -3402,7 +3684,7 @@ fn a_launch_discovers_transitive_workspace_reactor_through_linked_reactor_and_in
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert_eq!(run_app(&built.class_paths), "workspace");
-    let leaf_out = model::output_root(&f.cache, "leaf").join("t.leaf/classes");
+    let leaf_out = f.out("t.leaf/classes");
     assert!(built.class_paths.contains(&leaf_out), "{:?}", built.class_paths);
     assert!(
         !built.class_paths.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("leaf-"))),

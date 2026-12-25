@@ -726,10 +726,16 @@ function adjustedOption(name: string, op: SetOp, value: string): string | number
   return (items.includes(value) ? items : [...items, value]).join(",");
 }
 
-/** Applies rc commands (replacing earlier rc mappings). Returns problems to report. */
+/** Values the options had before the rc file set them: a line removed from the file ends its effect on reload. */
+const beforeRc = new Map<string, unknown>();
+
+/** Applies rc commands (replacing earlier rc mappings and options). Returns problems to report. */
 export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   defineExCommands();
   Vim.mapclear();
+  // Backwards: an option can be recorded again under its alias after it was set.
+  for (const [name, value] of [...beforeRc].reverse()) Vim.setOption(name, value as string);
+  beforeRc.clear();
   resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
   installWindowKeymaps();
@@ -737,6 +743,8 @@ export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   for (const c of commands) {
     try {
       if (c.kind === "set") {
+        const before = Vim.getOption(c.name) as unknown;
+        if (!beforeRc.has(c.name) && before !== undefined && !(before instanceof Error)) beforeRc.set(c.name, before);
         const err = Vim.setOption(c.name, c.op ? adjustedOption(c.name, c.op, String(c.value)) : c.value);
         if (err) problems.push(`set ${c.name}: ${err.message}`);
       } else if (c.kind === "map") {

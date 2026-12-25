@@ -12,7 +12,16 @@ import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
-import { HighlightedText, Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  listNavigate,
+  pointerRests,
+  Popup,
+  revealHorizontally,
+  revealVertically,
+  T,
+} from "@/ui";
 import { editorController, useEditorStatus } from "../controller";
 import { useOutline } from "../model/document";
 import { symbolChain } from "./outline";
@@ -108,7 +117,27 @@ function deleteTargets(matches: readonly NavChildMatch[], marked: ReadonlySet<nu
   return rows.flatMap((i) => (matches[i] ? [matches[i].child] : []));
 }
 
-const FOLDER_CLICK_DELAY_MS = 500;
+const DOUBLE_CLICK_MS = 500;
+
+/**
+ * Runs `reveal` when the press after a click on a folder makes it a double-click. The folder's
+ * children already replaced its row by then, so that press may land on any of them or outside the popup.
+ */
+function onDoublePress(reveal: () => void): void {
+  const stop = () => {
+    clearTimeout(timer);
+    window.removeEventListener("mousedown", press, true);
+  };
+  const press = (e: MouseEvent) => {
+    stop();
+    if (e.button !== 0 || e.detail !== 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    reveal();
+  };
+  const timer = setTimeout(stop, DOUBLE_CLICK_MS);
+  window.addEventListener("mousedown", press, true);
+}
 
 function NavChildList({
   label,
@@ -136,8 +165,6 @@ function NavChildList({
   marked?: ReadonlySet<number>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const folderClick = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(folderClick.current), []);
   useLayoutEffect(() => {
     const scroller = ref.current;
     const row = scroller?.querySelector<HTMLElement>(`[id="${id}-${active}"]`);
@@ -168,10 +195,7 @@ function NavChildList({
         aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
         tabIndex={0}
         data-autofocus
-        onKeyDown={(e) => {
-          clearTimeout(folderClick.current);
-          onKeyDown?.(e);
-        }}
+        onKeyDown={onKeyDown}
       >
         {items?.length === 0 && (
           <div className={styles.empty}>
@@ -185,22 +209,11 @@ function NavChildList({
             role="option"
             aria-selected={i === active || !!marked?.has(i)}
             className={clsx(styles.row, (i === active || marked?.has(i)) && styles.rowActive)}
-            onMouseEnter={() => onSelect(i)}
+            onMouseEnter={(e) => !pointerRests(e) && onSelect(i)}
+            onMouseMove={(e) => i !== active && !pointerRests(e) && onSelect(i)}
             onClick={(e) => {
-              clearTimeout(folderClick.current);
-              if (child.kind !== "dir" || e.detail === 0) onChoose(child);
-              // Keep the row mounted long enough for a second click on the folder.
-              else if (e.detail % 2 === 1) {
-                const row = e.currentTarget;
-                folderClick.current = setTimeout(() => {
-                  if (row.isConnected) onChoose(child);
-                }, FOLDER_CLICK_DELAY_MS);
-              }
-            }}
-            onDoubleClick={() => {
-              if (child.kind !== "dir") return;
-              clearTimeout(folderClick.current);
-              onRevealFolder(child.path);
+              if (child.kind === "dir" && e.detail === 1) onDoublePress(() => onRevealFolder(child.path));
+              onChoose(child);
             }}
           >
             <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />

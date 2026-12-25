@@ -567,9 +567,20 @@ pub fn parse_reported_tasks(output: &str) -> Vec<(String, GradleTask)> {
 
 /// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
 /// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
-fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {
-    match out.iter_mut().find(|(d, _, _)| *d == dir) {
-        None => out.push((dir, kind, PathBuf::from(owner))),
+/// `index` holds the first position of each folder in `out`: a large Android build reports tens of
+/// thousands, and every search asks for them.
+fn claim(
+    out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>,
+    index: &mut HashMap<PathBuf, usize>,
+    dir: PathBuf,
+    kind: ReportedRoot,
+    owner: &str,
+) {
+    match index.get(&dir).map(|&i| &mut out[i]) {
+        None => {
+            index.insert(dir.clone(), out.len());
+            out.push((dir, kind, PathBuf::from(owner)));
+        }
         Some(entry) if entry.1 == ReportedRoot::Hidden && kind != ReportedRoot::Hidden => {
             *entry = (dir, kind, PathBuf::from(owner));
         }
@@ -579,17 +590,18 @@ fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: Re
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
-pub fn reported_source_roots(
-    reported: &[ReportedProject],
+pub fn reported_source_roots<'a>(
+    reported: impl IntoIterator<Item = &'a ReportedProject>,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
+    let mut index = HashMap::new();
     for p in reported {
         if let Some(a) = &p.android
             && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
         {
             for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
-                claim(&mut out, dir, kind, &p.dir);
+                claim(&mut out, &mut index, dir, kind, &p.dir);
             }
         }
         for set in &p.source_sets {
@@ -601,11 +613,12 @@ pub fn reported_source_roots(
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                claim(&mut out, dir, kind, &p.dir);
+                claim(&mut out, &mut index, dir, kind, &p.dir);
             }
         }
         // IDEA excludes the build folder of every module.
         if let Some(b) = &p.build_dir {
+            index.entry(PathBuf::from(b)).or_insert(out.len());
             out.push((PathBuf::from(b), ReportedRoot::Excluded, PathBuf::from(&p.dir)));
         }
     }
@@ -775,7 +788,11 @@ pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSet
     let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for dir in linked_dirs_cached(root, settings) {
-        let Ok(path) = ide_core::canonicalize(base.join(dir)) else { continue };
+        let path = base.join(dir);
+        if !crate::may_be_inside(&base, &path) {
+            continue;
+        }
+        let Ok(path) = ide_core::canonicalize(path) else { continue };
         if path != base && path.starts_with(&base) && !out.contains(&path) {
             out.push(path);
         }
@@ -855,8 +872,13 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return cache.to_path_buf();
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    cache.join("gradle").join(format!("{hash:016x}"))
+    cache.join("gradle").join(dir_key(build_dir))
+}
+
+/// A folder name standing for the path `dir`.
+pub(crate) fn dir_key(dir: &str) -> String {
+    let hash = dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
 }
 
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.
@@ -2449,18 +2471,79 @@ dependencies {
         let b = (shared.clone(), ReportedRoot::Source, "/p/b");
         let c = (shared.clone(), ReportedRoot::Test, "/p/c");
         for order in [[&a, &b, &c], [&b, &a, &c], [&c, &a, &b]] {
-            let mut out = Vec::new();
+            let (mut out, mut index) = (Vec::new(), HashMap::new());
             for (dir, kind, owner) in order {
-                claim(&mut out, dir.clone(), *kind, owner);
+                claim(&mut out, &mut index, dir.clone(), *kind, owner);
             }
             assert_eq!(out.len(), 1);
             let expected = if order[0].1 == ReportedRoot::Test { ReportedRoot::Test } else { ReportedRoot::Source };
             assert_eq!(out[0].1, expected, "the first active role wins, Hidden never does: {order:?}");
         }
-        let mut hidden_only = Vec::new();
-        claim(&mut hidden_only, shared.clone(), ReportedRoot::Hidden, "/p/a");
-        claim(&mut hidden_only, shared, ReportedRoot::Hidden, "/p/b");
+        let (mut hidden_only, mut index) = (Vec::new(), HashMap::new());
+        claim(&mut hidden_only, &mut index, shared.clone(), ReportedRoot::Hidden, "/p/a");
+        claim(&mut hidden_only, &mut index, shared, ReportedRoot::Hidden, "/p/b");
         assert_eq!(hidden_only.len(), 1);
+    }
+
+    #[test]
+    fn a_build_folder_shared_with_a_source_set_keeps_the_role_reported_first() {
+        let project = |dir: &str, src: &str, build: &str| ReportedProject {
+            dir: dir.into(),
+            build_dir: Some(build.into()),
+            source_sets: vec![ReportedSourceSet { name: "main".into(), src: vec![src.into()], ..Default::default() }],
+            ..Default::default()
+        };
+        let reported = [
+            project("/p/a", "/p/a/src", "/p/out"),
+            project("/p/b", "/p/out", "/p/a/src"),
+            project("/p/c", "/p/out/", "/p/out"),
+            project("/p/d", "/p/a/SRC", "/p/a/src/build"),
+        ];
+        let roots = reported_source_roots(&reported, &BTreeMap::new());
+        let got: Vec<_> = roots.iter().map(|(d, k, o)| (d.to_str().unwrap(), *k, o.to_str().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                ("/p/a/src", ReportedRoot::Source, "/p/a"),
+                ("/p/out", ReportedRoot::Excluded, "/p/a"),
+                ("/p/a/src", ReportedRoot::Excluded, "/p/b"),
+                ("/p/out", ReportedRoot::Excluded, "/p/c"),
+                ("/p/a/SRC", ReportedRoot::Source, "/p/d"),
+                ("/p/a/src/build", ReportedRoot::Excluded, "/p/d"),
+            ]
+        );
+    }
+
+    #[test]
+    fn another_variants_folder_becomes_a_source_root_after_being_a_build_folder() {
+        let android = crate::android::ReportedAndroid {
+            build_types: ["debug", "release"]
+                .map(|name| crate::android::BuildType { name: name.into(), ..Default::default() })
+                .into(),
+            source_sets: vec![crate::android::AndroidSourceSet {
+                name: "release".into(),
+                src: vec!["/p/shared".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let reported = [
+            ReportedProject { dir: "/p/a".into(), android: Some(android), ..Default::default() },
+            ReportedProject { dir: "/p/b".into(), build_dir: Some("/p/shared".into()), ..Default::default() },
+            ReportedProject {
+                dir: "/p/c".into(),
+                source_sets: vec![ReportedSourceSet { src: vec!["/p/shared".into()], ..Default::default() }],
+                ..Default::default()
+            },
+        ];
+        let shared = PathBuf::from("/p/shared");
+        assert_eq!(
+            reported_source_roots(&reported, &BTreeMap::new()),
+            [
+                (shared.clone(), ReportedRoot::Source, PathBuf::from("/p/c")),
+                (shared, ReportedRoot::Excluded, PathBuf::from("/p/b")),
+            ]
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ import type {
   InterruptionReason,
 } from "@/bindings";
 import { isIconName, logoIcon, type IconName } from "@/ui/icons";
+import type { TaskSortBy } from "./taskListOptions";
 
 export const SESSION_KIND = "agent-session";
 export const COMPARE_KIND = "agent-compare";
@@ -73,6 +74,23 @@ export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s 
 
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
+
+const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
+
+/** Display name of a Claude model: `claude-sonnet-5-5` → `Sonnet 5.5`; other ids stay as they are. */
+export function modelShortName(model: string): string {
+  const parts = model.split("-");
+  if (parts[0] !== "claude" || parts.length < 3) return model;
+  const rest = parts.slice(1).filter((part) => !/^\d{8}$/.test(part));
+  const familyIndex = rest.findIndex((part) => (CLAUDE_FAMILIES as readonly string[]).includes(part));
+  if (familyIndex < 0) return model;
+  const family = rest[familyIndex]!;
+  const versions = [...rest.slice(0, familyIndex), ...rest.slice(familyIndex + 1)].filter((part) =>
+    /^\d+(\.\d+)?$/.test(part),
+  );
+  const name = family.charAt(0).toUpperCase() + family.slice(1);
+  return versions.length ? `${name} ${versions.join(".")}` : name;
+}
 
 export function subagentStatusLabel(s: AgentSubagentStatus): string {
   switch (s) {
@@ -264,16 +282,17 @@ export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">):
   return task.title;
 }
 
-/** Active sections sort by creation time (newest first) so turns don't reshuffle rows. */
+/** Active sections sort by creation time by default (newest first) so turns don't reshuffle rows. */
 export const compareTaskCreated = (a: AgentTask, b: AgentTask): number =>
   (b.createdMs ?? b.updatedMs ?? 0) - (a.createdMs ?? a.updatedMs ?? 0) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
 
-/** Archived tasks sort by last update (newest first) so a just-archived task appears at the top. */
+/** Last-update order (newest first), with creation time as a deterministic tie-breaker. */
 export const compareTaskUpdated = (a: AgentTask, b: AgentTask): number =>
-  (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0);
+  (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0) || (b.createdMs ?? 0) - (a.createdMs ?? 0);
 
-export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
+export function groupTasks(tasks: Iterable<AgentTask>, sortBy: TaskSortBy = "created"): TaskGroup[] {
   const list = [...tasks];
+  const compareActive = sortBy === "updated" ? compareTaskUpdated : compareTaskCreated;
   return GROUPS.map(([status, label]) => ({
     status,
     label,
@@ -284,7 +303,7 @@ export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
           ? compareTaskUpdated
           : status === "automated"
             ? (a, b) => taskAttentionRank(a) - taskAttentionRank(b) || compareTaskUpdated(a, b)
-            : compareTaskCreated,
+            : compareActive,
       ),
   })).filter((g) => g.tasks.length > 0);
 }

@@ -5,9 +5,16 @@
  * Kotlin sources (`spring/`). Parsing, variable resolution and sending happen in Rust
  * (`ide-http`).
  */
-import { activeEditor, registerEditorContribution, registerLanguageMode } from "@/editor/api";
+import {
+  activeEditor,
+  invalidateNavigationProviders,
+  registerEditorContribution,
+  registerLanguageMode,
+  registerNavigationProvider,
+} from "@/editor/api";
+import { docOf } from "@/editor/lsp/lsp";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
-import { call, commands, emitLocalIdeEvent, IpcError, isTauri } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { scratchesDir } from "@/platform/scratchesDir";
 import {
@@ -34,6 +41,7 @@ import {
 } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { copyResponseBodyAction } from "./copyResponse";
+import { saveResponseBodyAction } from "./saveResponse";
 import { httpLanguageDescription } from "./language";
 import { MOVE_REQUESTS, moveRequestsExtension, startMoveRequests } from "./moveRequests";
 import { MoveRequestsDialog } from "./MoveRequestsDialog";
@@ -70,6 +78,7 @@ import { registerMicronautEndpointProvider } from "./micronaut/routeIndex";
 import { registerNodeEndpointProvider } from "./node/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
+import { urlForCompletionExtension, urlForNavigation } from "./python/urlFor";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
 import {
   feignEditorExtension,
@@ -193,8 +202,23 @@ export function activate(): () => void {
     registerVariableNavigation(),
     registerUrlNavigation(),
     registerFileNavigation(),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "python") return null;
+      const line = view.state.doc.lineAt(offset);
+      // With what comes before the line: `url_for(` may end the one above.
+      const base = Math.max(0, line.from - 200);
+      return urlForNavigation(view.state.doc.sliceString(base, line.to), base, offset);
+    }),
+    onIdeEvent("fsChanged", (e) => {
+      if ([...e.created, ...e.modified, ...e.removed].some((path) => String(path).endsWith(".py")))
+        invalidateNavigationProviders();
+    }),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) resetHttpClient();
+      if (s.project?.root !== prev.project?.root) {
+        resetHttpClient();
+        invalidateNavigationProviders();
+      }
     }),
     registerLanguageMode(httpLanguageDescription),
     registerEditorContribution({ id: "http.requests", order: 56, extensions: httpEditorExtension }),
@@ -204,6 +228,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "http.spring", order: 57, extensions: springEditorExtension }),
     registerEditorContribution({ id: "http.urlRequest", order: 58, extensions: urlIntentionExtension }),
     registerEditorContribution({ id: "http.feign", order: 59, extensions: feignEditorExtension }),
+    registerEditorContribution({ id: "http.pythonUrlFor", order: 61, extensions: urlForCompletionExtension }),
     registerMenuGroup({
       id: "http.spring",
       menus: ["editor"],
@@ -407,6 +432,7 @@ export function activate(): () => void {
         run: () => showServiceView(SERVICE_VIEW, true),
       },
       copyResponseBodyAction,
+      saveResponseBodyAction,
     ]),
   ];
   provideHttpClientEnvironmentService({

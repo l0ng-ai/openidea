@@ -30,6 +30,10 @@ export type CustomColorSchemes = Record<string, CustomColorScheme>;
 export const DOCSTRING_FORMATS = ["plain", "rest", "epytext", "google", "numpy"] as const;
 export type DocstringFormat = (typeof DOCSTRING_FORMATS)[number];
 
+/** PyCharm's Python preferred import style, when a server offers both forms. */
+export const PREFERRED_IMPORT_STYLES = ["from", "import"] as const;
+export type PreferredImportStyle = (typeof PREFERRED_IMPORT_STYLES)[number];
+
 export interface SqlWrapping {
   keepExistingLineBreaks: boolean;
   wrapColumns: boolean;
@@ -201,6 +205,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
+    agentSelectionButton: true,
     renderDocComments: false,
     distractionFreeWidth: 80,
   },
@@ -220,7 +225,13 @@ export const EDITOR_EXTRA_DEFAULTS = {
     /** Parameter Info › Show full method signatures: the name and return type along with the parameters. */
     showFullMethodSignatures: false,
   },
-  autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
+  autoImport: {
+    addUnambiguous: false,
+    optimizeOnTheFly: false,
+    importsOnPaste: "ask" as "ask" | "always" | "never",
+    showImportPopup: false,
+    preferredImportStyle: "from" as PreferredImportStyle,
+  },
   folding: {
     showOutline: true,
     showBottomArrows: true,
@@ -452,6 +463,8 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   );
   if (!WORD_MOVE_STOPS.includes(out.general.wordMoveStops)) out.general.wordMoveStops = "current";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
+  if (!PREFERRED_IMPORT_STYLES.includes(out.autoImport.preferredImportStyle))
+    out.autoImport.preferredImportStyle = "from";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
@@ -479,6 +492,7 @@ export function powerSaveExtras(p: EditorExtras): EditorExtras {
   return {
     ...p,
     completion: { ...p.completion, autoPopup: false, parameterInfo: false, showDocumentation: false },
+    autoImport: { ...p.autoImport, showImportPopup: false },
     codeEditing: { ...p.codeEditing, quickDocOnHover: false, highlightUsages: false },
     inlay: { ...p.inlay, codeVisionUsages: false, codeVisionInheritors: false },
     inlineCompletion: { ...p.inlineCompletion, enabled: false },

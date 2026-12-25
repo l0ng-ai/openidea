@@ -30,7 +30,7 @@ export interface LiveTemplate {
   abbrev: string;
   description: string;
   body: string;
-  /** Language ids (`rust`, `typescript`…) or `any`. */
+  /** Language ids (`rust`, `typescript`…), `any`, or finer contexts (`python-statement`…). */
   contexts: string[];
   variables?: TemplateVariable[];
   enabled?: boolean;

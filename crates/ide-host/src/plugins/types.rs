@@ -276,6 +276,16 @@ pub struct PluginUpdate {
     pub version: String,
 }
 
+/// A plugin update downloaded ahead, installed from `dir` (its checked package).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedPluginUpdate {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub dir: std::path::PathBuf,
+}
+
 /// Backend → UI notifications (Tauri event `ide://plugin`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -359,6 +369,11 @@ pub enum PluginEvent {
         path: Option<ide_core::IpcPath>,
         languages: Vec<String>,
     },
+    /// A tab title provider registered or unregistered.
+    TabTitleProvidersChanged,
+    /// Invalidate cached tab titles for one file or the project.
+    #[serde(rename_all = "camelCase")]
+    TabTitlesChanged { plugin_id: String, root: ide_core::IpcPath, path: Option<ide_core::IpcPath> },
     /// The plugin's rendered documentation may have changed in one file or
     /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
     #[serde(rename_all = "camelCase")]
@@ -524,6 +539,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::TabTitlesChanged { plugin_id, .. }
             | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
@@ -568,6 +584,7 @@ impl PluginEvent {
             | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
             Self::RunTargetsChanged
             | Self::CommandsChanged
+            | Self::TabTitleProvidersChanged
             | Self::OpenAgentTask { .. }
             | Self::EditorOpen { .. }
             | Self::EditorRanges { .. }

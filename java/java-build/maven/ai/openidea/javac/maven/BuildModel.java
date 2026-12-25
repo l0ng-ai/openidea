@@ -23,6 +23,9 @@ import java.util.Set;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
+import org.apache.maven.execution.ProjectExecutionEvent;
+import org.apache.maven.execution.ProjectExecutionListener;
+import org.apache.maven.lifecycle.LifecycleExecutionException;
 import org.apache.maven.lifecycle.LifecycleExecutor;
 import org.apache.maven.lifecycle.MavenExecutionPlan;
 import org.apache.maven.model.ConfigurationContainer;
@@ -58,7 +61,7 @@ import org.eclipse.aether.resolution.DependencyRequest;
 import org.eclipse.aether.resolution.DependencyResult;
 
 /**
- * Redirects resources into the IDE's Java build outputs. The prepare run also records how
+ * Sets the Maven session up for the IDE's Java build. The prepare run also records how
  * each project compiles, after {@code process-resources} and the resources plugin's
  * {@code testResources} goal. Generated sources exist and nothing is compiled. Test source
  * generators run after {@code compile} in Maven's lifecycle, so they don't run here.
@@ -79,7 +82,8 @@ import org.eclipse.aether.resolution.DependencyResult;
  */
 @Named("openidea-build-model")
 @Singleton
-public final class BuildModel extends AbstractMavenLifecycleParticipant {
+public final class BuildModel extends AbstractMavenLifecycleParticipant implements ProjectExecutionListener {
+    private static final String LAUNCH_TEST_JARS = "openidea.launch.testJars";
     private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
     private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     /** Test phases before test-compile, which the prepare run doesn't reach. */
@@ -114,11 +118,13 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     /**
-     * With {@code -Dopenidea.build.output=<dir>}, every project's classes and resources go to
-     * {@code <dir>/<groupId>.<artifactId>/classes} (and {@code test-classes}): the IDE's outputs,
-     * apart from what a terminal build or the language server writes to {@code target}.
+     * {@code -Dopenidea.build.output=<dir>} marks a run of the IDE's Java build. It writes to the
+     * projects' own output folders, as Maven does. A project whose folders the IDE can't keep up to
+     * date by itself ({@link #separateOutputs}) gets {@code <dir>/<groupId>.<artifactId>/classes}
+     * and {@code test-classes} instead.
      */
     @Override public void afterProjectsRead(MavenSession session) {
+        if (session.getUserProperties().containsKey(LAUNCH_TEST_JARS)) markTestJarProducers(session);
         String output = session.getUserProperties().getProperty("openidea.build.output");
         if (output == null) return;
         // A pom aggregator has no default resources binding. Without a version Maven still
@@ -133,15 +139,109 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
         }
         boolean overwrite = Boolean.parseBoolean(session.getUserProperties().getProperty("maven.resources.overwrite"));
+        // Of every project, not the selected ones: a run for some of them must agree with the others.
+        Set<File> separate = separateOutputs(session.getAllProjects());
         for (MavenProject project : session.getProjects()) {
             if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
             if (overwrite) configureResourceOverwrite(project);
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
             relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
+            if (!separate.contains(project.getBasedir())) continue;
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
         }
+    }
+
+    // Maven has applied profiles, dependency management and -pl/-am selection here.
+    private static void markTestJarProducers(MavenSession session) {
+        Map<String, MavenProject> projects = reactorProjects(session);
+        for (MavenProject consumer : session.getProjects()) {
+            for (Dependency dep : consumer.getDependencies()) {
+                if ("system".equals(dep.getScope())) continue;
+                String classifier = dep.getClassifier();
+                boolean tests = "test-jar".equals(dep.getType())
+                    ? classifier == null || "tests".equals(classifier)
+                    : "jar".equals(dep.getType()) && "tests".equals(classifier);
+                if (!tests) continue;
+                MavenProject producer = projects.get(dep.getGroupId() + ":" + dep.getArtifactId() + ":" + dep.getVersion());
+                if (producer != null) producer.setContextValue(LAUNCH_TEST_JARS, true);
+            }
+        }
+    }
+
+    // ReactorReader needs test-compile in this session. Extend only the producer's lifecycle,
+    // ahead of any command-line goal such as dependency:build-classpath (#13612).
+    @Override public void beforeProjectLifecycleExecution(ProjectExecutionEvent event) throws LifecycleExecutionException {
+        if (!Boolean.TRUE.equals(event.getProject().getContextValue(LAUNCH_TEST_JARS))) return;
+        List<MojoExecution> plan = event.getExecutionPlan();
+        int index = 0;
+        for (int i = 0; i < plan.size(); i++) {
+            String phase = plan.get(i).getLifecyclePhase();
+            if ("test-compile".equals(phase)) return;
+            if ("compile".equals(phase) || "process-classes".equals(phase)) index = i + 1;
+        }
+        if (index == 0) return;
+        try {
+            MavenExecutionPlan tests = lifecycle.calculateExecutionPlan(event.getSession(), true, "test-compile");
+            for (MojoExecution execution : tests.getMojoExecutions()) {
+                String phase = execution.getLifecyclePhase();
+                if (TEST_GENERATE_PHASES.contains(phase) || "test-compile".equals(phase)) {
+                    plan.add(index++, execution);
+                }
+            }
+        } catch (Exception e) {
+            throw new LifecycleExecutionException(e);
+        }
+    }
+
+    @Override public void beforeProjectExecution(ProjectExecutionEvent event) {}
+    @Override public void afterProjectExecutionSuccess(ProjectExecutionEvent event) {}
+    @Override public void afterProjectExecutionFailure(ProjectExecutionEvent event) {}
+
+    /**
+     * The folders of the projects that don't get to write their own output folders: another source
+     * set writes the same folder or one inside it, so each would remove the other's classes; the
+     * folder holds the project itself or its sources; or the project has an Eclipse
+     * {@code .project} file, and the language server compiles into the folder in the background.
+     */
+    private static Set<File> separateOutputs(List<MavenProject> projects) {
+        Map<Path, List<File>> outputs = new HashMap<>();
+        for (MavenProject project : projects) {
+            for (String output : outputs(project))
+                outputs.computeIfAbsent(path(output), p -> new ArrayList<>()).add(project.getBasedir());
+        }
+        Set<File> separate = new HashSet<>();
+        for (Map.Entry<Path, List<File>> output : outputs.entrySet()) {
+            if (output.getValue().size() > 1) separate.addAll(output.getValue());
+            for (Path parent = output.getKey().getParent(); parent != null; parent = parent.getParent()) {
+                List<File> outer = outputs.get(parent);
+                if (outer == null) continue;
+                separate.addAll(outer);
+                separate.addAll(output.getValue());
+            }
+        }
+        for (MavenProject project : projects) {
+            List<String> inputs = new ArrayList<>(project.getCompileSourceRoots());
+            inputs.addAll(project.getTestCompileSourceRoots());
+            inputs.add(project.getBasedir().getPath());
+            for (Resource resource : project.getResources()) inputs.add(resource.getDirectory());
+            for (Resource resource : project.getTestResources()) inputs.add(resource.getDirectory());
+            boolean holdsInputs = false;
+            for (String output : outputs(project))
+                for (String input : inputs)
+                    holdsInputs |= input != null && path(input).startsWith(path(output));
+            if (holdsInputs || new File(project.getBasedir(), ".project").exists()) separate.add(project.getBasedir());
+        }
+        return separate;
+    }
+
+    private static List<String> outputs(MavenProject project) {
+        return Arrays.asList(project.getBuild().getOutputDirectory(), project.getBuild().getTestOutputDirectory());
+    }
+
+    private static Path path(String file) {
+        return new File(file).toPath().normalize();
     }
 
     private static void supplyResourcesVersion(MavenProject project, String version) {
@@ -179,7 +279,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those
-    // targets relative so the resources plugin follows the redirected output directory.
+    // targets relative so the resources plugin follows an output directory that is redirected.
     private static void relativizeTargets(List<Resource> resources, String output) {
         Path root = new File(output).toPath().normalize();
         for (Resource resource : resources) {
@@ -449,14 +549,19 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
+    private static Map<String, MavenProject> reactorProjects(MavenSession session) {
+        final Map<String, MavenProject> byKey = new HashMap<>();
+        for (MavenProject p : session.getProjects())
+            byKey.put(p.getGroupId() + ":" + p.getArtifactId() + ":" + p.getVersion(), p);
+        return byKey;
+    }
+
     /**
      * A repository session that resolves reactor projects to their output directories, as the
      * IDE compiles against them: before (and without) any packaging, and even before they exist.
      */
     private static RepositorySystemSession reactorSession(MavenSession session) {
-        final Map<String, MavenProject> byKey = new HashMap<>();
-        for (MavenProject p : session.getProjects())
-            byKey.put(p.getGroupId() + ":" + p.getArtifactId() + ":" + p.getVersion(), p);
+        final Map<String, MavenProject> byKey = reactorProjects(session);
         final WorkspaceReader fallback = session.getRepositorySession().getWorkspaceReader();
         final WorkspaceRepository repository = new WorkspaceRepository("openidea-reactor");
         WorkspaceReader reader = new WorkspaceReader() {

@@ -517,6 +517,27 @@ fn jdtls_m2e_gets_effective_settings_with_local_repository() {
 }
 
 #[test]
+fn maven_settings_expand_environment_variables_for_java_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("settings.xml"),
+        "<settings><localRepository>${env.CARGO_MANIFEST_DIR}/cache</localRepository></settings>",
+    )
+    .unwrap();
+    let mut s = Settings::default();
+    s.languages.java.maven.user_settings = "settings.xml".into();
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/cache");
+    let mut analyzer = server("java-analyzer");
+    configure_server(&mut analyzer, root, root, &s);
+    let options = serde_json::to_value(analyzer.initialization_options).unwrap();
+    assert_eq!(options["maven"]["localRepository"], repo);
+    let mut jdtls = server("jdtls");
+    configure_server(&mut jdtls, root, root, &s);
+    assert!(jdtls.args.contains(&format!("--jvm-arg=-Dmaven.repo.local={repo}")));
+}
+
+#[test]
 fn maven_config_settings_name_the_local_repository_and_jdtls_user_settings() {
     fn user_settings(cfg: &LanguageServerConfig) -> Option<std::path::PathBuf> {
         let opts = serde_json::to_value(cfg.initialization_options.clone()?).ok()?;
@@ -3647,6 +3668,45 @@ fn gradle_wrapper_without_its_jar_runs_the_unpacked_distribution() {
     assert_eq!(gradle_command(root, root, &settings), wrapper);
 }
 
+/// The same #3086 case for Gradle run configurations: detection names the build's own `gradlew`,
+/// which can't start without its jar, so the launcher the settings choose runs the task instead.
+#[test]
+fn gradle_config_with_a_wrapper_without_its_jar_runs_the_unpacked_distribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let plain = if cfg!(windows) { "gradle.bat" } else { "gradle" };
+    let wrapper = if cfg!(windows) { "gradlew.bat" } else { "./gradlew" };
+    std::fs::write(root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" }), "").unwrap();
+    std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+    std::fs::write(
+        root.join("gradle/wrapper/gradle-wrapper.properties"),
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-4.10-bin.zip\n",
+    )
+    .unwrap();
+    let mut settings = Settings::default();
+    settings.languages.java.gradle.user_home = "user-home".into();
+    let hash = root.join("user-home/wrapper/dists/gradle-4.10-bin/7ddd1b3f");
+    let dist = hash.join("gradle-4.10/bin").join(plain);
+    std::fs::create_dir_all(dist.parent().unwrap()).unwrap();
+    std::fs::write(&dist, "").unwrap();
+
+    // Nothing unpacked to run instead: the wrapper stays so its failure names what is missing.
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(configs[0].command, wrapper);
+
+    std::fs::write(hash.join("gradle-4.10-bin.zip.ok"), "").unwrap();
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(std::path::Path::new(&configs[0].command), dist);
+
+    // With its jar the configuration keeps running the wrapper.
+    std::fs::write(root.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(configs[0].command, wrapper);
+}
+
 #[test]
 fn gradle_settings_precedence() {
     use crate::apply::{gradle_command, gradle_env};
@@ -3658,6 +3718,10 @@ fn gradle_settings_precedence() {
     let mut settings = Settings::default();
     assert_eq!(gradle_command(root, root, &settings), std::path::PathBuf::from(plain));
     std::fs::write(&wrapper, "").unwrap();
+    // The wrapper has its jar here: which launcher a wrapper-less one falls back to is
+    // `gradle_config_with_a_wrapper_without_its_jar_runs_the_unpacked_distribution`'s subject.
+    std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+    std::fs::write(root.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
     assert_eq!(gradle_command(root, root, &settings), wrapper);
     let fallback = std::collections::BTreeMap::from([("JAVA_HOME".into(), "project-jdk".into())]);
     assert_eq!(gradle_env(root, &settings, fallback.clone()), fallback);

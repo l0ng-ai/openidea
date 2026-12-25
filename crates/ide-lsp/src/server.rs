@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 /// An instance that stayed up this long ran fine: earlier crashes no longer count.
 const STABLE_UPTIME: Duration = Duration::from_secs(180);
@@ -77,6 +77,36 @@ pub(crate) struct State {
 }
 
 pub(crate) const REQUEST_PROGRESS_PREFIX: &str = "openidea/request/";
+pub(crate) const PARTIAL_RESULT_PREFIX: &str = "openidea/partial/";
+
+static NEXT_PARTIAL_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Active LSP 3.17 `partialResultToken` stream; unregisters its token on drop.
+pub(crate) struct PartialResultStream<'a> {
+    server: &'a Server,
+    token: String,
+    rx: mpsc::UnboundedReceiver<serde_json::Value>,
+}
+
+impl PartialResultStream<'_> {
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<serde_json::Value> {
+        self.rx.recv().await
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Option<serde_json::Value> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for PartialResultStream<'_> {
+    fn drop(&mut self) {
+        self.server.partial_results.lock().remove(&self.token);
+    }
+}
 
 struct RequestProgressState {
     title: Option<String>,
@@ -194,6 +224,8 @@ pub struct Server {
     /// ran out: it stops serving after a short grace period, and only an update helps.
     expired_while_running: Mutex<Option<u64>>,
     pub progress: Mutex<HashMap<String, Progress>>,
+    /// Active LSP 3.17 `partialResultToken` channels keyed by token string.
+    partial_results: Mutex<HashMap<String, mpsc::UnboundedSender<serde_json::Value>>>,
     /// What the editor shows per path: the pushed and the pulled diagnostics together.
     diagnostics: Mutex<HashMap<PathBuf, Vec<lsp::Diagnostic>>>,
     /// `publishDiagnostics` per path.
@@ -321,6 +353,7 @@ impl Server {
             stderr: Mutex::new(VecDeque::new()),
             expired_while_running: Mutex::new(None),
             progress: Mutex::new(HashMap::new()),
+            partial_results: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(HashMap::new()),
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
@@ -363,6 +396,22 @@ impl Server {
     /// Generation of the current (or last) instance.
     pub fn generation(&self) -> u64 {
         self.state.lock().generation
+    }
+
+    /// Registers a unique LSP 3.17 `partialResultToken` stream on this server.
+    pub(crate) fn begin_partial_results(&self) -> PartialResultStream<'_> {
+        let id = NEXT_PARTIAL_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = format!("{PARTIAL_RESULT_PREFIX}{id}");
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.partial_results.lock().insert(token.clone(), tx);
+        PartialResultStream { server: self, token, rx }
+    }
+
+    /// Delivers an LSP 3.17 `$/progress` partial result payload to its active request.
+    pub(crate) fn deliver_partial_result(&self, token: &str, value: serde_json::Value) {
+        if let Some(tx) = self.partial_results.lock().get(token) {
+            let _ = tx.send(value);
+        }
     }
 
     /// Delay notifications of the current generation until [`NotificationHold::open`].
@@ -814,6 +863,7 @@ impl Server {
 
     fn queue_cleanup(&self, st: &mut State) {
         *self.initializing.lock() = None;
+        self.partial_results.lock().clear();
         for (id, progress) in st.request_progress.drain() {
             st.events.extend(progress.event(id, true));
         }

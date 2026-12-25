@@ -95,7 +95,10 @@ describe("JetBrains live-template XML", () => {
     const cases: [string, string[]][] = [
       ["JAVA_CODE", ["java"]],
       ["JAVA_STATEMENT", ["java"]],
+      ["Python", ["python"]],
       ["Python_Class", ["python"]],
+      ["Python_Statement", ["python-statement"]],
+      ["Python_Expression", ["python-expression"]],
       ["JAVA_SCRIPT", ["javascript", "javascriptreact"]],
       ["JS_STATEMENT", ["javascript", "javascriptreact"]],
       ["TS_EXPRESSION", ["typescript", "typescriptreact"]],
@@ -111,6 +114,30 @@ describe("JetBrains live-template XML", () => {
     const parsed = parseJetBrainsTemplates({ "templates/Ids.xml": xml }, languages);
     expect(parsed.skipped).toEqual([]);
     expect(parsed.templates.map((t) => t.contexts)).toEqual(cases.map(([, ids]) => ids));
+  });
+
+  it("preserves Python statement and expression contexts from IDEA", () => {
+    const xml =
+      '<templateSet name="Python">' +
+      template("stmt", "$END$", context("Python_Statement")) +
+      template("expr", "$END$", context("Python_Expression")) +
+      template("anywhere", "$END$", context("Python")) +
+      template("both", "$END$", context("Python_Statement") + context("Python_Expression")) +
+      "</templateSet>";
+    const parsed = parseJetBrainsTemplates({ "templates/Python.xml": xml }, languages);
+    expect(parsed.skipped).toEqual([]);
+    expect(parsed.templates.map((t) => [t.abbrev, t.contexts])).toEqual([
+      ["stmt", ["python-statement"]],
+      ["expr", ["python-expression"]],
+      ["anywhere", ["python"]],
+      ["both", ["python-statement", "python-expression"]],
+    ]);
+    expect(
+      applicableTemplates(parsed.templates, "python", { contexts: ["python-statement"] }).map((t) => t.abbrev),
+    ).toEqual(["stmt", "anywhere", "both"]);
+    expect(
+      applicableTemplates(parsed.templates, "python", { contexts: ["python-expression"] }).map((t) => t.abbrev),
+    ).toEqual(["expr", "anywhere", "both"]);
   });
 
   it("reads the group IDEA writes on templateSet", () => {

@@ -167,7 +167,7 @@
             "groups": [
               {
                 "group": "Get started",
-                "pages": ["en/plugins/index", "en/plugins/quickstart"]
+                "pages": ["en/plugins/overview", "en/plugins/quickstart", "plugins"]
               },
               {
                 "group": "Concepts",
@@ -407,7 +407,7 @@
             "groups": [
               {
                 "group": "开始",
-                "pages": ["zh/plugins/index", "zh/plugins/quickstart"]
+                "pages": ["zh/plugins/overview", "zh/plugins/quickstart", "zh/plugins"]
               },
               {
                 "group": "概念",
@@ -504,8 +504,8 @@
   "redirects": [
     { "source": "/en/plugins", "destination": "/plugins" },
     { "source": "/zh/home", "destination": "/zh" },
-    { "source": "/en/plugins/examples", "destination": "/en/plugins/index" },
-    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" }
+    { "source": "/en/plugins/examples", "destination": "/en/plugins/overview" },
+    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/overview" }
   ],
   "footer": {
     "socials": {

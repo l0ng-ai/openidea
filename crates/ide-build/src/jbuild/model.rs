@@ -2,6 +2,7 @@
 //! recorded by the prepare run (`java/java-build` `BuildModel`, `gradle-build.init.gradle`), and when that run is due.
 use super::*;
 use std::fs;
+use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -95,6 +96,13 @@ pub struct CompilerConfig {
     pub processor_path_error: Option<String>,
 }
 
+impl ReactorModel {
+    /// The output folders of every project's classes and test classes.
+    pub fn outputs(&self) -> impl Iterator<Item = &Path> {
+        self.projects.iter().flat_map(|p| [p.main.output.as_path(), p.test.output.as_path()])
+    }
+}
+
 impl ProjectModel {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
@@ -149,14 +157,21 @@ impl ProjectModel {
     }
 }
 
-/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs.
+/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs: always inside
+/// `cache`, also for a project linked from outside the root, whose `top_dir` is absolute.
 pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("java-build");
-    if top_dir.is_empty() { base.join("_root") } else { base.join(top_dir) }
+    if top_dir.is_empty() {
+        base.join("_root")
+    } else if Path::new(top_dir).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(top_dir)
+    } else {
+        base.join("_linked").join(crate::gradle::dir_key(top_dir))
+    }
 }
 
-/// The outputs of every project, `<out>/<groupId>.<artifactId>/classes`, as the extension
-/// redirects them (`-Dopenidea.build.output=<out>`).
+/// The outputs of the projects that don't compile into the build tool's own folders,
+/// `<out>/<groupId>.<artifactId>/classes` (`-Dopenidea.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")
 }
@@ -185,6 +200,8 @@ pub(super) fn prepare_fingerprint(
     let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
     inputs.extend(linked);
     for project in reactor {
+        // Decides whether the project compiles into Maven's own output folders.
+        inputs.push(subdir(root, &project.dir).join(".project"));
         let src = subdir(root, &project.dir).join("src");
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
             for dir in fs::read_dir(set.path()).into_iter().flatten().flatten() {

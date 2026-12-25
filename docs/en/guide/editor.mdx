@@ -69,7 +69,13 @@ In YAML, **Move Statement Up** / **Down** moves the key or list item at the care
 
 In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix list item numbering** renumbers the ordered list at the caret when its numbers are out of order. The lines below an item keep their alignment when its number gets wider or narrower. Lists that repeat one number (`1.` `1.` `1.`) are left alone.
 
+In a fenced code block, **Copy code fence content to the clipboard** copies the code between the fences, without the indentation and `>` marks it has inside a list or a block quote.
+
+On a Markdown link, **Convert to reference link** turns `[text](address)` into `[text][label]` and adds the definition `[label]: address` at the end of the file, or uses the one that is there. Every link with the same address and title is converted with it. On a reference, **Convert to inline link** does the reverse for every link and image with that label and deletes the definition.
+
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
+
+In a YAML file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Expand collection** turns the `[a, b]` or `{k: v}` at the caret, and those around it, into one entry per line; **Expand all collections inside** also expands the ones in it. **Inline collection** does the reverse. They are not offered where a comment, a block scalar or a multi-line value would be lost.
 
 In a JSON or YAML file checked against a JSON Schema, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a _Missing property_ problem offers **Add missing property**, or **Add missing properties** when the object lacks several. They go to the end of the object with the value the schema suggests: the default, or empty quotes or brackets of the right type (`null` in JSON when the type has no empty form, or when no space follows the `{` or a comma, as in `{"a": 1}`). In YAML the properties required inside them are added too, except in a list item that has only one key. Mappings written in braces (`{a: 1}`) are not covered in YAML.
 
@@ -89,13 +95,15 @@ In a Markdown file, **Bold** (`⌘B` / `Ctrl+B`), **Italic** (`⌘I` / `Ctrl+I`)
 
 **Create Link** (`⇧⌘U` / `Ctrl+Shift+U`) makes the selected text in a Markdown file the text of a link. A URL in the clipboard becomes the address and stays selected; otherwise the caret goes between the parentheses. A selected URL becomes the address of a link without text. Run the action again with the caret in a link to leave only its text. The shortcut takes the place of **Toggle Case** in a Markdown editor, except where a link cannot go, such as in code. The VS Code keymaps leave it unassigned.
 
-In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells. In a cell of a table with pipes at both ends of its rows, **Insert column to the left**, **Insert column to the right**, **Move column left**, **Move column right** and **Remove column** change the whole column, **Set column alignment** aligns it to the left, center or right, and **Remove row** deletes the row at the caret.
+A link definition in a Markdown file (`[label]: address`) that no link or image refers to is shown as unused, and one that repeats the label of an earlier definition gets a warning, as the first one applies. These are the **Unused link definition** and **Duplicate link definition** [inspections](/en/guide/inspections).
+
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells. In a cell of a table with pipes at both ends of its rows, **Insert column to the left**, **Insert column to the right**, **Move column left**, **Move column right** and **Remove column** change the whole column, and **Set column alignment** aligns it to the left, center or right. **Insert row above** and **Insert row below** add an empty row next to the one at the caret, **Move row up** and **Move row down** swap it with its neighbor, and **Remove row** deletes it. The header row stays first.
 
 `Tab` moves the caret to the next cell of a Markdown table and `⇧Tab` / `Shift+Tab` to the previous one; from the last cell, `Tab` goes to the end of the row. Turn this off with **Use Tab/Shift+Tab to navigate table cells** in **Settings › Editor › General › Smart Keys**.
 
 Below the header of a Markdown table, **Start New Line** (`⇧↵` / `Shift+Enter`) adds an empty row under the current one and puts the caret in its first cell.
 
-**Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In code it does nothing. It has no default shortcut.
+**Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In a comment, each list item is a paragraph of its own. In code, and in the code samples and tables of a comment, it does nothing. It has no default shortcut.
 
 **Convert Indents to Spaces** and **Convert Indents to Tabs** rewrite the leading whitespace of the selected lines (the whole file without a selection) using the editor's tab size; when converting to tabs, indentation that does not reach the next tab stop stays as spaces. They have no default shortcut; run them from **Find Action** or assign one in **Settings › Keymap**.
 
@@ -144,7 +152,7 @@ In a JSON file, **Copy Reference** copies the path of the property or array elem
 
 Copying from the editor puts rich text (with syntax colours) on the clipboard as well; turn this off in **Settings › Editor › General › Rich-Text Copy**. **Copy as Plain Text** and **Copy as Rich Text** copy the selection once in the other format without changing the setting; the editor's **Copy / Paste Special** menu shows the one the setting does not already give. They have no default shortcut.
 
-**File › Export to HTML…** saves the current file or the selected text as an HTML page with the colours of **Copy as Rich Text**, optionally with line numbers, which are not copied when you select text on the page. The page needs no other files. It is written to the chosen output directory (`exportToHTML` in the project by default), and an existing file is replaced only after you confirm.
+**File › Export to HTML…** saves the current file or the selected text as an HTML page with the colours of **Copy as Rich Text**, optionally with line numbers, which are not copied when you select text on the page. The page needs no other files. It is written to the chosen output directory (`exportToHTML` in the project by default), and an existing file is replaced only after you confirm. In the Project view, **Export to HTML…** in the context menu does the same for the selected files and for every file under the selected folders, one page per file with their subfolders kept, showing progress with a **Stop** action; existing pages are replaced only after you confirm.
 
 **Tools › Export Markdown File to HTML…** saves the Markdown file in the editor as a page that looks like its preview, in the colours of the current theme, with highlighted code, typeset math and drawn Mermaid diagrams. Local images are embedded in the page. Images from the web keep their address, so a browser loads them when it opens the page; local audio and video stay separate files that the page links to, and audio and video from the web are left out, as in the preview. Links to other files are adjusted to the folder you save the page in. It has no default shortcut and is not offered for MDX.
 
@@ -152,7 +160,7 @@ With no selection, `⌘C` / `Ctrl+C` copies the whole line at each distinct care
 
 A line copied without a selection is pasted above the caret line by default, keeping the caret on its original text. **When pasting a line copied with no selection** can instead paste at the caret, or trim leading and trailing whitespace from the copied text when pasting in the middle of a line. At the start or end of a line, the trim mode still pastes above the line. With several carets, linewise paste inserts above each distinct caret line; at-caret and mid-line modes keep the usual one clipboard line per caret behavior.
 
-Text pasted between the quotes of a string literal is escaped for its language, and text copied from inside one is unescaped: `C:\new` pasted into a Java string becomes `C:\\new`. This works in JavaScript, TypeScript, Java, Kotlin, Python, Go, Rust, C, C++, C# and Swift. Raw, multi-line and interpolated strings are left as they are. Pasted line breaks become `\n`. Turn it off with **Settings › Editor › General › Smart Keys** › **Escape text on paste in string literals**.
+Text pasted between the quotes of a string literal is escaped for its language, and text copied from inside one is unescaped: `C:\new` pasted into a Java string becomes `C:\\new`. This works in JavaScript, TypeScript, Java, Kotlin, Python, Go, Rust, C, C++, C#, Swift and Ruby. Raw, multi-line and interpolated strings are left as they are. Pasted line breaks become `\n`, except in Ruby's single-quoted strings, which keep them. Turn it off with **Settings › Editor › General › Smart Keys** › **Escape text on paste in string literals**.
 
 ## Folding
 

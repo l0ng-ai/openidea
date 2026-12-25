@@ -9,7 +9,7 @@ use crate::config::tokens_update;
 use crate::{AgentTokens, BACKGROUND_TASKS_UPDATE, LIMITS_UPDATE, RETRY_UPDATE};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One `session/update`: the session it belongs to and the update object.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,8 @@ struct ToolUse {
     input: Value,
     /// The session the call belongs to.
     session: String,
+    /// The active working directory of `session` when this call started.
+    cwd: PathBuf,
     /// A `tool_call` went out for it.
     emitted: bool,
 }
@@ -41,6 +43,12 @@ struct Child {
     /// Permission requests can overlap. Each decrements the count when answered or cancelled,
     /// even after finish_child closes the run.
     requests: usize,
+    /// The model its latest message reported.
+    model: Option<String>,
+    /// Tokens in its context window as its latest message counted them.
+    used: Option<u64>,
+    /// The context window last reported for its model.
+    window: Option<u64>,
 }
 
 struct ChildRun {
@@ -71,6 +79,9 @@ struct Compaction {
 pub(super) struct Translator {
     root: String,
     cwd: PathBuf,
+    /// Per-session active working directories when a session entered a worktree (`EnterWorktree`)
+    /// or emitted messages with a different absolute `cwd`.
+    session_cwds: HashMap<String, PathBuf>,
     /// The client shows subagents as sessions of their own.
     subagents: bool,
     /// Text and thinking blocks that streamed, by API message id: (thought, text).
@@ -105,6 +116,7 @@ impl Translator {
         Self {
             root: root.to_owned(),
             cwd,
+            session_cwds: HashMap::new(),
             subagents,
             streamed: HashMap::new(),
             streaming: HashMap::new(),
@@ -157,9 +169,26 @@ impl Translator {
         self.agent_ids.iter().find(|(_, s)| *s == session).map(|(a, _)| a.clone())
     }
 
-    /// The call `tool_use_id` as a `toolCall` for a permission request.
-    pub fn tool_call(&self, tool_use_id: &str, name: &str, input: &Value) -> Value {
-        let mut call = tools::call_fields(name, input, &self.cwd);
+    fn active_cwd(&self, session: &str) -> &Path {
+        self.session_cwds.get(session).map(PathBuf::as_path).unwrap_or(&self.cwd)
+    }
+
+    fn note_message_cwd(&mut self, session: &str, msg: &Value) {
+        let Some(raw) = msg.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return };
+        if !tools::is_abs_path_str(raw) {
+            return;
+        }
+        let path = PathBuf::from(raw);
+        if path == self.cwd {
+            self.session_cwds.remove(session);
+        } else {
+            self.session_cwds.insert(session.to_owned(), path);
+        }
+    }
+
+    /// The call `tool_use_id` as a `toolCall` for a permission request or tool update in `session`.
+    pub(super) fn tool_call_in(&self, session: &str, tool_use_id: &str, name: &str, input: &Value) -> Value {
+        let mut call = tools::call_fields_in(name, input, &self.cwd, self.active_cwd(session));
         call["toolCallId"] = json!(tool_use_id);
         call
     }
@@ -174,12 +203,19 @@ impl Translator {
         if self.emitted(id) || tools::is_agent(name) && self.subagents {
             return Vec::new();
         }
-        let mut call = self.tool_call(id, name, input);
+        let active_cwd = self.active_cwd(session).to_path_buf();
+        let mut call = self.tool_call_in(session, id, name, input);
         call["sessionUpdate"] = json!("tool_call");
         call["status"] = json!("pending");
         self.tools.insert(
             id.to_owned(),
-            ToolUse { name: name.to_owned(), input: input.clone(), session: session.to_owned(), emitted: true },
+            ToolUse {
+                name: name.to_owned(),
+                input: input.clone(),
+                session: session.to_owned(),
+                cwd: active_cwd,
+                emitted: true,
+            },
         );
         vec![Update { session: session.to_owned(), update: call }]
     }
@@ -209,13 +245,19 @@ impl Translator {
                 if let Some(id) = event.pointer("/message/id").and_then(Value::as_str) {
                     self.streaming.insert(session.clone(), id.to_owned());
                 }
-                if parent.is_none() {
+                if let Some(id) = parent {
+                    out.extend(self.note_child(id, event.pointer("/message/model"), event.pointer("/message/usage")));
+                } else {
                     self.note_usage(event.pointer("/message/usage"), event.pointer("/message/model"));
                 }
             }
-            Some("message_delta") if parent.is_none() => {
-                self.note_usage(event.get("usage"), None);
-                out.extend(self.usage_update());
+            Some("message_delta") => {
+                if let Some(id) = parent {
+                    out.extend(self.note_child(id, None, event.get("usage")));
+                } else {
+                    self.note_usage(event.get("usage"), None);
+                    out.extend(self.usage_update());
+                }
             }
             Some("content_block_start") => {
                 let block = event.get("content_block").cloned().unwrap_or_default();
@@ -261,6 +303,7 @@ impl Translator {
     fn on_assistant(&mut self, msg: &Value) -> Vec<Update> {
         let parent = msg.get("parent_tool_use_id").and_then(Value::as_str);
         let Some(session) = self.owner(parent) else { return Vec::new() };
+        self.note_message_cwd(&session, msg);
         let message = msg.get("message").cloned().unwrap_or_default();
         let msg_id = str_of(&message, "id");
         if parent.is_none() && message.get("model").and_then(Value::as_str) != Some("<synthetic>") {
@@ -296,7 +339,9 @@ impl Translator {
                 _ => {}
             }
         }
-        if parent.is_none() {
+        if let Some(id) = parent {
+            out.extend(self.note_child(id, message.get("model"), message.get("usage")));
+        } else {
             out.extend(self.usage_update());
         }
         out
@@ -305,8 +350,12 @@ impl Translator {
     fn on_tool_use(&mut self, block: &Value, session: &str) -> Vec<Update> {
         let (id, name) = (str_of(block, "id"), str_of(block, "name"));
         let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+        let active_cwd = self.active_cwd(session).to_path_buf();
         if name == "TodoWrite" {
-            self.tools.insert(id, ToolUse { name, input: input.clone(), session: session.to_owned(), emitted: false });
+            self.tools.insert(
+                id,
+                ToolUse { name, input: input.clone(), session: session.to_owned(), cwd: active_cwd, emitted: false },
+            );
             return tools::todo_entries(&input)
                 .map(|entries| vec![Update { session: session.to_owned(), update: plan(entries) }])
                 .unwrap_or_default();
@@ -315,10 +364,13 @@ impl Translator {
             let fresh = !self.children.contains_key(&id);
             self.tools.insert(
                 id.clone(),
-                ToolUse { name, input: input.clone(), session: session.to_owned(), emitted: false },
+                ToolUse { name, input: input.clone(), session: session.to_owned(), cwd: active_cwd, emitted: false },
             );
             if !fresh {
                 return Vec::new();
+            }
+            if let Some(parent_cwd) = self.session_cwds.get(session).cloned() {
+                self.session_cwds.insert(id.clone(), parent_cwd);
             }
             self.children.insert(id.clone(), Child { parent: session.to_owned(), ..Child::default() });
             let s = |k: &str| input.get(k).and_then(Value::as_str);
@@ -343,12 +395,13 @@ impl Translator {
             return out;
         }
         if tools::is_plan(&name) {
-            self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), emitted: false });
+            self.tools
+                .insert(id, ToolUse { name, input, session: session.to_owned(), cwd: active_cwd, emitted: false });
             return Vec::new();
         }
         let was_emitted = self.emitted(&id);
-        let mut fields = self.tool_call(&id, &name, &input);
-        self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), emitted: true });
+        let mut fields = self.tool_call_in(session, &id, &name, &input);
+        self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), cwd: active_cwd, emitted: true });
         fields["sessionUpdate"] = json!(if was_emitted { "tool_call_update" } else { "tool_call" });
         if !was_emitted {
             fields["status"] = json!("pending");
@@ -359,6 +412,7 @@ impl Translator {
     fn on_user(&mut self, msg: &Value, history: bool) -> Vec<Update> {
         let parent = msg.get("parent_tool_use_id").and_then(Value::as_str);
         let Some(session) = self.owner(parent) else { return Vec::new() };
+        self.note_message_cwd(&session, msg);
         let structured = msg.get("tool_use_result").or_else(|| msg.get("toolUseResult"));
         let content = msg.pointer("/message/content");
         let mut out = Vec::new();
@@ -401,8 +455,8 @@ impl Translator {
     fn on_tool_result(&mut self, block: &Value, structured: Option<&Value>) -> Vec<Update> {
         let id = str_of(block, "tool_use_id");
         let Some(tool) = self.tools.get(&id) else { return Vec::new() };
-        let (name, input, session, emitted) =
-            (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.emitted);
+        let (name, input, session, tool_cwd, emitted) =
+            (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.cwd.clone(), tool.emitted);
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
         if tools::is_agent(&name) && self.children.contains_key(&id) {
             let mut out = Vec::new();
@@ -451,7 +505,25 @@ impl Translator {
         if !emitted {
             return Vec::new();
         }
-        let mut update = tools::result_fields(&name, &input, block, structured);
+        let mut update = tools::result_fields_in(&name, &input, block, structured, &self.cwd, &tool_cwd);
+        if !failed && name == "EnterWorktree" {
+            let wt_path = structured
+                .and_then(|s| {
+                    s.get("worktreePath")
+                        .or_else(|| s.get("worktree_path"))
+                        .or_else(|| s.get("path"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|p| !p.is_empty());
+            if let Some(wt_path) = wt_path
+                && tools::is_abs_path_str(wt_path)
+            {
+                self.session_cwds.insert(session.clone(), PathBuf::from(wt_path));
+                update["locations"] = json!([{ "path": wt_path }]);
+            }
+        } else if !failed && name == "ExitWorktree" {
+            self.session_cwds.remove(&session);
+        }
         update["sessionUpdate"] = json!("tool_call_update");
         update["toolCallId"] = json!(id);
         vec![Update { session, update }]
@@ -768,13 +840,53 @@ impl Translator {
         if let Some(m) = model.and_then(Value::as_str).filter(|m| *m != "<synthetic>") {
             self.model = Some(m.to_owned());
         }
-        let Some(u) = usage else { return };
-        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let total =
-            n("input_tokens") + n("output_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
-        if total > 0 {
+        if let Some(total) = usage.and_then(usage_total) {
             self.used = Some(total);
         }
+    }
+
+    /// Reports subagent `id`'s model and context use, as a message or usage update gives them.
+    fn note_child(&mut self, id: &str, model: Option<&Value>, usage: Option<&Value>) -> Option<Update> {
+        let model = model.and_then(Value::as_str).filter(|m| *m != "<synthetic>");
+        let used = usage.and_then(usage_total);
+        let windows = &self.windows;
+        let child = self.children.get_mut(id)?;
+        let mut changed = false;
+        if let Some(model) = model
+            && child.model.as_deref() != Some(model)
+        {
+            child.model = Some(model.to_owned());
+            changed = true;
+        }
+        if let Some(used) = used
+            && child.used != Some(used)
+        {
+            child.used = Some(used);
+            changed = true;
+        }
+        let window = child.model.as_deref().and_then(|m| model_window(windows, m));
+        if window != child.window {
+            child.window = window;
+            changed = true;
+        }
+        changed.then(|| child_update(id, child)).flatten()
+    }
+
+    /// Reports the model windows a `result` just taught to the cards of subagents that reported usage.
+    fn child_window_updates(&mut self) -> Vec<Update> {
+        let windows = &self.windows;
+        self.children
+            .iter_mut()
+            .filter_map(|(id, child)| {
+                let model = child.model.as_deref()?;
+                let window = model_window(windows, model);
+                if window == child.window {
+                    return None;
+                }
+                child.window = window;
+                child.used.is_some().then(|| child_update(id, child)).flatten()
+            })
+            .collect()
     }
 
     /// Learns the context window of the models a `result` reports; returns the usage then.
@@ -788,7 +900,10 @@ impl Translator {
             self.cost_usd = Some(cost);
         }
         let tokens = self.tokens_update(result);
-        self.stop_compaction().into_iter().chain(self.usage_update()).chain(tokens).collect()
+        let mut out: Vec<Update> = self.stop_compaction().into_iter().chain(self.usage_update()).collect();
+        out.extend(self.child_window_updates());
+        out.extend(tokens);
+        out
     }
 
     /// What the session used since the last `result`, as a [`crate::TOKENS_UPDATE`]. `modelUsage`
@@ -833,14 +948,9 @@ impl Translator {
         let used = self.used?;
         let own = self.context_max.as_ref().filter(|(model, _)| *model == self.model).map(|(_, size)| size);
         let size = own
-            .or_else(|| {
-                self.model.as_ref().and_then(|m| {
-                    self.windows
-                        .get(m)
-                        .or_else(|| self.windows.iter().find(|(k, _)| k.starts_with(m.as_str())).map(|(_, v)| v))
-                })
-            })
-            .or_else(|| (self.windows.len() == 1).then(|| self.windows.values().next()).flatten())?;
+            .copied()
+            .or_else(|| self.model.as_deref().and_then(|m| model_window(&self.windows, m)))
+            .or_else(|| (self.windows.len() == 1).then(|| self.windows.values().next().copied()).flatten())?;
         let mut update = json!({ "sessionUpdate": "usage_update", "used": used, "size": size });
         if let Some(amount) = self.cost_usd {
             update["cost"] = json!({ "amount": amount, "currency": "USD" });
@@ -884,6 +994,38 @@ pub(super) fn usage_limits(response: &Value) -> Value {
         }
     }
     json!({"limits":limits, "partial":true})
+}
+
+/// Tokens in the context a message's `usage` counted, when it counted any.
+fn usage_total(usage: &Value) -> Option<u64> {
+    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let total =
+        n("input_tokens") + n("output_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    (total > 0).then_some(total)
+}
+
+/// The context window reported for `model`, by its id or a longer id it names.
+fn model_window(windows: &HashMap<String, u64>, model: &str) -> Option<u64> {
+    windows.get(model).copied().or_else(|| windows.iter().find(|(k, _)| k.starts_with(model)).map(|(_, v)| *v))
+}
+
+/// A subagent card update with what `child` reported of its model and context use.
+fn child_update(id: &str, child: &Child) -> Option<Update> {
+    let mut update = json!({ "sessionUpdate": "subagent_update", "sessionId": id });
+    let mut reported = false;
+    if let Some(model) = &child.model {
+        update["model"] = json!(model);
+        reported = true;
+    }
+    if let Some(used) = child.used {
+        let mut context = json!({ "used": u32::try_from(used).unwrap_or(u32::MAX) });
+        if let Some(size) = child.window {
+            context["size"] = json!(u32::try_from(size).unwrap_or(u32::MAX));
+        }
+        update["context"] = context;
+        reported = true;
+    }
+    reported.then(|| Update { session: child.parent.clone(), update })
 }
 
 fn chunk(session: &str, thought: bool, text: &str) -> Update {

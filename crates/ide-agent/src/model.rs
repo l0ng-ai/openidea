@@ -960,6 +960,18 @@ pub struct McpInvocationRecord {
     pub turn_index: u32,
 }
 
+/// How full a subagent's context window is, as its agent reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSubagentContext {
+    /// Tokens in its context window, as its latest request counted them.
+    pub used: u32,
+    /// Size of its model's context window, when known.
+    #[serde(default)]
+    #[specta(optional)]
+    pub size: Option<u32>,
+}
+
 /// One item of a task's conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -1077,6 +1089,14 @@ pub enum AgentEntry {
         tools: u32,
         /// Title of its latest tool call.
         activity: Option<String>,
+        /// The model it runs on, as its agent reports it.
+        #[serde(default)]
+        #[specta(optional)]
+        model: Option<String>,
+        /// Its context use, as its agent reports it.
+        #[serde(default)]
+        #[specta(optional)]
+        context: Option<AgentSubagentContext>,
         started_ms: f64,
         /// When it last stopped working; `None` while it works.
         ended_ms: Option<f64>,
@@ -1410,6 +1430,11 @@ pub struct AgentChange {
     pub old_path: Option<String>,
     /// The repository the file is in, when the task's project holds nested repositories.
     pub repo: Option<IpcPath>,
+    /// True when this change is shown for inspection only (for example, pre-existing or branch
+    /// changes in an external linked worktree) and cannot be rolled back by this task.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub read_only: bool,
 }
 
 /// A commit made while the task ran, with the files it changed against its first parent.
@@ -2152,6 +2177,9 @@ pub struct AgentPluginCapabilities {
     /// Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lsp_commands: Vec<String>,
+    /// Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monitor_commands: Vec<String>,
     #[serde(default)]
     pub has_lsp: bool,
     #[serde(default)]
@@ -2159,7 +2187,7 @@ pub struct AgentPluginCapabilities {
     /// Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_harnesses: Vec<String>,
-    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents).
+    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub capability_hash: Option<String>,

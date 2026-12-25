@@ -9,6 +9,7 @@ import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { applyPhoneZoom, loadPhoneZoom } from "@/platform/zoom";
 
 function hasSavedStartupTheme(): boolean {
   try {
@@ -28,6 +29,7 @@ export function bootPhone(): void {
     applyThemeAttributes(prefersLight() ? "light" : "dark");
   installAndroidSystemBars();
   setCommandsRunElsewhere(true);
+  applyPhoneZoom(loadPhoneZoom());
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
   registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
   mountWindowRoot(PhoneApp);

@@ -42,7 +42,8 @@ function open(doc: string): EditorView {
     extensions: [php, indentUnit.of("    ")],
   });
   ensureSyntaxTree(state, state.doc.length, 5000);
-  return new EditorView({ state, parent: document.body });
+  // The update puts the finished tree into the state, whose own first parse stops after 20 ms.
+  return new EditorView({ state: state.update({}).state, parent: document.body });
 }
 
 const CLASS = `<?php
@@ -234,5 +235,102 @@ describe("PHP Generate", () => {
     const view = open("<?php\nclass A\n{|\n}\n");
     await implementPhpMagicMethods(view);
     expect(view.state.doc.toString()).toMatch(/function __construct\(\)\n[^]*function __destruct\(\)\n/);
+  });
+
+  const NEW = "    public function __construct()\n    {\n    }\n";
+  const NEW_X = "    public function __construct($x)\n    {\n        $this->x = $x;\n    }\n";
+  it.each([
+    ["the only method", "{ public function run() {} }", `{\n${NEW}\n    public function run() {} }`],
+    [
+      "a method behind a property",
+      "{ private $x; public function run() {} }",
+      `{ private $x;\n\n${NEW_X}\n    public function run() {} }`,
+    ],
+    ["the closing brace", "{ private $x; }", `{ private $x;\n\n${NEW_X}}`],
+    ["a comment in an empty body", "{ /* todo */ }", `{ /* todo */\n\n${NEW}}`],
+    [
+      "a method's comment with the method",
+      "{ private $x; /** Runs. */ function run() {} }",
+      `{ private $x;\n\n${NEW_X}\n    /** Runs. */ function run() {} }`,
+    ],
+    [
+      "a docblock that ends the line above its method",
+      "{ private $x; /** Runs. */\n    function run() {}\n}",
+      `{ private $x;\n\n${NEW_X}\n    /** Runs. */\n    function run() {}\n}`,
+    ],
+    [
+      "a property's comment with the property",
+      "{\n    private $x; /* count */\n    // Runs.\n    function run() {}\n}",
+      `{\n    private $x; /* count */\n\n${NEW_X}    // Runs.\n    function run() {}\n}`,
+    ],
+    [
+      "a docblock behind a property with the property, above a blank line",
+      "{\n    private $x; /** count */\n\n    function run() {}\n}",
+      `{\n    private $x; /** count */\n\n${NEW_X}\n    function run() {}\n}`,
+    ],
+    [
+      "a docblock behind a property with the property, above another docblock",
+      "{\n    private $x; /** count */\n    /** Runs. */\n    function run() {}\n}",
+      `{\n    private $x; /** count */\n\n${NEW_X}    /** Runs. */\n    function run() {}\n}`,
+    ],
+    [
+      "the docblock of a member that is only a token so far",
+      "{\n    private $x;\n    /** @var int */\n    $\n}",
+      `{\n    private $x;\n\n${NEW_X}    /** @var int */\n    $\n}`,
+    ],
+    ["the indent below a comment behind the brace", "{ // note\n}", `{ // note\n\n${NEW}}`],
+    [
+      "a member the grammar cannot read",
+      "{\n    private $x;\n    private(set) int $y;\n}",
+      `{\n    private $x;\n\n${NEW_X}    private(set) int $y;\n}`,
+    ],
+    [
+      "the comment of a member the grammar cannot read",
+      "{\n    private $x; // count\n    /** @var int */\n    private(set) int $y;\n}",
+      `{\n    private $x; // count\n\n${NEW_X}    /** @var int */\n    private(set) int $y;\n}`,
+    ],
+    [
+      "the comment of a method being typed",
+      "{\n    private $x;\n    /** Runs. */\n    public function run()\n}",
+      `{\n    private $x;\n\n${NEW_X}    /** Runs. */\n    public function run()\n}`,
+    ],
+  ])("keeps %s when a constructor goes in", async (_, body, expected) => {
+    const view = open(`<?php\nclass A ${body.replace("{", "{|")}\n`);
+    await generatePhpConstructor(view);
+    expect(view.state.doc.toString()).toBe(`<?php\nclass A ${expected}\n`);
+  });
+
+  it("puts accessors behind the last member of a class on one line, inside its indented braces", async () => {
+    const view = open("<?php\nif (true) {\n    class A {| private $x; function run() {} }\n}\n");
+    await generatePhpGetters(view);
+    expect(view.state.doc.toString()).toBe(
+      "<?php\nif (true) {\n    class A { private $x; function run() {}\n\n        public function getX()\n        {\n            return $this->x;\n        }\n    }\n}\n",
+    );
+  });
+
+  it("keeps a stray semicolon with the method before it", async () => {
+    const view = open("<?php\nclass A\n{|\n    private $x;\n    function run() {};\n}\n");
+    await generatePhpGetters(view);
+    expect(view.state.doc.toString()).toContain("function run() {};\n\n    public function getX()");
+  });
+
+  it("writes an accessor once for properties that share its name", async () => {
+    const view = open(
+      "<?php\nclass A\n{|\n    private $first_name;\n    private $firstName;\n    private bool $active;\n    private string $isActive;\n}\n",
+    );
+    await generatePhpGettersAndSetters(view);
+    const names = [...view.state.doc.toString().matchAll(/function (\w+)/g)].map((m) => m[1]);
+    expect(names).toEqual(["getFirstName", "setFirstName", "isActive", "setActive", "getIsActive"]);
+  });
+
+  it("writes no setter to go with the getter of another property", async () => {
+    const view = open("<?php\nclass A\n{|\n    private readonly int $first_name;\n    private int $firstName;\n}\n");
+    await generatePhpGettersAndSetters(view);
+    const text = view.state.doc.toString();
+    expect(text).toContain("return $this->first_name;");
+    expect(text).not.toContain("setFirstName");
+    const setters = open(view.state.doc.toString().replace("{", "{|"));
+    await generatePhpSetters(setters);
+    expect(setters.state.doc.toString()).not.toContain("$this->first_name =");
   });
 });

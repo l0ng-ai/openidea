@@ -26,6 +26,9 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub(crate) const DIFF_FORMAT: [&str; 7] =
     ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"];
 
+// Git swaps prefixes under -R. Keep a/ then b/ even when the diff header is the only source of paths.
+const REVERSE_DIFF: [&str; 3] = ["-R", "--src-prefix=b/", "--dst-prefix=a/"];
+
 /// `git apply` writing exactly what the patch says, whatever the user's `apply.*` config is.
 pub(crate) const APPLY: [&str; 4] = ["apply", "--binary", "--whitespace=nowarn", "--no-ignore-whitespace"];
 
@@ -69,7 +72,7 @@ pub(crate) fn working_patch_with_prefix(
     diff.push(if detect_renames { "-M" } else { "--no-renames" });
     diff.extend(DIFF_FORMAT);
     if reverse {
-        diff.push("-R");
+        diff.extend(REVERSE_DIFF);
     }
     let prefixes = prefix.map(|prefix| [format!("--src-prefix=a/{prefix}"), format!("--dst-prefix=b/{prefix}")]);
     if let Some(prefixes) = &prefixes {
@@ -194,7 +197,7 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
         let mut args = vec!["diff", "--binary", "--full-index", "-M"];
         args.extend(DIFF_FORMAT);
         if reverse {
-            args.push("-R");
+            args.extend(REVERSE_DIFF);
         }
         args.extend([parent.as_str(), id.as_str(), "--"]);
         out.push_str(&lossless_diff(r, &args, &[])?);
@@ -234,8 +237,7 @@ pub(crate) fn revisions_patch(
     let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M"];
     args.extend(DIFF_FORMAT);
     if before.is_none() {
-        // Git swaps the source and destination prefixes under -R.
-        args.extend(["-R", "--src-prefix=b/", "--dst-prefix=a/"]);
+        args.extend(REVERSE_DIFF);
     }
     args.push("--ita-invisible-in-index");
     args.extend(revisions.into_iter().flatten().map(|rev| if rev == EMPTY_TREE { empty_tree.as_str() } else { rev }));
@@ -763,6 +765,14 @@ fn strip_prefix(p: &str) -> Option<String> {
     Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(&p).to_string())
 }
 
+/// Git leaves spaces unquoted. In `a/<path> b/<path>` only the middle separator
+/// can divide two identical paths, even if a directory name ends in " b".
+fn same_path_header(rest: &str) -> Option<&str> {
+    let (old, new) = rest.split_at_checked(rest.len() / 2)?;
+    let path = old.strip_prefix("a/")?;
+    (new.strip_prefix(" b/")? == path).then_some(path)
+}
+
 /// Files changed by a unified diff (git extended headers or plain `---`/`+++`).
 pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
     let mut out: Vec<PatchFile> = Vec::new();
@@ -804,9 +814,9 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             out.extend(cur.take());
             before_path = None;
-            let path = rest
-                .rsplit_once(" \"b/")
-                .map(|(_, b)| git_path(&format!("\"{b}")))
+            let path = same_path_header(rest)
+                .map(str::to_owned)
+                .or_else(|| rest.rsplit_once(" \"b/").map(|(_, b)| git_path(&format!("\"{b}"))))
                 .or_else(|| rest.rsplit_once(" b/").map(|(_, b)| b.to_string()))
                 .unwrap_or_else(|| rest.to_string());
             cur = Some(new_file(path));

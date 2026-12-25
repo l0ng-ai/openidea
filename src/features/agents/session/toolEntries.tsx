@@ -1,29 +1,37 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { basename } from "@/platform/project";
-import { Icon, IconButton, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
+import { basename, useProject } from "@/platform/project";
+import { Icon, IconButton, Popup, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { formatTokensShort } from "../compareModel";
+import { meterTone, tokenCount, usageLabel } from "../composerModel";
 import { formatClockTooltip, formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
-import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { modelShortName, subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
+import { isReadOnlyChange } from "../worktreePath";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
 import { liveTool, type ToolEntryData } from "./conversationRows";
-import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
-
-/** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
-const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+import {
+  claudeWorktreeLabel,
+  commandTitle,
+  parseClaudeWorktreePath,
+  resolveToolPath,
+  type RowTask,
+  sameFolder,
+  shortTitle,
+  useNow,
+} from "./shared";
 
 const TOOL_ICONS: Record<string, string> = {
   read: "file",
@@ -122,14 +130,17 @@ export const ThoughtEntry = memo(function ThoughtEntry({
  */
 export function pathInTitle(title: string, path: string): { from: number; to: number } | null {
   const name = basename(path);
-  if (!name) return null;
-  const at = title.lastIndexOf(name);
+  const wtLabel = claudeWorktreeLabel(path);
+  const needle =
+    name && title.lastIndexOf(name) >= 0 ? name : wtLabel && title.lastIndexOf(wtLabel) >= 0 ? wtLabel : "";
+  if (!needle) return null;
+  const at = title.lastIndexOf(needle);
   if (at < 0) return null;
   const before = title.slice(0, at);
   const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\t")) + 1;
-  const rest = title.slice(at + name.length);
+  const rest = title.slice(at + needle.length);
   const end = rest.search(/\s/);
-  return { from, to: at + name.length + (end < 0 ? rest.length : end) };
+  return { from, to: at + needle.length + (end < 0 ? rest.length : end) };
 }
 
 function ToolOutput({ text }: { text: string }) {
@@ -203,11 +214,11 @@ export function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLin
 }
 
 /** Parses `path:line:snippet` search output lines into clickable IDE jump rows when structured. */
-function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
+function SearchOutput({ text, task, scopeDir }: { text: string; task: RowTask; scopeDir?: string | null }) {
   const rawLines = text.split("\n").filter((l) => l.trim().length > 0);
   const parsed: Array<{ path: string; line: number; snippet: string }> = [];
   for (const raw of rawLines.slice(0, 200)) {
-    const m = /^([^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
+    const m = /^((?:[A-Za-z]:)?[^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
     if (!m) break;
     parsed.push({ path: m[1]!, line: Number(m[2]), snippet: m[3]!.trim() });
   }
@@ -223,18 +234,18 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
   return (
     <div className={styles.searchMatches}>
       {parsed.map((item, i) => {
-        const full = isAbsolute(item.path) ? item.path : `${cwd}/${item.path}`;
+        const full = resolveToolPath(task, item.path, scopeDir);
         return (
           <button
             // oxlint-disable-next-line react/no-array-index-key -- search results follow output order.
             key={`${item.path}:${item.line}:${i}`}
             type="button"
             className={styles.searchMatchRow}
-            title={`${item.path}:${item.line}`}
+            title={`${full}:${item.line}`}
             onClick={() => openPathLink({ path: full, line: item.line })}
           >
             <span className={styles.searchMatchLoc}>
-              {basename(item.path)}:{item.line}
+              {basename(full)}:{item.line}
             </span>
             <span className={styles.searchMatchText}>{item.snippet}</span>
           </button>
@@ -265,31 +276,35 @@ export function EditCards({
   isFailed?: boolean;
 }) {
   const tx = useTx();
+  const projectRoot = useProject((s) => s.project?.root ?? null);
   const { expandToolOutput } = useAgentSettings();
   const liveChanges = useAgents((s) => s.changes.get(task.id));
   const openLocation = (path: string, line?: number) =>
     openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      path: resolveToolPath(task, path),
       line,
     });
 
   const renderEdit = (diff: AgentToolDiff, index: number) => {
     const foldId = entry ? `edit:${entry.id}:${index}:${diff.path}` : `observed:${entryIndex}:${diff.path}`;
     const output = index === diffs.length - 1 ? entry?.output : null;
-    const fileName = basename(diff.path);
-    const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
+    const fullPath = resolveToolPath(task, diff.path);
+    const fileName = basename(fullPath);
     const openDiff = () => {
       void openChangeDiff(task, fullPath);
     };
     const relFull = shortTitle(task, diff.path);
-    const slash = relFull.lastIndexOf("/");
-    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
-    const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
+    const normRel = relFull.replace(/\\/g, "/");
+    const slash = normRel.lastIndexOf("/");
+    const relDir = slash > 0 ? normRel.slice(0, slash) : "";
+    const liveChange = liveChanges?.find(
+      (c) => c.path === diff.path || c.path === fullPath || sameFolder(c.path, fullPath) || c.relPath === normRel,
+    );
     const deleted = entry?.kind === "delete" || liveChange?.kind === "deleted";
     const canQuickReview = !!entry && diffs.length === 1 && !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
-        <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
+        <Icon name={fileIconName(fileName, fullPath)} size={14} className={styles.toolKindIcon} />
         <button
           type="button"
           className={styles.toolCardFile}
@@ -333,7 +348,7 @@ export function EditCards({
                 }}
               />
             )}
-            {canQuickReview && (
+            {canQuickReview && !isReadOnlyChange(task, liveChange, projectRoot) && (
               <IconButton
                 size="small"
                 icon="revert"
@@ -511,7 +526,7 @@ export const ToolEntry = memo(function ToolEntry({
   );
   const openLocation = (path: string, line?: number) =>
     openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      path: resolveToolPath(task, path),
       line,
     });
 
@@ -538,7 +553,7 @@ export const ToolEntry = memo(function ToolEntry({
         {dir && !entry.description && (
           <span className={styles.toolDir} title={dir}>
             <Icon name="folder" size={11} className={styles.toolDirIcon} />
-            {basename(dir)}
+            {claudeWorktreeLabel(dir) ?? basename(dir)}
           </span>
         )}
         <span
@@ -629,21 +644,23 @@ export const ToolEntry = memo(function ToolEntry({
   // Weight 1: Quiet single-line tool (read, search, fetch, think, other).
   // No completed checkmark, duration tucked into tooltip, hover-only chevron.
   const locations = entry.locations.slice(0, 3);
-  const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
+  const resolveAbs = (path: string) => resolveToolPath(task, path);
+  const named = locations.map((path) => ({ path, span: pathInTitle(title, resolveAbs(path)) }));
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
   const clock = entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : null;
   const timingMeta = [took != null ? formatDuration(took) : null, clock].filter(Boolean).join(" · ");
   const rowTooltip = timingMeta ? `${fullTitle} (${timingMeta})` : fullTitle;
-  const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
   const resolveRel = (path: string) => {
     const abs = resolveAbs(path);
-    const normCwd = task.cwd.replace(/[\\/]+$/, "");
-    if (normCwd && (abs.startsWith(`${normCwd}/`) || abs.startsWith(`${normCwd}\\`))) {
-      return abs.slice(normCwd.length + 1);
-    }
-    return basename(path.replace(/[\\/]+$/, "")) || path;
+    const short = shortTitle(task, abs);
+    if (short !== abs) return short;
+    return basename(abs.replace(/[\\/]+$/, "")) || path;
   };
+  const searchScopeDir =
+    entry.kind === "search" && locations[0] && parseClaudeWorktreePath(locations[0])
+      ? resolveToolPath(task, locations[0])
+      : null;
   const quietIcon = (() => {
     const primaryLoc = locations[0];
     if (
@@ -651,7 +668,7 @@ export const ToolEntry = memo(function ToolEntry({
       (entry.kind === "read" || entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move")
     ) {
       const isDir = primaryLoc.endsWith("/") || primaryLoc.endsWith("\\");
-      const clean = primaryLoc.replace(/[\\/]+$/, "");
+      const clean = resolveAbs(primaryLoc).replace(/[\\/]+$/, "");
       return isDir ? "folder" : fileIconName(basename(clean), clean);
     }
     return TOOL_ICONS[entry.kind] ?? "run";
@@ -695,7 +712,7 @@ export const ToolEntry = memo(function ToolEntry({
             openLocation(path);
           }}
         >
-          {basename(path)}
+          {basename(resolveAbs(path))}
         </button>
       ))}
       <span className={styles.toolEnd}>
@@ -727,7 +744,7 @@ export const ToolEntry = memo(function ToolEntry({
         }
       >
         {entry.kind === "search" ? (
-          <SearchOutput text={entry.output} cwd={task.cwd} />
+          <SearchOutput text={entry.output} task={task} scopeDir={searchScopeDir} />
         ) : (
           <pre className={styles.output}>
             <ToolOutput text={entry.output} />
@@ -939,24 +956,169 @@ export const PlanEntry = memo(function PlanEntry({
   );
 });
 
+/** Elapsed time of a subagent, live while it works. */
+function subagentElapsed(entry: SubagentEntry, now: number): number | null {
+  if (entry.startedMs == null) return null;
+  return Math.max(0, (entry.endedMs ?? now) - entry.startedMs);
+}
+
+/** The model and elapsed time of a working subagent, as its chip shows them. */
+function subagentChipSummary(entry: SubagentEntry, now: number): string[] {
+  const parts: string[] = [];
+  if (entry.model) parts.push(modelShortName(entry.model));
+  const elapsed = subagentElapsed(entry, now);
+  if (elapsed != null) parts.push(formatDuration(elapsed));
+  return parts;
+}
+
+/** The tone of a context percentage that nears its window, as Session Info shows it. */
+function contextToneClass(percent: number): string | undefined {
+  const tone = meterTone(percent);
+  return tone === "danger" ? styles.meterDanger : tone === "warning" ? styles.meterWarning : undefined;
+}
+
+function SubagentChip({ entry, now, onOpen }: { entry: SubagentEntry; now: number; onOpen: (id: string) => void }) {
+  const tx = useTx();
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const name = entry.description || subagentTitle(entry);
+  const summary = subagentChipSummary(entry, now).join(" · ");
+  return (
+    <div className={styles.subagentChip}>
+      <button
+        type="button"
+        className={styles.subagentChipMain}
+        onClick={() => onOpen(entry.id)}
+        title={[entry.description, entry.activity].filter(Boolean).join("\n") || undefined}
+      >
+        <SubagentStatusIcon status={entry.status} />
+        <span className={styles.subagentChipTitle}>{name}</span>
+        {entry.description && entry.title && entry.title !== entry.description && (
+          <span className={styles.subagentChipType}>{entry.title}</span>
+        )}
+      </button>
+      <button
+        type="button"
+        ref={anchor}
+        className={styles.subagentChipDetails}
+        aria-label={tx`Subagent Info for ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          // Keep focus here so Escape returns to this button, also after a mouse click.
+          anchor.current?.focus();
+          setOpen((shown) => !shown);
+        }}
+      >
+        {summary ? <span className={styles.subagentChipDetailsText}>{summary}</span> : <Icon name="info" size={11} />}
+      </button>
+      <Popup
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={anchor}
+        placement="top-end"
+        trapFocus={open}
+        role="dialog"
+        aria-label={tx("Subagent Info")}
+        className={styles.contextPopover}
+      >
+        <SubagentInfo entry={entry} now={now} />
+      </Popup>
+    </div>
+  );
+}
+
+function SubagentInfo({ entry, now }: { entry: SubagentEntry; now: number }) {
+  const tx = useTx();
+  const model = entry.model ? modelShortName(entry.model) : null;
+  const context = entry.context ?? null;
+  const usage =
+    context && context.size != null && context.size > 0
+      ? usageLabel({ used: context.used, size: context.size, cost: null })
+      : null;
+  const percent = usage?.percent ?? null;
+  const contextDetail = usage
+    ? usage.detail
+    : context
+      ? tx("{tokens} tokens").replace("{tokens}", tokenCount(context.used))
+      : null;
+  const elapsed = subagentElapsed(entry, now);
+  return (
+    <div className={styles.contextDetails}>
+      <div className={styles.sessionInfoHeader}>
+        <strong>
+          <T>Subagent Info</T>
+        </strong>
+        {model && (
+          <span className={styles.sessionInfoModel} title={entry.model ?? undefined}>
+            {model}
+          </span>
+        )}
+      </div>
+      {contextDetail != null && (
+        <div className={styles.sessionInfoSection}>
+          <div className={styles.sessionInfoSectionTitle}>
+            <T>Context Window</T>
+          </div>
+          <div
+            className={clsx(styles.sessionInfoRow, percent != null && contextToneClass(percent))}
+            data-tone={percent != null ? meterTone(percent) : undefined}
+          >
+            <span>{contextDetail}</span>
+            {percent != null && <span className={styles.sessionInfoPercent}>{percent}%</span>}
+          </div>
+          {percent != null && (
+            <div className={styles.contextProgressTrack} aria-hidden>
+              <span
+                className={clsx(styles.contextProgressFill, contextToneClass(percent))}
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+      {elapsed != null && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Elapsed</T>
+          </span>
+          <span className={styles.sessionInfoValue}>{formatDuration(elapsed)}</span>
+        </div>
+      )}
+      <div className={styles.sessionInfoRow}>
+        <span>
+          <T>Tool calls</T>
+        </span>
+        <span className={styles.sessionInfoValue}>{entry.tools}</span>
+      </div>
+      {entry.activity && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Current activity</T>
+          </span>
+          <span className={clsx(styles.sessionInfoValue, styles.subagentInfoActivity)} title={entry.activity}>
+            {entry.activity}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The subagents of the conversation still at work, to look in on. */
 export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | null; onOpen: (id: string) => void }) {
-  const tx = useTx();
   const working = (entries ?? []).filter((e): e is SubagentEntry => e.type === "subagent" && subagentWorking(e.status));
   if (!working.length) return null;
+  return <WorkingSubagentStrip working={working} onOpen={onOpen} />;
+}
+
+function WorkingSubagentStrip({ working, onOpen }: { working: SubagentEntry[]; onOpen: (id: string) => void }) {
+  const tx = useTx();
+  const now = useNow(1000);
   return (
     <div className={styles.subagentStrip} aria-label={tx("Subagents at work")}>
-      {working.map((e) => (
-        <button
-          key={e.id}
-          type="button"
-          className={styles.subagentChip}
-          onClick={() => onOpen(e.id)}
-          title={e.activity ?? undefined}
-        >
-          <SubagentStatusIcon status={e.status} />
-          <span className={styles.subagentChipTitle}>{subagentTitle(e)}</span>
-        </button>
+      {working.map((entry) => (
+        <SubagentChip key={entry.id} entry={entry} now={now} onOpen={onOpen} />
       ))}
     </div>
   );

@@ -351,8 +351,8 @@ pub(crate) struct PathScope {
     masks: Option<(Vec<String>, Vec<String>)>,
     /// The folders the included globs lie in, `None` when one may match anywhere (`**/a.rs`).
     roots: Option<Vec<PathBuf>>,
-    /// Set when `root` is a project attached to the window's: only it is meant, and other
-    /// projects of the window only by these absolute globs.
+    /// Set when only `root` is meant: a project attached to the window's, which reaches the window's
+    /// other projects by these absolute globs only, or one in Restricted Mode, which reaches none.
     elsewhere: Option<GlobSet>,
 }
 
@@ -367,7 +367,11 @@ impl PathScope {
                 &crate::ops::search::shown_as(call.window_root(), call.root()),
             );
         }
-        Self::new(call.root(), &content, &patterns)
+        let mut scope = Self::new(call.root(), &content, &patterns)?;
+        if !call.is_trusted() {
+            scope.elsewhere = Some(GlobSet::empty());
+        }
+        Ok(scope)
     }
 
     /// The scope of a call for the project at `root` attached to the window's, which Find in

@@ -1,7 +1,7 @@
 /**
  * Repository state shared by all VCS views: working tree status, HEAD /
  * upstream info, branches and stashes. Refreshed (debounced) on `vcsChanged`
- * and `fsChanged` events and after every operation.
+ * and `fsChanged` events, when the editor saves a file and after every operation.
  *
  * A project may hold several repositories (IDEA's VCS roots: nested clones,
  * submodules). Status covers all of them; branch info, branches and stashes are
@@ -11,13 +11,14 @@
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { create } from "zustand";
 import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
+import { onEditorEvent } from "@/editor/api";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
 import { renamedFromPath } from "./changes";
-import { effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
+import { baseName, effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
 
 /** Keep consumers of the ref list idle while fresh IPC results describe the same branches. */
 export function sameBranches(previous: Branch[] | undefined, branches: Branch[]): boolean {
@@ -146,6 +147,10 @@ setIndexless((path) => {
 export function currentRepo(): string | null {
   return useVcs.getState().repo;
 }
+
+/** Commits for a list that draws no graph, read without waiting for a Git Log that is loading. */
+export const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
+  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
 
 /**
  * Hook: the version control system of `root`, or of the selected repository (the `vcsKind`
@@ -336,18 +341,18 @@ export function onConflictsCleared(fn: (files: FileStatus[]) => void) {
  */
 const MAX_REFRESH_WAIT = 1000;
 let refreshDue = 0;
+/** When the armed timer fires. */
+let timerDue = 0;
 
 function armTimer(delay: number) {
   const now = Date.now();
   if (timer === undefined) refreshDue = now + MAX_REFRESH_WAIT;
   clearTimeout(timer);
-  timer = setTimeout(
-    () => {
-      timer = undefined;
-      void runScheduled();
-    },
-    Math.max(0, Math.min(delay, refreshDue - now)),
-  );
+  timerDue = Math.max(now, Math.min(now + delay, refreshDue));
+  timer = setTimeout(() => {
+    timer = undefined;
+    void runScheduled();
+  }, timerDue - now);
 }
 
 export function scheduleRefresh(delay = 200, checkRefs = true) {
@@ -396,6 +401,41 @@ export function schedulePathsRefresh(paths: readonly string[], delay = 250) {
   if (!useVcs.getState().available || pendingFull) return;
   for (const path of paths) pendingPaths.add(path);
   armTimer(delay);
+}
+
+/** What the watcher counts as an ignore-rule change (`EventFilter::batch_with_folders` in ide-vfs). */
+const isIgnoreRules = (path: string) =>
+  [".gitignore", ".ignore"].includes(baseName(path)) || path.endsWith("/.git/info/exclude");
+
+function scheduleFilesRefresh(paths: readonly string[], ignoreRules: boolean, delay: number) {
+  // Ignore-rule changes re-filter every path: only a full status answers for them.
+  if (ignoreRules) return scheduleRefresh(delay, false);
+  // `.git/**` internals show up through other watchers too; refreshing status
+  // on those alone rewrites `.git/index` and re-triggers the `fsChanged` handler.
+  const changed = paths.filter((path) => !/(^|[/\\])\.git([/\\]|$)/.test(path));
+  if (changed.length) schedulePathsRefresh(changed, delay);
+}
+
+/** Long enough for the watcher to report the same save first, so both end in one status read. */
+const SAVE_REFRESH_DELAY = 500;
+
+function scheduleSavedRefresh(path: string) {
+  const { statusLoaded, roots, unavailableRoots } = useVcs.getState();
+  // Before the first read the roots are unknown; an unavailable one may be back.
+  if (statusLoaded && !repoOf(path, [...roots, ...unavailableRoots])) return;
+  // Joins a refresh that is already queued, without putting it off.
+  const delay = timer === undefined ? SAVE_REFRESH_DELAY : Math.min(SAVE_REFRESH_DELAY, timerDue - Date.now());
+  scheduleFilesRefresh([path], isIgnoreRules(path), delay);
+}
+
+/** A save must reach the status without the watcher, which can miss a change or report it late. */
+async function refreshSaved(path: string, signal: AbortSignal) {
+  if (!useVcs.getState().available) return;
+  scheduleSavedRefresh(path);
+  // Git lists a file opened through a linked folder under its real path.
+  const generation = projectGeneration;
+  const real = await call(commands.fsCanonicalize(path)).catch(() => path);
+  if (real !== path && !signal.aborted && generation === projectGeneration) scheduleSavedRefresh(real);
 }
 
 let frozen = 0;
@@ -1193,16 +1233,12 @@ export function installVcsStore(): () => void {
     if (useVcs.getState().available) scheduleRepoRefresh(e.root, 200);
     else void discoverRoots();
   });
-  // `.git/**` internals show up through other watchers too; refreshing status
-  // on those alone rewrites `.git/index` and re-triggers this handler.
-  const offFs = onIdeEvent("fsChanged", (e) => {
-    // Ignore-rule changes re-filter every path: only a full status answers for them.
-    if (e.ignoreRules?.length) {
-      scheduleRefresh(250, false);
-      return;
-    }
-    const changed = [...e.created, ...e.modified, ...e.removed].filter((p) => !/(^|[/\\])\.git([/\\]|$)/.test(p));
-    if (changed.length) schedulePathsRefresh(changed, 250);
+  const offFs = onIdeEvent("fsChanged", (e) =>
+    scheduleFilesRefresh([...e.created, ...e.modified, ...e.removed], !!e.ignoreRules?.length, 250),
+  );
+  const saves = new AbortController();
+  const offSaved = onEditorEvent((e) => {
+    if (e.type === "docSaved") void refreshSaved(e.path, saves.signal);
   });
   const offSettings = onWorkflowSettingsChange(
     (s) => s.vcs.showDirtyDirectories,
@@ -1224,6 +1260,8 @@ export function installVcsStore(): () => void {
     unsubProject();
     offVcs();
     offFs();
+    offSaved();
+    saves.abort();
     setContext("vcsAvailable", false);
     setContext("vcsFetchDisabled", false);
     setContext("vcsShallowRepositories", "");

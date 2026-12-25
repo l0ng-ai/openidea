@@ -1,8 +1,10 @@
 /**
  * Django routes read from URLconfs: the `path()` / `re_path()` / `url()` entries of each
- * `urlpatterns`, under the prefixes of the `include()`s that lead to it from a `ROOT_URLCONF`.
- * Django passes a request of any method to the view, so the method is `*`.
+ * `urlpatterns`, under the prefixes of the `include()`s that lead to it from a `ROOT_URLCONF`,
+ * and the routes of Django REST Framework routers wired into them. Django passes a request of
+ * any method to a plain view, so its method is `*`; a DRF ViewSet action has its own methods.
  */
+import { createDrf } from "./drf";
 import {
   callArgs,
   closing,
@@ -37,6 +39,10 @@ const keyOf = (file: PythonFile, name: string) => `${file.source.path}\0${name}`
 export function djangoRoutes(
   files: readonly PythonFile[],
   valueOf: (file: PythonFile, span: Span) => string | null,
+  valuesOf: (file: PythonFile, span: Span) => string[] | null = (file, span) => {
+    const value = valueOf(file, span);
+    return value === null ? null : [value];
+  },
 ): PythonRoute[] {
   const urlconfs = files.filter((f) => f.code.includes(PATTERNS));
   if (!urlconfs.length) return [];
@@ -52,6 +58,7 @@ export function djangoRoutes(
 
   const modules = moduleFinder(files);
   const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
+  const drf = createDrf(files, valueOf, valuesOf);
 
   /** What `name` is called where it is defined: `from django.urls import path as p`. */
   const original = (file: PythonFile, dotted: string) =>
@@ -117,6 +124,14 @@ export function djangoRoutes(
     let end = span[1];
     while (end > at && /[\s\\]/.test(code[end - 1]!)) end--;
     const text = code.slice(at, end);
+    const router = /^([\w.]+)\.urls$/.exec(text);
+    if (router) {
+      const found = drf.routesFor(file, router[1]!, prefix);
+      if (found) {
+        routes.push(...found);
+        return;
+      }
+    }
     if (/^[\w.]+$/.test(text)) {
       if (text.includes(".")) return imported(file, text, prefix, reading);
       // In `urlpatterns = [path("app/", include(urlpatterns))]`, what it held until then.
@@ -239,7 +254,7 @@ export function djangoRoutes(
 
 /** Two settings modules may lead to the same route. */
 function unique(routes: PythonRoute[]): PythonRoute[] {
-  return [...new Map(routes.map((r) => [`${r.path}\0${r.line}\0${r.col}\0${r.url}`, r])).values()];
+  return [...new Map(routes.map((r) => [`${r.path}\0${r.line}\0${r.col}\0${r.url}\0${r.method}`, r])).values()];
 }
 
 interface Assignment {

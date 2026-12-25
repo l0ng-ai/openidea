@@ -7,12 +7,13 @@ import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } f
 import {
   type DatabaseSearchObject,
   searchCategories,
+  type SearchablePlugin,
   type SearchCategoryId,
   type SettingsSearchEntry,
 } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
-import { byScore, matchText } from "../common/rank";
+import { byScore, createTextMatcher, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
@@ -200,8 +201,19 @@ export type SeItem = FileItem | SymbolItem | ActionItem | TextItem | SettingItem
 
 export type SeRow =
   | { kind: "section"; key: string; section: SectionId; title: string }
-  | { kind: "command"; key: string; name: string; tab: SeTab; label: string }
+  | { kind: "command"; key: string; name: string; tab: SeTab | null; label: string }
   | { kind: "more"; key: string; section: SectionId }
+  | {
+      kind: "plugin";
+      key: string;
+      id: string;
+      name: string;
+      version: string;
+      enabled: boolean;
+      busy: boolean;
+      description: string;
+      nameIndices: number[];
+    }
   | (SeItem & { section: SectionId });
 
 export interface SectionState {
@@ -331,7 +343,9 @@ const containerTail = (container: string) =>
     .filter(Boolean)
     .pop() ?? container;
 
-const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${line}\u0000${name}`;
+/** A server may add the parameters the index leaves out: `formatMoney()`, `add(int, int)`. */
+const dedupeKey = (path: string, line: number, name: string) =>
+  `${path}\u0000${line}\u0000${name.replace(/\(.*\)$/, "")}`;
 
 /**
  * Index results keep the backend's order; language-server symbols that the
@@ -406,27 +420,36 @@ export function matchActions(
 ): ActionItem[] {
   const q = query.trim();
   if (!q) return [];
+  const match = createTextMatcher(q, { wordAligned: true });
   const out: ActionItem[] = [];
   const recentRank = new Map(opts.recent.map((id, i) => [id, i]));
+  const qLower = q.toLowerCase();
   for (const a of actions) {
     if (a.hidden) continue;
     let score: number;
     let indices: number[] = [];
     const translated = shown(a, a.title);
-    const title = matchText(translated, q, { wordAligned: true });
+    const category = a.category && tx(a.category);
+    const title = match(translated);
     // The English title still matches; its indices don't apply to the translated text.
-    const english = title || translated === a.title ? undefined : matchText(a.title, q, { wordAligned: true });
+    const english = title || translated === a.title ? undefined : match(a.title);
     if (title) {
       score = title.score;
       indices = title.indices;
     } else if (english) {
       score = english.score;
     } else {
-      const extra = [a.category ? tx(a.category) : "", a.description, ...(a.keywords ?? [])].filter(
-        (s): s is string => !!s,
-      );
-      const best = Math.max(-Infinity, ...extra.map((s) => matchText(s, q, { wordAligned: true })?.score ?? -Infinity));
-      const idHit = a.id.toLowerCase().includes(q.toLowerCase()) ? 0 : -Infinity;
+      let best = -Infinity;
+      if (category) best = match(category)?.score ?? best;
+      if (a.description) {
+        const hit = match(a.description);
+        if (hit && hit.score > best) best = hit.score;
+      }
+      for (const k of a.keywords ?? []) {
+        const hit = match(k);
+        if (hit && hit.score > best) best = hit.score;
+      }
+      const idHit = a.id.toLowerCase().includes(qLower) ? 0 : -Infinity;
       score = Math.max(best, idHit) - 400;
       if (!Number.isFinite(score)) continue;
     }
@@ -440,7 +463,7 @@ export function matchActions(
       key: `a:${a.id}`,
       id: a.id,
       title: translated,
-      category: a.category && tx(a.category),
+      category,
       icon: a.icon,
       enabled,
       indices,
@@ -456,12 +479,13 @@ const SETTING_PENALTY = 120;
 export function matchSettings(entries: readonly SettingsSearchEntry[], query: string): SettingItem[] {
   const q = query.trim();
   if (!q) return [];
+  const match = createTextMatcher(q, { wordAligned: true });
   const out: SettingItem[] = [];
   const seen = new Set<string>();
   for (const e of entries) {
     const title = tx(e.title);
-    const hit = matchText(title, q, { wordAligned: true });
-    const english = hit || title === e.title ? null : matchText(e.title, q, { wordAligned: true });
+    const hit = match(title);
+    const english = hit || title === e.title ? null : match(e.title);
     let score: number;
     let indices: number[] = [];
     if (hit) {
@@ -470,8 +494,15 @@ export function matchSettings(entries: readonly SettingsSearchEntry[], query: st
     } else if (english) {
       score = english.score;
     } else {
-      const extra = [...e.path.map((p) => tx(p)), ...(e.keywords ?? [])];
-      const best = Math.max(-Infinity, ...extra.map((t) => matchText(t, q, { wordAligned: true })?.score ?? -Infinity));
+      let best = -Infinity;
+      for (const p of e.path) {
+        const m = match(tx(p));
+        if (m && m.score > best) best = m.score;
+      }
+      for (const k of e.keywords ?? []) {
+        const m = match(k);
+        if (m && m.score > best) best = m.score;
+      }
       if (!Number.isFinite(best)) continue;
       score = best - 400;
     }
@@ -486,6 +517,39 @@ export function matchSettings(entries: readonly SettingsSearchEntry[], query: st
 /** Actions and settings in one relevance order (ties keep actions first). */
 export function mergeActionResults(actions: readonly ActionItem[], settings: readonly SettingItem[]): SeItem[] {
   return byScore<ActionItem | SettingItem>([...actions, ...settings]);
+}
+
+/**
+ * Rows for `/plugins [query]`: an empty query lists every installed plugin in
+ * store order; otherwise names fuzzy-match first, then `searchText` substring
+ * hits. Ties keep the provider's order.
+ */
+export function pluginRows(plugins: readonly SearchablePlugin[], query: string): Extract<SeRow, { kind: "plugin" }>[] {
+  const q = query.trim();
+  const out = (p: SearchablePlugin, nameIndices: number[]): Extract<SeRow, { kind: "plugin" }> => ({
+    kind: "plugin",
+    key: `plugin:${p.id}`,
+    id: p.id,
+    name: p.name,
+    version: p.version,
+    enabled: p.enabled,
+    busy: !!p.busy,
+    description: p.description ?? "",
+    nameIndices,
+  });
+  if (!q) return plugins.map((p) => out(p, []));
+  const match = createTextMatcher(q);
+  const needle = q.toLowerCase();
+  const scored: Array<{ item: Extract<SeRow, { kind: "plugin" }>; score: number }> = [];
+  for (const p of plugins) {
+    const hit = match(p.name);
+    if (hit) {
+      scored.push({ item: out(p, hit.indices), score: hit.score });
+    } else if (p.searchText?.toLowerCase().includes(needle)) {
+      scored.push({ item: out(p, []), score: -400 });
+    }
+  }
+  return byScore(scored).map((s) => s.item);
 }
 
 /** An action's title in the UI language; a plugin's stays as written. */
@@ -676,28 +740,37 @@ export function groupJump(rows: readonly SeRow[], active: number, dir: 1 | -1): 
 // ---------------------------------------------------------------------------
 // "/" commands
 
-export const COMMANDS: ReadonlyArray<{ name: string; tab: SeTab; label: string }> = TABS.filter(
-  (t) => t.id !== "all",
-).map((t) => ({ name: `/${t.id}`, tab: t.id, label: t.label }));
+export const COMMANDS: ReadonlyArray<{ name: string; tab: SeTab | null; label: string }> = [
+  ...TABS.filter((t) => t.id !== "all").map((t) => ({ name: `/${t.id}`, tab: t.id, label: t.label })),
+  // `/plugins [query]` opens plugin mode rather than a Search Everywhere tab.
+  { name: "/plugins", tab: null, label: "Plugins" },
+];
 
-export type ParsedCommand = { kind: "list"; rows: SeRow[] } | { kind: "run"; tab: SeTab; rest: string };
+export type ParsedCommand =
+  | { kind: "list"; rows: SeRow[] }
+  | { kind: "run"; tab: SeTab; rest: string }
+  | { kind: "plugins"; rest: string };
 
 /**
  * `/` or `/fi` lists the matching scope commands; `/files foo` switches to
- * Files and searches `foo`. Anything else (e.g. an absolute path) is a query.
+ * Files and searches `foo`; `/plugins [query]` lists installed plugins. Anything
+ * else (e.g. an absolute path or `/plugins/foo`) is a query.
  */
 export function parseCommand(query: string): ParsedCommand | null {
   const m = /^\/(\S*)(?:\s+([\s\S]*))?$/.exec(query);
   if (!m) return null;
   const word = m[1]!.toLowerCase();
+  if (word === "plugins") return { kind: "plugins", rest: m[2] ?? "" };
   if (m[2] !== undefined) {
-    const cmd = COMMANDS.find((c) => c.name === `/${word}`);
-    return cmd ? { kind: "run", tab: cmd.tab, rest: m[2] } : null;
+    const cmd = COMMANDS.find((c) => c.name === `/${word}` && c.tab !== null);
+    return cmd?.tab ? { kind: "run", tab: cmd.tab, rest: m[2] } : null;
   }
   const rows: SeRow[] = COMMANDS.filter((c) => c.name.startsWith(`/${word}`)).map((c) => ({
     kind: "command",
-    key: `cmd:${c.tab}`,
-    ...c,
+    key: c.tab ? `cmd:${c.tab}` : "cmd:plugins",
+    name: c.name,
+    tab: c.tab,
+    label: c.label,
   }));
   return rows.length ? { kind: "list", rows } : null;
 }

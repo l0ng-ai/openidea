@@ -1,6 +1,6 @@
 import type { Keymap } from "../keymap";
 
-/** The parent owns the shared shortcuts. Only the focused child handles the event. */
+/** The parent owns the shared shortcuts. Only the focused member handles the event. */
 export const shortcutFamilies: ReadonlyMap<string, readonly string[]> = new Map([
   [
     "view.jumpToSource",
@@ -13,7 +13,11 @@ export const shortcutFamilies: ReadonlyMap<string, readonly string[]> = new Map(
       "find.popup.openResult",
     ],
   ],
+  ["vcs.showDiff", ["vcs.log.changes.showDiff", "diff.dirs.showDiff", "analysis.duplicates.showDiff"]],
 ]);
+
+/** A parent that only holds its children's shortcuts and never runs from the keyboard itself. */
+export const isShortcutGroup = (id: string): boolean => id === "view.jumpToSource";
 
 const parents = new Map<string, string>();
 for (const [parent, children] of shortcutFamilies) {
@@ -39,6 +43,7 @@ export function dispatchOverrides(overrides: Keymap): Keymap {
       result[id] = keys;
       continue;
     }
+    if (!isShortcutGroup(id)) result[id] = keys;
     for (const child of children) {
       if (!Object.hasOwn(overrides, child)) result[child] = keys;
     }

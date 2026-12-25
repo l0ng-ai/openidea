@@ -27,6 +27,7 @@ import { InlineDiffOutput } from "./session/toolEntries";
 import { agentIcon, loadEntries, useAgents } from "./store";
 import { useSwarm } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
+import { isWorktreeSession } from "./worktreePath";
 import styles from "./AgentsPhone.module.css";
 
 interface Scope {
@@ -55,7 +56,7 @@ export function PhoneHeader({ task, head }: Scope) {
             <span>{branch}</span>
           </>
         )}
-        <span>{remote ? host : task.isolation === "worktree" ? tx("Worktree") : tx("Shared checkout")}</span>
+        <span>{remote ? host : isWorktreeSession(task, workspace?.path) ? tx("Worktree") : tx("Shared checkout")}</span>
       </div>
       {swarm && members && (
         <>

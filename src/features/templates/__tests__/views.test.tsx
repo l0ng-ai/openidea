@@ -175,13 +175,69 @@ describe("settings pages", () => {
       expect(screen.getByLabelText("Description")).toBeEnabled();
       expect(screen.getByLabelText("Group")).toHaveValue(source.group);
       expect(screen.getByLabelText("Template text")).toHaveValue(source.body);
-      expect(screen.getByLabelText("Contexts")).toHaveValue(source.contexts.join(", "));
+      expect(screen.getByText("TypeScript, SQL: Statement")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const dialog = screen.getByRole("dialog", { name: "Contexts" });
+      const languages = within(dialog).getByRole("group", { name: "Languages" });
+      expect(within(languages).getByRole("checkbox", { name: "TypeScript" })).toBeChecked();
+      expect(within(languages).getByRole("checkbox", { name: "Python" })).not.toBeChecked();
+      expect(
+        within(within(dialog).getByRole("group", { name: "SQL" })).getByRole("checkbox", { name: "Statement" }),
+      ).toBeChecked();
       expect(screen.getByLabelText("NAME default value")).toHaveValue('"name"');
       expect(screen.getByLabelText("VALUE default value")).toHaveValue('"value"');
     } finally {
       view.unmount();
       removeTemplate(source.id);
       if (copyId) removeTemplate(copyId);
+    }
+  });
+
+  it("picks known contexts and round-trips custom ones", () => {
+    const id = "user.context-picker";
+    saveTemplate({
+      id,
+      group: "User",
+      abbrev: "ctx-picker",
+      description: "",
+      body: "$END$",
+      contexts: ["python-statement", "plugin.custom"],
+    });
+    const contexts = () => useLiveTemplates.getState().templates.find((t) => t.id === id)?.contexts;
+    const view = render(<LiveTemplatesPage />);
+    try {
+      fireEvent.click(screen.getByText("ctx-picker"));
+      expect(screen.getByText("Python: Statement, plugin.custom")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const dialog = screen.getByRole("dialog", { name: "Contexts" });
+      const python = within(dialog).getByRole("group", { name: "Python" });
+      expect(within(python).getByRole("checkbox", { name: "Statement" })).toBeChecked();
+      expect(within(python).getByRole("checkbox", { name: "Expression" })).not.toBeChecked();
+      expect(within(dialog).getByLabelText("Custom contexts")).toHaveValue("plugin.custom");
+
+      fireEvent.click(within(python).getByRole("checkbox", { name: "Expression" }));
+      expect(contexts()).toEqual(["python-statement", "plugin.custom", "python-expression"]);
+      fireEvent.click(within(python).getByRole("checkbox", { name: "Statement" }));
+      expect(contexts()).toEqual(["plugin.custom", "python-expression"]);
+
+      fireEvent.change(within(dialog).getByLabelText("Custom contexts"), {
+        target: { value: "plugin.custom, feature.scope" },
+      });
+      expect(contexts()).toEqual(["python-expression", "plugin.custom", "feature.scope"]);
+      expect(screen.getByText("Python: Expression, plugin.custom, feature.scope")).toBeInTheDocument();
+
+      // Closing and reopening keeps the selected boxes and the custom ids.
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      expect(screen.queryByRole("dialog", { name: "Contexts" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const reopened = screen.getByRole("dialog", { name: "Contexts" });
+      expect(within(reopened).getByLabelText("Custom contexts")).toHaveValue("plugin.custom, feature.scope");
+      expect(
+        within(within(reopened).getByRole("group", { name: "Python" })).getByRole("checkbox", { name: "Expression" }),
+      ).toBeChecked();
+    } finally {
+      view.unmount();
+      removeTemplate(id);
     }
   });
 
@@ -454,6 +510,10 @@ describe("settings pages", () => {
         postfixTemplatesFor("typescript", new Set<string>(), [tsCopy]).find((t) => t.id === tsCopy.id)?.wrapCompound,
       ).toBe(true);
 
+      fireEvent.click(screen.getByText(".null"));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      expect(usePostfixSettings.getState().custom.at(-1)!.wrapCompound).toBe("loose");
+
       fireEvent.click(screen.getByRole("tab", { name: "Go" }));
       fireEvent.click(screen.getByText(".rr"));
       fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
@@ -666,6 +726,7 @@ it("shows plugin snippets as read-only live templates and duplicates them as edi
     expect(screen.getByLabelText("Description")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
     expect(screen.getByLabelText("Enable selectrows")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Define" })).toBeDisabled();
 
     const duplicate = screen.getByRole("button", { name: "Duplicate Template" });
     expect(duplicate).toBeEnabled();

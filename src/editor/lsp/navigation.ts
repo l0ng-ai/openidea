@@ -83,6 +83,13 @@ import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./po
 import { componentRegistration, globalComponentRegistration, tagNameAt } from "./vueComponentRegistration";
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { javaPackageAt, javaPackageDir } from "./javaPackageNavigation";
+import {
+  javaModuleNameAt,
+  javaModuleTarget,
+  javaModuleTargetCached,
+  warmJavaModuleNavigation,
+} from "./javaModuleNavigation";
+import { javaServiceTypeAt, javaServiceTypeProbe, javaServiceTypeTarget } from "./javaServiceTypeNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import { STRING_KEY_LANGUAGES, stringKeyTargets } from "./stringKeyNavigation";
 import {
@@ -155,7 +162,7 @@ export async function navigateTo(loc: Location) {
 const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
 const NAME_MATCH_NOTE = "Matched by name only";
-const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i;
 
 /** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
 function fileStem(path: string): string {
@@ -985,13 +992,36 @@ async function gotoResolved(
   let fromSyntax = false;
   let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
-  // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+  // A package segment of a Java `package` / `import` line or `module-info` directive: select in the Project view.
   const javaPackage = declaration && doc.language === "java" ? javaPackageAt(view, offset) : null;
   if (javaPackage) {
     const dir = await javaPackageDir(view, doc.path, javaPackage);
     if (superseded()) return;
     if (dir) {
       void executeAction("navigate.selectInProjectView", dir);
+      return;
+    }
+  }
+  // `requires` / `exports ... to` / `opens ... to` in module-info.java: open the module's descriptor.
+  const javaModule = declaration && doc.language === "java" ? javaModuleNameAt(view, offset) : null;
+  if (javaModule) {
+    const target = await javaModuleTarget(javaModule.name, doc.path);
+    if (superseded()) return;
+    if (target) {
+      if (target.select) void executeAction("navigate.selectInProjectView", target.path);
+      else if (target.line === undefined) await openCodeLocation(target.path);
+      else await openCodeLocation(target.path, { line: target.line, col: 0 });
+      return;
+    }
+  }
+  // `uses` / `provides ... with` in module-info.java: open the service type's declaration.
+  const javaServiceType = declaration && doc.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (javaServiceType) {
+    const target = await javaServiceTypeTarget(view, doc.path, javaServiceType);
+    if (superseded()) return;
+    if (target) {
+      if (target.line === undefined) await openCodeLocation(target.path);
+      else await openCodeLocation(target.path, { line: target.line, col: target.col ?? 0 });
       return;
     }
   }
@@ -1521,7 +1551,13 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
     const own = definition.referenceAt?.(view.state, pos);
     if (own) return { from: own.from, to: own.to, link: false };
   }
+  const module = javaModuleNameAt(view, pos);
+  if (module) return { from: module.from, to: module.to, link: false };
   const doc = docOf(view);
+  if (doc?.language === "java" && !javaPackageAt(view, pos)) {
+    const serviceType = javaServiceTypeAt(view, pos);
+    if (serviceType) return { from: serviceType.from, to: serviceType.to, link: false };
+  }
   const text =
     (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
@@ -1545,6 +1581,12 @@ async function probeNavigation(
   );
   const javaPackage = doc?.language === "java" ? javaPackageAt(view, offset) : null;
   if (!navigable && doc && javaPackage) navigable = !!(await javaPackageDir(view, doc.path, javaPackage));
+  const javaModule = doc?.language === "java" ? javaModuleNameAt(view, offset) : null;
+  if (!navigable && javaModule) navigable = !!(await javaModuleTargetCached(javaModule.name, doc?.path ?? ""));
+  const javaServiceType = doc?.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (!navigable && doc && javaServiceType) navigable = await javaServiceTypeProbe(view, doc.path, javaServiceType);
+  // Warm the index in the background; if it was empty, invalidation retries this probe.
+  if (javaModule || javaServiceType) warmJavaModuleNavigation(doc?.path ?? "");
   if (!navigable && doc) {
     const pos = offsetToPos(view.state.doc, offset);
     let fromSyntax = false;
@@ -2130,11 +2172,23 @@ export function usagesStatusText(count: number, name: string, toggleKeys: string
   return `${count} ${count === 1 ? "usage" : "usages"} of ${name} found (${again}Escape to remove all highlighting)`;
 }
 
+/**
+ * Whether the caret is still where it was and sits in one of the highlights currently shown: a
+ * later empty or failed lookup at the same position must not blink them off (#13466).
+ */
+function stillOnShownHighlight(view: EditorView, doc: Text, head: number): boolean {
+  const st = view.state.field(highlightField, false);
+  return (
+    view.state.doc === doc &&
+    view.state.selection.main.head === head &&
+    !!st?.ranges.some(({ from, to }) => from <= head && head <= to)
+  );
+}
+
 function clearHighlights(view: EditorView) {
   view.dispatch({ effects: setHighlights.of({ items: [], sticky: false }) });
   if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
 }
-
 /** IDEA's status bar text while Find Usages in File shows its occurrences. */
 export function usagesInFileStatusText(count: number): string {
   return count === 1 ? tx("1 usage in file") : tx`${count} usages in file`;
@@ -2387,6 +2441,83 @@ async function syntaxHighlights(
   }
 }
 
+/**
+ * A click moves the caret and asks for the usages at once, but painting the marks before the
+ * button is released replaces the line DOM under the pressed pointer. The browser may then pair
+ * the mousedown and mouseup with different elements (the click vanishes) or write a stale DOM
+ * selection back over the clicked caret, and the lookup at the restored caret clears the marks
+ * again (#13716). Non-sticky marks are therefore painted once the pointer is released.
+ */
+class HighlightPainter {
+  private pressed = false;
+  private pending: (() => void) | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private off: () => void;
+
+  constructor(view: EditorView) {
+    const down = (e: PointerEvent) => {
+      if (e.button === 0) this.pressed = true;
+    };
+    const up = () => {
+      this.pressed = false;
+      this.flush();
+    };
+    const doc = view.dom.ownerDocument;
+    const win = doc.defaultView;
+    view.contentDOM.addEventListener("pointerdown", down, true);
+    doc.addEventListener("pointerup", up, true);
+    doc.addEventListener("pointercancel", up, true);
+    win?.addEventListener("blur", up);
+    this.off = () => {
+      view.contentDOM.removeEventListener("pointerdown", down, true);
+      doc.removeEventListener("pointerup", up, true);
+      doc.removeEventListener("pointercancel", up, true);
+      win?.removeEventListener("blur", up);
+    };
+  }
+
+  schedule(paint: () => void) {
+    if (!this.pressed) return paint();
+    this.pending = paint;
+    clearTimeout(this.timer);
+    // A pointerup can be lost with the DOM under the pointer replaced: still deliver the answer.
+    this.timer = setTimeout(() => {
+      this.pressed = false;
+      this.flush();
+    }, 400);
+  }
+
+  private flush() {
+    const paint = this.pending;
+    this.drop();
+    paint?.();
+  }
+
+  private drop() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = null;
+  }
+
+  destroy() {
+    this.off();
+    // The view is being changed or destroyed: it takes no more transactions.
+    this.drop();
+  }
+}
+
+const highlightPainters = new WeakMap<EditorView, HighlightPainter>();
+
+/** Paints marks for the caret of `state`, unless the text or the caret changed until it may. */
+function paintHighlights(view: EditorView, state: EditorState, paint: () => void) {
+  const current = () => {
+    if (view.state.doc === state.doc && view.state.selection.main.head === state.selection.main.head) paint();
+  };
+  const painter = highlightPainters.get(view);
+  if (painter) painter.schedule(current);
+  else current();
+}
+
 async function fetchHighlights(view: EditorView, sticky: boolean) {
   const doc = docOf(view);
   if (!doc) return;
@@ -2395,8 +2526,12 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   const head = state.selection.main.head;
   const apply = (items: HighlightItem[]) => {
     if (!sticky && view.state.field(highlightField, false)?.source === "usagesInFile") return;
-    view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
-    rememberHighlights(view, state.doc, items);
+    const paint = () => {
+      view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
+      rememberHighlights(view, state.doc, items);
+    };
+    if (sticky) paint();
+    else paintHighlights(view, state, paint);
     if (!sticky) return;
     if (!items.length) {
       if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
@@ -2413,6 +2548,9 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   if (result.kind === "stale") return;
   if (result.kind === "lsp") {
     if (sticky && !result.items.length) showHint(view, "No usages found in file");
+    // A server that analyses asynchronously can answer empty again right after it found the usages
+    // (PHPantom on `use` imports): keep what is shown instead of blinking it off (#13466).
+    if (!sticky && !result.items.length && stillOnShownHighlight(view, state.doc, head)) return;
     apply(result.items);
     return;
   }
@@ -2423,8 +2561,9 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   }
   if (result.error) reportLspError(view, result.error, sticky);
   else if (sticky) showHint(view, NO_SERVER);
-  // Drop stale marks from an earlier caret position.
-  if (view.state.field(highlightField).ranges.length) apply([]);
+  // Drop stale marks from an earlier caret position, unless they still cover the caret and the
+  // answer just failed or came back empty at the same spot (#13466).
+  if (view.state.field(highlightField).ranges.length && !stillOnShownHighlight(view, state.doc, head)) apply([]);
 }
 
 /** ⌘⇧F7: highlight usages of the symbol at the caret until Escape; again on a highlighted usage removes them. */
@@ -2460,7 +2599,11 @@ const highlightPlugin = ViewPlugin.fromClass(
   class {
     // Keyboard moves wait a little, so holding an arrow key does not ask for every line.
     private request = debounce(() => void fetchHighlights(this.view, false), 100);
-    constructor(private view: EditorView) {}
+    private painter: HighlightPainter;
+    constructor(private view: EditorView) {
+      this.painter = new HighlightPainter(view);
+      highlightPainters.set(view, this.painter);
+    }
     update(u: ViewUpdate) {
       const before = u.startState.field(highlightField);
       const st = u.state.field(highlightField);
@@ -2492,7 +2635,9 @@ const highlightPlugin = ViewPlugin.fromClass(
         queueMicrotask(() => {
           const now = this.view.state;
           if (now.doc === doc && now.selection.main.head === head)
-            this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) });
+            paintHighlights(this.view, now, () =>
+              this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
+            );
         });
       // A click asks at once (IDEA highlights as the caret lands).
       if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
@@ -2502,6 +2647,8 @@ const highlightPlugin = ViewPlugin.fromClass(
     }
     destroy() {
       this.request.cancel();
+      this.painter.destroy();
+      highlightPainters.delete(this.view);
       if (useUsagesStatus.getState().owner === this.view) setUsagesStatus(null, null);
     }
   },

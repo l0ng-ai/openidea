@@ -11,7 +11,6 @@ pub mod catalogue;
 pub mod clients;
 pub(crate) mod clone;
 pub mod coalesce;
-#[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
 pub mod devcontainer;
@@ -29,7 +28,6 @@ pub mod menu;
 mod metals;
 pub mod notebook;
 pub mod ops;
-#[cfg(unix)]
 pub mod phones;
 mod phpstan;
 pub mod plugins;
@@ -49,7 +47,6 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
-#[cfg(unix)]
 pub mod upgrade;
 mod views;
 pub mod web_server;
@@ -1083,6 +1080,11 @@ impl Host {
     /// is fetched from public package registries the user's tools weren't pointed at.
     pub fn configured_registries_only(&self) -> bool {
         self.global_settings.effective().tool_downloads.configured_registries_only
+    }
+
+    /// System Settings › Block background network requests.
+    pub fn background_requests_blocked(&self) -> bool {
+        self.global_settings.read_effective(|s| s.general.block_background_requests)
     }
 
     /// Tools › Download sources.

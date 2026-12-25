@@ -5,12 +5,14 @@ description: "Code intelligence with clangd, CMake and Makefile run configuratio
 
 OpenIDEA supports C, C++, Objective-C and Objective-C++ through [clangd](https://clangd.llvm.org). Highlighting, folding and the outline work without any setup. Completion, navigation, diagnostics and refactorings come from clangd, and how good they are depends on clangd knowing your compile flags. For the other languages, see the [support matrix](/en/languages/index).
 
-| Language      | Extensions                                                                                            | Language server | Debugger (default) |
-| ------------- | ----------------------------------------------------------------------------------------------------- | --------------- | ------------------ |
-| C             | `.c`, `.h`                                                                                            | clangd          | lldb-dap           |
-| C++           | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.inl`, `.ixx`, `.cppm` | clangd          | lldb-dap           |
-| Objective-C   | `.m`                                                                                                  | clangd          | lldb-dap           |
-| Objective-C++ | `.mm`                                                                                                 | clangd          | lldb-dap           |
+| Language      | Extensions                                                                                                           | Language server | Debugger (default) |
+| ------------- | -------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------ |
+| C             | `.c`, `.h`                                                                                                           | clangd          | lldb-dap           |
+| C++           | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.inl`, `.ixx`, `.cppm`, `.cu`, `.cuh` | clangd          | lldb-dap           |
+| Objective-C   | `.m`                                                                                                                 | clangd          | lldb-dap           |
+| Objective-C++ | `.mm`                                                                                                                | clangd          | lldb-dap           |
+
+CUDA sources (`.cu`) and headers (`.cuh`) open as C++, and clangd reads `.cu` files as CUDA: qualifiers such as `__global__` and `kernel<<<…>>>(…)` launches are understood. It needs the CUDA Toolkit headers and a compile command it can read. Flags only `nvcc` knows can be dropped in a `.clangd` file, for example `CompileFlags: { Remove: [--generate-code*, -forward-unknown-to-host-compiler] }`. Debugging covers the host code.
 
 `.h` files open as C. To treat headers as C++, or Objective-C headers as Objective-C so the outline shows their `@interface` and `@protocol` blocks, change the association in **Settings › Editor › File Types**.
 

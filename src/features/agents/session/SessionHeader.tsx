@@ -20,6 +20,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
+import { isExternalWorktreeTask, isWorktreeSession } from "../worktreePath";
 
 export function SessionHeader({
   task,
@@ -42,7 +43,8 @@ export function SessionHeader({
   const project = useProject((s) => s.project);
   const projectRoot = task.projectRoot ?? project?.root ?? null;
   const projectName = project?.workspace && projectRoot ? basename(projectRoot) : project?.name;
-  const local = task.isolation !== "worktree";
+  const externalWorktree = isExternalWorktreeTask(task, projectRoot);
+  const local = !isWorktreeSession(task, projectRoot);
   const busy = isBusy(task.status);
   const rawBranch = local ? head : branchLabel(task.branch) || null;
   const [checkedOut, setCheckedOut] = useState<{ taskId: string; raw: string | null; branch: string } | null>(null);
@@ -95,27 +97,48 @@ export function SessionHeader({
             <span className={styles.factText}>{projectName}</span>
           </span>
         )}
-        {branch && (
-          <span className={clsx(styles.fact, local && styles.shownElsewhere)}>
-            <AgentBranchPicker
-              mode="checkout"
-              branches={branches}
-              value={branch}
-              repo={local ? (project?.workspace ? projectRoot : null) : null}
-              taskId={local ? undefined : task.id}
-              disabled={busy || task.status === "archived"}
-              title={
-                busy
-                  ? tx("Stop the current turn to switch branches")
-                  : local
-                    ? tx`Branch: ${branch}`
-                    : tx`Worktree branch: ${branch}`
-              }
-              onOpen={loadBranches}
-              onCheckedOut={(next) => setCheckedOut({ taskId: task.id, raw: rawBranch, branch: next })}
-            />
-          </span>
-        )}
+        {branch &&
+          (externalWorktree ? (
+            <span
+              className={styles.fact}
+              title={tx`Worktree branch: ${branch}`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                showContextMenu(e, [
+                  {
+                    id: "copy-branch",
+                    label: "Copy Branch Name",
+                    icon: "copy",
+                    run: () => void navigator.clipboard?.writeText(branch),
+                  },
+                ]);
+              }}
+            >
+              <Icon name="branch" size={13} />
+              <span className={styles.factText}>{branch}</span>
+            </span>
+          ) : (
+            <span className={clsx(styles.fact, local && styles.shownElsewhere)}>
+              <AgentBranchPicker
+                mode="checkout"
+                branches={branches}
+                value={branch}
+                repo={local ? (project?.workspace ? projectRoot : null) : null}
+                taskId={local ? undefined : task.id}
+                disabled={busy || task.status === "archived"}
+                title={
+                  busy
+                    ? tx("Stop the current turn to switch branches")
+                    : local
+                      ? tx`Branch: ${branch}`
+                      : tx`Worktree branch: ${branch}`
+                }
+                onOpen={loadBranches}
+                onCheckedOut={(next) => setCheckedOut({ taskId: task.id, raw: rawBranch, branch: next })}
+              />
+            </span>
+          ))}
         {!local && (
           <button
             type="button"

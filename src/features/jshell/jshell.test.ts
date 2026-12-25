@@ -101,7 +101,7 @@ afterEach(() => {
 describe("JShell Console", () => {
   it("runs the module JDK's jshell in a terminal tab with the module's classpath", async () => {
     await run();
-    expect(ipc.javaResolveLaunch.mock.calls[0]!.slice(0, 4)).toEqual(["", false, false, "automatic"]);
+    expect(ipc.javaResolveLaunch.mock.calls[0]!.slice(0, 3)).toEqual(["", false, "automatic"]);
     expect(opened).toEqual([
       {
         program: "/jdk/bin/jshell",

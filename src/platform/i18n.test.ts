@@ -335,6 +335,7 @@ describe("catalogs", () => {
     // PostgreSQL storage parameters and MySQL table options, the placeholders of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     "key_block_size=8, stats_persistent=1",
+    "pctfree=10, initrans=2",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
@@ -394,6 +395,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    // The Python import styles (from <module> import <name> / import <module>.<name>), syntax kept as written.
+    "from <module> import <name>",
+    "import <module>.<name>",
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
@@ -481,6 +485,20 @@ describe("catalogs", () => {
     "MCP",
     // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
     "https://relay.example:3340",
+    // Live template context names kept as written: language, format and template names.
+    "TypeScript JSX",
+    "JavaScript JSX",
+    "C",
+    "C++",
+    "TOML",
+    "Dockerfile",
+    "Vue",
+    "Svelte",
+    "Zig",
+    "HTTP",
+    "Django HTML",
+    "Jinja HTML",
+    "JSX",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

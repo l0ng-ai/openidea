@@ -102,12 +102,26 @@ impl LogIndex {
         }
         let cg = repo.commit_graph_if_enabled().ok().flatten();
         let db = self.db.clone();
-        let txn = db.as_ref().and_then(|db| db.begin_read().ok());
-        let table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        let mut txn = db.as_ref().and_then(|db| db.begin_read().ok());
+        let mut table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        if table.is_none() {
+            // A fresh database has no table yet: the read transaction can't serve the walk,
+            // and holding it across `flush()` keeps redb from reusing pages.
+            txn = None;
+        }
         let mut stack: Vec<(ObjectId, Option<NodeEntry>)> =
             tips.iter().copied().filter(|id| !self.nodes.contains_key(id)).map(|id| (id, None)).collect();
         let mut visiting: HashSet<ObjectId> = HashSet::new();
         while let Some((id, state)) = stack.pop() {
+            if self.dirty.len() >= MAX_DIRTY_BATCH {
+                // Without a commit-graph the walk stores a record for every commit; a read
+                // transaction held across those writes keeps redb from reusing old pages.
+                drop(table.take());
+                drop(txn);
+                self.flush();
+                txn = db.as_ref().and_then(|db| db.begin_read().ok());
+                table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+            }
             if cancel.is_cancelled() {
                 return Err(ide_core::IdeError::cancelled());
             }
@@ -192,13 +206,17 @@ impl LogIndex {
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
     ) -> IdeResult<Vec<Vec<String>>> {
-        self.branches_reaching_batch(repo, commits, shallow, cancel, false, false)
+        self.branches_reaching_batch(repo, commits, shallow, cancel, false)
     }
 
-    /// The branches whose own first-parent line reaches each commit: the spine a branch stands
-    /// for, without the side branches merged into it. This is what colours the graph, so a small
+    /// The branch that colours each commit in the graph: among those whose own first-parent line
+    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
+    /// line is the spine a branch stands for, without the side branches merged into it, so a small
     /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
-    pub fn mainline_branches_batch(
+    ///
+    /// Only that one is returned: old commits are on every branch, and a repository can have
+    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
+    pub fn colour_branches_batch(
         &mut self,
         repo: &gix::Repository,
         commits: &[ObjectId],
@@ -207,7 +225,7 @@ impl LogIndex {
     ) -> IdeResult<Vec<Vec<String>>> {
         // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
         // that stretch by, so it is kept here; the details panel lists branches only.
-        self.branches_reaching_batch(repo, commits, shallow, cancel, true, true)
+        self.branches_reaching_batch(repo, commits, shallow, cancel, true)
     }
 
     fn branches_reaching_batch(
@@ -216,18 +234,17 @@ impl LogIndex {
         commits: &[ObjectId],
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
-        first_parent: bool,
-        symbolic: bool,
+        colour: bool,
     ) -> IdeResult<Vec<Vec<String>>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut branch_tips: Vec<(String, ObjectId)> = Vec::new();
+        let mut branch_tips: Vec<(u8, String, ObjectId)> = Vec::new();
         let mut unique_tips: Vec<ObjectId> = Vec::new();
         let platform = repo.references().map_err(gx)?;
         for reference in platform.all().map_err(gx)? {
             let Ok(mut reference) = reference else { continue };
-            if !symbolic && reference.target().try_name().is_some() {
+            if !colour && reference.target().try_name().is_some() {
                 continue;
             }
             let full = reference.name().as_bstr().to_owned();
@@ -242,7 +259,10 @@ impl LogIndex {
             if !unique_tips.contains(&id) {
                 unique_tips.push(id);
             }
-            branch_tips.push((label, id));
+            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
+        }
+        if colour {
+            branch_tips.sort_unstable();
         }
         self.ensure_nodes(repo, &unique_tips, shallow, cancel)?;
         let mut out = Vec::with_capacity(commits.len());
@@ -264,7 +284,7 @@ impl LogIndex {
                     if !expanded {
                         stack.push((node, true));
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if first_parent { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
                             for &p in walked.iter().rev() {
                                 if !reaches.contains_key(&p) {
                                     stack.push((p, false));
@@ -279,7 +299,7 @@ impl LogIndex {
                             }
                         }
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if first_parent { &parents[..parents.len().min(1)] } else { &parents[..] };
+                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
                             for &p in walked {
                                 mask |= reaches.get(&p).copied().unwrap_or(0);
                             }
@@ -294,11 +314,15 @@ impl LogIndex {
                     continue;
                 }
                 let flag = 1u64 << bit;
-                let mut names: Vec<String> = branch_tips
+                let mut reaching = branch_tips
                     .iter()
-                    .filter(|(_, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
-                    .map(|(name, _)| name.clone())
-                    .collect();
+                    .filter(|(_, _, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
+                    .map(|(_, name, _)| name.clone());
+                if colour {
+                    out.push(reaching.next().into_iter().collect());
+                    continue;
+                }
+                let mut names: Vec<String> = reaching.collect();
                 names.sort();
                 names.dedup();
                 out.push(names);
@@ -338,6 +362,11 @@ impl LogIndex {
     /// operation, not per commit.
     pub(crate) fn mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo) {
         let dirty = r.mailmap_dirty.swap(false, std::sync::atomic::Ordering::Acquire);
+        self.load_mailmap(repo, r, dirty);
+    }
+
+    /// [`Self::mailmap`] without taking the watcher's mark, which is for the shared index.
+    pub(crate) fn load_mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo, dirty: bool) {
         let files = r.mailmap_files();
         let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(&files)).collect();
         if dirty || stamp != self.mailmap_stamp {
@@ -536,6 +565,17 @@ pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
 }
 
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
+/// The branch order of the graph's colours, as `refKindRank` in the frontend's `graph.ts`: the main
+/// branch of `origin`, other remote branches, the local main branch, other local branches.
+fn colour_rank(name: &str, remote: bool) -> u8 {
+    match (remote, name) {
+        (true, "origin/main" | "origin/master") => 0,
+        (true, _) => 1,
+        (false, "main" | "master") => 2,
+        (false, _) => 3,
+    }
+}
+
 fn drop_stale_tables(db: &Database) {
     let Ok(txn) = db.begin_write() else { return };
     let mut dropped = false;
@@ -699,6 +739,41 @@ mod tests {
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
         assert!(repo.mailmap_changed(&[file]));
         assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_list_leaves_the_log_index_and_its_mailmap_change_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let first = commit(&dir, "a.txt", "first");
+        let second = commit(&dir, "a.txt", "second");
+        let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+        repo.enable_log_index(&tmp.path().join("cache"));
+        let range = crate::LogQuery {
+            range: Some(format!("{first}..HEAD")),
+            list_only: true,
+            limit: 1000,
+            ..Default::default()
+        };
+        let one = crate::LogQuery { list_only: true, limit: 1, ..Default::default() };
+        for list in [range, one] {
+            let index = repo.log_index.lock().unwrap();
+            std::thread::scope(|scope| {
+                let (done, listed) = std::sync::mpsc::channel();
+                let (repo, list) = (&repo, &list);
+                scope.spawn(move || done.send(repo.log(list).unwrap()));
+                let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
+                // Before the assertions: a list that waits for the index must fail, not hang.
+                drop(index);
+                assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
+            });
+        }
+        assert!(
+            repo.mailmap_dirty.load(std::sync::atomic::Ordering::Acquire),
+            "the list took the mailmap change meant for the Log"
+        );
     }
 
     #[test]

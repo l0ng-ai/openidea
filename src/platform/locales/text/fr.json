@@ -2420,7 +2420,6 @@
   "Zoom Out IDE": "Zoom arrière de l'IDE",
   "a dollar sign. Leading tabs are indent units.": "un signe dollar. Les tabulations de début sont des unités d'indentation.",
   "any number of nodes (arguments, statements). A placeholder used twice must match equal code.": "un nombre quelconque de nœuds (arguments, instructions). Une variable utilisée deux fois doit correspondre à un code identique.",
-  "any, rust, typescript…": "any, rust, typescript…",
   "cargo run configurations and rust-analyzer use this toolchain (PATH, RUSTUP_TOOLCHAIN).": "Les configurations d'exécution cargo et rust-analyzer utilisent cette chaîne d'outils (PATH, RUSTUP_TOOLCHAIN).",
   "chord prefix": "préfixe de séquence",
   "command line tool. Install it, then run": "en ligne de commande. Installez-le, puis exécutez",
@@ -3446,7 +3445,6 @@
   "Queued messages": "Messages en file d'attente",
   "Send now": "Envoyer maintenant",
   "Queue": "File d'attente",
-  "Reference a File (@)": "Référencer un fichier (@)",
   "Remove Image": "Retirer l'image",
   "Image too large": "Image trop volumineuse",
   "Send to Agent": "Envoyer à l'agent",
@@ -6000,7 +5998,7 @@
   "Check for language server updates": "Rechercher les mises à jour des serveurs de langage",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Une fois par jour, pour les serveurs de langage et les débogueurs installés par OpenIDEA. Chaque nouvelle version est annoncée une seule fois.",
   "Download updates automatically": "Télécharger les mises à jour automatiquement",
-  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA télécharge les archives de publication et les installe au prochain démarrage. Mettez à jour les paquets npm manuellement.",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.": "OpenIDEA télécharge les archives de publication et les installe au prochain démarrage. Mettez à jour les paquets npm manuellement. Les mises à jour de java-analyzer sont téléchargées même si cette option est désactivée.",
   "Language server updates are ready to install": "Des mises à jour de serveurs de langage sont prêtes à être installées",
   "Install All": "Tout installer",
   "Downloading the {display} update": "Téléchargement de la mise à jour de {display}",
@@ -6012,5 +6010,12 @@
   "Use small font for labels": "Utiliser une petite police pour les libellés",
   "Focus on Subtree": "Se concentrer sur le sous-arbre",
   "Reset Focus": "Réinitialiser le focus",
-  "Focused on {name}": "Focus sur {name}"
+  "Focused on {name}": "Focus sur {name}",
+  "Check for plugin updates": "Vérifier les mises à jour des plugins",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "Une fois par jour, quand OpenIDEA lit le marketplace. Les plugins révoqués sont désactivés dans tous les cas.",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "Les mises à jour téléchargées sont installées au prochain démarrage d'OpenIDEA. Celles qui demandent de nouvelles permissions attendent votre confirmation.",
+  "Plugin updates are ready to install": "Des mises à jour de plugins sont prêtes à être installées",
+  "Plugins updated": "Plugins mis à jour",
+  "Plugin updates need your confirmation": "Des mises à jour de plugins demandent votre confirmation",
+  "Download plugin updates automatically": "Télécharger automatiquement les mises à jour des plugins"
 }

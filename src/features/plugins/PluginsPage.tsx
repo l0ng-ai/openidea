@@ -80,7 +80,8 @@ import { useSettingsHeaderSlot, useSettingsPageFocus } from "@/workbench/contrib
 import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
-import { confirm } from "@/workbench/messages";
+import { confirmProgram } from "./permissionPrompt";
+import { confirmDisableDependents, toggleCheckboxEnabled } from "./toggle";
 import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
@@ -433,31 +434,6 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   );
 }
 
-/** Asks before disabling a plugin that enabled plugins need: they stop with it. */
-async function confirmDisableDependents(plugin: PluginInfo): Promise<boolean> {
-  const needing = plugin.dependents.filter((d) => d.enabled).map((d) => d.name);
-  if (needing.length === 0) return true;
-  const names = needing.join(", ");
-  return confirm({
-    title: tx("Disable plugin"),
-    message:
-      needing.length === 1
-        ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
-        : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
-    ok: tx("Disable"),
-    icon: "warning",
-  });
-}
-
-async function toggleCheckboxEnabled(plugin: PluginInfo, nextEnabled: boolean): Promise<void> {
-  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
-  if (plugin.projectOverride != null) {
-    await setPluginProjectEnabled(plugin.id, nextEnabled);
-  } else {
-    await setPluginEnabled(plugin.id, nextEnabled);
-  }
-}
-
 async function toggleEnabled(plugin: PluginInfo): Promise<void> {
   const restart = plugin.enabled && plugin.status === "failed";
   const nextEnabled = !plugin.enabled || restart;
@@ -624,18 +600,7 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
     try {
       const selected = reset ? null : await pluginsBackend().pickProgram();
       if (!reset && !selected) return;
-      const message = reset
-        ? tx("Revalidate the default executable? If it is unavailable, this permission will be revoked.")
-        : tx`Allow ${plugin.name} to run ${selected}? This is equivalent to running arbitrary code on this machine.`;
-      if (
-        !(await confirm({
-          title: tx("Approve plugin executable"),
-          message,
-          ok: tx("Allow"),
-          icon: "warning",
-        }))
-      )
-        return;
+      if (!(await confirmProgram(plugin.name, selected))) return;
       await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
       await refreshPlugins();
     } catch (e) {

@@ -139,6 +139,30 @@ describe("picking in the editor", () => {
     expect(marked(view)).toEqual([]);
   });
 
+  it("cancels when the file changes, as the calls may no longer be where they are highlighted", async () => {
+    const view = setup();
+    startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
+    await flush();
+    const paused = view.state.doc.line(2);
+    view.dispatch({ changes: { from: paused.from, insert: "    first = other(1, 2, 3)\n" } });
+    expect(useOverlays.getState().smartStep).toBeNull();
+    await flush();
+    expect(marked(view)).toEqual([]);
+    expect(key("Enter")).toBe(true); // reaches the editor again
+    expect(ipc.debugStepInTarget).not.toHaveBeenCalled();
+  });
+
+  it("goes on when another file changes, or the text stays the same", () => {
+    const view = setup();
+    const ctx = { doc: 2, path: "/p/other.py", language: "python", uiMode: null, readOnly: false };
+    const other = new EditorView({ state: EditorState.create({ extensions: [smartStepTargets(ctx)] }) });
+    views.push(other);
+    startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);
+    other.dispatch({ changes: { from: 0, insert: "x" } });
+    view.dispatch({ changes: { from: 0, to: 3, insert: "def" } });
+    expect(useOverlays.getState().smartStep).not.toBeNull();
+  });
+
   it("Escape cancels; a click on a call steps into it", async () => {
     const view = setup();
     startInlineSmartStep(3, 1, [target(1, "str(i)"), target(2, "parse(str(i))")]);

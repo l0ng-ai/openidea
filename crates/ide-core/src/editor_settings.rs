@@ -100,6 +100,8 @@ pub struct EditorAppearanceSettings {
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
+    /// The Send to Agent button at the end of a selection.
+    pub agent_selection_button: bool,
     /// Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
     /// instead of their source, as IDEA's option of the same name. View › Active
     /// Editor › Render Documentation Comments overrides this for one editor.
@@ -129,6 +131,7 @@ impl Default for EditorAppearanceSettings {
             rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
+            agent_selection_button: true,
             render_doc_comments: false,
             distraction_free_width: 80,
         }
@@ -200,6 +203,10 @@ pub struct AutoImportSettings {
     pub add_unambiguous: bool,
     pub optimize_on_the_fly: bool,
     pub imports_on_paste: ImportsOnPaste,
+    /// Python: show the import popup while the caret is on an unresolved name.
+    pub show_import_popup: bool,
+    /// Python: rank the preferred import statement first when a server offers both styles.
+    pub preferred_import_style: PreferredImportStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -209,6 +216,15 @@ pub enum ImportsOnPaste {
     Ask,
     Always,
     Never,
+}
+
+/// PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PreferredImportStyle {
+    #[default]
+    From,
+    Import,
 }
 
 /// Editor › General › Code Folding.
@@ -751,13 +767,15 @@ mod encoding_mappings_tests {
 
 #[cfg(test)]
 mod auto_import_tests {
-    use super::{AutoImportSettings, ImportsOnPaste};
+    use super::{AutoImportSettings, ImportsOnPaste, PreferredImportStyle};
 
     #[test]
     fn imports_on_paste_defaults_to_ask_for_existing_settings() {
         let settings: AutoImportSettings = serde_json::from_str(r#"{"addUnambiguous":true}"#).unwrap();
         assert!(settings.add_unambiguous);
         assert_eq!(settings.imports_on_paste, ImportsOnPaste::Ask);
+        assert!(!settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::From);
     }
 
     #[test]
@@ -767,6 +785,20 @@ mod auto_import_tests {
             let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["importsOnPaste"], mode);
         }
+    }
+
+    #[test]
+    fn python_import_popup_options_round_trip() {
+        let json = serde_json::json!({ "showImportPopup": true, "preferredImportStyle": "import" });
+        let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
+        assert!(settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::Import);
+        let out = serde_json::to_value(settings).unwrap();
+        assert_eq!(out["showImportPopup"], true);
+        assert_eq!(out["preferredImportStyle"], "import");
+        let default_style: AutoImportSettings =
+            serde_json::from_value(serde_json::json!({ "preferredImportStyle": "from" })).unwrap();
+        assert_eq!(default_style.preferred_import_style, PreferredImportStyle::From);
     }
 }
 

@@ -15,6 +15,7 @@ import {
   useLiveTemplates,
 } from "../live/store";
 import { BUILTIN_IDS } from "../live/builtins";
+import { ContextPicker } from "./ContextPicker";
 import { TemplateFunctionsHint, TemplateVariablesTable } from "./TemplateVariables";
 import styles from "./Settings.module.css";
 import { tx } from "@/platform/i18n";
@@ -332,13 +333,10 @@ function TemplateEditor({
         <span className={styles.label}>
           <T>Contexts</T>
         </span>
-        <Input
-          className={styles.grow}
-          mono
-          value={t.contexts.join(", ")}
-          onChange={(e) => update({ contexts: e.target.value.split(/[,\s]+/).filter(Boolean) })}
-          placeholder="any, rust, typescript…"
-          aria-label="Contexts"
+        <ContextPicker
+          contexts={t.contexts}
+          onChange={(contexts) => update({ contexts })}
+          disabled={!!t.pluginOrigin}
         />
       </div>
       <div className={styles.row}>

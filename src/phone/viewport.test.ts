@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { applyPhoneZoom, resetPhoneZoomForTests } from "@/platform/zoom";
 import { installPhoneViewport } from "./viewport";
 
 it("fills the safe areas at startup and restores them after the keyboard closes", () => {
@@ -87,6 +88,40 @@ it.each(["input", "shadow textarea"])("fits the iOS keyboard accessory for a foc
   } finally {
     uninstall();
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("compensates viewport and keyboard heights when Android CSS zoom is active", () => {
+  const viewport = Object.assign(new EventTarget(), { height: 852 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("screen", { width: 393, height: 852 });
+  vi.stubGlobal("innerWidth", 393);
+  vi.stubGlobal("innerHeight", 852);
+  const root = document.documentElement;
+  resetPhoneZoomForTests();
+  const uninstall = installPhoneViewport();
+  try {
+    expect(root.style.height).toBe("100vh");
+    applyPhoneZoom(125, root);
+    expect(root.style.height).toBe("100%");
+    expect(root.style.getPropertyValue("--visible-height")).toBe("100%");
+
+    viewport.height = 500;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root.style.height).toBe("400px");
+    expect(root.style.getPropertyValue("--visible-height")).toBe("400px");
+
+    viewport.height = 852;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root.style.height).toBe("100%");
+
+    applyPhoneZoom(100, root);
+    expect(root.style.height).toBe("100vh");
+  } finally {
+    applyPhoneZoom(100, root);
+    resetPhoneZoomForTests();
+    uninstall();
     vi.unstubAllGlobals();
   }
 });

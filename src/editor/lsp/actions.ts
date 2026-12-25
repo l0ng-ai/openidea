@@ -32,6 +32,7 @@ import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
 import { findUsagesInFile, gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
+import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
@@ -471,9 +472,15 @@ export function registerLspActions(): () => void {
         keywords: ["type declaration", "preview"],
       },
     ),
-    editorAction("code.showIntentions", "Show Context Actions", "Code", showIntentions, {
-      keywords: ["intention", "quick fix", "lightbulb"],
-    }),
+    editorAction(
+      "code.showIntentions",
+      "Show Context Actions",
+      "Code",
+      (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
+      {
+        keywords: ["intention", "quick fix", "lightbulb"],
+      },
+    ),
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
@@ -633,6 +640,7 @@ export function registerLspActions(): () => void {
       (v) =>
         runKindAction(v, "", {
           predicate: isGenerateAction,
+          range: languageSemantics(docOf(v)?.language)?.generateRange,
           none: "Nothing to generate here",
           label: tx("Generate"),
           compact: true,

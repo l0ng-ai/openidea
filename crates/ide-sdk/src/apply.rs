@@ -474,6 +474,27 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
         .unwrap_or_else(|| name.into())
 }
 
+/// The launcher for a run configuration whose command names a Gradle wrapper that can't start:
+/// `*.jar` rules in `.gitignore` often leave `gradle-wrapper.jar` out of a repository. `None` keeps
+/// the configuration's own command line, so the wrapper runs or its error names the missing jar.
+fn launcher_for_jarless_wrapper(root: &Path, build_dir: &Path, command: &str, s: &Settings) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if !is_wrapper(path.file_name().and_then(|n| n.to_str())) {
+        return None;
+    }
+    let wrapper = if path.is_absolute() { path.to_path_buf() } else { build_dir.join(path) };
+    if wrapper.parent().is_some_and(|dir| dir.join("gradle/wrapper/gradle-wrapper.jar").is_file()) {
+        return None;
+    }
+    // The wrapper policy's fallback; a wrapper again means it had nothing better to run.
+    let launcher = gradle_command(root, build_dir, s);
+    (!is_wrapper(launcher.file_name().and_then(|n| n.to_str()))).then_some(launcher)
+}
+
+fn is_wrapper(name: Option<&str>) -> bool {
+    matches!(name, Some("gradlew") | Some("gradlew.bat"))
+}
+
 /// `bin/gradle` of the distribution `gradle/wrapper/gradle-wrapper.properties` names, once the
 /// wrapper has unpacked it in `<gradle_user_home>/wrapper/dists` (and marked it complete).
 fn unpacked_wrapper_distribution(build_dir: &Path, gradle_user_home: &Path) -> Option<PathBuf> {
@@ -875,11 +896,11 @@ pub(crate) fn default_maven_repository_in(home: &Path) -> Option<PathBuf> {
     Some(settings_local_repository(&m2.join("settings.xml"), home).unwrap_or_else(|| m2.join("repository")))
 }
 
-/// `<localRepository>` of a Maven `settings.xml`, with `${user.home}` expanded.
+/// Use the build model's expansion but don't pass unresolved placeholders to language servers.
 fn settings_local_repository(file: &Path, home: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(file).ok()?;
     let repo = crate::java::xml_value(&crate::lombok::strip_xml_comments(&text), "localRepository")?;
-    let repo = repo.replace("${user.home}", &home.to_string_lossy());
+    let repo = ide_core::maven_config::expand_local_repository(&repo, home);
     (!repo.is_empty() && !repo.contains("${")).then(|| PathBuf::from(repo))
 }
 
@@ -2635,6 +2656,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                 let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
                 if matches!(c.command.as_str(), "gradle" | "gradle.bat") {
                     c.command = resolve_gradle_command(root, &build_dir, s, false).to_string_lossy().into_owned();
+                } else if let Some(launcher) = launcher_for_jarless_wrapper(root, &build_dir, &c.command, s) {
+                    c.command = launcher.to_string_lossy().into_owned();
                 }
                 let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                 apply_java_home(c, &env, java_home_is_derived(c));
@@ -3492,7 +3515,11 @@ mod maven_linkage_tests {
         std::fs::write(&settings, "<settings><localRepository>${user.home}/m2repo</localRepository></settings>")
             .unwrap();
         assert_eq!(default_maven_repository_in(home), Some(home.join("m2repo")));
-        std::fs::write(&settings, "<settings><localRepository>${env.REPO}</localRepository></settings>").unwrap();
+        std::fs::write(
+            &settings,
+            "<settings><localRepository>${env.OPENIDEA_TEST_UNSET_MAVEN_REPOSITORY}</localRepository></settings>",
+        )
+        .unwrap();
         assert_eq!(default_maven_repository_in(home), Some(home.join(".m2/repository")));
     }
 

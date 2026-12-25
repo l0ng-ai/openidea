@@ -1,5 +1,10 @@
 import { writeClipboardText } from "@/platform/clipboard";
-import { onSearchCategoriesChanged, onEndpointsChanged } from "@/workbench/contributions";
+import {
+  onSearchCategoriesChanged,
+  onEndpointsChanged,
+  useFileDecoration,
+  useSearchPlugins,
+} from "@/workbench/contributions";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { useRowHeight } from "@/ui/density";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
@@ -39,7 +44,6 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { useFileDecoration } from "@/workbench/contributions";
 import { onLibraryRootsChanged } from "@/editor/api";
 import { isClassFile } from "@/platform/classFiles";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
@@ -62,6 +66,7 @@ import {
   groupJump,
   isSectionRow,
   parseCommand,
+  pluginRows,
   stableIndex,
   topResultSettled,
   type SeRow,
@@ -147,8 +152,34 @@ export function SearchEverywhereOverlay() {
 type Selection = RowSelection & { key: string | null; anchorKey: string | null; moved: boolean };
 const INITIAL_SELECTION: Selection = { key: null, anchorKey: null, lead: -1, anchor: -1, keys: null, moved: false };
 
+type Tx = ReturnType<typeof useTx>;
+const historyTitles = new WeakMap<Tx, string>();
+
+/** The history button's title, with its shortcut labels formatted once per locale. */
+function historyTitleOf(tx: Tx): string {
+  let title = historyTitles.get(tx);
+  if (title === undefined) {
+    title = tx`Search history (${formatBinding("Alt+Up")} / ${formatBinding("Alt+Down")})`;
+    historyTitles.set(tx, title);
+  }
+  return title;
+}
+
+const assignShortcuts = new WeakMap<Tx, string>();
+
+/** The action footer's "assign a shortcut" hint, formatted once per locale. */
+function assignShortcutOf(tx: Tx): string {
+  let hint = assignShortcuts.get(tx);
+  if (hint === undefined) {
+    hint = tx`${formatBinding("Alt+Enter")} to assign a shortcut`;
+    assignShortcuts.set(tx, hint);
+  }
+  return hint;
+}
+
 function SearchEverywhereDialog() {
   const tx = useTx();
+  const historyTitle = historyTitleOf(tx);
   const rowHeight = useRowHeight(ROW);
   const [initialSize] = useState(loadSearchEverywhereSize);
   const tab = useSearchEverywhere((s) => s.tab);
@@ -167,6 +198,7 @@ function SearchEverywhereDialog() {
   const caseSensitive = useFindPopup((s) => s.caseSensitive);
   const wholeWord = useFindPopup((s) => s.wholeWord);
   const isRegex = useFindPopup((s) => s.isRegex);
+  const { plugins, ready: pluginsReady, toggle: togglePlugin } = useSearchPlugins();
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -180,6 +212,14 @@ function SearchEverywhereDialog() {
       tabs.scrollLeft = selected.offsetLeft + selected.offsetWidth - tabs.clientWidth;
   }, [tab]);
   const [debounced, setDebounced] = useState(query);
+  const [debouncedTab, setDebouncedTab] = useState(tab);
+  const immediate = tab === "actions";
+  if (debouncedTab !== tab) {
+    setDebouncedTab(tab);
+    if (!immediate && debounced !== query) setDebounced(query);
+  }
+  // The Actions tab matches local data synchronously; debouncing it only delays the result.
+  const searchedQuery = immediate ? query : debounced;
   const [extra, setExtra] = useState<Partial<Record<SectionId, number>>>({});
   const [snap, setSnap] = useState<SeSnapshot | null>(null);
   const [controller] = useState(() => new SeController(ipcDeps(ctx), setSnap));
@@ -264,10 +304,10 @@ function SearchEverywhereDialog() {
   );
 
   useEffect(() => {
-    if (query === debounced) return;
+    if (query === debounced || immediate) return;
     const t = setTimeout(() => setDebounced(query), DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [query, debounced]);
+  }, [query, debounced, immediate]);
 
   // Reset selection immediately, including while the new query is debouncing.
   const [selectionInputs, setSelectionInputs] = useState({ query, tab });
@@ -277,22 +317,28 @@ function SearchEverywhereDialog() {
   }
 
   // New query / scope: forget "Show more" and the user's selection.
-  const [prevInputs, setPrevInputs] = useState({ debounced, tab });
-  if (prevInputs.debounced !== debounced || prevInputs.tab !== tab) {
-    setPrevInputs({ debounced, tab });
+  const [prevInputs, setPrevInputs] = useState({ query: searchedQuery, tab });
+  if (prevInputs.query !== searchedQuery || prevInputs.tab !== tab) {
+    setPrevInputs({ query: searchedQuery, tab });
     setExtra({});
     setSel(INITIAL_SELECTION);
   }
 
-  // "/fi" lists scope commands instead of searching.
-  const listing = useMemo(() => {
-    const c = custom ? null : parseCommand(query);
-    return c?.kind === "list" ? c.rows : null;
-  }, [query, custom]);
-  const searchQuery = !custom && parseCommand(debounced)?.kind === "list" ? "" : debounced;
+  // "/fi" lists scope commands and "/plugins ..." lists plugins instead of searching.
+  const command = useMemo(() => (custom ? null : parseCommand(query)), [query, custom]);
+  const listing = command?.kind === "list" ? command.rows : null;
+  const pluginsMode = command?.kind === "plugins";
+  const pluginsQuery = command?.kind === "plugins" ? command.rest : "";
+  const searchedCommand = useMemo(() => (custom ? null : parseCommand(searchedQuery)), [searchedQuery, custom]);
+  const searchQuery =
+    !custom && (searchedCommand?.kind === "list" || searchedCommand?.kind === "plugins") ? "" : searchedQuery;
 
   useEffect(() => {
-    if (custom && query !== debounced) {
+    if (pluginsMode) {
+      controller.dispose();
+      return;
+    }
+    if (custom && query !== searchedQuery) {
       controller.dispose();
       return;
     }
@@ -311,7 +357,7 @@ function SearchEverywhereDialog() {
   }, [
     controller,
     query,
-    debounced,
+    searchedQuery,
     custom,
     searchQuery,
     tab,
@@ -322,6 +368,7 @@ function SearchEverywhereDialog() {
     endpointVersion,
     filesVersion,
     tabs,
+    pluginsMode,
   ]);
 
   useEffect(() => {
@@ -336,21 +383,25 @@ function SearchEverywhereDialog() {
   );
   // The All tab interleaves its sources by relevance once there is a query.
   const mix = tab === "all" ? parsed.text : undefined;
-  const rows = useMemo(
+  const rows = useMemo<SeRow[]>(
     () =>
-      listing ??
-      (snap && (!custom || (snap.tab === tab && snap.query === query))
-        ? buildRows(snap.sections, { headers: !parsed.text.trim() && !custom, mix })
-        : []),
-    [listing, snap, parsed.text, mix, custom, tab, query],
+      pluginsMode
+        ? pluginsReady
+          ? pluginRows(plugins, pluginsQuery)
+          : []
+        : (listing ??
+          (snap && (!custom || (snap.tab === tab && snap.query === query))
+            ? buildRows(snap.sections, { headers: !parsed.text.trim() && !custom, mix })
+            : [])),
+    [pluginsMode, pluginsReady, plugins, pluginsQuery, listing, snap, parsed.text, mix, custom, tab, query],
   );
   const active = stableIndex(rows, sel.key, sel.lead, sel.moved);
   const activeRow = active >= 0 ? rows[active] : undefined;
-  const current = snap && query === debounced && snap.query === debounced && snap.tab === tab;
+  const current = snap && query === searchedQuery && snap.query === searchedQuery && snap.tab === tab;
   // Enter on a visible match needn't wait for slower providers. A section can
   // still be showing the previous query until its first batch arrives.
   const fresh = current && activeRow && "section" in activeRow && !snap.sections.get(activeRow.section)?.stale;
-  const settled = current && topResultSettled(snap.sections, mix);
+  const settled = pluginsMode || (snap !== null && !!current && topResultSettled(snap.sections, mix));
   const pendingEnter = useRef<{ side: boolean } | null>(null);
   const opening = useRef(false);
 
@@ -408,17 +459,30 @@ function SearchEverywhereDialog() {
     close();
     setTimeout(fn, 0);
   };
+  const togglePluginRow = (id: string, enabled: boolean) => {
+    void togglePlugin(id, enabled).catch(() => {});
+  };
 
   const activate = (row: SeRow | undefined, side = false) => {
     if (!row) return;
     const isResult = row.kind !== "section" && row.kind !== "more" && row.kind !== "command";
-    if (isResult && !(row.kind === "action" && !row.enabled)) pushSearchHistory(tab, query);
+    if (isResult && !(row.kind === "action" && !row.enabled) && !(row.kind === "plugin" && row.busy))
+      pushSearchHistory(tab, query);
     switch (row.kind) {
       case "section":
         return;
       case "command":
-        selectSearchEverywhereTab(row.tab, { query: "" });
-        inputRef.current?.focus();
+        if (row.tab) {
+          selectSearchEverywhereTab(row.tab, { query: "" });
+          inputRef.current?.focus();
+        } else {
+          setQuery(row.name);
+          inputRef.current?.focus();
+        }
+        return;
+      case "plugin":
+        if (row.busy) return;
+        togglePluginRow(row.id, !row.enabled);
         return;
       case "more": {
         const step = tab === "all" ? MORE_STEP_ALL : MORE_STEP_TAB;
@@ -463,6 +527,10 @@ function SearchEverywhereDialog() {
   };
 
   useEffect(() => {
+    if (pluginsMode) {
+      pendingEnter.current = null;
+      return;
+    }
     const pending = pendingEnter.current;
     if (!pending || !settled) return;
     pendingEnter.current = null;
@@ -525,7 +593,9 @@ function SearchEverywhereDialog() {
 
   const openIntentions = () => {
     const row = activeRow;
-    if (!row || row.kind === "section" || row.kind === "more" || row.kind === "command") return;
+    if (!row || row.kind === "section" || row.kind === "more" || row.kind === "command" || row.kind === "plugin") {
+      return;
+    }
     if (row.kind === "action") return row.run ? undefined : assignShortcut(row.id);
     const anchor = listRef.current?.querySelector('[data-lead="true"]') ?? inputRef.current;
     if (!anchor) return;
@@ -559,6 +629,13 @@ function SearchEverywhereDialog() {
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (pluginsMode) {
+        if (!e.altKey && !e.shiftKey && !hasPrimaryModifier(e)) {
+          pendingEnter.current = null;
+          activate(activeRow);
+        }
+        return;
+      }
       if (e.altKey) openIntentions();
       else if (hasPrimaryModifier(e) && tab === "text")
         closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
@@ -593,22 +670,26 @@ function SearchEverywhereDialog() {
   };
 
   // While a query is typed the list keeps a minimum height so the popup doesn't jump with every keystroke.
-  const minList = parsed.text.trim() && !listing ? MIN_LIST_ROWS * rowHeight : 0;
+  const minList = parsed.text.trim() && !listing && !pluginsMode ? MIN_LIST_ROWS * rowHeight : 0;
   const listHeight = Math.max(minList, rows.length * rowHeight);
   const previewTarget = previewOf(activeRow);
+  const previewShown = preview && rows.length > 0 && !pluginsMode;
   const emptyQuery = !parsed.text.trim();
-  const showEmpty = !rows.length && snap && !snap.loading && (!emptyQuery || tab !== "all");
+  const showEmpty = !pluginsMode && !rows.length && snap !== null && !snap.loading && (!emptyQuery || tab !== "all");
+  const pluginEmpty = pluginsMode && !rows.length;
+  const emptyShown = showEmpty || pluginEmpty;
   // Nothing in the project: retry everywhere (IDEA), unless the user picked the scope.
   const nothingInProject =
     !custom &&
-    !!showEmpty &&
+    !pluginsMode &&
+    showEmpty &&
     tab !== "actions" &&
     !emptyQuery &&
     !listing &&
     !includeNonProject &&
-    query === debounced &&
-    snap.query === searchQuery &&
-    snap.tab === tab;
+    query === searchedQuery &&
+    snap?.query === searchQuery &&
+    snap?.tab === tab;
   useEffect(() => {
     if (nothingInProject) widenSearchEverywhere(searchQuery);
   }, [nothingInProject, searchQuery]);
@@ -625,7 +706,9 @@ function SearchEverywhereDialog() {
       ref={listRef}
       className={styles.results}
       style={
-        rows.length && !preview && !phone ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined
+        rows.length && !previewShown && !phone
+          ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties)
+          : undefined
       }
     >
       {rows.length > 0 && (
@@ -660,19 +743,26 @@ function SearchEverywhereDialog() {
               repeat={sameFile(rows[state.index - 1], r)}
               toggleTick={toggleTick}
               onToggled={bumpToggles}
+              onTogglePlugin={togglePluginRow}
             />
           )}
         />
       )}
-      {showEmpty && (
+      {emptyShown && (
         <div className={styles.empty}>
-          {tx(
-            emptyQuery
-              ? "Type to search"
-              : custom || includeNonProject || tab === "actions"
-                ? "Nothing found"
-                : "Nothing found in project files",
-          )}
+          {pluginsMode
+            ? !pluginsReady
+              ? tx("Loading plugins")
+              : plugins.length === 0
+                ? tx("No plugins installed.")
+                : tx("Nothing found")
+            : tx(
+                emptyQuery
+                  ? "Type to search"
+                  : custom || includeNonProject || tab === "actions"
+                    ? "Nothing found"
+                    : "Nothing found in project files",
+              )}
         </div>
       )}
     </div>
@@ -780,7 +870,7 @@ function SearchEverywhereDialog() {
             type="button"
             className={styles.magnifier}
             aria-label={tx("Search history")}
-            title={tx`Search history (${formatBinding("Alt+Up")} / ${formatBinding("Alt+Down")})`}
+            title={historyTitle}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => openHistory(e.currentTarget)}
           >
@@ -840,16 +930,16 @@ function SearchEverywhereDialog() {
               />
             </div>
           )}
-          {snap?.loading && !emptyQuery && <Spinner size={14} className={styles.spinner} />}
-          {hint && (
+          {snap?.loading && !emptyQuery && !pluginsMode && <Spinner size={14} className={styles.spinner} />}
+          {hint && !pluginsMode && (
             <span className={styles.hint} aria-hidden>
               {hint}
             </span>
           )}
         </div>
       </div>
-      <div className={clsx(styles.content, preview && rows.length > 0 && styles.withPreview)}>
-        {preview && rows.length > 0 ? (
+      <div className={clsx(styles.content, previewShown && styles.withPreview)}>
+        {previewShown ? (
           <SplitGroup
             orientation="vertical"
             storageKey="openidea.search.everywhere.layout"
@@ -870,7 +960,7 @@ function SearchEverywhereDialog() {
               />
             </SplitPanel>
           </SplitGroup>
-        ) : rows.length > 0 || showEmpty ? (
+        ) : rows.length > 0 || emptyShown ? (
           results
         ) : null}
         {!rows.length && <div id="se-results" hidden />}
@@ -912,21 +1002,25 @@ function SearchEverywhereDialog() {
 
 function FooterDescription({ row }: { row: SeRow | undefined }) {
   useLibrarySourceOrigins((s) => s.version);
-  return <span className={styles.footerInfo}>{describe(row)}</span>;
+  const tx = useTx();
+  const assignShortcut = assignShortcutOf(tx);
+  return <span className={styles.footerInfo}>{describe(row, assignShortcut)}</span>;
 }
 
-function describe(row: SeRow | undefined): string {
+function describe(row: SeRow | undefined, assignShortcut: string): string {
   if (!row) return "";
   switch (row.kind) {
     case "section":
     case "more":
     case "command":
       return "";
+    case "plugin":
+      return row.description;
     case "action": {
       if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
       const text = a?.description ?? (row.category ? `${row.category} | ${row.title}` : row.title);
-      return `${text}  ·  ${translate`${formatBinding("Alt+Enter")} to assign a shortcut`}`;
+      return `${text}  ·  ${assignShortcut}`;
     }
     case "setting":
       return [...row.path, row.title].map((p) => translate(p)).join(" | ");
@@ -989,12 +1083,14 @@ function ResultRow({
   repeat,
   toggleTick,
   onToggled,
+  onTogglePlugin,
 }: {
   row: SeRow;
   active: boolean;
   repeat: boolean;
   toggleTick: number;
   onToggled: () => void;
+  onTogglePlugin: (id: string, enabled: boolean) => void;
 }) {
   const tx = useTx();
   const tone = "strong";
@@ -1076,6 +1172,32 @@ function ResultRow({
               </span>
             )
           )}
+        </span>
+      );
+    }
+    case "plugin": {
+      const label = row.enabled ? tx`Disable ${row.name}` : tx`Enable ${row.name}`;
+      return (
+        <span
+          className={clsx(styles.actionRow, row.busy && styles.disabled)}
+          aria-disabled={row.busy || undefined}
+          title={row.description || row.name}
+        >
+          <span className={styles.icon}>
+            <Icon name="plugin" size={16} />
+          </span>
+          <span className={styles.main}>
+            <HighlightedText className={styles.name} text={row.name} indices={row.nameIndices} tone={tone} />
+          </span>
+          <span className={styles.right}>{row.version}</span>
+          <span className={styles.toggle} onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.preventDefault()}>
+            <Toggle
+              checked={row.enabled}
+              disabled={row.busy}
+              aria-label={label}
+              onChange={(next) => onTogglePlugin(row.id, next)}
+            />
+          </span>
         </span>
       );
     }

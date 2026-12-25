@@ -17,6 +17,8 @@ description: "展开缩写、包围代码、使用后缀补全和 Emmet、编写
 
 内置模板覆盖 Rust、JavaScript / TypeScript、Python、Go、Java、Kotlin、PHP 和 SQL，另有几个通用模板（`todo`、`fixme`、`hack`、`date`）。**插入实时模板…** 列出在光标处适用的模板；在点号之后，它会列出适用于点号前表达式的后缀模板。默认情况下模板只在代码中展开，在注释和字符串中不会展开。
 
+模板上下文可以是语言，也可以是语言中的具体位置。在 Python 中，编辑器会区分语句位置（如行首或 `if x:` 之后）和表达式位置（如赋值、调用、装饰器或推导式内部），因此模板可以限定为 `python-statement` 或 `python-expression`；内置 Python 模板在两类位置都适用。SQL 的 `sql-statement` / `sql-query` / `sql-code`、HTTP 请求、Unity C# 脚本和程序集文件以及 JSX 也各有自己的上下文。
+
 Django 和 Jinja HTML 模板提供一组 Django 模板标签（`autoescape`、`block`、`comment`、`csrf_token`、`cycle`、`extends`、`filter`、`firstof`、`for`、`if`、`ifchanged`、`include`、`load`、`now`、`spaceless`、`static`、`templatetag`、`url`、`verbatim`、`with`）。
 
 `.http` 文件有一组 HTTP 请求模板，参见[创建请求文件](/zh/guide/http-client#创建请求文件)。
@@ -25,13 +27,15 @@ Django 和 Jinja HTML 模板提供一组 Django 模板标签（`autoescape`、`b
 
 选择 **文件 › 管理 IDE 设置 › 从 JetBrains IDE 导入设置…** 使用本机某个 IDE 的设置目录，或选择 **导入设置…** 选中导出的 `settings.zip`。导入器会读取 `templates/*.xml`，并在写入前显示导入和跳过的数量。取消不会更改现有模板。
 
-模板组、缩写、描述、`$VAR$` 正文、变量表达式/默认值和语言上下文都会保留。JetBrains 的 `alwaysStopAt="false"` 对应 **已定义时跳过**。导入使用稳定的 `jetbrains.*` id，再次导入会更新相同模板，不会替换内置模板或无关的自定义模板。
+模板组、缩写、描述、`$VAR$` 正文、变量表达式/默认值和语言上下文都会保留。JetBrains 的 `alwaysStopAt="false"` 对应 **已定义时跳过**。Python 的 `Python_Statement` 和 `Python_Expression` 会保留为 `python-statement` 和 `python-expression`，而 `Python_Class` 等其他 id 映射为 `python`。导入使用稳定的 `jetbrains.*` id，再次导入会更新相同模板，不会替换内置模板或无关的自定义模板。
 
 未知或存在歧义的上下文会被跳过，不会当作全局上下文。OpenIDEA 无法计算的宏表达式会保留为表达式文本，并在确认框中列出；导入的默认值仍会应用，否则该字段保持可编辑。XML 格式错误时会给出报告，并且不会导入该文件中的任何模板。
 
 ### 包围
 
 选中代码后按 `⌥⌘T` / `Ctrl+Alt+T`。列表最前面是该语言的包围结构（`if`、`while`、`try` 等），后面是使用了 `$SELECTION$` 的实时模板。**用实时模板包围…** 只显示后者。
+
+在 HTML、XML 和 JSX 中，**T** 用标签包围选中内容。输入标签名（结束标签会同步）和属性，再按 `⇥` / `Tab` 跳到结束标签之后。
 
 ## 后缀补全
 
@@ -42,13 +46,15 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java、Kotlin、C#、C 和 C++。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
+后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java、Kotlin、C#、C、C++ 和 PHP。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
 
 在 Go 中，`err.rr`（或 `.reterr`）检查错误并从所在函数返回它，其余返回值使用零值：`if err != nil { return 0, err }`。用在函数调用上时会先声明 `err`。`os.Open(name).varCheckError` 还会为调用的返回值声明一个变量。
 
 C# 使用 Rider 的关键字：`foreach` 遍历集合，`for` 和 `forr` 按索引循环（集合使用 `Count` 时，直接改写 `Length`），另有 `notnull`、`await`、`throw`、`switch`、`lock`、`using`、`while`、`yield`、`typeof`、`new`、`cast`、`parse`、`tryparse`、`arg` 和 `to`（赋值给变量）。
 
 C 和 C++ 另有 `while`、`do` 和 `switch`。在 C 中，`cast` 在表达式前加上类型，`var` 会让你填写变量类型。C++ 使用 Rider 的关键字：`foreach` 是基于范围的 `for`，`items.beg` 生成 `items.begin(), items.end()`（`cbeg` 对应 `cbegin` 和 `cend`），另有 `static_cast`、`dynamic_cast`、`const_cast`、`reinterpret_cast`、`forward`、`co_await`、`co_yield` 和 `co_return`。在类型之后可以使用 `new`、`make_unique` 和 `make_shared`：`Point.make_unique` 生成 `std::make_unique<Point>()`。
+
+在 PHP 中，`foreach` 和 `forek`（带键）遍历集合，`nn` 和 `null` 使用 `!== null` 和 `=== null` 比较，另有 `isset`、`empty`、`count`、`echo`、`var_dump`、`while`、`switch`、`match` 和 `throw`。`$user->getName().var` 会得到 `$name = $user->getName();`。
 
 在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。在点号之后，**插入实时模板…**（`⌘J` / `Ctrl+J`）也会列出适用于点号前表达式的后缀模板。
 
@@ -78,7 +84,12 @@ C 和 C++ 另有 `while`、`do` 和 `switch`。在 C 中，`cast` 在表达式�
     用 `$NAME$` 表示字段（同名字段会联动），`$END$` 表示最终光标位置，`$SELECTION$` 表示被包围的文本，`$$`
     表示字面量美元符号。正文中行首的 Tab 表示缩进单位。
   </Step>
-  <Step title="选择上下文">选择模板适用的语言。如果也想在注释和字符串中展开，勾选 **也在注释和字符串中展开**。</Step>
+  <Step title="选择上下文">
+    单击上下文摘要旁的 **定义**，勾选模板适用的分组：**所有位置**、语言，或更具体的位置，如 Python 的 **语句** /
+    **表达式**、SQL 的 **语句** / **查询** / **代码**、**HTTP 请求**、Unity 脚本和程序集，或 **JSX**。摘要中会显示已知
+    id；插件或功能 id 可在 **自定义上下文** 中以逗号分隔填写。如果也想在注释和字符串中展开，勾选
+    **也在注释和字符串中展开**。
+  </Step>
   <Step title="为字段设置值（可选）">
     在变量表中设置 **表达式**、**默认值**，勾选 **已定义时跳过** 可以在表达式已经算出值时跳过该字段。
   </Step>

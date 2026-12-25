@@ -58,7 +58,7 @@ Right-click a dependency for **Jump to Source** (`F4`), which opens the module's
 
 ### Reloading after changes
 
-When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own.
+When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own. A top-level project whose files and settings are the same as in one of the last ten different syncs, for example after switching back to a branch, gets the results of that sync without running Maven, and the sync output says so. Projects that depend on SNAPSHOTs from outside the project or declare version ranges always run Maven, and so does **Reload All Maven Projects**.
 
 ### Editor support in `pom.xml`
 
@@ -70,7 +70,7 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 
 | Setting                                     | What it does                                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Delegate IDE build/run actions to Maven** | Run and Debug build Maven modules with Maven (`javac`) instead of jdtls                                                                                                  |
+| **Delegate IDE build/run actions to Maven** | Run and Debug build Maven modules with Maven instead of the IDE's Java build                                                                                             |
 | **Run tests using**                         | **OpenIDEA** (default): a JUnit 5 test run from the gutter starts on jdtls' test classpath, without Maven, with the module's Surefire configuration. **Maven**: Surefire |
 | **JRE**                                     | JDK for Maven sync, builds, goals and tests                                                                                                                              |
 | **Maven home path**                         | A Maven installation to use instead of the project's `mvnw`                                                                                                              |
@@ -93,7 +93,7 @@ Builds linked in IntelliJ IDEA (`.idea/gradle.xml`) are imported too, also when 
 
 When a build script changes, the tool window shows **Build files changed since the last reload** with a **Load Gradle Changes** button.
 
-In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries.
+In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries, and one that names no entry gets a warning (the **Unresolved reference in version catalog** [inspection](/en/guide/inspections)).
 
 Convention plugins look entries up by name instead: `libs.findLibrary("spring-core")`, `findVersion`, `findBundle` and `findPlugin`. Navigation, hover and completion of the alias work there too, in Gradle scripts and in the Kotlin, Java and Groovy sources of `buildSrc` and included builds. For those sources, OpenIDEA reads the catalogs of the build that includes them, as Gradle does when the plugin is applied there.
 

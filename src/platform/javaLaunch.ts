@@ -274,11 +274,6 @@ export interface JavaPreparation {
   saveAll?: () => Promise<void>;
   /** Follows the build while it runs (status bar, Build tool window); see `followLaunchBuild`. */
   build?: JavaBuildFollower;
-  /**
-   * A debug launch: a module the Java language server serves is compiled by it, whose classes
-   * java-debug's HotSwap reloads, instead of the IDE's Java build.
-   */
-  debug?: boolean;
   /** Adds Maven's `provided` dependencies, for a tool that reads the sources. */
   includeProvided?: boolean;
 }
@@ -296,13 +291,12 @@ export async function resolveJavaLaunch(
   policy: BuildPolicy,
   request: RequestId,
   build?: JavaBuildFollower,
-  debug = false,
   includeProvided = false,
 ): Promise<JavaLaunchInfo> {
   const channel = new Channel<BuildEvent>();
   channel.onmessage = (e) => build?.onEvent(e);
   try {
-    const info = await call(commands.javaResolveLaunch(module, test, debug, policy, request, includeProvided, channel));
+    const info = await call(commands.javaResolveLaunch(module, test, policy, request, includeProvided, channel));
     build?.finish(info.build === "failed" ? "failed" : info.build === "cancelled" ? "cancelled" : "success");
     return info;
   } catch (e) {
@@ -336,7 +330,6 @@ export async function prepareJavaLaunch(config: RunConfig, preparation: JavaPrep
     policy,
     preparation.request,
     preparation.build,
-    preparation.debug,
     preparation.includeProvided || (config.kind === "spring-boot" && parsed.classpath === "runtime"),
   ).catch((error: unknown) => {
     if (error instanceof IpcError && error.data?.type === "javaBuildProblems") {

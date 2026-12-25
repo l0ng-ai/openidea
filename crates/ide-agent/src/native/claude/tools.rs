@@ -14,10 +14,20 @@ pub(super) fn is_plan(name: &str) -> bool {
 }
 
 /// The fields of a `tool_call` for a use of tool `name` with `input`.
+#[cfg(test)]
 pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
+    call_fields_in(name, input, cwd, cwd)
+}
+
+/// Like [`call_fields`], resolving relative tool paths against `active_cwd` (for example after
+/// `EnterWorktree`) while formatting titles relative to `display_cwd`.
+pub(super) fn call_fields_in(name: &str, input: &Value, display_cwd: &Path, active_cwd: &Path) -> Value {
     let s = |k: &str| input.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
-    let path = s("file_path").or_else(|| s("notebook_path")).or_else(|| s("path"));
-    let shown = path.map(|p| display_path(p, cwd));
+    let path = s("file_path")
+        .or_else(|| s("notebook_path"))
+        .or_else(|| s("path"))
+        .map(|p| resolve_tool_path(p, display_cwd, active_cwd));
+    let shown = path.as_deref().map(|p| display_path(p, display_cwd));
     let (title, kind) = match name {
         "Bash" | "PowerShell" => (s("command").map(first_line).unwrap_or_else(|| "Terminal".into()), "execute"),
         "Read" => {
@@ -38,9 +48,9 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         "Glob" => (format!("Find {}", s("pattern").unwrap_or_default()).trim_end().to_owned(), "search"),
         "Grep" => {
             let mut t = format!("grep \"{}\"", s("pattern").unwrap_or_default());
-            if let Some(p) = path {
+            if let Some(p) = path.as_deref() {
                 t.push(' ');
-                t.push_str(&display_path(p, cwd));
+                t.push_str(&display_path(p, display_cwd));
             }
             (t, "search")
         }
@@ -49,6 +59,10 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         "Agent" | "Task" => (s("description").unwrap_or("Subagent").to_owned(), "think"),
         "ExitPlanMode" => ("Ready to code?".into(), "switch_mode"),
         "EnterPlanMode" => ("Enter plan mode".into(), "switch_mode"),
+        "EnterWorktree" => {
+            (s("name").map_or_else(|| "Enter worktree".into(), |n| format!("Enter worktree {n}")), "other")
+        }
+        "ExitWorktree" => ("Exit worktree".into(), "other"),
         "Skill" => (s("skill").map_or_else(|| "Load skill".into(), |k| format!("Load skill: {k}")), "other"),
         _ => (mcp_title(name), "other"),
     };
@@ -58,7 +72,7 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         "rawInput": input,
         "_meta": { "openidea": { "attribution": tool_attribution(name, input) } },
     });
-    if let Some(p) = path
+    if let Some(p) = path.as_deref()
         && matches!(kind, "read" | "edit" | "search")
     {
         let mut loc = json!({ "path": p });
@@ -66,8 +80,10 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
             loc["line"] = json!(input.get("offset").and_then(Value::as_u64).unwrap_or(1));
         }
         out["locations"] = json!([loc]);
+    } else if matches!(name, "Grep" | "Glob") && active_cwd != display_cwd {
+        out["locations"] = json!([{ "path": active_cwd.to_string_lossy() }]);
     }
-    let content = input_content(name, input);
+    let content = input_content_in(name, input, display_cwd, active_cwd);
     if !content.is_empty() {
         out["content"] = Value::Array(content);
     }
@@ -112,6 +128,8 @@ fn tool_attribution(name: &str, input: &Value) -> Value {
             | "WebSearch"
             | "ExitPlanMode"
             | "EnterPlanMode"
+            | "EnterWorktree"
+            | "ExitWorktree"
     ) {
         "builtin"
     } else {
@@ -124,27 +142,60 @@ fn tool_attribution(name: &str, input: &Value) -> Value {
     })
 }
 
+pub(super) fn is_abs_path_str(path: &str) -> bool {
+    Path::new(path).is_absolute()
+        || path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (path.len() >= 3
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+            && matches!(path.as_bytes()[2], b'/' | b'\\'))
+}
+
+fn resolve_tool_path(path: &str, display_cwd: &Path, active_cwd: &Path) -> String {
+    if is_abs_path_str(path) {
+        return path.to_owned();
+    }
+    let norm = path.replace('\\', "/");
+    if crate::worktree::claude_worktree_rel_root(&norm).is_some() {
+        return crate::worktree::resolve_tool_path(Some(display_cwd), active_cwd, Path::new(path))
+            .to_string_lossy()
+            .into_owned();
+    }
+    if active_cwd == display_cwd {
+        return path.to_owned();
+    }
+    crate::worktree::resolve_tool_path(Some(display_cwd), active_cwd, Path::new(path)).to_string_lossy().into_owned()
+}
+
 /// What the input itself shows: an edit's change, a fetch prompt, a plan.
-fn input_content(name: &str, input: &Value) -> Vec<Value> {
+fn input_content_in(name: &str, input: &Value, display_cwd: &Path, active_cwd: &Path) -> Vec<Value> {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
     match name {
         "Edit" => match s("file_path") {
-            Some(p) => vec![diff(p, s("old_string"), s("new_string").unwrap_or_default())],
+            Some(p) => {
+                let p = resolve_tool_path(p, display_cwd, active_cwd);
+                vec![diff(&p, s("old_string"), s("new_string").unwrap_or_default())]
+            }
             None => Vec::new(),
         },
         "MultiEdit" => {
             let Some(p) = s("file_path") else { return Vec::new() };
+            let p = resolve_tool_path(p, display_cwd, active_cwd);
             let edits = input.get("edits").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             edits
                 .iter()
                 .map(|e| {
                     let field = |k: &str| e.get(k).and_then(Value::as_str);
-                    diff(p, field("old_string"), field("new_string").unwrap_or_default())
+                    diff(&p, field("old_string"), field("new_string").unwrap_or_default())
                 })
                 .collect()
         }
         "Write" => match (s("file_path"), s("content")) {
-            (Some(p), Some(c)) => vec![diff(p, None, c)],
+            (Some(p), Some(c)) => {
+                let p = resolve_tool_path(p, display_cwd, active_cwd);
+                vec![diff(&p, None, c)]
+            }
             _ => Vec::new(),
         },
         "ExitPlanMode" => s("plan").map(|p| vec![text(p)]).unwrap_or_default(),
@@ -168,13 +219,26 @@ fn structured_patch(result: &Value) -> Option<String> {
 
 /// The `tool_call_update` fields that finish a call: status and what it produced.
 /// `structured` is the message's `tool_use_result`.
+#[cfg(test)]
 pub(super) fn result_fields(name: &str, input: &Value, block: &Value, structured: Option<&Value>) -> Value {
+    let empty = Path::new("");
+    result_fields_in(name, input, block, structured, empty, empty)
+}
+
+pub(super) fn result_fields_in(
+    name: &str,
+    input: &Value,
+    block: &Value,
+    structured: Option<&Value>,
+    display_cwd: &Path,
+    active_cwd: &Path,
+) -> Value {
     let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
     let mut content = Vec::new();
     match name {
         "Edit" | "MultiEdit" | "Write" if !failed => {
             // The final change: a write that replaced a file shows what it replaced.
-            content = input_content(name, input);
+            content = input_content_in(name, input, display_cwd, active_cwd);
             if name == "Write"
                 && let (Some(old), Some(c)) =
                     (structured.and_then(|s| s.get("originalFile")).and_then(Value::as_str), content.first_mut())

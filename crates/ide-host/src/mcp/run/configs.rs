@@ -137,10 +137,24 @@ main methods, or other executable entry points where the IDE shows a Run gutter 
 `runPoints`; use the returned line numbers with `execute_run_configuration` to run from code.
 In OpenIDEA the configurations are the saved ones and those detected from the build files (package.json scripts, \
 Cargo targets, Gradle/Maven tasks, Go, Python, Makefile…); `description` is the configuration type and `commandLine` \
-the whole command. Run points are found in Rust, JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest) files.",
+the whole command. Run points are found in Rust, JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest) files, \
+and, with the project open in a window, in Java, Kotlin, Scala and Groovy files.",
         |call| async move {
             let configs = own_configs(&call, &load_configs(&call).await?);
             if let Some(file) = call.opt_str("filePath")? {
+                if let Some(found) = window_run_points(&call, &file, None).await? {
+                    let points: Vec<Value> = found
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "line": p.line,
+                                "description": format!("Run '{}'", p.config.name),
+                                "elementText": p.element_text,
+                            })
+                        })
+                        .collect();
+                    return Output::json(json!({ "filePath": file, "runPoints": points }));
+                }
                 let points = scan_file(&call, &file, move |root, rel, text| {
                     let mut points: Vec<Value> = Vec::new();
                     let mut lines = std::collections::HashSet::new();
@@ -223,6 +237,40 @@ pub(crate) fn execution_target(
     }
 }
 
+/// A run point the project window found.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowRunPoint {
+    /// 1-based.
+    line: u32,
+    element_text: String,
+    config: RunConfig,
+}
+
+/// The run points of a JVM file, which only the editor's parser finds: all of them, or the one
+/// at `line` (1-based). `None` for another language or without a window.
+async fn window_run_points(call: &Call, file: &str, line: Option<u32>) -> IdeResult<Option<Vec<WindowRunPoint>>> {
+    let path = call.resolve_inside(file)?;
+    let jvm = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e, "java" | "kt" | "kts" | "scala" | "groovy"));
+    if !jvm || !call.has_window() {
+        return Ok(None);
+    }
+    let text = scan_file(call, file, |_, _, text| Ok(text.to_owned())).await?;
+    if text.len() > targets::MAX_SCAN {
+        return Ok(Some(Vec::new()));
+    }
+    let request = ide_core::event::McpUiRequest::RunPoints { path: path.into(), text, line };
+    let answer = tokio::time::timeout(Duration::from_secs(15), call.ask_value(request))
+        .await
+        .map_err(|_| IdeError::invalid("timed out finding the run points"))??
+        .unwrap_or_default();
+    let points = serde_json::from_str(&answer).map_err(|e| IdeError::internal(format!("run points: {e}")))?;
+    Ok(Some(points))
+}
+
 /// The temporary configuration of the run point at `file:line` (1-based): the innermost target
 /// enclosing that line (as JetBrains walks up to the enclosing test), else the whole file's
 /// (its tests, its main function).
@@ -233,6 +281,12 @@ pub(crate) async fn config_from_code_location(
     line: i64,
 ) -> IdeResult<RunConfig> {
     let file_name = file.to_owned();
+    if let Ok(at) = u32::try_from(line)
+        && at > 0
+        && let Some(points) = window_run_points(call, file, Some(at)).await?
+    {
+        return points.into_iter().next().map(|p| p.config).ok_or_else(|| no_run_point(file, line));
+    }
     scan_file(call, file, move |root, rel, text| {
         if line < 1 {
             return Err(IdeError::invalid(format!("Line number must be >= 1, got: {line}")));
@@ -245,14 +299,16 @@ pub(crate) async fn config_from_code_location(
             .iter()
             .find_map(|t| targets::target_config(root, t, rel, &configs, text))
             .or_else(|| targets::context_config(root, rel, &configs, text))
-            .ok_or_else(|| {
-                IdeError::not_found(format!(
-                    "No run configuration could be created from {file_name}:{line}. Use get_run_configurations with \
-filePath to find valid run locations."
-                ))
-            })
+            .ok_or_else(|| no_run_point(&file_name, line))
     })
     .await
+}
+
+fn no_run_point(file: &str, line: i64) -> IdeError {
+    IdeError::not_found(format!(
+        "No run configuration could be created from {file}:{line}. Use get_run_configurations with filePath to find \
+valid run locations."
+    ))
 }
 
 /// Applies the one-off overrides (JetBrains' `prepareRunConfigurationForExecution`): a missing or
@@ -287,7 +343,7 @@ workingDirectory, envs).",
                 config.command = format!("{} {}", config.command.trim(), args.trim());
             }
         } else {
-            config.args = words;
+            config.args = super::program_args::with_program_args(&config.command, &config.args, words);
         }
     }
     if let Some(dir) = cwd {
@@ -533,9 +589,11 @@ async fn run_to_end(call: &Call, config: RunConfig, errors: &mut BuildErrors) ->
 const JVM_APPLICATION_KINDS: [&str; 2] = ["application", "spring-boot"];
 const CLASSPATH: &str = "${classpath}";
 const TEST_CLASSPATH: &str = "${testClasspath}";
+/// The main class of OpenIDEA's JUnit runner (`JUNIT_RUNNER_MAIN` in the UI).
+pub(super) const JUNIT_RUNNER: &str = "ai.openidea.junit.Runner";
 
 /// `java` options whose value is the next argument (`parseJavaArgs` in the UI).
-const JAVA_OPTIONS_WITH_VALUE: [&str; 13] = [
+pub(super) const JAVA_OPTIONS_WITH_VALUE: [&str; 13] = [
     "-cp",
     "-classpath",
     "--class-path",
@@ -665,12 +723,11 @@ pub(crate) async fn resolve_jvm_application(
     let policy = config.extras.build_policy.unwrap_or_default();
     let cancel = ide_core::CancellationToken::new();
     let host = call.host();
-    let info = crate::ops::java::resolve_launch(
+    let mut info = crate::ops::java::resolve_launch(
         &host,
         call.window(),
         std::path::PathBuf::from(&module),
         test == Some(true),
-        false,
         policy,
         config.kind == "spring-boot" && test == Some(false),
         &cancel,
@@ -699,7 +756,23 @@ pub(crate) async fn resolve_jvm_application(
     if test.is_some() && info.class_paths.is_empty() {
         return Ok(Err("The classpath is empty: is the module imported by the Java language server?".to_owned()));
     }
-    let args = resolved_java_args(&config.args, &info);
+    // JUnit tests: the runner joins the classpath, and the JVM gets what Surefire would give its
+    // fork, under the configuration's own settings (`prepareJavaLaunch` in the UI).
+    let mut vm_args = Vec::new();
+    if main == JUNIT_RUNNER {
+        let junit =
+            crate::ops::java::java_junit_runner(&host, call.window(), module.clone().into(), info.class_paths).await?;
+        info.class_paths = junit.class_paths;
+        vm_args = junit.vm_args;
+        for (name, value) in junit.env {
+            config.env.entry(name).or_insert(value);
+        }
+        if let Some(dir) = junit.working_directory {
+            config.cwd = Some(std::path::PathBuf::from(dir).into());
+        }
+    }
+    let mut args = vm_args;
+    args.extend(resolved_java_args(&config.args, &info));
     let command = match (&info.java_exec, config.command.as_str()) {
         (Some(exec), "java") => exec.clone(),
         _ => config.command.clone(),
@@ -909,8 +982,8 @@ Behavior:
 - `fullOutputPath` points to a temp file with the full raw output and may continue growing while the process is alive.
 
 Returns the execution result including current output snapshot, optional exit code, and optional `fullOutputPath`.
-In OpenIDEA the user is asked first for every call; `programArguments` replace the configuration's \
-arguments (appended to a command that is one shell line, such as `npm run dev`); the run appears in the Run tool \
+In OpenIDEA the user is asked first for every call; `programArguments` replace the program's own \
+arguments and keep what it runs (the main class and VM options of `java`, the script of `python`, `npm run dev`); the run appears in the Run tool \
 window like a run the user started, with its console and Stop; while it is still running, the result carries `runId`, \
 which `stop_run` stops; output files are private and deleted after a day.",
         |call| async move {

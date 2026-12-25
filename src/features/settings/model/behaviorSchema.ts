@@ -115,6 +115,8 @@ export interface AppearanceExtras {
   treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
+  /** macOS: distance of a mouse wheel step, in percent of the system's; the backend applies it. */
+  mouseWheelSpeed: number;
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
@@ -177,6 +179,12 @@ export interface GeneralExtras {
   /** System Settings › Updates › Update channel; defaults to the running build's channel. */
   updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
+  /** System Settings › Updates › Plugins: announce newer versions of installed plugins. */
+  autoCheckPluginUpdates: boolean;
+  /** Download them without asking; they are installed the next time OpenIDEA starts. */
+  autoDownloadPluginUpdates: boolean;
+  /** System Settings: no network requests the user did not ask for. */
+  blockBackgroundRequests: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
   showWhatsNewAfterUpdate: boolean;
   /** Version the app last started with; empty on the first run. */
@@ -235,6 +243,7 @@ function validateMuted(raw: unknown): MutedNotificationValid[] {
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
 export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
+export const MOUSE_WHEEL_SPEED = { min: 10, max: 400 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -260,6 +269,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   treeStickyScroll: false,
   treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
+  mouseWheelSpeed: 100,
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
@@ -305,6 +315,9 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   updateSource: "auto",
   updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
+  autoCheckPluginUpdates: true,
+  autoDownloadPluginUpdates: false,
+  blockBackgroundRequests: false,
   showWhatsNewAfterUpdate: true,
   lastRunVersion: "",
   defaultProjectDirectory: "",
@@ -365,6 +378,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     treeStickyScroll: b("treeStickyScroll"),
     treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
+    mouseWheelSpeed: int(a.mouseWheelSpeed, d.mouseWheelSpeed, MOUSE_WHEEL_SPEED),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
@@ -466,6 +480,9 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
+    autoCheckPluginUpdates: bool(g.autoCheckPluginUpdates, d.autoCheckPluginUpdates),
+    autoDownloadPluginUpdates: bool(g.autoDownloadPluginUpdates, d.autoDownloadPluginUpdates),
+    blockBackgroundRequests: bool(g.blockBackgroundRequests, d.blockBackgroundRequests),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),
     lastRunVersion: typeof g.lastRunVersion === "string" ? g.lastRunVersion : d.lastRunVersion,
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",

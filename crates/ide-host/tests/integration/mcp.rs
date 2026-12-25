@@ -403,6 +403,96 @@ async fn restricted_projects_have_only_read_tools_and_remote_projects_explain_th
     assert!(!registry.projects().contains(&PathBuf::from("/remote/project")));
 }
 
+/// Folders outside the project that its own settings name are read once it is trusted, not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_does_not_reach_the_folders_its_settings_name() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for (file, text) in [
+        ("marker.rs", "pub fn outside_marker_symbol() {}\n"),
+        (".env", "outside_marker_symbol\n"),
+        ("pom.xml", "<project/>"),
+        ("settings.gradle", ""),
+        ("build.sbt", ""),
+    ] {
+        std::fs::write(outside.join(file), text).unwrap();
+    }
+    let folder = |file: &str| outside.join(file).to_string_lossy().replace('\\', "/");
+    for (i, settings) in [
+        format!("[projectStructure]\ncontentRoots = ['{}']\n", folder("")),
+        format!("[projectStructure]\ndependencies = ['{}']\n", folder("")),
+        format!("[languages.java.maven]\nlinkedProjects = ['{}']\n", folder("pom.xml")),
+        "[languages.java.gradle]\nlinkedProjects = ['../outside']\n".to_owned(),
+        format!("[languages.sbt]\nlinkedProjects = ['{}']\n", folder("").trim_end_matches('/')),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (window, root) = (format!("w{i}"), base.join(format!("named{i}")));
+        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        std::fs::write(root.join("inside.rs"), "pub fn inside_marker_symbol() {}\n").unwrap();
+        std::fs::write(root.join(".openidea/settings.toml"), &settings).unwrap();
+        let project = h.host.open_project(&window, &root).unwrap();
+        assert!(!project.is_trusted());
+        assert!(project.content_roots().is_empty(), "{settings}");
+        let search = |tool: &'static str| {
+            let (host, root) = (h.host.clone(), root.clone());
+            async move {
+                let args = json!({"q": "marker_symbol", "includeExcluded": tool == "search_text"});
+                tokio::task::spawn_blocking(move || {
+                    Registry::new(host).call(&root, tool, &args.to_string(), CancellationToken::new())
+                })
+                .await
+                .unwrap()
+                .map_err(|_| ())
+                .unwrap()
+            }
+        };
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && !found.contains("outside"), "{settings}: {found}");
+
+        h.host.set_project_trust(&root, true, false).await.unwrap();
+        assert_eq!(project.content_roots(), std::slice::from_ref(&outside), "{settings}");
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && found.contains("outside/marker.rs"), "{settings}: {found}");
+    }
+}
+
+/// An attached project shows in the window, but its files are not the restricted project's to search.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_searches_only_its_own_folder() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let (root, attached) = (base.join("primary"), base.join("beside"));
+    for dir in [&root, &attached] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "pub fn beside_marker() {}\n").unwrap();
+    }
+    ide_workspace::workspace::Workspace::attach(&root, "primary", vec![root.clone(), attached.clone()]).unwrap();
+    let project = h.host.open_project("primary", &root).unwrap();
+    assert_eq!(project.content_roots(), [attached]);
+    for tool in ["search_text", "search_symbol"] {
+        let mut found = String::new();
+        for _ in 0..200 {
+            let (host, root) = (h.host.clone(), root.clone());
+            found = tokio::task::spawn_blocking(move || {
+                Registry::new(host).call(&root, tool, r#"{"q":"beside_marker"}"#, CancellationToken::new())
+            })
+            .await
+            .unwrap()
+            .map_err(|_| ())
+            .unwrap();
+            if found.contains("a.rs") && !project.index.status().indexing {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(found.contains("\"a.rs\"") && !found.contains("beside/a.rs"), "{tool}: {found}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn project_path_argument_routes_to_another_open_project() {
     let h = Harness::new();
@@ -518,7 +608,15 @@ async fn project_path_of_an_attached_project_reads_and_searches_it() {
         let read = h.call_at(&attached, "read_file", json!({"file_path": "src/lib.rs"})).await.unwrap();
         assert!(read.starts_with("L1: pub fn marker_attached"), "{read}");
         let tree = at("list_directory_tree", json!({"directoryPath": "."})).await;
-        assert!(tree["tree"].as_str().unwrap().starts_with(&attached.display().to_string()), "{tree}");
+        let first_line = format!("{}/", attached.to_string_lossy().replace('\\', "/"));
+        assert_eq!(tree["tree"].as_str().unwrap().lines().next(), Some(first_line.as_str()), "{tree}");
+        assert_eq!(tree["traversedDirectory"], ".");
+        for (path, message) in
+            [("src/no/dir", "No such directory: src/no/dir"), ("src/lib.rs", "Not a directory: src/lib.rs")]
+        {
+            let error = h.call_at(&attached, "list_directory_tree", json!({"directoryPath": path})).await.unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
 
         // Paths are relative to it and the project it is attached to stays out, unless `paths` names it.
         for args in [json!({"q": "marker"}), json!({"q": "marker", "includeExcluded": true})] {
@@ -586,6 +684,40 @@ async fn project_path_of_an_attached_project_selects_its_repository() {
         assert!(diff.contains("+pub fn marker_attached"), "{diff}");
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_diff_of_a_file_reads_the_innermost_repository() {
+    let h = Harness::new();
+    // Ignored by the outer repository, which has no diff for anything in it.
+    let nested = h.root.join("ignored/nested");
+    repository_with(&h.root, &[]);
+    repository_with(&nested, &[("a.txt", "one\n"), ("gone.txt", "gone\n"), ("dir/b.txt", "below\n")]);
+    for dir in [&h.root, &nested] {
+        for args in
+            [&["add", "."][..], &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "a"]]
+        {
+            assert!(std::process::Command::new("git").current_dir(dir).args(args).status().unwrap().success());
+        }
+    }
+    std::fs::write(h.root.join("src/a.txt"), "outer\n").unwrap();
+    std::fs::write(nested.join("a.txt"), "two\n").unwrap();
+    std::fs::remove_file(nested.join("gone.txt")).unwrap();
+    std::fs::remove_dir_all(nested.join("dir")).unwrap();
+
+    for (file, change) in [("a.txt", "+two"), ("gone.txt", "-gone"), ("dir/b.txt", "-below")] {
+        let diff = h.call("git_diff", json!({"filePath": format!("ignored/nested/{file}")})).await;
+        assert!(diff.contains(change) && diff.matches("diff --git").count() == 1, "{file}: {diff}");
+    }
+
+    // The project's own repository without a file, and the one asked for with it.
+    let outer = h.call("git_diff", json!({})).await;
+    assert!(outer.contains("+outer") && !outer.contains("+two"), "{outer}");
+    let named = json!({"repositoryPathRelativeToProject": ".", "filePath": "ignored/nested/a.txt"});
+    assert_eq!(h.call("git_diff", named).await, "");
+    let elsewhere = json!({"repositoryPathRelativeToProject": "ignored/nested", "filePath": "src/a.txt"});
+    let refused = h.error("git_diff", elsewhere).await;
+    assert!(refused.contains("outside the repository"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -801,6 +933,32 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
         std::os::unix::fs::symlink(h.tmp.path(), h.root.join("escape")).unwrap();
         assert!(h.error("create_new_file", json!({"pathInProject":"escape/outside.txt"})).await.contains("outside"));
     }
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn patches_take_absolute_windows_paths_and_keep_the_project_boundary() {
+    let h = Harness::new();
+    h.trust().await;
+    let base = h.root.parent().unwrap().to_path_buf();
+    for dir in [&base.join("restricted"), &h.root.join("nested"), &h.root.join(".git")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "old\n").unwrap();
+    }
+    let root = h.root.display().to_string();
+    for (path, expected) in [
+        ("nested\\notes.txt", "1 out of 1"),
+        ("..\\restricted\\notes.txt", "outside"),
+        ("nested\\..\\.git\\notes.txt", "VCS metadata"),
+    ] {
+        let patch = format!("*** Begin Patch\n*** Update File: {root}\\{path}\n-old\n+new\n*** End Patch");
+        let output = h.call("apply_patch", json!({ "input": patch })).await;
+        assert!(output.contains(expected), "{path}: {output}");
+    }
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert!(read(&h.root.join("nested/notes.txt")).starts_with("new"));
+    assert_eq!(read(&base.join("restricted/notes.txt")), "old\n");
+    assert_eq!(read(&h.root.join(".git/notes.txt")), "old\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1710,9 +1868,7 @@ async fn rust_references_and_rename_through_mcp() {
         .unwrap();
         if let Ok(result) = result {
             let refs: Value = serde_json::from_str(&result).unwrap();
-            if refs["locations"].as_array().is_some_and(|locations| {
-                locations.iter().any(|l| l["path"].as_str().is_some_and(|p| p.ends_with("main.rs")))
-            }) {
+            if refs["items"].as_array().unwrap().iter().any(|i| i["filePath"] == "src/main.rs") {
                 break;
             }
         }
@@ -2311,6 +2467,7 @@ async fn call_hierarchy_rejects_an_unknown_direction() {
 const LIB_RS: &str = "pub fn price(cents: u64) -> u64 {\n    double(cents)\n}\nfn double(v: u64) -> u64 { v * 2 }\n";
 const MAIN_RS: &str = "fn main() {\n    let a = price(1);\n    show(a);\n}\nfn show(v: u64) {}\n";
 const C_RS: &str = "fn helper() {\n    price(2);\n}\n";
+const PORT_GO: &str = "package a\n\nvar port = 1\n\nfunc f() { port = port }\n";
 const LIBRARY_URI: &str = "jar:file:///lib.jar!/Caller.class";
 
 /// A language server for Rust navigation and hierarchy requests.
@@ -2372,6 +2529,20 @@ impl CallServer {
             .collect();
         json!({key: self.item(name), "fromRanges": sites})
     }
+    /// The usages of `port` in `src/port.go`, of `price` elsewhere.
+    fn references(&self, p: &Value) -> Value {
+        let at = |uri: String, line: u32, from: u32, to: u32| json!({"uri":uri,"range":{"start":{"line":line,"character":from},"end":{"line":line,"character":to}}});
+        let go = self.uri("src/port.go");
+        if p["textDocument"]["uri"] == go {
+            return json!([at(go.clone(), 4, 18, 22), at(go.clone(), 4, 11, 15), at(LIBRARY_URI.into(), 2, 8, 12)]);
+        }
+        json!([
+            at(self.uri("src/main.rs"), 1, 12, 17),
+            at(LIBRARY_URI.into(), 2, 8, 13),
+            at(self.uri("src/lib.rs"), 0, 7, 12),
+            at(self.uri("other/c.rs"), 1, 4, 9),
+        ])
+    }
     /// The item named at `p`: on a declaration's name or on a call.
     fn prepare(&self, p: &Value) -> Value {
         let uri = p["textDocument"]["uri"].as_str().unwrap();
@@ -2404,6 +2575,7 @@ impl ide_jsonrpc::Handler for CallServer {
                 "typeHierarchyProvider": self.type_hierarchy,
                 "implementationProvider": true,
                 "referencesProvider": true,
+                "documentHighlightProvider": true,
                 "renameProvider": true,
                 "hoverProvider": true,
                 "documentSymbolProvider": true,
@@ -2443,6 +2615,11 @@ impl ide_jsonrpc::Handler for CallServer {
                 Value::Array(locations)
             }
             "textDocument/implementation" if p["position"] == json!({"line":0,"character":2}) => self.wait_for_cancel(),
+            "textDocument/references" => self.references(&p),
+            "textDocument/documentHighlight" if p["textDocument"]["uri"] == self.uri("src/port.go") => {
+                let at = |from: u32, kind: u32| json!({"kind":kind,"range":{"start":{"line":4,"character":from},"end":{"line":4,"character":from + 4}}});
+                json!([at(11, 3), at(18, 2)])
+            }
             "textDocument/prepareTypeHierarchy" => {
                 if p["textDocument"]["uri"] == self.uri("src/lib.rs") {
                     if p["position"]["line"] != 0 {
@@ -2573,9 +2750,54 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
     let cfg: ide_language::LanguageServerConfig =
         toml::from_str(&format!("name='calls'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'")).unwrap();
     h.host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |language, _| {
-        if language.as_str() == "rust" { vec![cfg.clone()] } else { Vec::new() }
+        if matches!(language.as_str(), "rust" | "go") { vec![cfg.clone()] } else { Vec::new() }
     }));
     (h, accept, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_are_items_with_relative_paths_and_their_lines() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let mut args = json!({"filePath":"src/lib.rs","line":1,"column":8});
+    let library = json!({"filePath":LIBRARY_URI,"startLine":3,"startColumn":9,"endLine":3,"endColumn":14});
+    let helper = json!({"filePath":"other/c.rs","startLine":2,"startColumn":5,"endLine":2,"endColumn":10,
+        "lineText":"    price(2);"});
+    let declaration = json!({"filePath":"src/lib.rs","startLine":1,"startColumn":8,"endLine":1,"endColumn":13,
+        "lineText":"pub fn price(cents: u64) -> u64 {"});
+    let main = json!({"filePath":"src/main.rs","startLine":2,"startColumn":13,"endLine":2,"endColumn":18,
+        "lineText":"    let a = price(1);"});
+    assert_eq!(
+        h.json("find_references", args.clone()).await,
+        json!({"total":4,"items":[library, helper, declaration, main]})
+    );
+    args["paths"] = json!(["!other/"]);
+    assert_eq!(h.json("find_references", args.clone()).await, json!({"total":3,"items":[library, declaration, main]}));
+    args["paths"] = json!(["src/"]);
+    args["limit"] = json!(1);
+    assert_eq!(
+        h.json("find_references", args.clone()).await,
+        json!({"total":2,"more":true,"nextOffset":1,"items":[declaration]})
+    );
+    args["offset"] = json!(1);
+    assert_eq!(h.json("find_references", args).await, json!({"total":2,"items":[main]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_say_which_usages_read_and_which_write() {
+    let (h, _server) = call_hierarchy_harness().await;
+    std::fs::write(h.root.join("src/port.go"), PORT_GO).unwrap();
+    let found = h.json("find_references", json!({"filePath":"src/port.go","line":3,"column":5})).await;
+    let line = "func f() { port = port }";
+    assert_eq!(
+        found,
+        json!({"total":3,"items":[
+            {"filePath":LIBRARY_URI,"startLine":3,"startColumn":9,"endLine":3,"endColumn":13},
+            {"filePath":"src/port.go","startLine":5,"startColumn":12,"endLine":5,"endColumn":16,
+                "lineText":line,"access":"write"},
+            {"filePath":"src/port.go","startLine":5,"startColumn":19,"endLine":5,"endColumn":23,
+                "lineText":line,"access":"read"},
+        ]})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5478,4 +5700,31 @@ async fn automation_tools_are_gated_by_session_context_in_tools_list() {
     assert!(external_tools.iter().any(|t| t.name == "save_automation"));
     assert!(external_tools.iter().any(|t| t.name == "control_automation"));
     assert!(!registry.tools_without_project().iter().any(|t| t.name == "schedule_next_run"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_run_points_come_from_the_window() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("App.java"), "class App {\n  public static void main(String[] a) {}\n}\n").unwrap();
+    // Without a window there is no parser for Java.
+    let none = h.json("get_run_configurations", json!({"filePath": "App.java"})).await;
+    assert_eq!(none["runPoints"], json!([]));
+    h.host.mcp_requests.set_ready("main", true);
+    let answer = json!([{"line": 2, "elementText": "main", "config": {
+        "id": "app", "name": "App", "kind": "application", "command": "java",
+        "args": ["-cp", "${classpath}", "App"], "cwd": null, "env": {}, "detected": true, "isTest": false,
+        "debugAdapter": "java-debug",
+    }}]);
+    let call = h.json("get_run_configurations", json!({"filePath": "App.java"}));
+    let window = async {
+        let (id, request) = h.request_in("main").await;
+        h.host.mcp_requests.answer_with("main", id, true, None, Some(answer.to_string())).unwrap();
+        request
+    };
+    let (found, request) = tokio::join!(call, window);
+    assert_eq!(found["runPoints"], json!([{"line": 2, "description": "Run 'App'", "elementText": "main"}]));
+    let McpUiRequest::RunPoints { text, line, .. } = request else { panic!("not a run points request") };
+    assert!(text.contains("class App"));
+    assert_eq!(line, None);
 }

@@ -65,6 +65,8 @@ print(json.dumps([x for x in sys.path if isinstance(x,str) and x]))";
 
 const JAVA_MANIFESTS: &[&str] =
     &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+const PYTHON_MANIFESTS: &[&str] =
+    &["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "environment.yml", ".python-version"];
 const CARGO_MANIFESTS: &[&str] = &["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"];
 const GO_MANIFESTS: &[&str] = &["go.mod", "go.sum", "go.work"];
 const RUBY_MANIFESTS: &[&str] = &["Gemfile", "Gemfile.lock", ".ruby-version", ".tool-versions", "mise.toml"];
@@ -334,12 +336,38 @@ struct FailedCargo {
 
 static FAILED_CARGO_CACHE: LazyLock<Mutex<HashMap<PathBuf, FailedCargo>>> = LazyLock::new(Default::default);
 
-type JavaScanKey = (PathBuf, Vec<PathBuf>);
+/// The sources that make a folder without a manifest a project of a language: their file
+/// extensions, and how many entries are looked at to find one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SourceScan {
+    Java,
+    Python,
+}
 
-static JAVA_SOURCES_CACHE: LazyLock<Mutex<HashMap<JavaScanKey, bool>>> = LazyLock::new(Default::default);
+impl SourceScan {
+    fn accepts(self, path: &Path) -> bool {
+        let extensions: &[&str] = match self {
+            Self::Java => &["java"],
+            Self::Python => &["py", "pyw", "pyi", "ipynb"],
+        };
+        path.extension().is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Java => 4000,
+            // Scripts of a project in another language are often few.
+            Self::Python => 20_000,
+        }
+    }
+}
+
+type SourceScanKey = (SourceScan, PathBuf, Vec<PathBuf>);
+
+static SOURCES_CACHE: LazyLock<Mutex<HashMap<SourceScanKey, bool>>> = LazyLock::new(Default::default);
 
 /// Actively watched project roots (refcounted across open windows). Caches whose validity
-/// depends on filesystem notifications (`has_java_sources`, failed `cargo metadata`) are
+/// depends on filesystem notifications (`has_sources`, failed `cargo metadata`) are
 /// only populated for directories under a registered watched root and invalidated by the
 /// watcher rather than by time-based TTLs.
 static WATCHED_ROOTS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
@@ -426,10 +454,10 @@ fn clear_cargo_targets(root: &Path) {
 
 fn clear_watched_caches(root: &Path) {
     clear_cargo_targets(root);
-    JAVA_SOURCES_CACHE
+    SOURCES_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|(_, dirs), _| !dirs.iter().any(|d| d.starts_with(root) || root.starts_with(d)));
+        .retain(|(_, _, dirs), _| !dirs.iter().any(|d| d.starts_with(root) || root.starts_with(d)));
     FAILED_CARGO_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|ws, _| !ws.starts_with(root));
     CARGO_WORKSPACE_CACHE
         .lock()
@@ -441,8 +469,8 @@ fn clear_watched_caches(root: &Path) {
         .retain(|(dir, ecosystem), _| *ecosystem != "buildDependencies" || !canonical_or_owned(dir).starts_with(root));
 }
 
-fn is_java_file(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("java"))
+fn is_scanned_source(path: &Path) -> bool {
+    SourceScan::Java.accepts(path) || SourceScan::Python.accepts(path)
 }
 
 fn is_cargo_input(path: &Path) -> bool {
@@ -467,16 +495,16 @@ pub fn invalidate_watched_paths(
         clear_watched_caches(&root);
         return;
     }
-    let java_paths: Vec<PathBuf> = created
+    let source_paths: Vec<PathBuf> = created
         .iter()
-        .filter(|p| is_java_file(p) || p.is_dir())
-        .chain(modified.iter().filter(|p| is_java_file(p)))
+        .filter(|p| is_scanned_source(p) || p.is_dir())
+        .chain(modified.iter().filter(|p| is_scanned_source(p)))
         .chain(removed.iter())
         .map(|p| canonical_or_owned(p))
         .collect();
-    if !java_paths.is_empty() {
-        JAVA_SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, dirs), _| {
-            !dirs.iter().any(|dir| java_paths.iter().any(|p| dir.starts_with(p) || p.starts_with(dir)))
+    if !source_paths.is_empty() {
+        SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, dirs), _| {
+            !dirs.iter().any(|dir| source_paths.iter().any(|p| dir.starts_with(p) || p.starts_with(dir)))
         });
     }
     let cargo_changed = created.iter().any(|p| is_cargo_input(p) || p.is_dir())
@@ -661,8 +689,21 @@ fn tool(bin: Option<PathBuf>, name: &str) -> Option<PathBuf> {
 
 // ------------------------------------------------------------------ python
 
+/// The interpreter may come from global settings or a version pinned for the whole machine, which
+/// doesn't make a Java or Rust project a Python one.
+fn is_python_module(root: &Path, project: &Path, s: &Settings, cancel: &CancellationToken) -> bool {
+    manifests(root, PYTHON_MANIFESTS).is_some()
+        || crate::discover::project_venv_python(root).is_some()
+        // The project's own scan covers its modules.
+        || (root == project || manifests(root, &[".tool-versions", "mise.toml"]).is_some())
+            && has_sources(SourceScan::Python, root, project, s, cancel)
+}
+
 fn python_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationToken) -> Vec<LibraryGroup> {
     let Some(python) = crate::apply::python_interpreter(root, s) else { return Vec::new() };
+    if !is_python_module(root, project, s, cancel) {
+        return Vec::new();
+    }
     let mut files = vec![python.clone()];
     files.extend(crate::venv_of(&python).map(|v| v.join("pyvenv.cfg")));
     let structure = &s.project_structure;
@@ -801,7 +842,7 @@ fn jdk_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationTo
             let java = [".classpath", ".project"].iter().any(|f| root.join(f).is_file())
                 || idea_java_project(root)
                 || !s.project_structure.libraries.is_empty()
-                || has_java_sources(root, project, s, cancel);
+                || has_sources(SourceScan::Java, root, project, s, cancel);
             if !java {
                 return Vec::new();
             }
@@ -816,13 +857,13 @@ fn jdk_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationTo
     })
 }
 
-/// A `.java` file in a Project Structure source root or in `root`. Source roots are marked in
+/// A source file of `kind` in a Project Structure source root or in `root`. Source roots are marked in
 /// any project (a Rust crate's `src` too), so only the files they hold say the module is Java.
 /// Bounded like jdtls's trigger search; gitignored, hidden, and skipped dependency/build folders
 /// (`target`, `node_modules`, `venv`, `.git`) are skipped. Results are cached only when every
 /// scanned directory is covered by an active watcher (`watch_library_root`), and invalidated by
 /// watcher events rather than by time.
-fn has_java_sources(root: &Path, project: &Path, s: &Settings, cancel: &CancellationToken) -> bool {
+fn has_sources(kind: SourceScan, root: &Path, project: &Path, s: &Settings, cancel: &CancellationToken) -> bool {
     if cancel.is_cancelled() {
         return false;
     }
@@ -840,8 +881,8 @@ fn has_java_sources(root: &Path, project: &Path, s: &Settings, cancel: &Cancella
         return false;
     }
     let use_cache = all_watched(&scan_dirs);
-    let cache_key = (root_canon, scan_dirs.clone());
-    if use_cache && let Some(&found) = JAVA_SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key) {
+    let cache_key = (kind, root_canon, scan_dirs.clone());
+    if use_cache && let Some(&found) = SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key) {
         return found;
     }
     let mut found = false;
@@ -859,13 +900,13 @@ fn has_java_sources(root: &Path, project: &Path, s: &Settings, cancel: &Cancella
                 true
             })
             .build();
-        for entry in walker.take(4000) {
+        for entry in walker.take(kind.limit()) {
             if cancel.is_cancelled() {
                 return false;
             }
             if let Ok(e) = entry
                 && e.file_type().is_some_and(|t| t.is_file())
-                && e.path().extension().is_some_and(|x| x == "java")
+                && kind.accepts(e.path())
             {
                 found = true;
                 break 'dirs;
@@ -873,7 +914,7 @@ fn has_java_sources(root: &Path, project: &Path, s: &Settings, cancel: &Cancella
         }
     }
     if use_cache && !cancel.is_cancelled() {
-        JAVA_SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, found);
+        SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, found);
     }
     found
 }
@@ -1999,6 +2040,7 @@ mod python_tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let text = |p: &Path| p.to_string_lossy().into_owned();
+        std::fs::write(root.join("app.py"), "").unwrap();
         let mut s = Settings::default();
         s.languages.python.interpreter = text(&python);
         s.project_structure.dependencies = vec![text(&attached)];
@@ -2011,6 +2053,33 @@ mod python_tests {
         // The project's own folders stay editable: a library root opens read-only.
         for inside in [root.join("stubs"), attached.join("src"), base.clone()] {
             assert!(!roots.contains(&inside.as_path()), "{roots:?}");
+        }
+    }
+
+    /// The interpreter of global settings is not a library of every project (#13315).
+    #[test]
+    fn python_is_listed_for_python_modules_only() {
+        let cases: &[(&str, &[&str], &str, bool)] = &[
+            ("Maven", &["pom.xml", "src/main/java/A.java"], ".", false),
+            ("Maven module", &["pom.xml", "scripts/a.py", "web/pom.xml"], "web", false),
+            ("Maven with scripts", &["pom.xml", "tools/release/a.py"], ".", true),
+            ("Python only in dependencies", &["package.json", "node_modules/gyp/a.py"], ".", false),
+            ("Bare folder", &["main.py"], ".", true),
+            ("Notebooks", &["a.ipynb"], ".", true),
+            ("Manifest only", &["pyproject.toml"], ".", true),
+            ("Python service", &["pom.xml", "ml/requirements.txt"], "ml", true),
+        ];
+        for (case, files, module, expected) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().canonicalize().unwrap();
+            for file in *files {
+                let path = project.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+            let root = if *module == "." { project.clone() } else { project.join(module) };
+            let listed = is_python_module(&root, &project, &Settings::default(), &CancellationToken::new());
+            assert_eq!(listed, *expected, "{case}");
         }
     }
 
@@ -2737,7 +2806,7 @@ mod go_cache_tests {
     }
 
     #[test]
-    fn has_java_sources_skips_dependency_dirs_honours_cancel_and_invalidates_via_watcher() {
+    fn has_sources_skips_dependency_dirs_honours_cancel_and_invalidates_via_watcher() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for skipped in ["node_modules", "target", "venv", "__pycache__"] {
@@ -2747,7 +2816,7 @@ mod go_cache_tests {
         }
         let settings = Settings::default();
         let _guard = watch_library_root(root);
-        assert!(!has_java_sources(root, root, &settings, &CancellationToken::new()));
+        assert!(!has_sources(SourceScan::Java, root, root, &settings, &CancellationToken::new()));
 
         // Adding a `.java` file two levels down does not change `root`'s mtime;
         // watcher invalidation must immediately clear the cached negative result.
@@ -2755,12 +2824,12 @@ mod go_cache_tests {
         std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
         std::fs::write(&nested, "class App {}").unwrap();
         invalidate_watched_paths(root, std::slice::from_ref(&nested), &[], &[], false);
-        assert!(has_java_sources(root, root, &settings, &CancellationToken::new()));
+        assert!(has_sources(SourceScan::Java, root, root, &settings, &CancellationToken::new()));
 
         // Removing the nested `.java` file invalidates the cached positive result too.
         std::fs::remove_file(&nested).unwrap();
         invalidate_watched_paths(root, &[], &[], std::slice::from_ref(&nested), false);
-        assert!(!has_java_sources(root, root, &settings, &CancellationToken::new()));
+        assert!(!has_sources(SourceScan::Java, root, root, &settings, &CancellationToken::new()));
 
         // A cancelled walk returns false and never poisons the cache.
         let java_dir = tempfile::tempdir().unwrap();
@@ -2768,12 +2837,12 @@ mod go_cache_tests {
         std::fs::write(java_dir.path().join("Main.java"), "class Main {}").unwrap();
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        assert!(!has_java_sources(java_dir.path(), java_dir.path(), &settings, &cancelled));
-        assert!(has_java_sources(java_dir.path(), java_dir.path(), &settings, &CancellationToken::new()));
+        assert!(!has_sources(SourceScan::Java, java_dir.path(), java_dir.path(), &settings, &cancelled));
+        assert!(has_sources(SourceScan::Java, java_dir.path(), java_dir.path(), &settings, &CancellationToken::new()));
     }
 
     #[test]
-    fn has_java_sources_checks_project_source_roots_for_every_root() {
+    fn has_sources_checks_project_source_roots_for_every_root() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path();
         std::fs::create_dir_all(project.join("java-src")).unwrap();
@@ -2782,7 +2851,7 @@ mod go_cache_tests {
         let mut settings = Settings::default();
         settings.project_structure.source_roots = vec!["java-src".into()];
         let module = project.join("module");
-        assert!(has_java_sources(&module, project, &settings, &CancellationToken::new()));
+        assert!(has_sources(SourceScan::Java, &module, project, &settings, &CancellationToken::new()));
     }
 
     #[test]

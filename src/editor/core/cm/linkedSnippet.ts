@@ -107,6 +107,11 @@ const fields = StateField.define<ActiveSnippet | null>({
     ),
 });
 
+const TAG_NAME = /^(?:\{\{.*?\}\}|\{%.*?%\}|<%.*?%>|<\?.*?\?>|[^\s<])*/;
+
+/** What a closing tag repeats of the opening one: the name (`h{{ level }}` too), without attributes or JSX type arguments. */
+const tagName = (tag: Text) => Text.of([TAG_NAME.exec(tag.line(1).text)![0]]);
+
 // Keep the edit and its mirrors in one history entry.
 const mirrorEdits = EditorState.transactionFilter.of((tr) => {
   const value = tr.startState.field(fields, false);
@@ -149,7 +154,8 @@ const mirrorEdits = EditorState.transactionFilter.of((tr) => {
       replacements.set(segment.site, tr.newDoc.slice(start, start + length));
       typedOffset += delta;
     } else if (segment.field === value.active && !segment.primary) {
-      const insert = replacements.get(segment.site);
+      const typed = replacements.get(segment.site);
+      const insert = typed && tr.newDoc.sliceString(Math.max(0, start - 2), start) === "</" ? tagName(typed) : typed;
       if (insert && !insert.eq(tr.newDoc.slice(start, start + length))) {
         changes.push({ from: start, to: start + length, insert });
         mirrorOffset += insert.length - length;

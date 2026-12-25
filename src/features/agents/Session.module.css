@@ -1878,6 +1878,9 @@
   background: none;
   cursor: zoom-in;
 }
+.imageButtonRetry {
+  cursor: default;
+}
 .image {
   display: block;
   max-width: 240px;
@@ -1894,6 +1897,32 @@
   color: var(--fg-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
+}
+.mobileThumbnailError {
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+}
+.imageButtonRetry:hover .mobileThumbnailError,
+.imageButtonRetry:focus-visible .mobileThumbnailError {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.mobileThumbnailRetry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  max-width: 100%;
+  font-size: var(--fs-small);
+  line-height: 1.2;
+}
+.mobileThumbnailRetryLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 .mobileThumbnail img {
   position: absolute;
@@ -2018,6 +2047,23 @@
   font-size: var(--fs-small);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.changeComments {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.agentCommentFooter {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1-5);
 }
 
 /* Group and commit rows of the grouped Changes pane. */
@@ -2259,13 +2305,9 @@
 .subagentChip {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1-5);
-  max-width: 240px;
+  max-width: 340px;
   height: 22px;
-  padding: 0 var(--space-1);
-  border: 0;
   border-radius: var(--radius-toolbar-button);
-  background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   font-size: var(--fs-small);
@@ -2274,11 +2316,54 @@
   background: var(--bg-toolbar-hover);
   color: var(--fg);
 }
-.subagentChipTitle {
+.subagentChipMain,
+.subagentChipDetails {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.subagentChipMain {
+  min-width: 0;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button) 0 0 var(--radius-toolbar-button);
+}
+.subagentChipDetails {
+  flex-shrink: 0;
+  gap: var(--space-1);
+  max-width: 168px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
+  border-left: 1px solid var(--border);
+  border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.subagentChipMain:hover,
+.subagentChipDetails:hover {
+  color: var(--fg);
+}
+.subagentChipDetailsText {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.subagentChipTitle,
+.subagentChipType {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.subagentChipType {
+  flex-shrink: 0;
+  max-width: 96px;
+  color: var(--fg-muted);
 }
 
 /* Questions and forms use the same inset selection rows as the workbench lists. */
@@ -2935,6 +3020,12 @@
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);
+}
+.subagentInfoActivity {
+  min-width: 0;
+  max-width: 200px;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .sessionInfoPercent {
   color: var(--fg);

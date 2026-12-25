@@ -3,6 +3,7 @@
  * Help opens it at any time; checkAfterUpdate opens it once on the first start
  * after an update (called from features/app once the window is up).
  */
+import { backgroundRequestsBlocked } from "@/platform/backgroundRequests";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { loadSettings, startupLaunchHandled, useProject } from "@/platform/project";
 import { recordedNotes } from "@/platform/releaseNotes";
@@ -89,6 +90,8 @@ export async function checkAfterUpdate(): Promise<void> {
   await rememberRunVersion(info.version);
   // The first run has nothing to compare against.
   if (!previous || !showAfterUpdate()) return;
+  // The page downloads notes the install did not record.
+  if (backgroundRequestsBlocked()) return;
   await windowReady();
   openWhatsNew(info.version);
 }

@@ -23,6 +23,7 @@ import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmT
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
+import { blankSwift } from "./swiftSource";
 import {
   railsTest,
   railsTestPattern,
@@ -683,9 +684,9 @@ export function swiftTargets(content: string): RunTarget[] {
   let depth = 0;
   let testAttr = false;
   let suiteAttr = false;
-  content.split("\n").forEach((raw, i) => {
-    // Braces outside string literals and line comments decide nesting.
-    const line = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, "");
+  // Braces outside literals and comments decide nesting.
+  const lines = blankSwift(content).split("\n");
+  lines.forEach((line, i) => {
     if (/@Test\b/.test(line)) testAttr = true;
     if (/@Suite\b/.test(line)) suiteAttr = true;
     const type =
@@ -698,7 +699,8 @@ export function swiftTargets(content: string): RunTarget[] {
     } else if (func) {
       const owner = types[types.length - 1];
       const direct = owner ? depth === owner.depth + 1 : depth === 0;
-      const xctest = !!owner?.xctest && direct && /^test/.test(func[1]!) && /\(\s*\)/.test(line);
+      const xctest =
+        !!owner?.xctest && direct && /^test/.test(func[1]!) && /^\s*\)/.test(line.slice(func.index + func[0].length));
       if (direct && (testAttr || xctest)) {
         const path = [...types.map((t) => t.name), func[1]!];
         out.push({ line: i, kind: "test", name: path.join("."), path });

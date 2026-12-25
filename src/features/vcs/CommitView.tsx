@@ -93,6 +93,7 @@ import {
   ignoreTargets,
   commitsStagedPart,
   planCommit,
+  selectedChangeNodes,
   stagingPatchEntries,
   toggledCheck,
   type ChangeNode,
@@ -160,6 +161,7 @@ import {
   openDiff,
   openVcsDiff,
   opensDiffOnActivate,
+  targetsDiffData,
   type DiffData,
 } from "./diffInput";
 import { DiffEditor } from "./DiffEditor";
@@ -170,7 +172,7 @@ import {
   selectPreviewFile,
   useChangesPreview,
 } from "./changesPreview";
-import { KIND_COLOR, KIND_LABEL, fileCount, stripSlash } from "./model";
+import { KIND_COLOR, KIND_LABEL, effectiveKind, fileCount, stripSlash } from "./model";
 import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
@@ -338,11 +340,18 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
   return entries.join(" · ");
 }
 
+/**
+ * Staged Changes rows open their staged version only with the staging area on. View Options ›
+ * Group By Staging State lists them without it, and there they open the working file.
+ */
+const opensStagedVersion = (node: ChangeNode) => node.group === "staged" && stagingAreaOn();
+
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
   else if (node.files[0]?.dir) return;
-  else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
+  else if (opensStagedVersion(node)) void executeAction("vcs.showStagedVersion", node.path);
+  else if (node.files[0] && !onDisk(node.files[0])) return;
   else void editorService().openFile(node.path, { focus: true });
 }
 
@@ -363,9 +372,10 @@ export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
   };
   for (const node of nodes) {
     if (node.group === "ignored") continue;
-    const staged = node.group === "staged";
+    const staged = opensStagedVersion(node);
     if (node.type === "file") {
-      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+      const path = staged && node.kind !== "deleted" && !node.files[0]?.dir ? node.path : onDiskFilePath(node);
+      if (path) push(path, staged);
     } else {
       for (const file of node.files) {
         if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
@@ -414,6 +424,12 @@ export function doubleClickMenu(value: boolean | null | undefined): MenuItem[] {
   ];
 }
 
+/** Items other features add (e.g. Deployment) for the files still in the working tree. */
+function contributedItems(files: readonly FileStatus[]): MenuItem[] {
+  const items = menuGroupItems("changes", { paths: files.filter(onDisk).map((f) => stripSlash(f.path)) });
+  return items.length ? [{ kind: "separator" }, ...items] : [];
+}
+
 /** Context menu of a change list's header: the list's own actions, then the bulk ones on its files. */
 export function listMenu(id: string, active: boolean, files: readonly FileStatus[]): MenuItem[] {
   const paths = files.map((f) => stripSlash(f.path));
@@ -455,6 +471,7 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
       : []),
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
+    ...contributedItems(files),
   ];
 }
 
@@ -493,6 +510,9 @@ export function copyChangePaths(nodes: ChangeNode[], kind: "absolute" | "name") 
   if (text) void writeClipboardText(text);
 }
 
+/** Not committed yet, so without a history. */
+const isNew = (file: FileStatus) => ["untracked", "added"].includes(effectiveKind(file) ?? "");
+
 export function nodeMenu(
   nodes: ChangeNode[],
   repos: readonly string[],
@@ -516,6 +536,10 @@ export function nodeMenu(
       { kind: "action", action: "vcs.showDiffInNewWindow", arg: data },
     ];
   }
+  // The menu holds the focus, so the diff actions could not read the selected folders themselves.
+  const roots = opts?.roots;
+  const below = first || !roots ? [] : changeFileNodes(selectedChangeNodes(roots, new Set(nodes.map((n) => n.key))));
+  const folderDiff = roots && below.length ? targetsDiffData(roots, below) : undefined;
   const associatedPaths = [
     ...new Set(
       nodes
@@ -667,9 +691,6 @@ export function nodeMenu(
             ]
           : []),
       ];
-  const contributed = menuGroupItems("changes", {
-    paths: files.filter(onDisk).map((f) => stripSlash(f.path)),
-  });
   return [
     ...(canRevertResolved(paths) ? [{ kind: "action" as const, action: "vcs.revertResolved", arg: paths }] : []),
     ...(conflicted.length
@@ -697,20 +718,20 @@ export function nodeMenu(
     ...primary,
     { kind: "separator" },
     // The node itself, like double-click: under Staged or Unstaged its side of the index.
-    opts?.roots && first
+    opts?.roots && (first || folderDiff)
       ? {
           label: "Show Diff",
           icon: "diff",
           shortcut: shortcutLabel("vcs.showDiff"),
           // An explicit Show Diff always opens the diff, whatever Show on Double-Click says.
-          run: () => openNode(first, opts.roots!, true),
+          run: () => (first ? openNode(first, opts.roots!, true) : void openVcsDiff(folderDiff!, { preview: true })),
         }
       : { kind: "action", action: "vcs.showDiff", arg: first?.path },
     {
       kind: "action",
       action: "vcs.showDiffInNewWindow",
-      arg: first?.path ? (opts?.roots ? changeNodeDiffData(opts.roots, first) : changeNodeDiff(first)) : undefined,
-      disabled: !first?.path,
+      arg: first?.path ? (opts?.roots ? changeNodeDiffData(opts.roots, first) : changeNodeDiff(first)) : folderDiff,
+      disabled: !first?.path && !folderDiff,
     },
     ...(staging && files.some((file) => file.unstaged !== "ignored" && file.staged !== "ignored")
       ? [{ kind: "action" as const, action: SHOW_THREE_SIDE_DIFF, arg: paths }]
@@ -734,16 +755,16 @@ export function nodeMenu(
     ...(staging ? [] : [stash]),
     { kind: "separator" },
     {
-      label: "Show History",
-      icon: "history",
-      disabled: !first?.path,
-      run: () => void executeAction("vcs.showLog", { path: first?.path }),
+      kind: "action",
+      action: "vcs.showHistory",
+      arg: paths.map(stripSlash),
+      disabled: !first?.path && files.every(isNew),
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
-    ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
+    ...contributedItems(files),
   ];
 }
 
@@ -771,6 +792,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
       data-row-action=""
+      data-tooltip-delay="full"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -1227,11 +1249,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
     const { status: st, root: r } = useVcs.getState();
-    const cur = withListDefaults(st, r ?? "", useChangelists.getState().state, useCommit.getState().checks);
+    const { checks: own, dialogList: chosen } = useCommit.getState();
+    const lists = useChangelists.getState().state;
+    // The list chosen in the Commit dialog is included by default, active or not.
+    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
+    const next = withListDefaults(others, r ?? "", lists, own);
+    const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
     const target = agg.on === files.length && !agg.indeterminate ? "none" : "all";
-    const next = new Map(cur);
     for (const f of files)
       next.set(f.path, files.length === 1 ? toggledCheck(checkOf(f, cur, includeByDefault)) : target);
     useCommit.setState({ checks: next });
@@ -1825,6 +1851,8 @@ export function CommitMessageField({
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
+  const root = useVcs((s) => s.root);
+  const messageChangelist = useCommit((s) => s.messageChangelist);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
   const messageFocus = useCommit((s) => s.messageFocus);
@@ -1953,6 +1981,7 @@ export function CommitMessageField({
           lineHeight: editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
         }}
         value={message}
+        historyKey={JSON.stringify([root, messageChangelist])}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
         ariaControls={completion.listboxId}

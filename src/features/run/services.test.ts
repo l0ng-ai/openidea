@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import type { MenuItem } from "@/ui";
 import { shortcutLabel } from "@/platform/keymap";
 import { pickServices } from "./serviceImport";
@@ -721,6 +722,37 @@ describe("group batch actions", () => {
     ]);
   });
 
+  it("overlaps up to five launches and refills a slot while the first is still pending", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const second = deferred<void>();
+    startRun.mockImplementation((c: RunConfig) => (c.id === "b" ? second.promise : first.promise));
+    const pending = action("run-all").run();
+    const started = () => startRun.mock.calls.map(([c]) => c.id);
+    expect(started()).toEqual(["a", "b", "c", "d", "e"]);
+    second.resolve();
+    await vi.waitFor(() => expect(started()).toEqual(["a", "b", "c", "d", "e", "f"]));
+    first.resolve();
+    await pending;
+  });
+
+  it("rechecks live sessions and the project before dispatching queued launches", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const rest = deferred<void>();
+    startRun.mockReturnValueOnce(first.promise).mockReturnValue(rest.promise);
+    const pending = action("run-all").run();
+    useRun.setState({ sessions: [session("s1", configs[5]!, "starting", 1)] });
+    first.resolve();
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledTimes(6));
+    useProject.setState({ project: { root: "/elsewhere" } as never });
+    rest.resolve();
+    await pending;
+    expect(startRun.mock.calls.map(([c]) => c.id)).toEqual(["a", "b", "c", "d", "e", "g"]);
+  });
+
   it("restarts: stops the running ones, then starts every configuration in order", async () => {
     const a = config("a", "spring-boot");
     const b = config("b", "spring-boot");
@@ -872,6 +904,23 @@ describe("group batch actions", () => {
       });
       await action("debug-all").run();
       expect(debugged()).toEqual([["a", false]]);
+    });
+
+    it("serializes shared before-launch tasks while independent debuggers start", async () => {
+      const task = { kind: "maven", target: "generate-sources", projectDir: "api" };
+      const configs = [
+        { ...config("a", "spring-boot"), beforeLaunch: [task] },
+        { ...config("b", "spring-boot"), beforeLaunch: [{ kind: "build" }, { ...task }] },
+        { ...config("c", "spring-boot"), beforeLaunch: [{ ...task, projectDir: "other" }] },
+      ];
+      useRun.setState({ configs });
+      const first = deferred<void>();
+      debugConfig.mockReturnValueOnce(first.promise);
+      const pending = action("debug-all").run();
+      await vi.waitFor(() => expect(debugged().map(([id]) => id)).toEqual(["a", "c"]));
+      first.resolve();
+      await pending;
+      expect(debugged().map(([id]) => id)).toEqual(["a", "c", "b"]);
     });
 
     it("keeps going after a launch fails and stops when the project changes", async () => {

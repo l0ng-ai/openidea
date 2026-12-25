@@ -9,6 +9,7 @@ license.workspace = true
 base64.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
+ide-language.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true
 ide-unity.workspace = true

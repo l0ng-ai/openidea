@@ -65,8 +65,8 @@ pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) 
 /// A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 /// The build streams its console, messages and progress on `on_event` while it runs; a launch
 /// whose build another launch's build joins receives that build's events.
-/// A Maven module is built by the IDE's Java build, except for a `debug` launch the language
-/// server serves: java-debug's HotSwap reloads the classes the language server compiles.
+/// Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
+/// classes the program runs.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn java_resolve_launch(
@@ -74,7 +74,6 @@ pub async fn java_resolve_launch(
     window: &str,
     module: PathBuf,
     test: bool,
-    debug: bool,
     policy: BuildPolicy,
     request: RequestId,
     include_provided: bool,
@@ -87,8 +86,7 @@ pub async fn java_resolve_launch(
     let events: LaunchEvents = std::sync::Arc::new(move |event| {
         let _ = on_event.send(event);
     });
-    let result =
-        resolve_launch(host, window, module, test, debug, policy, include_provided, &cancel, Some(events)).await;
+    let result = resolve_launch(host, window, module, test, policy, include_provided, &cancel, Some(events)).await;
     host.end_request(request);
     result
 }
@@ -99,7 +97,6 @@ pub(crate) async fn resolve_launch(
     window: &str,
     module: PathBuf,
     test: bool,
-    debug: bool,
     policy: BuildPolicy,
     include_provided: bool,
     cancel: &CancellationToken,
@@ -180,11 +177,9 @@ pub(crate) async fn resolve_launch(
         )
         .await;
     }
-    // A Maven or Gradle module is built by the IDE's Java build ([`served_by_service`]), unless
-    // the launch debugs with java-debug, whose HotSwap reloads what jdtls compiles (ecj's
-    // classes differ from javac's: lambda names). jdtls keeps building for its diagnostics
-    // either way.
-    if served && !non_java && !debug && !needs_cleanup {
+    // A Maven or Gradle module is built by the IDE's Java build ([`served_by_service`]).
+    // jdtls keeps building for its diagnostics.
+    if served && !non_java && !needs_cleanup {
         // jdtls answers while the build runs, so its answer is usually there when that ends.
         let launched = module.clone();
         let mut server = std::pin::pin!(project.lsp.java_launch(&launched, test, false, false, false, cancel));
@@ -313,6 +308,7 @@ pub(crate) async fn resolve_launch(
             )?;
             drop(waiting);
             let copies = use_snapshot(&mut info, &outputs.originals, &outputs.snapshot);
+            info.output_dirs = outputs.originals.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             apply_external_build_result(&mut info, outputs.failure, outputs.authoritative);
             snapshotted = outputs.originals;
             copies
@@ -325,6 +321,7 @@ pub(crate) async fn resolve_launch(
                 info.build = Some(JavaBuildStatus::Failed);
                 info.hints.push(failure);
             }
+            info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             built.class_dirs
         } else {
             Vec::new()
@@ -374,9 +371,9 @@ pub(crate) async fn resolve_launch(
 }
 
 /// Builds the launch of a Maven module with the IDE's Java build (#4078): javac in a resident
-/// process with the configuration Maven gives the compiler, into outputs in the project cache
-/// that neither the language server nor a terminal `mvn` writes. `None` when the module needs
-/// Maven's own build (another compiler, a multi-release jar, a Java module…), which then runs.
+/// process with the configuration Maven gives the compiler, into Maven's own output folders.
+/// `None` when the module needs Maven's own build (another compiler, a multi-release jar, a Java
+/// module…), which then runs.
 /// Without `kind` (no build before launch), the outputs of its last build, if any.
 #[allow(clippy::too_many_arguments)]
 fn build_with_service(
@@ -1785,6 +1782,8 @@ mod tests {
         assert_eq!(launch.index, dir.join("docs/api").join("index.html"));
         assert!(dir.join("docs/api").is_dir());
         let class_path = joined(&["classes", "run.jar", "compile-only.jar"]);
+        // The files the walk finds have the platform's separators.
+        let found = |name: &str| at(name).replace('/', std::path::MAIN_SEPARATOR_STR);
         let expected = [
             ["-d", &at("docs/api")],
             ["-encoding", "GBK"],
@@ -1793,7 +1792,7 @@ mod tests {
             ["-classpath", &class_path],
             // Without `module-info.java` and its folder: the module has no module path.
             ["-sourcepath", &at("src/gen/in")],
-            [&at("src/a/A.java"), &at("src/gen/in/I.java")],
+            [&found("src/a/A.java"), &found("src/gen/in/I.java")],
         ];
         assert_eq!(args, expected.concat());
     }

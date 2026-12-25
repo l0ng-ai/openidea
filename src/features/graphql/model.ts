@@ -46,10 +46,21 @@ export interface Endpoint {
   headers: Record<string, string>;
 }
 
-export interface GraphQLConfig {
+/** What a config declares for one schema, at its top level or under `projects`. */
+interface ConfigScope {
   /** Globs (relative to the config's folder) or URLs of introspected schemas. */
   schema: string[];
+  /** Globs of the operations written against the schema. */
+  documents: string[];
+  /** Globs of further files that belong to it, and of files that do not. */
+  include: string[];
+  exclude: string[];
   endpoints: Endpoint[];
+}
+
+export interface GraphQLConfig extends ConfigScope {
+  /** The named projects of a multi-project config; each takes a schema or endpoints it leaves out from the top level. */
+  projects: Array<ConfigScope & { name: string }>;
   /** A JS/TS config: its contents are code and are not evaluated. */
   dynamic: boolean;
   /** Environment variables it uses (`${NAME}`, `${NAME:default}`). */
@@ -82,15 +93,20 @@ export interface SchemaFile {
   references: TypeReference[];
 }
 
-/** One schema: a config file's, or the project-wide default one. */
+/** One schema: a config file's (or one of its `projects`), or the project-wide default one. */
 export interface SchemaProject {
   key: string;
+  /** Its name under the config's `projects`; null when the config is a single project. */
+  name: string | null;
   /** The config file; null for the default schema. */
   configPath: string | null;
   /** The folder its globs are relative to. */
   root: string;
   /** The config's local schema pointers (globs or files), relative to `root`. */
   pointers: string[];
+  documents: string[];
+  include: string[];
+  exclude: string[];
   files: SchemaFile[];
   /** Schema pointers that are URLs (introspected remotely, not read here). */
   remote: string[];
@@ -186,7 +202,9 @@ function keyOf(text: string): { key: string; value: string } | null {
 function scalar(text: string): Value {
   if (text.startsWith("[") && text.endsWith("]")) {
     const inner = text.slice(1, -1).trim();
-    return inner ? inner.split(",").map((s) => unquote(s.trim())) : [];
+    // Commas inside quotes and `{a,b}` globs do not separate items.
+    const items = inner.match(/(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^,])+/g) ?? [];
+    return items.map((s) => unquote(s.trim()));
   }
   return unquote(text);
 }
@@ -202,6 +220,10 @@ function asStrings(v: unknown): string[] {
   // Bare words after it are its options, written level with it: `headers`.
   if (v && typeof v === "object") return Object.keys(v).filter((key, i) => i === 0 || !/^\w+$/.test(key));
   return [];
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
 function asHeaders(v: unknown): Record<string, string> {
@@ -221,10 +243,26 @@ function asEndpoints(v: unknown): Endpoint[] {
   });
 }
 
+/** `raw`'s own settings; the schema and endpoints it leaves out come from `defaults`, as in IDEA. */
+function configScope(raw: unknown, defaults?: ConfigScope): ConfigScope {
+  const o = asRecord(raw);
+  const globs = (...keys: string[]) => keys.flatMap((key) => asStrings(o[key]));
+  const schema = globs("schema", "schemaPath");
+  const { endpoints } = asRecord(o.extensions);
+  return {
+    schema: !schema.length && defaults ? defaults.schema : schema,
+    // Not from `defaults`: a top-level `**/*.graphql` would give every file to the first project.
+    documents: globs("documents"),
+    include: globs("include", "includes"),
+    exclude: globs("exclude", "excludes"),
+    endpoints: !endpoints && defaults ? defaults.endpoints : asEndpoints(endpoints),
+  };
+}
+
 /** Reads a graphql-config file (graphql-config v3+, and the legacy `schemaPath`). */
 export function parseConfig(name: string, text: string): GraphQLConfig {
   const variables = [...new Set([...text.matchAll(ENV_VARIABLE)].map((m) => m[1] ?? ""))];
-  const empty = { schema: [], endpoints: [], variables };
+  const empty = { ...configScope(null), projects: [], variables };
   if (/\.[cm]?[jt]s$/.test(name)) return { ...empty, dynamic: true };
   let data: unknown;
   try {
@@ -232,12 +270,11 @@ export function parseConfig(name: string, text: string): GraphQLConfig {
   } catch {
     return { ...empty, dynamic: false };
   }
-  if (!data || typeof data !== "object" || Array.isArray(data)) return { ...empty, dynamic: false };
-  const o = data as Record<string, unknown>;
-  const extensions = (o.extensions ?? {}) as Record<string, unknown>;
+  const top = configScope(data);
+  const projects = Object.entries(asRecord(asRecord(data).projects));
   return {
-    schema: [...asStrings(o.schema), ...asStrings(o.schemaPath)],
-    endpoints: asEndpoints(extensions.endpoints),
+    ...top,
+    projects: projects.map(([project, raw]) => ({ ...configScope(raw, top), name: project })),
     dynamic: false,
     variables,
   };
@@ -274,19 +311,70 @@ export function expandEndpoint(endpoint: Endpoint, values: Readonly<Record<strin
   };
 }
 
+/** An endpoint's line in a config file; `project` is the one of its `projects` it runs for. */
+export interface EndpointLine {
+  endpoint: string;
+  line: number;
+  project: string | null;
+}
+
 /** 0-based lines declaring the endpoints of a config file, for its ▶ gutter (YAML or JSON). */
-export function endpointLines(name: string, text: string): Array<{ endpoint: string; line: number }> {
-  const endpoints = parseConfig(name, text).endpoints;
-  if (!endpoints.length) return [];
+export function endpointLines(name: string, text: string): EndpointLine[] {
+  const config = parseConfig(name, text);
   const lines = text.split(/\r?\n/);
-  const section = lines.findIndex((l) => /^\s*["']?endpoints["']?\s*:/.test(l));
+  if (!config.projects.length) return declaredEndpoints(lines, 0, lines.length, config.endpoints, null);
+
+  // An endpoint or an extension may be called `projects` too: the section is the least indented.
+  const depth = Math.min(...lines.filter((l) => keyLine("projects").test(l)).map(indentOf));
+  const section = lines.findIndex((l) => keyLine("projects").test(l) && indentOf(l) === depth);
+  const first = lines.findIndex((l, i) => i > section && indentOf(l) >= 0);
+  if (section < 0 || first < 0) return [];
+  const indent = indentOf(lines[first]!);
+  const own = config.projects.flatMap((p) => {
+    if (p.endpoints === config.endpoints) return [];
+    const key = keyLine(p.name);
+    const at = lines.findIndex((l, i) => i > section && indentOf(l) === indent && key.test(l));
+    return at < 0 ? [] : declaredEndpoints(lines, at + 1, blockEnd(lines, at), p.endpoints, p.name);
+  });
+  // The top level's endpoints run for the first project that takes them.
+  const heir = config.projects.find((p) => p.endpoints === config.endpoints);
+  if (!heir) return own;
+  const end = blockEnd(lines, section);
+  const top = lines.map((l, i) => (i >= section && i < end ? "" : l));
+  return [...own, ...declaredEndpoints(top, 0, top.length, config.endpoints, heir.name)];
+}
+
+/** Matches a line that starts with the key `name`, quoted or plain. */
+function keyLine(name: string): RegExp {
+  const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^\\s*(?:(["'])${plain}\\1\\s*:|${plain}\\s*:(?=\\s|$))`);
+}
+
+/** The column a line's text starts at; -1 for blank lines and YAML comments. */
+function indentOf(line: string): number {
+  return line.search(/[^\s#]/) === line.search(/\S/) ? line.search(/\S/) : -1;
+}
+
+/** The line after the block that the key on line `at` opens. */
+function blockEnd(lines: readonly string[], at: number): number {
+  const indent = indentOf(lines[at] ?? "");
+  const end = lines.findIndex((l, i) => i > at && indentOf(l) >= 0 && indentOf(l) <= indent);
+  return end < 0 ? lines.length : end;
+}
+
+function declaredEndpoints(
+  lines: readonly string[],
+  from: number,
+  to: number,
+  endpoints: readonly Endpoint[],
+  project: string | null,
+): EndpointLine[] {
+  const section = lines.findIndex((l, i) => i >= from && i < to && keyLine("endpoints").test(l));
   if (section < 0) return [];
-  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return endpoints.flatMap(({ name: endpoint }) => {
-    const plain = escape(endpoint);
-    const key = new RegExp(`^\\s*(?:(["'])${plain}\\1\\s*:|${plain}\\s*:(?=\\s|$))`);
-    const at = lines.findIndex((l, i) => i > section && key.test(l));
-    return at < 0 ? [] : [{ endpoint, line: at }];
+    const key = keyLine(endpoint);
+    const line = lines.findIndex((l, i) => i > section && i < to && key.test(l));
+    return line < 0 ? [] : [{ endpoint, line, project }];
   });
 }
 
@@ -296,6 +384,7 @@ export function endpointLines(name: string, text: string): Array<{ endpoint: str
 export function globToRegExp(pattern: string): RegExp {
   const glob = pattern.replace(/^\.\//, "");
   let re = "";
+  let braces = 0;
   for (let i = 0; i < glob.length; i++) {
     const c = glob.charAt(i);
     if (c === "*" && glob[i + 1] === "*") {
@@ -306,18 +395,14 @@ export function globToRegExp(pattern: string): RegExp {
       } else re += ".*";
     } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
-    else if (c === "{") {
-      const end = glob.indexOf("}", i);
-      if (end < 0) re += "\\{";
-      else {
-        re += `(?:${glob
-          .slice(i + 1, end)
-          .split(",")
-          .map((s) => s.replace(/[.+^$()|[\]\\]/g, "\\$&"))
-          .join("|")})`;
-        i = end;
-      }
-    } else re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+    else if (c === "{" && closeOf(glob, i) > 0) {
+      braces++;
+      re += "(?:";
+    } else if (c === "}" && braces) {
+      braces--;
+      re += ")";
+    } else if (c === "," && braces) re += "|";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
   return new RegExp(`^${re}$`);
 }
@@ -435,6 +520,9 @@ export function analyzeSchema(text: string): Pick<SchemaFile, "stats" | "defined
   return { stats, defined: [...defined], references };
 }
 
+/** The producer of the diagnostics discovery publishes for schema files. */
+export const DIAGNOSTICS_SOURCE = "graphql-schema";
+
 /** Named types used but defined nowhere in the schema (IDEA's "Schema errors"). */
 export function unresolvedTypes(project: SchemaProject): Array<{ path: string; diagnostic: Diagnostic }> {
   const known = new Set([...BUILTIN_TYPES, ...project.files.flatMap((f) => f.defined)]);
@@ -448,6 +536,7 @@ export function unresolvedTypes(project: SchemaProject): Array<{ path: string; d
           severity: "error" as const,
           message: tx`The field type '${r.name}' is not present when resolving type '${r.owner}'`,
           source: "graphql",
+          server: DIAGNOSTICS_SOURCE,
           code: null,
         },
       })),
@@ -470,9 +559,34 @@ function relativeTo(root: string, path: string): string | null {
   return path.startsWith(root + "/") ? path.slice(root.length + 1) : null;
 }
 
+function matchesGlobs(project: SchemaProject, globs: readonly string[], path: string): boolean {
+  const rel = relativeTo(project.root, path);
+  return rel !== null && globs.some((g) => globToRegExp(g).test(rel));
+}
+
 /**
- * The schemas of a project: one per config file, its `schema` globs picking files under
- * the config's folder; with no config, every GraphQL file is in the default schema.
+ * Which of one config's `projects` the file `path` belongs to, as graphql-config picks it: the first
+ * whose schema, documents or `include` (less `exclude`) match, else the first with neither of those two.
+ * The schema file introspection writes for a project is its own, whatever its globs.
+ */
+export function projectForFile(projects: readonly SchemaProject[], path: string): SchemaProject | null {
+  const [only] = projects;
+  if (only && only.name === null) return only;
+  return (
+    projects.find((p) => introspectionTarget(p) === path) ??
+    projects.find(
+      (p) =>
+        matchesGlobs(p, [...p.pointers, ...p.documents], path) ||
+        (matchesGlobs(p, p.include, path) && !matchesGlobs(p, p.exclude, path)),
+    ) ??
+    projects.find((p) => !p.include.length && !p.exclude.length) ??
+    null
+  );
+}
+
+/**
+ * The schemas of a project: one per config file (or per entry of its `projects`), its `schema` globs
+ * picking files under the config's folder; with no config, every GraphQL file is in the default schema.
  */
 export function discoverSchemas(
   root: string,
@@ -483,9 +597,13 @@ export function discoverSchemas(
     return [
       {
         key: "default",
+        name: null,
         configPath: null,
         root,
         pointers: [],
+        documents: [],
+        include: [],
+        exclude: [],
         files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
         remote: [],
         endpoints: [],
@@ -497,22 +615,33 @@ export function discoverSchemas(
   // A config that can be read goes before one that is code: the first in a folder supplies its endpoints.
   return [...configs]
     .sort((a, b) => Number(a.config.dynamic) - Number(b.config.dynamic) || a.path.localeCompare(b.path))
-    .map(({ path, config }) => {
+    .flatMap(({ path, config }) => {
+      const scopes: Array<ConfigScope & { name: string | null }> = config.projects.length
+        ? config.projects
+        : [{ ...config, name: null }];
+      return scopes.map((scope) => ({ path, config, scope }));
+    })
+    .map(({ path, config, scope }) => {
+      const { name } = scope;
       const dir = path.slice(0, path.lastIndexOf("/")) || "/";
-      const globs = config.schema.filter((p) => !isUrl(p)).map(globToRegExp);
+      const globs = scope.schema.filter((p) => !isUrl(p)).map(globToRegExp);
       return {
-        key: path,
+        key: name === null ? path : `${path}:${name}`,
+        name,
         configPath: path,
         root: dir,
-        pointers: config.schema.filter((p) => !isUrl(p)),
+        pointers: scope.schema.filter((p) => !isUrl(p)),
+        documents: scope.documents,
+        include: scope.include,
+        exclude: scope.exclude,
         files: files
           .filter((f) => {
             const rel = relativeTo(dir, f.path);
             return rel !== null && globs.some((g) => g.test(rel));
           })
           .sort((a, b) => a.path.localeCompare(b.path)),
-        remote: config.schema.filter(isUrl),
-        endpoints: config.endpoints,
+        remote: scope.schema.filter(isUrl),
+        endpoints: scope.endpoints,
         dynamic: config.dynamic,
         variables: config.variables,
       };
@@ -549,6 +678,8 @@ export function schemaProblems(
   const seen = new Set(own.map(({ path, diagnostic: d }) => `${path}:${d.range.start.line}:${d.range.start.col}`));
   const reported = project.files.flatMap((f) =>
     diagnosticsFor(f.path)
+      // Discovery's own, published for editors, may be another schema's that shares the file.
+      .filter((d) => d.server !== DIAGNOSTICS_SOURCE)
       .filter((d) => d.severity === "error" || d.severity === "warning")
       .filter((d) => !seen.has(`${f.path}:${d.range.start.line}:${d.range.start.col}`))
       .map((diagnostic) => ({ path: f.path, diagnostic })),
@@ -929,10 +1060,12 @@ export function introspectionToSdl(body: string): string {
 
 /**
  * Where "Get GraphQL Schema from Endpoint" writes (IDEA): the config's first schema
- * pointer naming a file, else `schema.graphql` next to the config.
+ * pointer naming a file, else `schema.graphql` next to the config (`<name>.schema.graphql` for
+ * one of several projects, which would overwrite each other's).
  */
 export function introspectionTarget(project: SchemaProject): string {
-  const file = project.pointers.find((p) => !/[*?{[]/.test(p)) ?? "schema.graphql";
+  const own = project.name === null ? "" : `${project.name.replace(/[\\/:*?"<>|]+/g, "-")}.`;
+  const file = project.pointers.find((p) => !/[*?{[]/.test(p)) ?? `${own}schema.graphql`;
   const base = project.root === "/" ? "" : project.root;
   return `${base}/${file.replace(/^\.\//, "")}`;
 }

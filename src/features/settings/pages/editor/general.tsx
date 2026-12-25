@@ -303,7 +303,7 @@ const AUTO_IMPORT = editorPage({
   id: "editor.general.autoImport",
   title: "Auto Import",
   order: 0,
-  keywords: ["import", "organize imports", "unambiguous", "paste"],
+  keywords: ["import", "organize imports", "unambiguous", "paste", "python", "popup"],
   sections: [
     {
       items: [
@@ -328,6 +328,28 @@ const AUTO_IMPORT = editorPage({
           key: `${P}.autoImport.optimizeOnTheFly`,
           label: "Optimize imports on the fly",
           hint: "Runs Optimize Imports when the file has no errors, unless it would change the caret line.",
+        },
+      ],
+    },
+    {
+      title: "Python",
+      items: [
+        {
+          t: "check",
+          key: `${P}.autoImport.showImportPopup`,
+          label: "Show import popup",
+          hint: "Automatically display an import popup dialog when typing the name of a class that lacks an import statement",
+        },
+        {
+          t: "radio",
+          key: `${P}.autoImport.preferredImportStyle`,
+          label: "Preferred import style",
+          layout: "stacked",
+          options: [
+            { value: "from", label: "from <module> import <name>" },
+            { value: "import", label: "import <module>.<name>" },
+          ],
+          hint: "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.",
         },
       ],
     },
@@ -435,7 +457,14 @@ const APPEARANCE = editorPage({
     },
     {
       title: "Code Assistance",
-      items: [{ t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" }],
+      items: [
+        { t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" },
+        {
+          t: "check",
+          key: `${P}.appearance.agentSelectionButton`,
+          label: "Show the Send to Agent button next to selected code",
+        },
+      ],
     },
   ],
 });
