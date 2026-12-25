@@ -12,9 +12,18 @@ import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
+import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
-import { djangoTemplateNavigation, djangoTemplateUrlCompletionExtension, forgetTemplateData } from "./templates";
+import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
+import {
+  djangoTemplateNameCompletionExtension,
+  djangoTemplateNavigation,
+  djangoTemplateUrlCompletionExtension,
+  forgetTemplateData,
+} from "./templates";
+import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { forgetTemplateLibraries } from "./templatetags";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 import {
@@ -28,6 +37,7 @@ import {
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 const isPythonFile = (path: string) => path.endsWith(".py");
 const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
+const isTemplateTags = (path: string) => /[\\/]templatetags[\\/]/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
 async function checkProject(attempt = 0) {
@@ -97,8 +107,14 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.metaOptions", extensions: metaCompletionExtension }),
     registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorContribution({ id: "django.templateUrls", extensions: djangoTemplateUrlCompletionExtension }),
+    registerEditorContribution({ id: "django.templateNames", extensions: djangoTemplateNameCompletionExtension }),
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
+    registerEditorContribution({ id: "django.templateBlocks", extensions: djangoTemplateBlockCompletionExtension }),
+    registerEditorContribution({
+      id: "django.templateLoadInspections",
+      extensions: templateLoadInspectionExtension,
+    }),
     registerEditorContribution({ id: "django.staticPaths", extensions: djangoStaticCompletionExtension }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
@@ -107,16 +123,18 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
+      if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
       if (changed.some(isStaticFilesChange)) forgetStaticFiles();
     }),
-    // A fresh open races the index: manage.py, urls.py, models.py and templates may be there once indexing ends.
+    // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
     onIndexListChanged(() => {
       forgetUrlNames();
       forgetModels();
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateLibraries();
       forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
     }),
@@ -130,10 +148,17 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateLibraries();
       forgetStaticFiles();
       resetStubs();
       if (s.project) void checkProject();
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
+    }),
+    registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
   ];
   if (useProject.getState().project) void checkProject();
   return () => disposers.reverse().forEach((d) => d());

@@ -2072,3 +2072,50 @@ fn m4_a_failed_commit_keeps_what_was_scheduled_before_it() {
     assert!(status.contains("A       dir\n"), "{status}");
     assert!(status.contains("?       dir/a-fresh.txt"), "{status}");
 }
+
+// ---- thousands of files (issue #7433) ----
+
+/// Above a few dozen paths svn is asked about the whole working copy once, not about each:
+/// the changes and their diffs are the chosen files' alone, as asked file by file.
+#[test]
+fn many_chosen_files_read_like_each_one_alone() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let tracked: Vec<PathBuf> = (0..60).map(|i| write(&wc, &format!("tracked/{i}.txt"), "one\n")).collect();
+    let doomed = write(&wc, "doomed/inner.txt", "bye\n");
+    wc.stage(&[wc.root().join("tracked"), wc.root().join("doomed")]).unwrap();
+    commit(&wc, &[], "base");
+
+    for path in &tracked {
+        std::fs::write(path, "one\ntwo\n").unwrap();
+    }
+    let added: Vec<PathBuf> = (0..60).map(|i| write(&wc, &format!("added/中文 {i}.txt"), "new\n")).collect();
+    wc.stage(&[wc.root().join("added")]).unwrap();
+    let new: Vec<PathBuf> = (0..60).map(|i| write(&wc, &format!("new/deep/{i}.txt"), "fresh\n")).collect();
+    wc.files_deleted(&{
+        std::fs::remove_file(&doomed).unwrap();
+        [doomed.clone()]
+    })
+    .unwrap();
+
+    // One file of each group is left unchosen.
+    let chosen_paths: Vec<PathBuf> = [&tracked[1..], &added[1..], &new[1..], std::slice::from_ref(&doomed)].concat();
+    let options = chosen(&wc, &chosen_paths);
+    let pending = wc.pending_changes(&options, 1 << 20, &|_: &Path| Ok(utf8())).unwrap();
+    let mut listed: Vec<&PathBuf> = pending.iter().map(|c| &c.path).collect();
+    listed.sort();
+    let mut expected: Vec<&PathBuf> = chosen_paths.iter().collect();
+    expected.sort();
+    assert_eq!(listed, expected);
+    for change in &pending {
+        let diff = change.diff.as_deref().unwrap();
+        if change.path.starts_with(wc.root().join("new")) {
+            assert!(diff.contains("+fresh\n"), "{diff}");
+        } else {
+            assert_eq!(diff, wc.diff_text(&change.path, false, utf8()).unwrap(), "{:?}", change.path);
+        }
+    }
+
+    let rev = wc.commit("many", &options, &|_: &Path| Ok(utf8())).unwrap();
+    assert_eq!(wc.commit_files(&rev).unwrap().len(), chosen_paths.len());
+}
