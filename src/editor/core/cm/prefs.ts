@@ -112,7 +112,7 @@ import {
   type LocalAppearanceOverride,
 } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { languageInfo } from "./languages";
+import { indentationBased, languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -450,8 +450,11 @@ export function indentPastedText(
  * after nothing but whitespace starts at the line's proper indentation.
  * In YAML a paste inside an empty key stays inside it, one after a script
  * (`run: |`) stays out of it, and a pasted script keeps its own layout.
+ * In indentation-based languages (Python, GDScript) a block keeps the column
+ * it is pasted at and its own structure, in both modes.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", languageId?: string): Extension {
+  const keepColumn = indentationBased(languageId);
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
@@ -476,7 +479,7 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
-      if (atIndent) {
+      if (atIndent && !keepColumn) {
         let proper = getIndentation(start, line.from);
         // With a comment after the key the language can't tell its children's column.
         const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
@@ -508,7 +511,8 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       };
       // The language would pull a script's lines out of it.
       const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
-      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
+      if (mode !== "indentEachLine" || script || keepColumn)
+        return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
@@ -1215,7 +1219,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
   if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
-    out.push(pasteReindentFilter(k.reformatOnPaste));
+    out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
   // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
   const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
