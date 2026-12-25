@@ -12,9 +12,9 @@ const TEXT = "Go Template";
 const HELM = "Helm Template";
 const IDS: Record<string, string> = { [HTML]: "gohtml", [TEXT]: "gotmpl", [HELM]: "helm-template" };
 
-let open: EditorView | undefined;
+const views: EditorView[] = [];
 afterEach(() => {
-  open?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   useProject.setState({ settings: null });
 });
 
@@ -40,7 +40,9 @@ async function editor(mode: string, marked: string, extra: Extension = []): Prom
       ],
     }),
   );
-  return (open = new EditorView({ state }));
+  const view = new EditorView({ state });
+  views.push(view);
+  return view;
 }
 
 /** The document with `|` at the caret. */
@@ -96,8 +98,9 @@ describe("{{ end }} of a block action", () => {
     "{{-if .A }}",
     "{{/* if .A }}",
   ])("is not added to %s", async (action) => {
-    expect((await typed(TEXT, "|", action)).split("|")[0]).toBe(action);
-    expect(open!.state.doc.toString()).not.toMatch(/end \}\}$|end\}\}$/.test(action) ? /end.*end/ : /end/);
+    const v = await editor(TEXT, "|");
+    expect(type(v, action).split("|")[0]).toBe(action);
+    expect(v.state.doc.toString()).not.toMatch(/end \}\}$|end\}\}$/.test(action) ? /end.*end/ : /end/);
   });
 
   it("is not added to an else, which continues its block", async () => {
