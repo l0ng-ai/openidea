@@ -9372,5 +9372,10 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Redundant boolean variable check": "Redundant boolean variable check",
+  "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.": "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+  "Ignore comparison to zero": "Ignore comparison to zero",
+  "Expression can be simplified": "Expression can be simplified",
+  "Replace boolean expression with '{replacement}'": "Replace boolean expression with '{replacement}'"
 }

@@ -326,6 +326,8 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER = "python-simplify-boolean-check";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify-boolean-check";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -638,6 +640,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
+    suppressId: "PySimplifyBooleanCheck",
+    producer: PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
+    name: "Redundant boolean variable check",
+    group: "Python",
+    description:
+      "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+    defaultLevel: "weakWarning",
+    options: [{ key: "ignoreComparisonToZero", label: "Ignore comparison to zero", default: true }],
   },
 ];
 
