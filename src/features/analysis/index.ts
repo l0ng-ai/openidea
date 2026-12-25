@@ -28,6 +28,7 @@ import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanChec
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonShadowingExtension } from "./pythonShadowing";
+import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
@@ -188,6 +189,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-chained-comparisons",
       extensions: pythonChainedComparisonsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-redundant-parentheses",
+      extensions: pythonRedundantParenthesesExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

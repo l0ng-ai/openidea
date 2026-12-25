@@ -232,6 +232,19 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 共享同一个操作数的 `and` 比较链（如 `a < b and b < c` 或 `b > a and b < c`）如果可以写成一条比较链，会报告为弱警告：`a < b < c`。已有的比较链也会被展平（`a < b < c and c <= d` 变为 `a < b < c <= d`），当共享操作数位于左侧时会反转运算符（`a > c and b < c` 变为 `a > c > b`）。只检查由 `<`、`>`、`<=`、`>=`、`==` 和 `!=` 组成的 `and` 比较链；`in`、`is`、`not in` 和 `is not` 比较、带括号的比较以及包含注释或换行的链不作提示。将光标放在链中，按 `⌥⏎` / `Alt+Enter` 会提供**简化链式比较**。共享操作数为常量的链（如 `a < 5 and 5 < b`）除非在**设置 › 编辑器 › 检查**中开启**忽略中间含常量的语句**，否则会报告。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyChainedComparisons` 抑制。
 
+### 多余的圆括号
+
+不改变表达式读法的圆括号会报告为弱警告：
+
+- 名称或字面量外面的圆括号，例如 `(x)`、`(1)` 或 `("s")`；属性前的整数字面量（如 `(45).bit_length()`）除外；
+- `if`、`elif` 或 `while` 语句条件外面的圆括号，例如 `if (x):`；
+- `return` 或 `yield` 值外面的圆括号，例如 `return (x)`，以及 `return (x, x)` 或 `yield (1, 2)` 中元组外面的圆括号；`return (x,)` 这样的单元素元组和 `yield from (…)` 除外；
+- 左右运算数都带圆括号的 `and` 或 `or` 表达式外面的圆括号，例如 `((f()) and (g()))`；
+- 嵌套的圆括号，例如 `x = (((42)))`；
+- 空的基类列表，例如 `class A():`。
+
+跨行、包含注释、包围生成表达式，以及 `return` 和 `yield` 之外包围元组的圆括号不作报告。将光标放在被报告的圆括号上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除多余的圆括号**。可在 **设置 › 编辑器 › 检查** 中用三个选项调整该检查：**忽略 % 运算符的参数** 跳过作为 `%` 运算数的字面量或名称，**忽略元组** 跳过 `return` 和 `yield` 中的元组，**忽略空的基类列表** 保持 `class A():` 原样。使用 `# noinspection PyRedundantParentheses` 可在语句级别关闭该警告。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

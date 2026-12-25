@@ -357,6 +357,8 @@ export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-
 export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
 export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
 export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
+export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
+export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -793,6 +795,21 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
         label: "Ignore statements with a constant in the middle",
         default: false,
       },
+    ],
+  },
+  {
+    id: PYTHON_REDUNDANT_PARENTHESES_INSPECTION,
+    suppressId: "PyRedundantParentheses",
+    producer: PYTHON_REDUNDANT_PARENTHESES_PRODUCER,
+    name: "Redundant parentheses",
+    group: "Python",
+    description:
+      "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.",
+    defaultLevel: "weakWarning",
+    options: [
+      { key: "myIgnorePercOperator", label: "Ignore argument of % operator", default: false },
+      { key: "myIgnoreTupleInReturn", label: "Ignore tuples", default: false },
+      { key: "myIgnoreEmptyBaseClasses", label: "Ignore empty lists of base classes", default: false },
     ],
   },
 ];

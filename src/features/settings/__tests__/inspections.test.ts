@@ -154,6 +154,7 @@ describe("inspections tree", () => {
       "builtin:python-unnecessary-backslash",
       "builtin:python-method-first-arg-assignment",
       "builtin:python-chained-comparisons",
+      "builtin:python-redundant-parentheses",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
