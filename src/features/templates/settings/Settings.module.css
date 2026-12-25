@@ -473,7 +473,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--fg-emphasis);
-  font-family: var(--font-mono);
 }
 .defineLink {
   flex: none;

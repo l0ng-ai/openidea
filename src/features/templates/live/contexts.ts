@@ -104,3 +104,14 @@ export function isKnownContext(id: string): boolean {
 export function customContexts(contexts: readonly string[]): string[] {
   return contexts.filter((id) => !isKnownContext(id));
 }
+
+/** A context as the template's summary names it: `Java`, `Python: Statement`, a custom id as written. */
+export function contextLabel(id: string, tx: (text: string) => string): string {
+  for (const group of CONTEXT_GROUPS) {
+    const option = group.options.find((o) => o.id === id);
+    if (!option) continue;
+    const label = tx(option.label);
+    return group.id === "languages" || option.label === group.label ? label : `${tx(group.label)}: ${label}`;
+  }
+  return id;
+}

@@ -175,7 +175,7 @@ describe("settings pages", () => {
       expect(screen.getByLabelText("Description")).toBeEnabled();
       expect(screen.getByLabelText("Group")).toHaveValue(source.group);
       expect(screen.getByLabelText("Template text")).toHaveValue(source.body);
-      expect(screen.getByText("typescript, sql-statement")).toBeInTheDocument();
+      expect(screen.getByText("TypeScript, SQL: Statement")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Define" }));
       const dialog = screen.getByRole("dialog", { name: "Contexts" });
       const languages = within(dialog).getByRole("group", { name: "Languages" });
@@ -207,7 +207,7 @@ describe("settings pages", () => {
     const view = render(<LiveTemplatesPage />);
     try {
       fireEvent.click(screen.getByText("ctx-picker"));
-      expect(screen.getByText("python-statement, plugin.custom")).toBeInTheDocument();
+      expect(screen.getByText("Python: Statement, plugin.custom")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Define" }));
       const dialog = screen.getByRole("dialog", { name: "Contexts" });
       const python = within(dialog).getByRole("group", { name: "Python" });
@@ -224,7 +224,7 @@ describe("settings pages", () => {
         target: { value: "plugin.custom, feature.scope" },
       });
       expect(contexts()).toEqual(["python-expression", "plugin.custom", "feature.scope"]);
-      expect(screen.getByText("python-expression, plugin.custom, feature.scope")).toBeInTheDocument();
+      expect(screen.getByText("Python: Expression, plugin.custom, feature.scope")).toBeInTheDocument();
 
       // Closing and reopening keeps the selected boxes and the custom ids.
       fireEvent.click(screen.getByRole("button", { name: "Define" }));

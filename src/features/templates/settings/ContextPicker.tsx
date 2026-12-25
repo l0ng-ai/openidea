@@ -1,8 +1,8 @@
 /** The "Define" link and grouped checkbox picker for a live template's contexts. */
 import { useId, useRef, useState } from "react";
 import { Checkbox, Input, Popup, T } from "@/ui";
-import { tx } from "@/platform/i18n";
-import { CONTEXT_GROUPS, customContexts, isKnownContext } from "../live/contexts";
+import { useTx } from "@/platform/i18n";
+import { CONTEXT_GROUPS, contextLabel, customContexts, isKnownContext } from "../live/contexts";
 import styles from "./Settings.module.css";
 
 export function ContextPicker({
@@ -14,11 +14,13 @@ export function ContextPicker({
   onChange: (contexts: string[]) => void;
   disabled?: boolean;
 }) {
+  const tx = useTx();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const anchorRef = useRef<HTMLButtonElement>(null);
   const customId = useId();
   const custom = customContexts(contexts);
+  const summary = contexts.map((id) => contextLabel(id, tx)).join(", ");
 
   const toggle = (id: string, checked: boolean) => {
     const next = contexts.filter((c) => c !== id);
@@ -37,8 +39,8 @@ export function ContextPicker({
 
   return (
     <div className={styles.contextRow}>
-      <span className={styles.contextSummary} title={contexts.join(", ")}>
-        {contexts.length ? contexts.join(", ") : <T>No contexts</T>}
+      <span className={styles.contextSummary} title={summary}>
+        {summary || <T>No contexts</T>}
       </span>
       <button
         ref={anchorRef}
