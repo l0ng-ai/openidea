@@ -304,6 +304,68 @@ describe("Settings dialog", () => {
     expect(dialog.querySelectorAll("mark").length).toBeGreaterThan(0);
   });
 
+  it("spots matching options while searching, scrolls to the first one and clears on an empty search", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const dialog = await openDialog("appearance");
+      expect(dialog.querySelector("[data-search-scrim]")).toBeNull();
+      const search = within(dialog).getByLabelText("Search settings");
+      fireEvent.change(search, { target: { value: "soft wrap" } });
+      expect(dialog.querySelector("[data-search-scrim]")).not.toBeNull();
+      const match = within(dialog)
+        .getByRole("checkbox", { name: /Soft-wrap files/ })
+        .closest("[data-search-match]");
+      expect(match).not.toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "smooth" });
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(match);
+
+      // Editing an option re-renders the page but does not scroll again.
+      scrollIntoView.mockClear();
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /Soft-wrap files/ }));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText("Search settings"), { target: { value: "" } });
+      expect(dialog.querySelector("[data-search-scrim]")).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("scrolls the first matching option into view again when another page is selected", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const dialog = await openDialog("editor.general");
+      fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "line height" } });
+      scrollIntoView.mockClear();
+      await act(async () => selectPage("tools.terminal"));
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "smooth" });
+      const match = dialog.querySelector("[data-search-match]");
+      expect(match).not.toBeNull();
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(match);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("jumps to the match when motion is reduced", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    document.documentElement.dataset.reduceMotion = "";
+    try {
+      const dialog = await openDialog("appearance");
+      fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "soft wrap" } });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "auto" });
+    } finally {
+      delete document.documentElement.dataset.reduceMotion;
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it("Esc in the search field clears the filter first; ↓ selects the next page keeping the focus", async () => {
     const dialog = await openDialog("appearance");
     const search = within(dialog).getByLabelText("Search settings");
