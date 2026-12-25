@@ -233,6 +233,74 @@ describe("declarationFallback", () => {
     cmd.fsReadText.mockImplementation(() => ok(""));
   });
 
+  describe("a renamed Kotlin import", () => {
+    const kotlin = { doc: 1, path: "/p/src/com/example/Demo.kt", language: "kotlin" };
+    const lines = [
+      "package com.example",
+      "import com.example.a.User",
+      "import com.example.b.User as Person",
+      "fun f(p: Person) = p.Person",
+    ];
+    const users = ["a", "b"].map((pkg) => sym("User", "class", `/p/src/com/example/${pkg}/User.kt`));
+    const paths = async (name: string, line: number, reason: "unresolved" | "member", symbols: SymbolMatch[]) => {
+      const col = lines[line]!.lastIndexOf(name);
+      const range = r(line, col, col + name.length);
+      const statement = node("import", r(line, 0, lines[line]!.length));
+      cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name, range, reason }));
+      cmd.syntaxNodeAt.mockReturnValueOnce(
+        ok({ node: node("identifier", range), ancestors: line < 3 ? [statement] : [node("user_type", range)] }),
+      );
+      cmd.findSymbols.mockImplementation((query?: unknown) => ok(symbols.filter((s) => s.name === query)));
+      cmd.fsReadText.mockImplementation((path?: unknown) =>
+        ok(`package com.example.${String(path).includes("/a/") ? "a" : "b"}\n\nclass User\n`),
+      );
+      const res = await fb.declarationFallback(kotlin, Text.of(lines), { line, col });
+      return res.kind === "targets" ? res.targets.map((t) => t.path) : null;
+    };
+    afterEach(() => {
+      cmd.findSymbols.mockReset().mockImplementation(() => ok([]));
+      cmd.fsReadText.mockReset().mockImplementation(() => ok(""));
+    });
+
+    it("goes to the class the new name stands for", async () => {
+      expect(await paths("Person", 3, "unresolved", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("goes to the class from both names in the import, and from the plain import", async () => {
+      expect(await paths("Person", 2, "unresolved", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+      expect(await paths("User", 2, "member", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+      expect(await paths("User", 1, "member", users)).toEqual(["/p/src/com/example/a/User.kt"]);
+    });
+
+    it("has no target when the project lacks the imported class", async () => {
+      expect(await paths("Person", 3, "unresolved", users.slice(0, 1))).toEqual([]);
+    });
+
+    it("leaves a member of the same name alone", async () => {
+      const person = sym("Person", "property", "/p/src/com/example/c/Team.kt", "Team");
+      expect(await paths("Person", 3, "member", [...users, person])).toEqual([person.path]);
+    });
+
+    it("goes to an extension function called by its new name", async () => {
+      expect(await paths("Person", 3, "member", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("offers the file's own declaration of that name too", async () => {
+      const own = sym("Person", "class", kotlin.path, "Demo");
+      const other = sym("Person", "class", "/p/src/com/example/c/Person.kt");
+      expect(await paths("Person", 3, "unresolved", [...users, own, other])).toEqual([
+        kotlin.path,
+        "/p/src/com/example/b/User.kt",
+      ]);
+      expect(await paths("Person", 2, "unresolved", [...users, own, other])).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("isn't lost among the constructors of other classes", async () => {
+      const constructors = Array.from({ length: 30 }, () => sym("User", "constructor", users[0]!.path, "User"));
+      expect(await paths("Person", 3, "unresolved", [...users, ...constructors])).toEqual([users[1]!.path]);
+    });
+  });
+
   it("does not filter members by role", async () => {
     cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name: "foo", range: r(1, 6, 9), reason: "member" }));
     cmd.syntaxNodeAt.mockReturnValueOnce(ok({ node: node("property_identifier", r(1, 6, 9)), ancestors: [] }));

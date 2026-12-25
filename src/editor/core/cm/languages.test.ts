@@ -1,14 +1,23 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
+import {
+  LanguageDescription,
+  ensureSyntaxTree,
+  foldable,
+  highlightingFor,
+  indentUnit,
+  syntaxHighlighting,
+  type Language,
+} from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { IndentContext, getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
 import { registerLanguageMode } from "@/editor/api";
 import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
-import { logWarning, rustMacro, rustSelf } from "./highlight";
+import { completedSyntaxState } from "@/test/syntax";
+import { logWarning, openideaHighlightStyle, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
 describe("language modes", () => {
@@ -343,6 +352,103 @@ describe("language modes", () => {
       ["https://acme.test/x", "link"],
       ["info", "info"],
       ["DEBUG", "dim"],
+    ]);
+  });
+
+  it("highlights the levels of .NET, Serilog and Monolog lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/storage/logs/laravel.log")!);
+    const doc = [
+      "fail: Shop.Api[0]",
+      "      warn: not a header",
+      "00:50:27 dbug: Shop.Api[0] info",
+      "[00:50:27 WRN] slow",
+      "2026-12-24 00:50:27.789 +03:00 [INF] up",
+      "[2026-12-24 00:50:27] local.EMERGENCY: down",
+      "see local.ERROR: and [INF]",
+    ].join("\n");
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+    ]);
+    const highlighted: [string, string][] = [];
+    highlightTree(support!.language.parser.parse(doc), highlighter, (from, to, style) => {
+      highlighted.push([doc.slice(from, to), style]);
+    });
+    expect(highlighted).toEqual([
+      ["fail", "error"],
+      ["dbug", "dim"],
+      ["WRN", "warn"],
+      ["INF", "info"],
+      ["EMERGENCY", "error"],
+    ]);
+  });
+
+  it("highlights the keys and the level of JSON log lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/var/log/api.log")!);
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+      { tag: t.propertyName, class: "key" },
+      { tag: t.attributeValue, class: "text" },
+      { tag: t.bool, class: "bool" },
+    ]);
+    const tokens = (line: string) => {
+      const highlighted: [string, string][] = [];
+      highlightTree(support!.language.parser.parse(line), highlighter, (from, to, style) => {
+        highlighted.push([line.slice(from, to), style]);
+      });
+      return highlighted;
+    };
+
+    expect(tokens('{"level":"error","msg":"no \\"level\\": \\"info\\" here","ok":false}')).toEqual([
+      ['"level"', "key"],
+      ['"error"', "error"],
+      ['"msg"', "key"],
+      ['"no \\"level\\": \\"info\\" here"', "text"],
+      ['"ok"', "key"],
+      ["false", "bool"],
+    ]);
+    // The level after other fields, spaced, in any case, under the names the console knows.
+    expect(tokens('{ "msg": "slow, ERROR", "log.level" : "WARN" }')).toEqual([
+      ['"msg"', "key"],
+      ['"slow, ERROR"', "text"],
+      ['"log.level"', "key"],
+      ['"WARN"', "warn"],
+    ]);
+    expect(tokens('api-1 | {"@level":"Debug"}')).toEqual([
+      ['"@level"', "key"],
+      ['"Debug"', "dim"],
+    ]);
+    // One field per line, and a second level in a nested object.
+    expect(tokens('  "severity": "info",')).toEqual([
+      ['"severity"', "key"],
+      ['"info"', "info"],
+    ]);
+    expect(tokens('{"lvl":"info","cause":{"level":"fatal"}}')).toEqual([
+      ['"lvl"', "key"],
+      ['"info"', "info"],
+      ['"cause"', "key"],
+      ['"level"', "key"],
+      ['"fatal"', "error"],
+    ]);
+    // Other keys, values that only start like a level, and quoted text in prose are not levels.
+    expect(tokens('{"loglevel":"error","level":"errors","level":30,"tags":["level","error"]}')).toEqual([
+      ['"loglevel"', "key"],
+      ['"error"', "text"],
+      ['"level"', "key"],
+      ['"errors"', "text"],
+      ['"level"', "key"],
+      ['"tags"', "key"],
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+    expect(tokens('cannot open "level": "error"')).toEqual([
+      ['"level"', "text"],
+      ['"error"', "text"],
     ]);
   });
 
@@ -1008,6 +1114,42 @@ describe("language modes", () => {
       ["new", "builtin"],
       ["int", "type"],
     ]);
+  });
+
+  it("colours Go nil, true and false with the keyword colour, not identifiers", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = [
+      "package main",
+      "var Nothing = nil",
+      "func f() {",
+      "  x := nil",
+      "  y := true",
+      "  z := false",
+      "  println(x, y, z, Nothing)",
+      "}",
+      "",
+    ].join("\n");
+    const view = new EditorView({
+      parent: document.body,
+      state: completedSyntaxState(
+        EditorState.create({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
+      ),
+    });
+    try {
+      const literal = highlightingFor(view.state, [t.null])!;
+      const variable = highlightingFor(view.state, [t.variableName])!;
+      expect(literal).toBe(highlightingFor(view.state, [t.bool]));
+      expect(literal).not.toBe(variable);
+      const texts = (cls: string) =>
+        [...view.contentDOM.querySelectorAll(`.${CSS.escape(cls)}`)].map((el) => el.textContent);
+      expect(texts(literal)).toEqual(["nil", "nil", "true", "false"]);
+      const rules = openideaHighlightStyle.module?.getRules() ?? "";
+      const rule = (cls: string) => rules.split("\n").find((line) => line.startsWith(`.${cls} `)) ?? "";
+      expect(rule(literal)).toContain("var(--syn-keyword");
+      expect(rule(variable)).not.toContain("--syn-keyword");
+    } finally {
+      view.destroy();
+    }
   });
 
   it("colours TOML keys as keywords in files, lock files and ```toml code blocks", async () => {

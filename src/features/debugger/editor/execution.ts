@@ -2,7 +2,7 @@
  * Execution point in the editor: the suspended line (background only, as in
  * IDEA) and inline values of the frame's locals after line ends.
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import {
@@ -18,11 +18,13 @@ import {
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
+import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
 import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
+import { formatStringVariables } from "./rustFormat";
 import { valueHint } from "./valueTooltip";
 import styles from "./editor.module.css";
 
@@ -52,7 +54,11 @@ const FRAME_SCOPES = new Set([
   "ClassExpression",
 ]);
 const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
-const NOT_CODE = /comment|string|regexp/i;
+/** Where a quote is not the start of a literal: `don't`, `/'/`, `'static`, `'outer:`, `1'000`. */
+const PLAIN_QUOTE = /comment|regexp|^(Lifetime|LoopLabel|JSXText|Number)$/i;
+const NOT_CODE = new RegExp(`string|${PLAIN_QUOTE.source}`, "i");
+/** Inside a string these are embedded code: `${name}`, an f-string's `{name}`. */
+const VARIABLE = /^variable(Name)?$/i;
 
 function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
@@ -61,13 +67,69 @@ function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   return null;
 }
 
-function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
-  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
-    if (NOT_CODE.test(node.name)) return false;
+function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null, captured = false): boolean {
+  let node: SyntaxNode | null = tree.resolveInner(pos, 1);
+  const variable = captured || VARIABLE.test(node.name);
+  for (; node; node = node.parent) {
+    if (!variable && NOT_CODE.test(node.name)) return false;
     if (FRAME_SCOPES.has(node.name))
       return frame !== null && node.from === frame.from && node.to === frame.to && node.name === frame.name;
   }
   return frame === null;
+}
+
+function opensLiteral(tree: Tree, pos: number): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (PLAIN_QUOTE.test(node.name)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the tokenizer calls a name a variable though it is not one: a member, a C# format or a shell default.
+ * `before` is the text up to the name from the last delimiter of embedded code (`${`).
+ */
+function notVariable(before: string, language: string): boolean {
+  if (/(?:^|[^.])\.$|::$/.test(before)) return true; // `${user.name}`, `${user::name}`
+  if (language === "csharp") {
+    // `{total:c}`; the colon of a conditional or a named argument is in brackets.
+    const brackets = /\([^()[\]]*\)|\[[^()[\]]*\]/g;
+    let hole = before;
+    while (brackets.test(hole)) hole = hole.replace(brackets, "");
+    return /^\}*\{+[^([{]*:/.test(hole);
+  }
+  if (language === "shellscript") return !/\$\{?[#!]?$|\$\(\(/.test(before); // `${dir:-name}`
+  return false;
+}
+
+interface Occurrence {
+  name: string;
+  offset: number;
+  /** Named by a Rust format string, which the parser reads as plain text. */
+  captured?: boolean;
+}
+
+/** Variables the parser sees in a line, including those embedded in its string literals. */
+function parsedVariables(text: string, from: number, tree: Tree, language: string, doc: Text): Occurrence[] {
+  const found: Occurrence[] = [];
+  let embedded = 0;
+  tree.iterate({
+    from,
+    to: from + text.length,
+    enter: (node) => {
+      const offset = node.from - from;
+      if (language === "rust") {
+        for (const variable of formatStringVariables(node.node, doc)) {
+          const at = variable.from - from;
+          if (at >= 0 && at < text.length) found.push({ name: variable.name, offset: at, captured: true });
+        }
+      }
+      if (node.name === "templateDelimiter") embedded = offset;
+      else if (VARIABLE.test(node.name) && !notVariable(text.slice(embedded, offset), language))
+        found.push({ name: text.slice(offset, node.to - from), offset });
+    },
+  });
+  return found;
 }
 
 function frameIdentifiers(
@@ -76,11 +138,16 @@ function frameIdentifiers(
   tree: Tree | null,
   frame: SyntaxNode | null,
   values: Record<string, string>,
+  language: string,
+  doc: Text,
 ): string[] {
   const names = new Set<string>();
-  for (const { name, offset } of identifierOccurrences(text)) {
+  const quotes = tree ? (offset: number) => opensLiteral(tree, from + offset) : undefined;
+  const occurrences: Occurrence[] = identifierOccurrences(text, quotes);
+  if (tree) occurrences.push(...parsedVariables(text, from, tree, language, doc));
+  for (const { name, offset, captured } of occurrences.sort((a, b) => a.offset - b.offset)) {
     if (!Object.hasOwn(values, name) || names.has(name)) continue;
-    if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
+    if (!tree || inFrame(tree, from + offset, frame, captured)) names.add(name);
   }
   return [...names];
 }
@@ -136,8 +203,9 @@ class InlineValues extends WidgetType {
         e.stopPropagation();
         const session = activeSession();
         if (!session || session.status !== "paused") return;
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-          pos: view.posAtDOM(piece),
+        const pos = view.posAtDOM(piece);
+        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+          pos,
           timeout: 60_000,
         });
       });
@@ -152,8 +220,9 @@ class InlineValues extends WidgetType {
           e.stopPropagation();
           const session = activeSession();
           if (!session || session.status !== "paused") return;
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-            pos: view.posAtDOM(show),
+          const pos = view.posAtDOM(show);
+          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+            pos,
             timeout: 60_000,
           });
         });
@@ -275,6 +344,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       return value;
     },
     provide: (f) => [
+      executionLine.computeN([f], (state) => {
+        const exec = state.field(f);
+        return exec ? [exec.line] : [];
+      }),
       EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
       arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
     ],
@@ -370,7 +443,7 @@ export function executionPoint(ctx: EditorDocContext): Extension {
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
             const parts = inlinePartsFor(
-              frameIdentifiers(line.text, line.from, tree, frame, values),
+              frameIdentifiers(line.text, line.from, tree, frame, values, ctx.language, doc),
               values,
               variables,
               marks,

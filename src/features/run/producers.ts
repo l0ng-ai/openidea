@@ -44,7 +44,7 @@ import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
 import { rspecSelection } from "./rubyTypes";
-import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
+import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, cppTestInstances, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -581,6 +581,27 @@ function pythonCommand(input: ContextInput, env: ToolEnv, s: FileSite): { comman
   return t ? { command: t.command, prefix: [] } : null;
 }
 
+/** `command` for a run in another directory: a venv-relative interpreter is relative to the project root. */
+function fromProjectRoot(command: string, root: string | null): string {
+  return root && /[\\/]/.test(command) && !isAbsolutePath(command) ? `${root}/${command}` : command;
+}
+
+/** A Python script runs in its own directory, where it finds the files next to it. */
+function pythonScript(input: ContextInput, s: FileSite, py: { command: string; prefix: string[] }): RunConfig {
+  const dir = dirName(input.path);
+  const atRoot = dir === input.root;
+  return {
+    ...fileConfig(
+      s,
+      "python",
+      atRoot ? py.command : fromProjectRoot(py.command, input.root),
+      [...py.prefix, s.file],
+      "debugpy",
+    ),
+    cwd: atRoot ? null : relTo(dir, input.root),
+  };
+}
+
 /** The preferred runtime is not installed: say so rather than run the file with another one. */
 function preferredMissing(file: string, runtime: string, command: string, site: string): Missing {
   return {
@@ -847,7 +868,7 @@ const rubyLoadPath = (
 
 const hasGoMain = (content?: string) => content === undefined || /^\s*package\s+main\b/m.test(content);
 const hasRustMain = (content?: string) =>
-  content === undefined || /^(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
+  content === undefined || /^(?:(?:#\[.*|\))\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
 const hasCMain = (content?: string) => content === undefined || /^\s*(?:int|void)\s+main\s*\(/m.test(content);
 /** A top-level `fun main` (with or without `args`, `suspend` allowed). */
 const hasKotlinMain = (content?: string) => content === undefined || /^(?:suspend\s+)?fun\s+main\s*\(/m.test(content);
@@ -869,7 +890,9 @@ const cargoOwner = (rel: string, configs: readonly RunConfig[]) => buildOwners(r
 /** Launch from the package folder so Cargo selects that package, including in a workspace. */
 function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTarget, element?: RunTarget): Produced {
   const tests = element && element.kind !== "main";
-  const subcommand = target.kind === "bench" ? "bench" : tests || target.kind === "test" ? "test" : "run";
+  // `cargo bench` ignores `#[test]` functions, those of a bench target too.
+  const bench = tests ? element.bench : target.kind === "bench";
+  const subcommand = bench ? "bench" : tests || target.kind === "test" ? "test" : "run";
   const packageDir = dirName(target.manifestPath);
   const cwd = packageDir === input.root ? null : relTo(packageDir, input.root);
   const args = [subcommand, "--package", target.packageName, `--${target.kind}`, target.name];
@@ -880,7 +903,7 @@ function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTa
   const name = tests ? element.name : `cargo ${subcommand} ${target.name}`;
   const config: RunConfig = {
     ...fileConfig(s, "cargo", "cargo", args, subcommand === "bench" ? null : "codelldb"),
-    id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}` : ""}`,
+    id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}${bench ? ":bench" : ""}` : ""}`,
     name,
     cwd,
     isTest: subcommand !== "run",
@@ -1045,11 +1068,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       if (!py) return { name: s.file, scope: "file", missing: missing("python", s.file, ["python3", "python"]) };
       const module = pythonModule(input);
       if (module) {
-        // It runs in another directory: a venv-relative interpreter is relative to the project root.
-        const command =
-          input.root && /[\\/]/.test(py.command) && !isAbsolutePath(py.command)
-            ? `${input.root}/${py.command}`
-            : py.command;
+        const command = fromProjectRoot(py.command, input.root);
         return {
           name: s.file,
           scope: "file",
@@ -1062,7 +1081,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return {
         name: s.file,
         scope: "file",
-        config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+        config: pythonScript(input, s, py),
       };
     }
     case "shell":
@@ -1077,7 +1096,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
             return {
               name: s.file,
               scope: "file",
-              config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+              config: pythonScript(input, s, py),
             };
         }
         if (interp === "php" && env.php)
@@ -1204,6 +1223,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
 
 /** Last line (0-based, inclusive) of the declaration starting at `target.line`. */
 export function targetEnd(lines: readonly string[], target: RunTarget, python: boolean): number {
+  if (target.endLine !== undefined) return target.endLine;
   const start = target.line;
   if (python) {
     const indent = /^\s*/.exec(lines[start] ?? "")![0].length;
@@ -1286,7 +1306,13 @@ export function fileTargets(
     const tests = s.inProject && cppTestExecutable(input) ? cppTestDeclarations(content) : [];
     return [
       ...standaloneTargets(content, input.path),
-      ...tests.map((t): RunTarget => ({ line: t.line, kind: "test", name: t.path.join("."), path: t.path })),
+      ...tests.map((t): RunTarget => ({
+        line: t.line,
+        kind: "test",
+        name: t.path.join("."),
+        path: t.path,
+        cppInstances: cppTestInstances(t),
+      })),
     ];
   }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
@@ -1298,7 +1324,9 @@ export function fileTargets(
     (metadata !== undefined ||
       cargoOwner(s.rel, input.configs).length > 0 ||
       /(^|\/)(src|tests|examples|benches)\//.test(s.rel));
-  if (rust && !cargo) return standaloneTargets(content, input.path);
+  // Only `cargo bench` runs benchmarks; metadata, also an empty one, means the file is in a Cargo workspace.
+  const benchmarks = metadata !== undefined || (s.inProject && cargoOwner(s.rel, input.configs).length > 0);
+  if (rust && !cargo) return standaloneTargets(content, input.path).filter((t) => !t.bench);
   if (!targetLanguage(input.path)) return [];
   if (!s.inProject) {
     // Scratches: mains only (tests need the project's runner).
@@ -1314,7 +1342,10 @@ export function fileTargets(
     specsInSpecDirectory(input.configs),
     cargoRoots(input.configs),
     metadata === undefined ? undefined : metadata.length > 0,
-  );
+  ).filter((t) => !t.bench || benchmarks);
+  // One ScalaTest spec runs only through sbt; Gradle and Maven run its class.
+  if (targets.some((t) => t.scalaTests) && testConfigFor(s.rel, [...input.configs], undefined, content)?.kind !== "sbt")
+    return targets.filter((t) => !t.scalaTests);
   // `src/bin/<name>/main.rs` runs only through its binary's configuration.
   if (
     rust &&
@@ -1356,6 +1387,7 @@ function elementProduction(input: ContextInput, env: ToolEnv, target: RunTarget)
   }
   const rust = /\.rs$/.test(input.path);
   if (rust && !(s.inProject && cargoOwner(rel, input.configs).length)) {
+    if (target.bench) return null;
     const path = target.path.join("::");
     const filter = target.kind === "suite" ? [`${path}::`] : [path, "--exact"];
     const name = target.kind === "suite" ? target.path[target.path.length - 1]! : path;
@@ -1379,8 +1411,8 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     const inner = innermostTarget(input.content, targets, input.line, /\.(py|rb)$/.test(input.path));
     if (inner) {
       const p = elementProduction(input, env, inner);
-      if (p) return p;
-      if (inner.kind === "test" && input.path.endsWith(".scala")) return null;
+      if (p || inner.bench) return p;
+      if ((inner.kind === "test" || inner.scalaTests) && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);

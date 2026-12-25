@@ -11,6 +11,7 @@ import {
   selectableText,
   showContextMenu,
   Spinner,
+  tooltipAttrs,
   useSelectionBoundary,
   useSelectionVisibility,
 } from "@/ui";
@@ -47,7 +48,8 @@ import styles from "../Session.module.css";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
-import { thoughtDurations } from "../timeline";
+import { formatClockTooltip, formatTimeDivider } from "../conversation";
+import { computeTimeDividers, thoughtDurations, type TimeDivider } from "../timeline";
 import {
   conversationRows,
   isProcessEntry,
@@ -406,6 +408,9 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 const isProcessOrHidden = (entry: AgentEntry) => isProcessEntry(entry) || isHiddenPermission(entry);
 
+/** Tail slice painted when a scrolled-up stream unmounted, keyed by the store's `scrollPositions` map. */
+const savedWindow = new WeakMap<object, Map<string, { from: number; tail: number }>>();
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
@@ -469,8 +474,15 @@ export function Stream({
   }, []);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
-  // reopening a long conversation paints at once. A kept offset needs them all.
-  const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
+  // reopening a long conversation paints at once. A kept offset restores only the tail slice
+  // that was painted before unmount (bounded by the background cap when no slice was recorded),
+  // avoiding a full-history mount and keeping `scrollTop` relative to the same starting row.
+  const [shown, setShown] = useState(() => {
+    if (positions.get(key)?.stick !== false) return ENTRY_BATCH;
+    const saved = savedWindow.get(positions)?.get(key);
+    if (!saved) return BACKGROUND_LOAD_MAX_ENTRIES;
+    return entries ? Math.max(ENTRY_BATCH, offset + entries.length - saved.from) : saved.tail;
+  });
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible, finding });
   const paintedRowCount = useRef(0);
@@ -495,9 +507,9 @@ export function Stream({
   const scrollbarDragging = useRef(false);
   const touchY = useRef<number | null>(null);
   const stopFollowing = useCallback(
-    (target: EventTarget | null) => {
+    (target: EventTarget | null, rootOnly = false) => {
       const el = ref.current;
-      if (!el || el.scrollHeight <= el.clientHeight || scrollsUpInside(target, el)) return;
+      if (!el || el.scrollHeight <= el.clientHeight || (!rootOnly && scrollsUpInside(target, el))) return;
       follow.release(el.scrollTop);
     },
     [follow],
@@ -516,9 +528,10 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
-  // The bottom padding is fixed by the design tokens; reading it through getComputedStyle on
-  // every scroll event forced style recalc, so remember it for this stream element.
+  // The paddings are fixed by the design tokens; reading them through getComputedStyle on
+  // every scroll event forced style recalc, so remember them for this stream element.
   const paddingBottom = useRef<number | null>(null);
+  const paddingTop = useRef<number | null>(null);
   const updateJumpVisibility = useCallback(
     (el: HTMLElement) => {
       // An upward gesture releases following before anything moves. Only offer a jump
@@ -627,11 +640,12 @@ export function Stream({
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
-    // as DOM. One scrolled away keeps them, its offset needs the rows above.
+    // as DOM. One scrolled away keeps its reading window, trimming only unviewed history
+    // expanded far above the viewport (e.g. after jumping earlier and scrolling back down).
     if (visible) return;
     const timer = window.setTimeout(() => {
       const stream = ref.current;
-      if (!stream || !follow.position.stick) return;
+      if (!stream) return;
       // A row can still hold an unsent edit or a selection after scrolling to the end.
       if (
         stream.querySelector(`.${styles.editCard}`) ||
@@ -639,7 +653,20 @@ export function Stream({
         selectionIn(stream)
       )
         return;
-      setShown(ENTRY_BATCH);
+      if (follow.position.stick) {
+        setShown(ENTRY_BATCH);
+        return;
+      }
+      const list = latest.current.entries;
+      if (!list) return;
+      const painted = list.length - latest.current.start;
+      if (painted <= BACKGROUND_LOAD_MAX_ENTRIES) return;
+      const entryAttr = shownRow.current?.row.getAttribute("data-entry-index");
+      if (!entryAttr) return;
+      const visibleLocal = Number(entryAttr) - firstEntry(list);
+      if (!Number.isFinite(visibleLocal) || visibleLocal < 0) return;
+      const needed = Math.max(BACKGROUND_LOAD_MAX_ENTRIES, list.length - visibleLocal + ENTRY_BATCH);
+      if (needed < painted) setShown(needed);
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
@@ -691,7 +718,7 @@ export function Stream({
           el.scrollTop >= preTrimMaxScroll - 1;
         if (force || el.scrollTop === held.scrollTop || clamped) {
           const box = held.row.getBoundingClientRect();
-          const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+          const padTop = paddingTop.current ?? (paddingTop.current = parseFloat(getComputedStyle(el).paddingTop) || 0);
           const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
           const desiredTop = collapsedPastTop ? padTop : held.top;
           const moved = box.top - el.getBoundingClientRect().top - desiredTop;
@@ -926,9 +953,22 @@ export function Stream({
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
         // Restore the same suffix after a phone workspace switch, not this offset in a newer tail.
         follow.save(top, follow.position.stick, phone ? firstEntry(latest.current.entries) : undefined);
+        if (follow.position.stick) {
+          savedWindow.get(positions)?.delete(key);
+        } else if (latest.current.entries) {
+          let byKey = savedWindow.get(positions);
+          if (!byKey) {
+            byKey = new Map();
+            savedWindow.set(positions, byKey);
+          }
+          byKey.set(key, {
+            from: firstEntry(latest.current.entries) + latest.current.start,
+            tail: Math.max(ENTRY_BATCH, latest.current.entries.length - latest.current.start),
+          });
+        }
       }
     };
-  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility, phone]);
+  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility, phone]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -956,7 +996,13 @@ export function Stream({
         }
         return;
       }
-      if (e.deltaY < 0) stopFollowing(owner);
+      wheelScrolling.current = true;
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      wheelIdleTimer.current = window.setTimeout(() => {
+        wheelIdleTimer.current = null;
+        wheelScrolling.current = false;
+      }, 150);
+      if (e.deltaY < 0) stopFollowing(owner, owner === el);
       else if (e.deltaY > 0) scrollTowardEnd(owner, e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : 0);
       else follow.resetInput(true);
     };
@@ -1045,6 +1091,10 @@ export function Stream({
     if (!entries) return [];
     return conversationRows(entries, start, toolCalls === "grouped");
   }, [entries, start, toolCalls]);
+  const timeDividers = useMemo(() => {
+    if (!entries) return null;
+    return computeTimeDividers(entries, rows, toolCalls === "grouped", subagent?.startedMs ?? null);
+  }, [entries, rows, toolCalls, subagent?.startedMs]);
   paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
@@ -1118,6 +1168,16 @@ export function Stream({
       userTurns.length * 2 > BACKGROUND_LOAD_MAX_ROWS ? (userTurns.at(-PRELOAD_TURNS)?.rowIndex ?? 0) - offset : 0;
   }, [userTurns, offset]);
   const pendingTurnJump = useRef<number | null>(null);
+  const wheelScrolling = useRef(false);
+  const wheelIdleTimer = useRef<number | null>(null);
+  const turnSyncTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+    },
+    [],
+  );
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -1250,6 +1310,7 @@ export function Stream({
           authorIcon={agentIcon(author, providers)}
           authorBase={row.kind === "entry" && row.entry.type === "error" ? (provider?.base ?? author) : undefined}
           showAuthor={authorHeaders.has(row.index)}
+          timeDivider={timeDividers?.get(row.index) ?? null}
           turn={row.kind === "entry" ? (turns?.get(row.index) ?? null) : null}
           turnCount={turnCount}
           reply={row.kind === "entry" ? replies?.get(row.index) : undefined}
@@ -1273,6 +1334,7 @@ export function Stream({
     },
     [
       authorHeaders,
+      timeDividers,
       rowTask,
       key,
       subagent,
@@ -1317,7 +1379,7 @@ export function Stream({
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
-            className={clsx(styles.stream, !visible && styles.streamHidden, selectableText)}
+            className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();
@@ -1377,7 +1439,19 @@ export function Stream({
                 pinEnd(el);
               else follow.save(el.scrollTop, stick);
               updateJumpVisibility(el);
-              syncActiveTurn(el);
+              if (wheelScrolling.current) {
+                if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+                turnSyncTimer.current = window.setTimeout(() => {
+                  turnSyncTimer.current = null;
+                  if (ref.current) syncActiveTurn(ref.current);
+                }, 100);
+              } else {
+                if (turnSyncTimer.current !== null) {
+                  window.clearTimeout(turnSyncTimer.current);
+                  turnSyncTimer.current = null;
+                }
+                syncActiveTurn(el);
+              }
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
@@ -1445,7 +1519,7 @@ export function Stream({
                 <UserMessage task={rowTask} entry={pending} turn={null} turnCount={0} pending />
               </div>
             )}
-            <WorkingRow task={task} entries={entries} subagent={subagent} />
+            <WorkingRow task={task} entries={entries} subagent={subagent} revision={revision} />
           </div>
           {userTurns.length > 0 && (
             <TurnRail
@@ -1501,6 +1575,7 @@ interface StreamRowProps {
   authorIcon: string;
   authorBase?: string;
   showAuthor: boolean;
+  timeDivider: TimeDivider | null;
   turn: number | null;
   turnCount: number;
   reply?: ReplyTurn;
@@ -1534,6 +1609,12 @@ const sameStreamRow = samePropsExcept<StreamRowProps>({
       a.reply.prompt === b.reply.prompt),
   time: (a, b) =>
     a.time === b.time || (!!a.time && !!b.time && a.time.sentMs === b.time.sentMs && a.time.doneMs === b.time.doneMs),
+  timeDivider: (a, b) =>
+    a.timeDivider === b.timeDivider ||
+    (!!a.timeDivider &&
+      !!b.timeDivider &&
+      a.timeDivider.atMs === b.timeDivider.atMs &&
+      a.timeDivider.prevMs === b.timeDivider.prevMs),
   planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
   thinking: (a, b) =>
     a.row.kind !== "process" ||
@@ -1555,6 +1636,7 @@ const StreamRow = memo(function StreamRow({
   authorIcon,
   authorBase,
   showAuthor,
+  timeDivider,
   turn,
   turnCount,
   reply,
@@ -1588,6 +1670,23 @@ const StreamRow = memo(function StreamRow({
       data-process={row.kind !== "entry" || row.entry.type !== "user" || undefined}
       data-author={showAuthor || undefined}
     >
+      {timeDivider && (
+        <div
+          className={styles.timeDivider}
+          role="separator"
+          aria-label={formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+        >
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+          <time
+            className={styles.timeDividerLabel}
+            dateTime={new Date(timeDivider.atMs).toISOString()}
+            {...tooltipAttrs(formatClockTooltip(timeDivider.atMs), undefined, true)}
+          >
+            {formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+          </time>
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+        </div>
+      )}
       {showAuthor && (
         <div className={styles.agentAuthor}>
           <div className={styles.role}>

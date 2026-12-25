@@ -1,4 +1,4 @@
-/** Go test flags can occur before or after package targets; binary arguments start at -args. */
+/** Go test flags can occur before or after package targets, with one dash or two; binary arguments start at -args. */
 const BOOLEAN_FLAGS = new Set([
   "-a",
   "-n",
@@ -19,6 +19,7 @@ const BOOLEAN_FLAGS = new Set([
   "-failfast",
   "-benchmem",
   "-fullpath",
+  "-artifacts",
   "-buildvcs",
 ]);
 
@@ -28,13 +29,13 @@ export function goTestParts(args: readonly string[]) {
   let program: string[] = [];
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "-args" || arg === "--") {
+    if (/^--?args$/.test(arg) || arg === "--") {
       program = args.slice(i);
       break;
     }
     if (arg.startsWith("-")) {
       flags.push(arg);
-      if (!arg.includes("=") && !BOOLEAN_FLAGS.has(arg.replace(/^-test\./, "-")) && args[i + 1] !== undefined)
+      if (!arg.includes("=") && !BOOLEAN_FLAGS.has(arg.replace(/^--?(?:test\.)?/, "-")) && args[i + 1] !== undefined)
         flags.push(args[++i]!);
     } else targets.push(arg);
   }
@@ -50,8 +51,8 @@ export function withoutGoSelection(flags: readonly string[]): string[] {
       out.push(...flags.slice(i));
       break;
     }
-    if (arg === "-args") program = true;
-    const selector = program ? /^-test\.(run|skip|bench|fuzz)(=|$)/ : /^-(?:test\.)?(run|skip|bench|fuzz)(=|$)/;
+    if (/^--?args$/.test(arg)) program = true;
+    const selector = program ? /^--?test\.(run|skip|bench|fuzz)(=|$)/ : /^--?(?:test\.)?(run|skip|bench|fuzz)(=|$)/;
     const match = selector.exec(arg);
     if (match) {
       if (match[2] !== "=") i++;

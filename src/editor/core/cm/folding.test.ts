@@ -131,6 +131,71 @@ describe("bottom fold arrows", () => {
     }
   });
 
+  it("finds the offscreen header of a backend fold after an edit above moved it", () => {
+    const doc = ["// a long line above the import run", "import a;", "import b;", "import c;", "run();"].join("\n");
+    const view = new EditorView({ doc, extensions: [foldingExtension(true, "always")] });
+    const end = () => view.state.doc.line(4);
+    vi.spyOn(view, "viewport", "get").mockImplementation(() => ({ from: end().from, to: end().to }));
+    vi.spyOn(view, "visibleRanges", "get").mockImplementation(() => [view.viewport]);
+    vi.spyOn(view, "viewportLineBlocks", "get").mockImplementation(() => [view.lineBlockAt(end().from)]);
+    const bottom = () => view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom");
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 1, end_line: 3, kind: "imports" }]) });
+      expect(bottom()).not.toBeNull();
+      view.dispatch({ changes: { from: 3, to: 30 } });
+      expect(bottom()).not.toBeNull();
+      bottom()!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(2).to, end().to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps a fold's arrows when an edit above only moves it, and they fold where it is now", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      const firstOpens = opens();
+      const firstBottoms = bottoms();
+      expect(firstOpens).toHaveLength(2);
+      expect(firstBottoms).toHaveLength(2);
+      // A keystroke above both folds: each moves one character to the right.
+      view.dispatch({ changes: { from: 0, insert: " " } });
+      expect(opens().length).toBe(2);
+      expect(bottoms().length).toBe(2);
+      for (const [i, arrow] of opens().entries()) expect(arrow).toBe(firstOpens[i]);
+      for (const [i, arrow] of bottoms().entries()) expect(arrow).toBe(firstBottoms[i]);
+      // The kept arrow still folds its own range, where that is now.
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}") + 1]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("drops the arrows of a fold an edit removes; the ones left fold where they are", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(opens()).toHaveLength(2);
+      // The outer block's header no longer ends with `{`; only the inner block can fold.
+      view.dispatch({ changes: { from: 7, to: 8, insert: " " } });
+      expect(opens()).toHaveLength(1);
+      expect(bottoms()).toHaveLength(1);
+      const inner = view.state.doc.line(2);
+      const expected = foldable(view.state, inner.from, inner.to)!;
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([expected.from, expected.to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("omits the bottom arrow for a single-line custom range", () => {
     const single = foldService.of(() => ({ from: 2, to: 6 }));
     const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
@@ -216,7 +281,12 @@ describe("foldsFromRanges", () => {
     });
     const ranges = [{ start_line: 0, end_line: 4, kind: "imports" as const }];
     const [f] = foldsFromRanges(s, ranges);
-    expect(f).toEqual({ from: "import ".length, to: s.doc.line(5).to, kind: "imports" });
+    expect(f).toEqual({
+      from: "import ".length,
+      to: s.doc.line(5).to,
+      kind: "imports",
+      endLine: 5,
+    });
     const state = s.update({ effects: setBackendFolds.of(ranges) }).state;
     expect(foldable(state, state.doc.line(1).from, state.doc.line(1).to)).toEqual({ from: f!.from, to: f!.to });
     const view = new EditorView({ state, parent: document.createElement("div") });
@@ -331,18 +401,18 @@ describe("foldsFromRanges", () => {
       ].join("\n"),
     });
     expect(foldsFromRanges(s, [{ start_line: 0, end_line: 10, kind: "imports" }])).toEqual([
-      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports" },
+      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports", endLine: 11 },
     ]);
   });
 
   it("keeps a bare closing delimiter of an import block visible", () => {
     const go = EditorState.create({ doc: 'package main\n\nimport (\n  "fmt"\n  "os"\n)\n' });
     expect(foldsFromRanges(go, [{ start_line: 2, end_line: 5, kind: "imports" }])).toEqual([
-      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports" },
+      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports", endLine: 6 },
     ]);
     const rust = EditorState.create({ doc: "use a::{\n  b,\n  c,\n};\n" });
     expect(foldsFromRanges(rust, [{ start_line: 0, end_line: 3, kind: "imports" }])).toEqual([
-      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports" },
+      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports", endLine: 4 },
     ]);
   });
 
@@ -365,6 +435,19 @@ describe("foldsFromRanges", () => {
   it("keeps a brace line that follows a statement or comment", () => {
     const s = EditorState.create({ doc: "x();\n{\n    y();\n}\n// c\n{\n}\n" });
     expect(foldsFromRanges(s, [fold(1, 3), fold(5, 6)]).map((f) => s.doc.lineAt(f.from).number)).toEqual([2, 6]);
+  });
+
+  it("maps each closing line through edits and newlines", () => {
+    const s = EditorState.create({
+      doc: "a {\n  b\n}\nc {\n  d\n}\n",
+      extensions: [foldingExtension(false)],
+    });
+    const ranges = [fold(0, 2), fold(3, 5)];
+    let state = s.update({ effects: setBackendFolds.of(ranges) }).state;
+    state = state.update({ changes: { from: 0, insert: "x" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([3, 6]);
+    state = state.update({ changes: { from: 0, insert: "// x\n" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([4, 7]);
   });
 });
 

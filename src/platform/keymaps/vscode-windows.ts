@@ -20,6 +20,7 @@ const translated = Object.fromEntries(
 
 export const vscodeWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...translated,
   "navigate.back": ["Alt+Left", "Button4"],

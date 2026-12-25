@@ -9,11 +9,16 @@ import {
   countColumn,
   StateField,
   EditorState,
+  type ChangeSpec,
   type Extension,
+  type Line,
+  type SelectionRange,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import {
+  IndentContext,
+  ensureSyntaxTree,
   getIndentUnit,
   getIndentation,
   indentString,
@@ -23,11 +28,14 @@ import {
 } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { deleteBracketPair } from "@codemirror/autocomplete";
-import { indentMore } from "@codemirror/commands";
+import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
+import { editorPrefs } from "@/platform/editorSettings";
 import { visibleColumn } from "./visibleColumn";
+import { csharpStringAt } from "./csharpStrings";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
 import { languageInfo } from "./languages";
+import { stringContinuationLines } from "./reformatOnBrace";
 
 // --- Tab -------------------------------------------------------------------------------
 
@@ -107,6 +115,54 @@ export const smartBackspace: Command = (view) => {
   return true;
 };
 
+// --- End -------------------------------------------------------------------------------------
+
+/** The proper indent of the blank `line`. */
+function blankLineIndent(state: EditorState, line: Line): number {
+  const { doc } = state;
+  let above = line.number - 1;
+  while (above >= 1 && !doc.line(above).text.trim()) above--;
+  const own = () => getIndentation(state, line.from) ?? 0;
+  if (above < 1 || (above < line.number - 1 && doc.sliceString(line.to).trim())) return own();
+  // Right below code, or after the last of it, the line goes where Enter would put it: only that
+  // tells a nested block in Python or YAML from the one around it.
+  const { from, text } = doc.line(above);
+  const end = from + text.trimEnd().length;
+  return getIndentation(new IndentContext(state, { simulateBreak: end }), end) ?? own();
+}
+
+/** Vim's Normal and Visual modes: keys there only move the caret. */
+const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+
+/** Indents each caret's blank line up to its proper indent; false when none is short of it. */
+const indentBlankLines: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly || view.dom.matches(VIM_COMMAND_MODE)) return false;
+  let indented = false;
+  const tr = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.head);
+    if (!range.empty || /[^ \t]/.test(line.text) || line.number === 1) return { range };
+    // Whitespace in a multi-line string is part of its text.
+    if (stringContinuationLines(state, line.from - 1, line.to).has(line.number)) return { range };
+    const target = blankLineIndent(state, line);
+    if (countColumn(line.text, state.tabSize) >= target) return { range };
+    indented = true;
+    const insert = indentString(state, target);
+    return {
+      changes: { from: line.from, to: line.to, insert },
+      range: EditorSelection.cursor(line.from + insert.length),
+    };
+  });
+  if (indented) view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
+  return indented;
+};
+
+/** End: to the line's end, or with "End on blank line moves caret to indent position" to a blank line's indent. */
+export const cursorLineEnd: Command = (view) => {
+  const moved = cursorLineBoundaryForward(view);
+  return (editorPrefs().smartKeys.endOnBlankLine && indentBlankLines(view)) || moved;
+};
+
 // --- Tab out of brackets / quotes ------------------------------------------------------------
 
 // `<>` pairs inserted by the smart angle brackets below land here too, so Tab steps over `>`.
@@ -181,7 +237,7 @@ export const tabOut: Extension = tabOutScopes;
 
 // --- closing quote ---------------------------------------------------------------------------
 
-/** `quote` at `pos` closes the string literal the caret is in (typed or not, the pair's end). */
+/** `quote` at `pos` closes the string literal or attribute value the caret is in (typed or not, the pair's end). */
 export function closesStringAt(state: EditorState, pos: number, quote: string): boolean {
   if (state.sliceDoc(pos, pos + 1) !== quote) return false;
   for (
@@ -190,25 +246,28 @@ export function closesStringAt(state: EditorState, pos: number, quote: string): 
     n = n.parent
   ) {
     if (n.to > pos + 1) break;
-    if (n.to === pos + 1 && n.from < pos && /String|Char|Template|Rune/.test(n.type.name)) return true;
+    if (n.to !== pos + 1 || n.from >= pos) continue;
+    if (/String|Char|Template|Rune/.test(n.type.name)) return true;
+    // Vue and Angular parse the value as code, so it is the attribute that tells.
+    if (n.type.name === "Attribute" && /^[^=]*=\s*(["'])/.exec(state.sliceDoc(n.from, pos))?.[1] === quote) return true;
   }
   return false;
 }
 
-/** Typing a quote right before the closing quote of a string literal steps over it, as in IDEA. */
+/** Typing a quote right before the closing quote of a string literal or attribute value steps over it, as in IDEA. */
 export const skipClosingQuote = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (!/^["'`]$/.test(text) || view.state.readOnly) return false;
   const { state } = view;
   const sel = state.selection;
   if (!sel.ranges.every((r) => r.empty && closesStringAt(state, r.head, text))) return false;
-  view.dispatch({
-    selection: EditorSelection.create(
-      sel.ranges.map((r) => EditorSelection.cursor(r.head + 1)),
-      sel.mainIndex,
-    ),
-    scrollIntoView: true,
-    userEvent: "input.type",
-  });
+  // The quote replaces itself, as in closeBrackets(): Vim's `.` drops an insert the caret moved out of.
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: { from: r.head, to: r.head + 1, insert: text },
+      range: EditorSelection.cursor(r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
   return true;
 });
 
@@ -232,6 +291,113 @@ export function tripleQuotePairs(pairs: readonly string[]): Extension {
     view.dispatch({
       changes: { from, insert: text + text + text + text },
       selection: EditorSelection.cursor(from + 1),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+    return true;
+  });
+}
+
+// --- changing quotes -------------------------------------------------------------------------
+
+interface QuotedText {
+  /** Offset of the opening quote. */
+  open: number;
+  /** Offset after the closing quote. */
+  end: number;
+  /** A backslash escapes a quote inside. */
+  escapes: boolean;
+}
+
+/** Nodes a string literal may hold and still be plain text, i.e. no interpolation. */
+const PLAIN_STRING_PART = /Escape|Content|Quote|^["'`]$/;
+
+/** The innermost quoted text whose opening or closing quote is the character at `pos`. */
+function quotedTextAt(state: EditorState, pos: number): QuotedText | null {
+  const quote = state.sliceDoc(pos, pos + 1);
+  const tree = ensureSyntaxTree(state, pos + 1, 50) ?? syntaxTree(state);
+  if (tree.length === 0) {
+    const literal = literalAt(state, pos);
+    if (literal?.kind !== "string" || literal.to - literal.from < 2) return null;
+    const { from: open, to: end } = literal;
+    if (pos !== open && pos !== end - 1) return null;
+    return state.sliceDoc(open, open + 1) === quote && state.sliceDoc(end - 1, end) === quote
+      ? { open, end, escapes: true }
+      : null;
+  }
+  for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+    // Python's `f"…"` and the like: the prefix belongs to the node.
+    const prefix = /String/i.test(n.name) ? /^[a-z]{0,3}(?=["'`])/i.exec(state.sliceDoc(n.from, n.from + 4))?.[0] : "";
+    const open = n.from + (prefix?.length ?? 0);
+    if (n.to - open < 2 || (pos !== open && pos !== n.to - 1)) continue;
+    if (state.sliceDoc(open, open + 1) !== quote || state.sliceDoc(n.to - 1, n.to) !== quote) continue;
+    let escapes = !/Attribute/.test(n.name) && !/r/i.test(prefix ?? "");
+    for (let c = n.firstChild; c && escapes; c = c.nextSibling) escapes = PLAIN_STRING_PART.test(c.name);
+    return { open, end: n.to, escapes };
+  }
+  return null;
+}
+
+/** Changes that turn the quotes of `text` into `typed`, or `null` when that would break the text. */
+function requote(state: EditorState, { open, end, escapes }: QuotedText, typed: string): ChangeSpec[] | null {
+  const quote = state.sliceDoc(open, open + 1);
+  const body = state.sliceDoc(open + 1, end - 1);
+  const inside: ChangeSpec[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const escaped = body[i] === "\\";
+    if (escaped) i++;
+    const at = open + 1 + i;
+    // Several literals, a triple quote or a doubled quote: not one pair around plain text.
+    if (body[i] === quote && !escaped) return null;
+    if (body[i] !== quote && body[i] !== typed) continue;
+    if (typed === quote) continue;
+    if (!escapes) return null;
+    if (body[i] === quote) inside.push({ from: at - 1, to: at });
+    else if (!escaped) inside.push({ from: at, insert: "\\" });
+  }
+  if (typed === quote) return [];
+  return [{ from: open, to: open + 1, insert: typed }, ...inside, { from: end - 1, to: end, insert: typed }];
+}
+
+/**
+ * Typing another quote over a selected quote changes both quotes of that string (`quote`), and
+ * over a whole quoted text changes the quotes around it (`text`), as IDEA does. Quotes inside a
+ * string literal are escaped or unescaped to match. Anything else is left to `closeBrackets()`.
+ */
+export function replaceQuotes(on: { quote: boolean; text: boolean }): Extension {
+  return EditorView.inputHandler.of((view, from, to, typed) => {
+    const { state } = view;
+    const { main, ranges, mainIndex } = state.selection;
+    if (!/^["'`]$/.test(typed) || state.readOnly || view.composing || from !== main.from || to !== main.to)
+      return false;
+    const replace = (r: SelectionRange): ChangeSpec[] | null => {
+      const first = state.sliceDoc(r.from, r.from + 1);
+      if (r.empty || !/["'`]/.test(first)) return null;
+      const quoted = quotedTextAt(state, r.from);
+      if (r.to - r.from === 1) return on.quote && quoted && first !== typed ? requote(state, quoted, typed) : null;
+      if (!on.text || state.sliceDoc(r.to - 1, r.to) !== first) return null;
+      const whole = quoted?.open === r.from && quoted.end === r.to;
+      return requote(state, whole ? quoted : { open: r.from, end: r.to, escapes: false }, typed);
+    };
+    // Both quotes of one string may be selected: apply its changes once.
+    const changes = new Map<string, ChangeSpec>();
+    for (const r of ranges) {
+      const own = replace(r);
+      if (!own) return false;
+      for (const c of own) changes.set(JSON.stringify(c), c);
+    }
+    const set = state.changes([...changes.values()]);
+    view.dispatch({
+      changes: set,
+      selection: EditorSelection.create(
+        ranges.map((r) => {
+          if (r.to - r.from === 1) return EditorSelection.cursor(set.mapPos(r.to, -1));
+          const start = set.mapPos(r.from + 1, -1);
+          const stop = set.mapPos(r.to, -1) - 1;
+          return r.anchor <= r.head ? EditorSelection.range(start, stop) : EditorSelection.range(stop, start);
+        }),
+        mainIndex,
+      ),
       scrollIntoView: true,
       userEvent: "input.type",
     });
@@ -658,10 +824,89 @@ function stringLiteralAt(state: EditorState, pos: number): { from: number; to: n
   return lit?.kind === "string" ? lit : null;
 }
 
+type SplitKind = "bare" | "parenthesized" | null;
+
+/** JavaScript nodes that take a string only as it is: a module path, a type, a JSX attribute. */
+const LITERAL_ONLY =
+  /^(Import(Declaration|Group)|ExportGroup|DynamicImport|LiteralType|PropertyType|MethodType|JSXAttribute)$/;
+/** JavaScript nodes where a string is a name or a module path, unless it follows one of `VALUE_AFTER`. */
+const NAMED_BY_STRING = /^(Property|PropertyDeclaration|PatternProperty|MethodDeclaration|ExportDeclaration)$/;
+const VALUE_AFTER = new Set([":", "Equals", "[", "Spread", "default"]);
+/** JavaScript nodes whose operator binds tighter than `+`, or may do so (`"3" * n`, `typeof "ab"`). */
+const TIGHT_PARENT = /^((Member|Call|New|TaggedTemplate|Postfix|Binary|Unary|Await)Expression|PrefixCast)$/;
+/** Code before a string that is a statement of its own: a directive, `declare module "…"`, import attributes. */
+const STRING_STATEMENT = /(^|[;{}]|\bmodule)\s*$|^\s*(import|export)\b/;
+/** An attribute of a JSX tag that isn't closed yet: `<Foo<T> name=`. */
+const OPEN_TAG_ATTRIBUTE = /<[A-Za-z][\w$.]*(<[^<>]*>)?\s[^<>;]*[\w$:-]=$/;
+/** Statements that a `(` on the next line would continue. */
+const ENDS_IN_EXPRESSION = /^((Expression|Return|Throw)Statement|(Variable|Export)Declaration)$/;
+/** How far past a string to parse for what binds to it. */
+const LOOKAHEAD = 1000;
+
+function beforeComments(node: SyntaxNode | null): SyntaxNode | null {
+  while (node && /Comment$/.test(node.name)) node = node.prevSibling;
+  return node;
+}
+
+/** How the JavaScript string `lit` splits into `"a" + "b"`; null where only a literal may stand. */
+function jsSplitKind(state: EditorState, lit: { from: number; to: number }, language: string): SplitKind {
+  const end = Math.min(lit.to + LOOKAHEAD, state.doc.length);
+  const tree = ensureSyntaxTree(state, end, 50) ?? syntaxTree(state);
+  let node: SyntaxNode = tree.resolveInner(lit.from, 1);
+  while (node.parent && node.to < lit.to) node = node.parent;
+  const parent = node.parent;
+  // Quoted text of a template literal, or of a language in one (`html`), is not a string.
+  let top: SyntaxNode = node;
+  while (top.parent && !top.type.isTop) top = top.parent;
+  // In code that doesn't parse, a string may be read as an attribute value outside a tag.
+  if (!parent || !/^(String|JSXAttributeValue)$/.test(node.name) || !/^(Script|SingleExpression)$/.test(top.name))
+    return null;
+  const prev = beforeComments(node.prevSibling)?.name ?? "";
+  const before = state.sliceDoc(state.doc.lineAt(lit.from).from, lit.from);
+  if (LITERAL_ONLY.test(parent.name)) return null;
+  if (NAMED_BY_STRING.test(parent.name)) return VALUE_AFTER.has(prev) ? "bare" : null;
+  if (parent.name === "ExpressionStatement" && STRING_STATEMENT.test(before)) return null;
+  // Markup without a closing tag yet, or with type arguments, may parse as plain code.
+  if (language.endsWith("react") && OPEN_TAG_ATTRIBUTE.test(state.sliceDoc(Math.max(0, lit.from - 500), lit.from)))
+    return null;
+  if (!TIGHT_PARENT.test(parent.name) || (parent.name === "MemberExpression" && prev === "[")) return "bare";
+  if (parent.name === "BinaryExpression") {
+    const op = parent.getChild("ArithOp");
+    if (op ? state.sliceDoc(op.from, op.to) === "+" : (parent.getChild("CompareOp") ?? parent.getChild("LogicOp")))
+      return "bare";
+  }
+  // `(` at the start of a statement would call the line above when that one doesn't end with `;`.
+  let start: SyntaxNode = parent;
+  while (start.parent?.from === lit.from) start = start.parent;
+  const above = start.name === "ExpressionStatement" ? beforeComments(start.prevSibling) : null;
+  if (above && ENDS_IN_EXPRESSION.test(above.name) && state.sliceDoc(above.to - 1, above.to) !== ";") return null;
+  return "parenthesized";
+}
+
+/** What follows a string and binds tighter than `+`: member access, indexing, `!!`, `*`, `as`. */
+const TIGHT_SUFFIX = /^(\s*(\?\.|\.(?!\.)|::)|[ \t]*(\[|!(?!=)|\*|as\b))/;
+
+/** Whether the string literal splits into `"a" + "b"`, and if so whether that needs parentheses. */
+function splitKind(state: EditorState, lit: { from: number; to: number }, language: string): SplitKind {
+  if (/^(java|type)script/.test(language)) return jsSplitKind(state, lit, language);
+  // A Groovy method named by a string, as in Spock: `def "adds numbers"() {`.
+  const before = state.sliceDoc(state.doc.lineAt(lit.from).from, lit.from);
+  if (language === "groovy" && /\b(def|void)\s+$/.test(before)) return null;
+  // Text between two interpolations that has quotes at both ends: `<a href="$url" title="$title">`.
+  if (/(\}|\$\w+)$/.test(before) || /[${]/.test(state.sliceDoc(lit.to, lit.to + 1))) return null;
+  if (!TIGHT_SUFFIX.test(state.sliceDoc(lit.to, lit.to + 200))) return "bare";
+  // `println ("a" + "b") * 20` would pass Groovy's println only what is in the parentheses.
+  const command =
+    language === "groovy" && /\w\s+$/.test(before) && !/\b(return|assert|in|case|throw|else|do|yield)\s+$/.test(before);
+  return command ? null : "parenthesized";
+}
+
 /**
  * Enter inside a string literal splits it into two joined with `+` (`"hello" +` / `"world"`),
- * keeping the value, as in IDEA. In other languages a quoted or raw string gets a bare line
- * break (`bareNewlineInString`); text blocks and template literals get the usual newline.
+ * keeping the value, as in IDEA: in parentheses before a member access (`"ab".length()`), and not
+ * at all where only a literal may stand (an import path, a JSX attribute). In other languages a
+ * quoted or raw string gets a bare line break (`bareNewlineInString`); text blocks and template
+ * literals get the usual newline.
  */
 export function enterInStringLiteral(language: string): Command {
   return (view) => {
@@ -670,8 +915,11 @@ export function enterInStringLiteral(language: string): Command {
     const sel = state.selection.main;
     if (!sel.empty || state.selection.ranges.length > 1) return false;
     const pos = sel.head;
+    const handled = language === "csharp" ? enterInCSharpString(view, pos) : null;
+    if (handled !== null) return handled;
     const lit = stringLiteralAt(state, pos);
-    if (!lit) return false;
+    // A substitution cuts a raw string into pieces, which need not start with its `"""`.
+    if (!lit || syntaxTree(state).resolveInner(pos, -1).name === "stringRaw") return false;
     const text = state.sliceDoc(lit.from, lit.to);
     const quote = text[0];
     const singleQuoted = quote === "'" && language !== "java" && language !== "csharp" && language !== "kotlin";
@@ -681,14 +929,24 @@ export function enterInStringLiteral(language: string): Command {
     if (state.doc.lineAt(lit.from).number !== state.doc.lineAt(lit.to).number) return false;
     const before = state.sliceDoc(lit.from + 1, pos);
     if (/(^|[^\\])(\\\\)*\\$/.test(before)) return false;
+    const kind = splitKind(state, lit, language);
+    if (!kind) return false;
     // The continuation indent: two levels in the JVM languages and C#, one in JavaScript (IDEA's defaults).
     const unit = indentString(state, getIndentUnit(state));
     const base = /^\s*/.exec(state.doc.lineAt(pos).text)![0];
     const indent = base + (language.startsWith("javascript") || language.startsWith("typescript") ? unit : unit + unit);
-    const insert = `${quote} +${state.lineBreak}${indent}${quote}`;
+    // Kotlin's `$$"…"`: without its `$$` the second half would read `$name` as a substitution.
+    const line = state.doc.lineAt(lit.from);
+    const prefix = language === "kotlin" ? /\$*$/.exec(line.text.slice(0, lit.from - line.from))![0] : "";
+    const insert = `${quote} +${state.lineBreak}${indent}${prefix}${quote}`;
+    const parens = kind === "parenthesized";
     view.dispatch({
-      changes: { from: pos, insert },
-      selection: { anchor: pos + insert.length },
+      changes: [
+        { from: lit.from - prefix.length, insert: parens ? "(" : "" },
+        { from: pos, insert },
+        { from: lit.to, insert: parens ? ")" : "" },
+      ],
+      selection: { anchor: pos + insert.length + (parens ? 1 : 0) },
       scrollIntoView: true,
       userEvent: "input",
     });
@@ -696,14 +954,50 @@ export function enterInStringLiteral(language: string): Command {
   };
 }
 
+/** What follows a C# string and binds tighter than `+`, after any comments: member access, indexing, `!`, `switch`. */
+const CSHARP_TIGHT_SUFFIX = /^(?:\s|\/\/.*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*(?:\?\.|\.(?!\.)|\??\[|!(?!=)|switch\b)/;
+
+/**
+ * Enter inside a C# `$"…"` splits it into two interpolated strings joined with `+`, and inside a
+ * verbatim string inserts the line break alone. `null` for the other strings and for code.
+ */
+function enterInCSharpString(view: EditorView, pos: number): boolean | null {
+  const { state } = view;
+  const lit = csharpStringAt(state.doc.toString(), pos);
+  if (!lit) return null;
+  if (lit.open.includes("@")) {
+    if (!lit.between) return false;
+    view.dispatch(state.replaceSelection(state.lineBreak), { scrollIntoView: true, userEvent: "input" });
+    return true;
+  }
+  if (lit.open !== '$"') return null;
+  if (!lit.between || lit.to === null) return false;
+  const unit = indentString(state, getIndentUnit(state));
+  const base = /^\s*/.exec(state.doc.lineAt(pos).text)![0];
+  const cast = /\)\s*$/.test(state.sliceDoc(Math.max(0, lit.from - 100), lit.from));
+  const parens = cast || CSHARP_TIGHT_SUFFIX.test(state.sliceDoc(lit.to, lit.to + 1000));
+  const changes = state.changes([
+    { from: lit.from, insert: parens ? "(" : "" },
+    { from: pos, insert: `" +${state.lineBreak}${base}${unit}${unit}$"` },
+    { from: lit.to, insert: parens ? ")" : "" },
+  ]);
+  view.dispatch({
+    changes,
+    selection: { anchor: changes.mapPos(pos, 1) },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
 /**
  * Literals that span lines by design, whose indentation is stripped or is layout: text blocks and
  * triple-quoted strings. Template literals (`` ` ``, except Go's raw strings) are left alone too.
  */
-const LAYOUT_LITERAL = /^[A-Za-z_]*("""|''')/;
+const LAYOUT_LITERAL = /^([A-Za-z_]*|\$+)("""|''')/;
 
 /**
- * Enter strictly inside a `"…"` / `'…'` string or a raw string (`r#"…"#`, C# `@"…"`, Go `` `…` ``)
+ * Enter strictly inside a `"…"` / `'…'` string or a raw string (`r#"…"#`, C# and F# `@"…"`, Go `` `…` ``)
  * inserts the line break alone: the line's indentation would become part of the value. After a
  * `\` (a line continuation in a quoted string) the usual indentation applies.
  */
@@ -716,8 +1010,8 @@ function bareNewlineInString(view: EditorView, language: string): boolean {
     const open = state.sliceDoc(lit.from, Math.min(lit.to, lit.from + 8));
     const backtick = open.startsWith("`");
     if (LAYOUT_LITERAL.test(open) || (backtick && language !== "go")) return false;
-    const quoted = /^[A-Za-z_]*#*["']/.exec(open)?.[0] ?? null;
-    const verbatim = open.startsWith('@"');
+    const quoted = /^([A-Za-z_]*#*|\$)["']/.exec(open)?.[0] ?? null;
+    const verbatim = /^(@\$?|\$@)"/.test(open);
     if (quoted === null && !backtick && !verbatim) return false;
     const raw = backtick || verbatim || (quoted !== null && /r/i.test(quoted) && language !== "python");
     if (!raw && /(^|[^\\])(\\\\)*\\$/.test(state.sliceDoc(lit.from, r.head))) return false;

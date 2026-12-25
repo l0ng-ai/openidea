@@ -31,6 +31,7 @@ const ipc = vi.hoisted(() => ({
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
     termWrite: vi.fn(),
+    showSystemNotification: vi.fn(),
   },
 }));
 const workbench = vi.hoisted(() => ({
@@ -518,12 +519,45 @@ describe("terminal start directory fallback", () => {
     session.input("paste");
     await vi.waitFor(() =>
       expect(workbench.notify).toHaveBeenCalledWith({
+        key: "terminal-write-s-input-error",
         level: "error",
         title: "Cannot write to terminal",
         body: "input queue full",
       }),
     );
     session.dispose();
+  });
+
+  it("shows one error per terminal while input keeps failing", async () => {
+    const { notify, useNotifications } = await import("@/workbench/notificationStore");
+    workbench.notify.mockImplementation(notify);
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    ipc.commands.termWrite.mockRejectedValue(new Error("connection lost"));
+    const open = (key: string) =>
+      new TerminalSession({ key, cwd: "/repo", onChange: () => undefined, onFocus: () => undefined });
+    const first = open("s-error-first");
+    const second = open("s-error-second");
+    const type = async (session: TerminalSession) => {
+      const before = workbench.notify.mock.calls.length;
+      session.input("x");
+      await vi.waitFor(() => expect(workbench.notify).toHaveBeenCalledTimes(before + 1));
+    };
+    try {
+      await first.start();
+      await second.start();
+      await type(first);
+      await type(first);
+      await type(first);
+      await type(second);
+      const shown = useNotifications.getState().items.filter((n) => n.title === "Cannot write to terminal");
+      expect(shown).toHaveLength(2);
+    } finally {
+      useNotifications.setState({ items: [] });
+      workbench.notify.mockReset();
+      ipc.commands.termWrite.mockReset();
+      first.dispose();
+      second.dispose();
+    }
   });
 
   it("sends keys typed during a write after it, in one write, in typing order (#9346)", async () => {
@@ -977,7 +1011,7 @@ describe("composed text", () => {
     ipc.commands.termWrite.mockReset();
   });
 
-  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+  async function withTerminal(os: string, type: (textarea: HTMLTextAreaElement) => Promise<void> | void) {
     usePlatform.setState({ os });
     ipc.commands.termWrite.mockReset();
     ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
@@ -992,24 +1026,106 @@ describe("composed text", () => {
       session.attach(container);
       await session.start();
       await vi.waitFor(() => expect(session.term.textarea).toBeTruthy());
-      const textarea = session.term.textarea!;
-      const fire = (type: string, data: string) =>
-        textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
-      fire("compositionstart", "");
-      for (const last of [false, false, true]) {
-        fire("compositionupdate", "ㅋ");
-        textarea.value += "ㅋ";
-        fire("compositionend", "ㅋ");
-        // Korean input begins the next syllable right after the one it ends.
-        if (!last) fire("compositionstart", "");
-        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
-      await vi.waitFor(() => expect(sent()).toBe("ㅋㅋㅋ"));
+      await type(session.term.textarea!);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
     } finally {
       session.dispose();
       container.remove();
     }
+  }
+
+  function composition(textarea: HTMLTextAreaElement, type: string, data: string) {
+    textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+  }
+
+  function insertText(textarea: HTMLTextAreaElement, data: string) {
+    textarea.value += data;
+    textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText", data, bubbles: true, composed: true }));
+  }
+
+  function keyDown(textarea: HTMLTextAreaElement, key: string, keyCode: number) {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, composed: true }));
+  }
+
+  it("does not send DEL after Enter clears a WebView2 commit with a preceding IME keydown", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      insertText(textarea, "ab");
+      keyDown(textarea, "Process", 229);
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "文");
+      textarea.value += "文";
+      composition(textarea, "compositionend", "文");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe("ab文\r");
+  });
+
+  it("does not resend punctuation that follows a WebView2 commit before xterm's timer", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "你好");
+      textarea.value = "你好";
+      composition(textarea, "compositionend", "你好");
+      insertText(textarea, "，");
+    });
+    expect(sent).toBe("你好，");
+  });
+
+  it("keeps the next WebView2 preedit out of a pending read after Latin text", async () => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      insertText(textarea, "ab");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "中");
+      textarea.value += "中";
+      composition(textarea, "compositionend", "中");
+      insertText(textarea, "cd");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "wen");
+      textarea.value += "wen";
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      textarea.value = textarea.value.slice(0, -3) + "文";
+      composition(textarea, "compositionend", "文");
+    });
+    expect(sent).toBe("ab中cd文");
+  });
+
+  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+    const sent = await withTerminal(os, async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      for (const last of [false, false, true]) {
+        composition(textarea, "compositionupdate", "ㅋ");
+        textarea.value += "ㅋ";
+        composition(textarea, "compositionend", "ㅋ");
+        // Korean input begins the next syllable right after the one it ends.
+        if (!last) composition(textarea, "compositionstart", "");
+        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+    expect(sent).toBe("ㅋㅋㅋ");
+  });
+
+  it.each([
+    ["再说一次", "再说一次"],
+    ["zai", "再"],
+    ["zai", ""],
+  ])("sends only the WebView2 commit (%j → %j) and the next syllable before immediate Enter", async (shown, commit) => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", shown);
+      textarea.value = shown;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      keyDown(textarea, "Meta", 91);
+      textarea.value = commit;
+      composition(textarea, "compositionend", commit);
+      // Enter arrives before xterm's deferred composition updates and sends.
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "完");
+      textarea.value += "完";
+      composition(textarea, "compositionend", "完");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe(commit + "完\r");
   });
 });

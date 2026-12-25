@@ -1,6 +1,7 @@
 //! Protocol flow against an in-memory fake adapter.
 
 mod exception_classes;
+mod hot_swap;
 mod jvm_inspect;
 mod stream_trace;
 
@@ -376,6 +377,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsDataBreakpoints": true,
                         "supportsStepInTargetsRequest": true,
                         "supportsRestartFrame": true,
+                        "supportsGotoTargetsRequest": !unity,
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
@@ -487,6 +489,19 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
             "restartFrame" => {
                 ok!(msg, Value::Null);
                 send!(json!({"type": "event", "event": "stopped", "body": {"reason": "restart", "threadId": 1}}));
+            }
+            // Line 99 has no code, line 98 is one the adapter refuses to jump to.
+            "gotoTargets" => {
+                let line = msg["arguments"]["line"].as_i64().unwrap();
+                let targets = if line == 99 { json!([]) } else { json!([{"id": line, "label": "here", "line": line}]) };
+                ok!(msg, json!({"targets": targets}));
+            }
+            "goto" if msg["arguments"]["targetId"] == 98 => send!(
+                json!({"type": "response", "request_seq": msg["seq"], "command": "goto", "success": false, "message": "can't jump into the middle of a block"})
+            ),
+            "goto" => {
+                ok!(msg, Value::Null);
+                send!(json!({"type": "event", "event": "stopped", "body": {"reason": "goto", "threadId": 1}}));
             }
             "next" if script.refuse_next => {
                 send!(
@@ -2625,6 +2640,43 @@ async fn smart_step_into_and_reset_frame() {
 }
 
 #[tokio::test]
+async fn set_next_statement_moves_the_execution_point() {
+    let h = harness(Script::default());
+    let path = PathBuf::from("/p/a.py");
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(h.manager.capabilities(id).unwrap().goto_targets);
+
+    h.manager.set_next_statement(id, 1, path.clone(), 9).await.unwrap();
+    assert_eq!(
+        h.request("gotoTargets")["arguments"],
+        json!({"source": {"path": "/p/a.py", "name": "a.py"}, "line": 10})
+    );
+    assert_eq!(requests(&h, "goto"), [json!({"threadId": 1, "targetId": 10})]);
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "goto")).await;
+    assert!(!h.commands().contains(&"continue".to_owned()));
+
+    let none = h.manager.set_next_statement(id, 1, path.clone(), 98).await.unwrap_err();
+    assert!(none.message.contains("line 99"), "{}", none.message);
+    assert_eq!(requests(&h, "goto").len(), 1, "no target, nothing to go to");
+
+    let refused = h.manager.set_next_statement(id, 1, path, 97).await.unwrap_err();
+    assert!(refused.message.contains("middle of a block"), "{}", refused.message);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_next_statement_is_not_offered_for_codelldb() {
+    let h = harness(Script::default());
+    let id = h.start(LaunchConfig { adapter: "codelldb".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(!h.manager.capabilities(id).unwrap().goto_targets);
+    h.manager.set_next_statement(id, 1, PathBuf::from("/p/a.rs"), 9).await.unwrap_err();
+    assert!(!h.commands().contains(&"gotoTargets".to_owned()));
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
 async fn force_stepping_suspends_breakpoints_until_the_next_stop() {
     let h = harness(Script::default());
     let a = PathBuf::from("/p/a.py");
@@ -3414,6 +3466,100 @@ async fn stop_kills_a_program_suspended_at_a_breakpoint_at_once() {
     while !exited.load(Ordering::Acquire) {
         assert!(Instant::now() < deadline, "the suspended program was left running");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn core_dump_config() -> LaunchConfig {
+    LaunchConfig {
+        adapter: "delve".into(),
+        program: Some("/p/app".into()),
+        env: BTreeMap::new(),
+        extra_json: Some(r#"{"mode": "core", "coreFilePath": "/p/core"}"#.into()),
+        ..config()
+    }
+}
+
+/// Delve reports the pid of the crashed program, which another process has here by now.
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_core_dump_leaves_the_process_with_its_pid_alone() {
+    let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let h = harness(Script { debuggee_pid: Some(other.id()), supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert_eq!(h.manager.debuggee_pid(id).unwrap(), None);
+    h.manager.stop(id).await.unwrap();
+    assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+    tokio::time::sleep(Duration::from_millis(200)).await; // a signalled process takes a moment to end
+    let alive = other.try_wait().unwrap().is_none();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(alive, "Stop killed an unrelated process");
+}
+
+#[tokio::test]
+async fn a_core_dump_stops_as_one() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Stopped { reason, description: None, thread_id: 1, .. } if reason == "core dump"),
+    )
+    .await;
+    let launch = h.request("launch");
+    assert_eq!(launch["arguments"]["mode"], "core");
+    assert_eq!(launch["arguments"]["coreFilePath"], "/p/core");
+    assert!(h.manager.capabilities(id).unwrap().core_dump);
+
+    // Other Delve sessions keep the reason they report.
+    let h = harness(Script::default());
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    let id = h.start(exec).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "breakpoint")).await;
+    assert!(!h.manager.capabilities(id).unwrap().core_dump);
+}
+
+#[tokio::test]
+async fn a_core_dump_leaves_breakpoints_to_the_sessions_that_run() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let path = PathBuf::from("/p/main.go");
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3)]).await.unwrap();
+    let id = h.start(core_dump_config()).await.unwrap();
+    let caps = h.manager.capabilities(id).unwrap();
+    assert!(!caps.function_breakpoints && !caps.data_breakpoints && !caps.set_value);
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3), bp(5)]).await.unwrap();
+    assert!(!h.commands().iter().any(|c| c == "setBreakpoints" || c == "setExceptionBreakpoints"));
+    assert!(h.manager.breakpoint_states(&path).iter().all(|s| !s.verified && s.message.is_none()));
+
+    // The core dump is the window's first session, yet the next one decides what the gutter shows.
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    h.start(exec).await.unwrap();
+    // The fake adapter moves the first one on its own.
+    assert!(h.manager.breakpoint_states(&path)[1].verified);
+    let states = h.manager.set_breakpoints("main", path.clone(), vec![bp(7)]).await.unwrap();
+    assert!(states[0].verified);
+}
+
+#[test]
+fn core_dump_frames_say_what_is_missing_and_what_is_the_runtimes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mine = file.path().to_string_lossy();
+    let frame =
+        |name: &str, path: &str| frame_from(&json!({"id": 1, "name": name, "line": 1, "source": {"path": path}}));
+    // Built in place, and with `-trimpath`.
+    for go_src in ["/opt/go/src/", ""] {
+        let mut frames = vec![
+            frame("runtime.raise", &format!("{go_src}runtime/sys_linux_arm64.s")),
+            frame("maps.fatal", &format!("{go_src}runtime/panic.go")),
+            frame("maps.(*Map).Delete", &format!("{go_src}internal/runtime/maps/map.go")),
+            frame("runtime.serve", "/app/src/runtime/serve.go"),
+            frame("main.main", &mine),
+            frame_from(&json!({"id": 1, "name": "main.asm", "line": 0})),
+        ];
+        annotate_core_dump_frames(&mut frames);
+        let hints: Vec<_> = frames.iter().map(|f| f.presentation_hint.as_deref()).collect();
+        assert_eq!(hints, [Some("subtle"), Some("subtle"), Some("subtle"), None, None, None]);
+        let missing: Vec<_> = frames.iter().map(|f| f.missing_source.as_deref()).collect();
+        assert_eq!(missing, [Some("file"), Some("file"), Some("file"), Some("file"), None, None]);
     }
 }
 

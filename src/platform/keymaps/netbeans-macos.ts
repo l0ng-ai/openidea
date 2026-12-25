@@ -13,6 +13,7 @@ import { intellijMacos } from "./intellij-macos";
 
 export const netbeansMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentLine": ["Ctrl+/", "Ctrl+Shift+C"],

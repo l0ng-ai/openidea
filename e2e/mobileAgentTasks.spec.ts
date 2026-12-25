@@ -556,3 +556,36 @@ test("non-archived tasks can be deleted from the mobile action sheet and from an
   await expect(detail).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Audit cart totals/ })).toHaveCount(0);
 });
+
+test("Attach File in the mobile composer opens the device file picker and stages the chosen file", async ({ page }) => {
+  await openAgents(page);
+  await page.evaluate(async () => {
+    const choosePath = "/src/platform/choosePath.ts";
+    (await import(/* @vite-ignore */ choosePath)).setCommandsRunElsewhere(true);
+    window.__ipc.handlers.agent_stage_attachment = ({ name }) => ({
+      path: `/host/store/_drafts.attachments/phone-${String(name)}`,
+      name: String(name),
+      size: 16,
+      mimeType: "application/pdf",
+    });
+  });
+
+  await page.getByRole("button", { name: /Fix retry handling/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  await expect(detail).toBeVisible();
+
+  await detail.getByRole("button", { name: "Add Context" }).tap();
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Attach File…" }).tap();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: "phone-spec.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n%%EOF\n"),
+  });
+
+  await expect(detail.getByText("phone-spec.pdf")).toBeVisible();
+  await expect
+    .poll(() => ipcCalls(page, "agent_stage_attachment"))
+    .toEqual([expect.objectContaining({ task: "retry", name: "phone-spec.pdf" })]);
+});

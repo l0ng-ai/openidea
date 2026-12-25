@@ -18,6 +18,7 @@ import {
 } from "./contributions";
 import { installBrowserGuards } from "./browserGuards";
 import { installDistractionFree } from "./distractionFree";
+import { installPresentationMode } from "./presentationMode";
 import { installZenMode } from "./zenMode";
 import { installNarrowWindow } from "./narrowWindow";
 import { installFileDrop } from "./fileDrop";
@@ -94,6 +95,7 @@ export function activateWorkbench(): () => void {
     installToolWindowAvailability(),
     installDistractionFree(),
     installZenMode(),
+    installPresentationMode(),
     installNarrowWindow(),
     installFocusTracking(setFocusedToolWindow),
     installFocusScopeTracking(),

@@ -138,6 +138,45 @@ function ancestorPathAt(
   return { path, parentLine };
 }
 
+/** The name a list item starts with, when nothing but an opening quote comes before it. */
+const ITEM_NAME = /^["']?([A-Za-z0-9._-]*)$/;
+
+/**
+ * The item of an inline list (`depends_on: [web, db]`, on one line or several) that `col` is in:
+ * the path of the key holding the list, and the item's text up to `col`.
+ */
+function inlineListItemAt(
+  lines: readonly string[],
+  lineIndex: number,
+  col: number,
+): { path: string[]; text: string } | null {
+  const codes: string[] = [];
+  for (let i = lineIndex; i >= 0; i--) {
+    const { code } = stripInlineComment(lines[i]!.replace(/\r$/, ""));
+    codes.unshift(i === lineIndex ? code.slice(0, col) : code);
+    if (/^\s*-\s/.test(code)) return null;
+    const m = /^(\s*)("([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))\s*:(?=\s|$)\s*/.exec(codes[0]!);
+    if (!m) continue;
+    codes[0] = codes[0]!.slice(m[0].length);
+    if (!codes[0].startsWith("[")) return null;
+    const list = codes.join("\n");
+    let start = 1;
+    let quote: string | null = null;
+    for (let k = 1; k < list.length; k++) {
+      const ch = list[k]!;
+      if (quote) {
+        if (ch === "\\" && quote === '"') k++;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === ",") start = k + 1;
+      else if ("[]{}".includes(ch)) return null;
+    }
+    const key = (m[3] ?? m[4] ?? m[5])!;
+    return { path: [...ancestorPathAt(lines, i, m[1]!.length).path, key], text: list.slice(start).trimStart() };
+  }
+  return null;
+}
+
 function collectSiblingKeys(
   lines: readonly string[],
   lineIndex: number,
@@ -196,9 +235,11 @@ export function composeCompletionsAt(text: string, pos: number, explicit: boolea
   const after = code.slice(col);
   const model = parseComposeDocument(text);
 
+  const inlineItem = inlineListItemAt(lines, lineIndex, col);
+
   // 1. Value after `key: <value>` (e.g. `extends.service: <svc>`, `volumes[].source: <vol>`)
   const valMatch = /^(\s*)(?:-\s+)?("([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))\s*:\s*([A-Za-z0-9._-]*)$/.exec(before);
-  if (valMatch) {
+  if (valMatch && !inlineItem) {
     const leadSpaces = valMatch[1]!;
     const isListKey = /^\s*-\s+/.test(before);
     const keyIndent = isListKey ? leadSpaces.length + 2 : leadSpaces.length;
@@ -247,16 +288,18 @@ export function composeCompletionsAt(text: string, pos: number, explicit: boolea
     return null;
   }
 
-  // 2. Sequence item `- <ref>` under `depends_on`, `links`, `volumes_from`, `networks`, `volumes`, `configs`, `secrets`
-  const listMatch = /^(\s*)-\s+([A-Za-z0-9._-]*)$/.exec(before);
-  if (listMatch) {
-    const dashIndent = listMatch[1]!.length;
-    const prefix = listMatch[2]!;
+  // 2. Sequence item `- <ref>` or `[<ref>]`, quoted or not, under `depends_on`, `links`, `volumes_from`, `networks`, `volumes`, `configs`, `secrets`
+  const dashMatch = /^(\s*)-\s+/.exec(before);
+  const itemText = inlineItem?.text ?? (dashMatch && before.slice(dashMatch[0].length));
+  const itemMatch = itemText === null ? null : ITEM_NAME.exec(itemText);
+  if (inlineItem && !itemMatch) return null;
+  if (itemMatch) {
+    const prefix = itemMatch[1]!;
     if (!explicit && !prefix) return null;
     const from = pos - prefix.length;
     const endMatch = /^[A-Za-z0-9._-]*/.exec(after);
     const to = pos + (endMatch?.[0].length ?? 0);
-    const { path } = ancestorPathAt(lines, lineIndex, dashIndent + 1);
+    const path = inlineItem?.path ?? ancestorPathAt(lines, lineIndex, dashMatch![1]!.length + 1).path;
     if (path.length === 3 && path[0] === "services") {
       const currentService = path[1]!;
       const section = path[2];
@@ -302,7 +345,7 @@ export function composeCompletionsAt(text: string, pos: number, explicit: boolea
             type: "constant",
             icon: "docker-volumes",
             typeText: "volume",
-            apply: applyText(after.startsWith(":") ? v : `${v}:`),
+            apply: applyText(text[to] === ":" ? v : `${v}:`),
           })),
         };
       }
@@ -397,6 +440,29 @@ function cachedComposeModel(doc: EditorState["doc"]): { text: string; model: Com
   return entry;
 }
 
+/** What may stand before a whole name on its line: a list dash, a bracket, a comma or a key (group 1). */
+const NAME_START =
+  /(?:^\s*(?:-\s+)?|(?:^|[^$])[[{]\s*|,\s*|([A-Za-z0-9._-]+)["']?\s*:(?:\s+|(?=["'])))(?:[&!]\S*\s+)*["']?$/;
+const NAME_END = /^["']?(?:$|[\s,\]}:])/;
+
+/** What the names under `services.<svc>.<section>` refer to. */
+function referencedDeclarations(model: ComposeDocumentModel, section: string): Map<string, ComposeDeclaration> | null {
+  switch (section) {
+    case "depends_on":
+    case "links":
+    case "volumes_from":
+    case "extends":
+      return model.services;
+    case "networks":
+    case "volumes":
+    case "configs":
+    case "secrets":
+      return model[section];
+    default:
+      return null;
+  }
+}
+
 /** Resolves a service, network, volume, config or secret reference at `pos` to its declaration. */
 export function resolveComposeReferenceAt(state: EditorState, pos: number): ComposeDeclaration | null {
   const clamped = Math.max(0, Math.min(pos, state.doc.length));
@@ -414,31 +480,38 @@ export function resolveComposeReferenceAt(state: EditorState, pos: number): Comp
   const isListItem = /^\s*-\s+/.test(code);
   const rawLead = code.length - code.trimStart().length;
   const lead = isListKey ? rawLead + 2 : isListItem ? rawLead + 1 : rawLead;
-  const { path } = ancestorPathAt(lines, lineIndex, lead);
+  const inlineItem = inlineListItemAt(lines, lineIndex, col);
+  const { path, parentLine } = inlineItem
+    ? { path: inlineItem.path, parentLine: -1 }
+    : ancestorPathAt(lines, lineIndex, lead);
+  if (path.length !== 3 || path[0] !== "services") return null;
 
-  if (path.length === 3 && path[0] === "services") {
-    const section = path[2];
-    if (section === "depends_on" || section === "links" || section === "volumes_from") {
-      return model.services.get(wordInfo.word) ?? null;
+  const section = path[2]!;
+  const declarations = referencedDeclarations(model, section);
+  if (!declarations) return null;
+  const before = code.slice(0, wordInfo.startCol);
+  const after = code.slice(wordInfo.endCol);
+  // Only a whole name is a reference: not a link's alias, a folder of a path or a part of `data-${ENV}`.
+  const start = NAME_START.exec(before);
+  if (!start || !NAME_END.test(after)) return null;
+  if (inlineItem) return ITEM_NAME.test(inlineItem.text) ? (declarations.get(wordInfo.word) ?? null) : null;
+  // The comma of `- data:/data:ro,z` separates options, and `front: { aliases: [db] }` holds a list of its own.
+  if (start[0].startsWith(",") && /^\s*-\s+[^[{]/.test(code)) return null;
+  if (/:\s*\[[^\]]*$/.test(before)) return null;
+
+  const key = start[1];
+  if (section === "extends") {
+    // With `file`, the service is declared in that file.
+    if (!/^\s*["']?service\b/.test(before) || collectSiblingKeys(lines, lineIndex, parentLine, lead).has("file")) {
+      return null;
     }
-    if (section === "networks") {
-      return model.networks.get(wordInfo.word) ?? null;
-    }
-    if (section === "volumes") {
-      return model.volumes.get(wordInfo.word) ?? null;
-    }
-    if (section === "configs") {
-      return model.configs.get(wordInfo.word) ?? null;
-    }
-    if (section === "secrets") {
-      return model.secrets.get(wordInfo.word) ?? null;
-    }
-    if (section === "extends") {
-      const m = /^\s*service\s*:\s*([A-Za-z0-9._-]+)/.exec(code);
-      if (m?.[1] === wordInfo.word) return model.services.get(wordInfo.word) ?? null;
-    }
+  } else if (key) {
+    if (key !== "source") return null;
+  } else if (section !== "depends_on" && section !== "networks" && /^(?:["']\s*:|\s*:(?:\s|$))/.test(after)) {
+    // `source` and `target` themselves.
+    return null;
   }
-  return null;
+  return declarations.get(wordInfo.word) ?? null;
 }
 
 function composeCompletion(path: string): CompletionSource {

@@ -124,6 +124,7 @@ export function CodePreview({
   path,
   line,
   highlights,
+  locate,
   version = 0,
   showBookmarkGutter = false,
   findInFiles = false,
@@ -132,6 +133,8 @@ export function CodePreview({
   path: string | null;
   line: number;
   highlights: readonly PreviewHighlight[];
+  /** Where `line` and `highlights` are by now: the file can have been edited since they were found. */
+  locate?: () => { line: number; highlights: readonly PreviewHighlight[] };
   version?: number;
   showBookmarkGutter?: boolean;
   findInFiles?: boolean;
@@ -195,9 +198,9 @@ export function CodePreview({
   );
   const [loaded, setLoaded] = useState<{ path: string; version: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const latest = useRef({ line, highlights });
+  const latest = useRef(() => ({ line, highlights }));
   useLayoutEffect(() => {
-    latest.current = { line, highlights };
+    latest.current = locate ?? (() => ({ line, highlights }));
   });
 
   useEffect(() => {
@@ -293,7 +296,7 @@ export function CodePreview({
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !current) return;
-    const { line, highlights } = latest.current;
+    const { line, highlights } = latest.current();
     const doc = view.state.doc;
     const effects: StateEffect<unknown>[] = [setPreviewMarks.of(previewDecorations(doc, line, highlights))];
     if (line >= 0 && line < doc.lines)
@@ -303,7 +306,8 @@ export function CodePreview({
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !current) return;
-    view.dispatch({ effects: setPreviewMarks.of(previewDecorations(view.state.doc, latest.current.line, highlights)) });
+    const now = latest.current();
+    view.dispatch({ effects: setPreviewMarks.of(previewDecorations(view.state.doc, now.line, now.highlights)) });
   }, [current, highlights]);
 
   const placeholder = !path ? <T>Select a result to preview</T> : error && !current ? error : null;

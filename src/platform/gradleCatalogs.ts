@@ -59,6 +59,12 @@ function literalPath(head: string, literal: string): string | null {
   return file && !file.includes("$") ? file : null;
 }
 
+/** `create("tools") {`, `create("tools", {`, Groovy's `create "tools", {` and `create("tools").from(`. */
+const CATALOG_CALL = String.raw`(?:create|register|maybeCreate|named|getByName)\s*(?:\(\s*"(\d+)"\s*(?:\)\s*(?:\{|\.\s*from\s*\()|,\s*\{)|"(\d+)"\s*,\s*\{)`;
+/** Kotlin's `val tools by creating {`, up to the container the delegate may be called on. */
+const CATALOG_PROPERTY = String.raw`\bval\s+(\w+)\s*(?::\s*[\w.]+(?:<[\w.]+>)?\s*)?\bby\s+`;
+const CATALOG_DELEGATE = String.raw`(?:creating|registering|getting|existing)\s*\{`;
+
 /** Keep computed imports separate so only an explicit declaration can use the filename convention. */
 export function catalogDeclarations({ code, literals }: Settings) {
   const declared: DeclaredCatalog[] = [];
@@ -82,19 +88,36 @@ export function catalogDeclarations({ code, literals }: Settings) {
     computed.add(name);
   };
 
-  const container = /\bversionCatalogs\s*(?:\.\s*create\s*\(\s*"(\d+)"\s*\)\s*)?\{/g;
-  for (const outer of code.matchAll(container)) {
-    const catalogs = block(code, outer.index + outer[0].length - 1);
-    if (outer[1] !== undefined) {
-      add(literals[Number(outer[1])], catalogs);
+  /** Adds the catalog whose block, or `from(` argument, opens where `match` ends; returns where to read on. */
+  const addMatch = (text: string, match: RegExpExecArray): number => {
+    const end = match.index + match[0].length;
+    const [, property, literal, commandLiteral, groovyName] = match;
+    const name = property ?? groovyName ?? literals[Number(literal ?? commandLiteral)];
+    if (text[end - 1] === "(") {
+      add(name, "from(" + text.slice(end).match(/^[^{};]*/)![0]);
+      return end;
+    }
+    const body = block(text, end - 1);
+    add(name, body);
+    return end + body.length;
+  };
+
+  const direct = new RegExp(
+    String.raw`${CATALOG_PROPERTY}versionCatalogs\s*\.\s*${CATALOG_DELEGATE}|\bversionCatalogs\s*(?:\.\s*${CATALOG_CALL}|\{)`,
+    "g",
+  );
+  for (const outer of code.matchAll(direct)) {
+    if (!/^versionCatalogs\s*\{$/.test(outer[0])) {
+      addMatch(code, outer);
       continue;
     }
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
-    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
-      const body = block(catalogs, child.lastIndex - 1);
-      child.lastIndex += body.length;
-      add(m[2] ?? literals[Number(m[1])], body);
-    }
+    const catalogs = block(code, outer.index + outer[0].length - 1);
+    // The last alternative is Groovy's `tools {`.
+    const child = new RegExp(
+      String.raw`${CATALOG_PROPERTY}(?:versionCatalogs\s*\.\s*)?${CATALOG_DELEGATE}|\b${CATALOG_CALL}|\b(\w+)\s*\{`,
+      "g",
+    );
+    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) child.lastIndex = addMatch(catalogs, m);
   }
   const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
   const defaultName = rename && literals[Number(rename[1])];
@@ -141,7 +164,22 @@ function mapsSubproject({ code, literals }: Settings, root: string, script: stri
   return false;
 }
 
-export async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
+export interface GradleBuild {
+  dir: string;
+  settings: Settings;
+}
+
+/** Whether the build in `dir` is part of `outer`: its `buildSrc`, or one its settings include by a literal path. */
+export function includesBuild(outer: GradleBuild, dir: string): boolean {
+  if (join(outer.dir, "buildSrc") === dir) return true;
+  const { code, literals } = outer.settings;
+  return [...code.matchAll(/\bincludeBuild\b((?:(?!\bincludeBuild\b)[^"{};])*)"(\d+)"(?!\s*\+)/g)].some((m) => {
+    const path = literalPath(m[1]!, literals[Number(m[2])]!);
+    return path !== null && join(outer.dir, path) === dir;
+  });
+}
+
+export async function enclosingBuild(script: string, root: string): Promise<GradleBuild> {
   let dir = dirname(script);
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- search nearest settings first

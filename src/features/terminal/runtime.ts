@@ -5,6 +5,7 @@ export {
   adoptTerminal,
   applySettingsToAll,
   applyThemeToAll,
+  beginSessionMove,
   closeAll,
   createDetachedSession,
   detachTab,

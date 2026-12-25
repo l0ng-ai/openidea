@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock(import("@/platform/ipc"), async (importOriginal) => ({
   ...(await importOriginal()),
   commands: { fsReadText: (path: string) => path } as never,
+  isTauri: () => true,
   call: (async () => "/**\n * Uses foo()\n */\n  const x = foo();\n") as never,
 }));
 vi.mock(import("@/editor/api"), async (importOriginal) => ({ ...(await importOriginal()), editorsFor: () => [] }));
@@ -54,6 +55,45 @@ it("shows a plain count for unclassified searches after a Java access mode was s
   const view = render(<UsagesView />);
   expect(screen.getByText("2 results")).toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Usage access filters" })).toBeNull();
+  view.unmount();
+  useUsageAccessOptions.setState({ read: true, write: true, imports: true });
+  useUsages.setState({ tabs: [], active: null });
+});
+
+it("marks every usage of a line in the preview, but not those the access filter hides", async () => {
+  const { useUsages } = await import("./usages");
+  const { useUsageAccessOptions } = await import("./UsageAccessFilter");
+  const text = "  const x = foo();";
+  const usage = (col: number, endCol: number, access: "read" | "write") => ({
+    path: "/p/a.ts",
+    line: 3,
+    col,
+    endCol,
+    text,
+    access,
+  });
+  useUsages.setState({
+    tabs: [
+      {
+        id: 124,
+        symbol: "x",
+        groups: [{ path: "/p/a.ts", usages: [usage(8, 9, "write"), usage(12, 15, "read")] }],
+        loading: false,
+        error: null,
+        rerun: null,
+        note: null,
+        pinned: false,
+      },
+    ],
+    active: 124,
+  });
+  const view = render(<UsagesView />);
+  fireEvent.mouseDown(screen.getByRole("treeitem", { name: /^a\.ts/ }));
+  const marked = () =>
+    [...screen.getByRole("region", { name: "Preview" }).querySelectorAll("mark")].map((m) => m.textContent);
+  await waitFor(() => expect(marked()).toEqual(["x", "foo"]));
+  act(() => useUsageAccessOptions.setState({ read: true, write: false, imports: true }));
+  expect(marked()).toEqual(["foo"]);
   view.unmount();
   useUsageAccessOptions.setState({ read: true, write: true, imports: true });
   useUsages.setState({ tabs: [], active: null });

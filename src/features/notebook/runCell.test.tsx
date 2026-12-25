@@ -6,6 +6,7 @@ import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { NotebookCell, NotebookEdit, NotebookSnapshot } from "@/bindings";
 import type * as Ipc from "@/platform/ipc";
+import type * as Contributions from "@/workbench/contributions";
 import { selectableText } from "@/ui/selectableText";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
@@ -13,6 +14,7 @@ import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerEditorActions } from "@/editor/core/actions";
 import { editorController } from "@/editor/core/controller";
+import { EditorTabIdProvider, useEditorOutlines } from "@/workbench/contributions";
 import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
@@ -47,6 +49,12 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
+const notify = vi.hoisted(() => vi.fn());
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof Contributions>()),
+  notifications: () => ({ notify }),
+}));
+
 const PATH = "/p/a.ipynb";
 const OTHER = "/p/b.ipynb";
 
@@ -79,6 +87,18 @@ function notebook(path: string, cells: NotebookCell[]) {
     } else if (change.type === "insertCell") {
       const at = next.findIndex((c) => c.id === change.after) + 1;
       next.splice(at, 0, cell(`new-${++inserted}`, change.cellType, ""));
+    } else if (change.type === "deleteCell")
+      next.splice(
+        next.findIndex((c) => c.id === change.cell),
+        1,
+      );
+    else if (change.type === "moveCell") {
+      const [moved] = next.splice(
+        next.findIndex((c) => c.id === change.cell),
+        1,
+      );
+      const at = next.findIndex((c) => c.id === change.before);
+      next.splice(at < 0 ? next.length : at, 0, moved!);
     } else throw new Error(`unexpected edit ${change.type}`);
     document = { ...document, version: version + 1, dirty: true, cells: next };
     return structuredClone(document);
@@ -514,6 +534,118 @@ describe("Run Cell and Insert Below", () => {
   });
 });
 
+describe("Run Above Cells and Run Cell and Below", () => {
+  const run = async (id: string) => {
+    await act(async () => void (await executeAction(id)));
+    await settle();
+  };
+  beforeEach(() => {
+    main = notebook(PATH, [
+      cell("code-a", "code", "a = 1"),
+      cell("raw", "raw", "raw text"),
+      cell("code-b", "code", "b = 2"),
+      cell("text", "markdown", "# Title"),
+      cell("code-c", "code", "c = 3"),
+    ]);
+  });
+
+  it("run the code cells before the selected one, and it with those after, in one batch", async () => {
+    await open();
+    const view = await focusText(3);
+    await run("notebook.runAboveCells");
+    await run("notebook.runCellAndBelow");
+    expect(main.execute.mock.calls.map(([, ids]) => ids)).toEqual([["code-a"], ["code-b", "code-c"]]);
+    expect(main.session.selectedCell).toBe("code-b");
+    expect(view.hasFocus).toBe(true);
+  });
+
+  it("take a Markdown cell as the place to split at", async () => {
+    await open();
+    act(() => region(4).focus());
+    await run("notebook.runAboveCells");
+    await run("notebook.runCellAndBelow");
+    expect(main.execute.mock.calls.map(([, ids]) => ids)).toEqual([["code-a", "code-b"], ["code-c"]]);
+  });
+
+  it.each([
+    ["notebook.runAboveCells", ["code-a"]],
+    ["notebook.runCellAndBelow", ["code-b", "code-c"]],
+  ])("%s sends the text just typed in the selected cell first", async (id, ran) => {
+    await open();
+    const view = await focusText(3);
+    await act(async () => {
+      view.dispatch({ changes: { from: 4, to: 5, insert: "5" } });
+      await executeAction(id);
+    });
+    await settle();
+    expect(main.ran()).toEqual(ran);
+    expect(main.edit.mock.calls.map(([, , change]) => change)).toEqual([
+      { type: "setSource", cell: "code-b", source: "b = 5" },
+    ]);
+    expect(main.edit.mock.invocationCallOrder[0]).toBeLessThan(main.execute.mock.invocationCallOrder[0]!);
+  });
+
+  it("do nothing, without an error, when no code cell is there to run", async () => {
+    main = notebook(PATH, [cell("code", "code", "a"), cell("text", "markdown", "# End")]);
+    await open();
+    act(() => region(1).focus());
+    await run("notebook.runAboveCells");
+    act(() => region(2).focus());
+    await run("notebook.runCellAndBelow");
+    expect(main.ran()).toEqual([]);
+    expect(main.session.getState()).toMatchObject({ running: false, error: null });
+  });
+
+  it("start at the first code cell while nothing is selected", async () => {
+    await open();
+    act(() => screen.getByRole("button", { name: "Restart Kernel" }).focus());
+    await run("notebook.runAboveCells");
+    expect(main.ran()).toEqual([]);
+    await run("notebook.runCellAndBelow");
+    expect(main.ran()).toEqual(["code-a", "code-b", "code-c"]);
+  });
+
+  it.each([
+    ["deleteCell", { type: "deleteCell", cell: "code-c" }, ["code-b"]],
+    ["moveCell", { type: "moveCell", cell: "code-a", before: null }, ["code-b", "code-c", "code-a"]],
+    ["insertCell", { type: "insertCell", after: "code-b", cellType: "code" }, ["code-b", "new-1", "code-c"]],
+  ] as Array<[string, NotebookEdit, string[]]>)("see a %s that is still being saved", async (_name, edit, ran) => {
+    await open();
+    await focusText(3);
+    await act(async () => {
+      main.session.edit(edit);
+      await executeAction("notebook.runCellAndBelow");
+    });
+    await settle();
+    expect(main.ran()).toEqual(ran);
+    expect(main.session.getState().error).toBeNull();
+  });
+
+  it("ask for a cell, rather than run everything, once the selected one is deleted", async () => {
+    await open();
+    act(() => region(3).focus());
+    await act(async () => {
+      main.session.edit({ type: "deleteCell", cell: "code-b" });
+      await main.session.flush();
+    });
+    notify.mockClear();
+    await run("notebook.runCellAndBelow");
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ level: "info", title: "Select a cell to run from" });
+    await run("notebook.runAboveCells");
+    expect(main.ran()).toEqual([]);
+  });
+
+  it("keep their key from the editor when there is nothing to run", async () => {
+    useKeymap.setState({ overrides: { "notebook.runAboveCells": ["Ctrl+Shift+Enter"] } });
+    await open();
+    const view = await focusText(1);
+    const event = await press({ ctrlKey: true, shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(main.ran()).toEqual([]);
+    expect(view.state.doc.toString()).toBe("a = 1");
+  });
+});
+
 describe("while a cell runs", () => {
   it("neither runs, moves nor inserts, and leaves the text alone", async () => {
     let finish!: () => void;
@@ -527,6 +659,7 @@ describe("while a cell runs", () => {
     await press(SHIFT);
     await press(CTRL);
     await act(async () => void (await executeAction("notebook.runCellInsertBelow")));
+    await act(async () => void (await executeAction("notebook.runCellAndBelow")));
     expect(main.ran()).toEqual(["code-a"]);
     expect(main.ids()).toEqual(["code-a", "text", "code-b"]);
     expect(view.hasFocus).toBe(true);
@@ -565,15 +698,92 @@ describe("while a cell runs", () => {
   });
 });
 
+describe("Structure outline", () => {
+  it("lists the cells, reveals a cell on navigate, and clears the outline when closed", async () => {
+    await main.session.load();
+    const tabId = "notebook-tab";
+    const { container } = render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = () => useEditorOutlines.getState().byTab.get(tabId);
+    expect(outline()?.nodes.map((node) => [node.id, node.label])).toEqual([
+      ["code-a", "a = 1"],
+      ["text", "Title"],
+      ["code-b", "b = 2"],
+    ]);
+
+    act(() => outline()!.navigate("text"));
+    await settle();
+    expect(main.session.selectedCell).toBe("text");
+    expect(region(2, within(container)).className).toMatch(/selected/);
+    cleanup();
+    expect(outline()).toBeUndefined();
+  });
+
+  it("reveals the cell only in the pane whose outline navigated", async () => {
+    await main.session.load();
+    const first = render(
+      <EditorTabIdProvider value="notebook-one">
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    const second = render(
+      <EditorTabIdProvider value="notebook-two">
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = (tabId: string) => useEditorOutlines.getState().byTab.get(tabId);
+    act(() => outline("notebook-one")!.navigate("text"));
+    await settle();
+    expect(region(2, within(first.container)).className).toMatch(/selected/);
+    expect(region(2, within(second.container)).className).not.toMatch(/selected/);
+    expect(document.activeElement).toBe(region(2, within(first.container)));
+  });
+
+  it("selects a cell while keeping focus in the structure tree and focuses it on activation", async () => {
+    await main.session.load();
+    const tabId = "notebook-tab";
+    const { container } = render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+        <button type="button">Structure row</button>
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const row = screen.getByRole("button", { name: "Structure row" });
+    act(() => row.focus());
+    const outline = useEditorOutlines.getState().byTab.get(tabId)!;
+    act(() => outline.navigate("text", false));
+    await settle();
+    expect(main.session.selectedCell).toBe("text");
+    expect(region(2, within(container)).className).toMatch(/selected/);
+    expect(document.activeElement).toBe(row);
+
+    act(() => outline.navigate("text", true));
+    await settle();
+    expect(document.activeElement).toBe(region(2, within(container)));
+  });
+});
+
 describe("the actions", () => {
   it("are listed in Find Action and the keymap settings, for an open notebook only", async () => {
-    const actions = ["notebook.runCell", "notebook.runCellSelectBelow", "notebook.runCellInsertBelow"].map((id) =>
-      getAction(id)!,
-    );
+    const actions = [
+      "notebook.runCell",
+      "notebook.runCellSelectBelow",
+      "notebook.runCellInsertBelow",
+      "notebook.runAboveCells",
+      "notebook.runCellAndBelow",
+    ].map((id) => getAction(id)!);
     expect(actions.map((action) => action.title)).toEqual([
       "Run Cell",
       "Run Cell and Select Below",
       "Run Cell and Insert Below",
+      "Run Above Cells",
+      "Run Cell and Below",
     ]);
     for (const action of actions) {
       expect(action.hidden).toBeFalsy();

@@ -71,6 +71,35 @@ describe("scanJvmTargets (Java)", () => {
     expect(pick("class B {\n  void main() {}\n}", "B.java")).toEqual([[1, "main", "B", null, false]]);
   });
 
+  it.each([
+    "String args[]",
+    "String args [ ]",
+    "final String args[]",
+    "java.lang.String args[]",
+    "final @NotNull String[] args",
+    "@NotNull final String... args",
+    '@org.acme.Named(value = {"a", "b"}, of = @Of(1)) String[] args',
+    "String @NonNull [] args",
+    "String @NonNull ... args",
+  ])("runs a Java main declared with (%s)", (params) => {
+    expect(pick(`class A {\n  public static void main(${params}) {}\n}`, "A.java")).toEqual([
+      [1, "main", "A", null, false],
+    ]);
+  });
+
+  it.each([
+    "String args",
+    "@Named({}) String args",
+    "String[] args[]",
+    "String[]... args",
+    "String[][] args",
+    "String args[], int count",
+    "String[] args, int count",
+    "Strings args[]",
+  ])("does not run a Java main declared with (%s)", (params) => {
+    expect(pick(`class A {\n  public static void main(${params}) {}\n}`, "A.java")).toEqual([]);
+  });
+
   it("a Java 25 compact source file's top-level main runs the file's implicit class", () => {
     const src = "// Run: java Hi.java\nenum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n";
     expect(pick(src, "examples/Hi.java")).toEqual([[3, "main", "Hi", null, false]]);
@@ -180,6 +209,27 @@ describe("firstTopLevelType", () => {
 });
 
 describe("scanJvmTargets (Kotlin)", () => {
+  it.each([
+    "vararg args: String",
+    "vararg args: kotlin.String",
+    "vararg args: String,",
+    "args: Array<String>,",
+    '@Suppress("UNUSED_PARAMETER") args: Array<String>',
+    '@Suppress("unused") vararg args: String',
+  ])("runs a Kotlin main declared with (%s)", (params) => {
+    expect(pick(`fun main(${params}) {}`, "src/main/kotlin/app.kt", true)).toEqual([[0, "main", "AppKt", null, false]]);
+    expect(pick(`object Cli {\n  @JvmStatic fun main(${params}) {}\n}`, "Cli.kt", true)).toEqual([
+      [1, "main", "Cli", null, false],
+    ]);
+  });
+
+  it.each(["args: String", "vararg args: Int", "vararg args: Array<String>", "vararg args: String, count: Int"])(
+    "does not run a Kotlin main declared with (%s)",
+    (params) => {
+      expect(pick(`fun main(${params}) {}`, "src/main/kotlin/app.kt", true)).toEqual([]);
+    },
+  );
+
   it("top-level main runs the file facade, objects and companions with @JvmStatic", () => {
     expect(pick("package app\n\nfun main(args: Array<String>) {}", "src/main/kotlin/app/server.kt", true)).toEqual([
       [2, "main", "app.ServerKt", null, false],

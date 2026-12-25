@@ -353,6 +353,30 @@ export function provideBackendBusyPrompt(value: (target: RemoteTarget) => Promis
   };
 }
 
+type DevContainerTarget = Extract<RemoteTarget, { kind: "devContainer" }>;
+/** What to do right before connecting to a dev container: remove the one to rebuild, or nothing. */
+export type DevContainerOpening = () => Promise<void>;
+type DevContainerPrompt = (target: DevContainerTarget, signal?: AbortSignal) => Promise<DevContainerOpening | null>;
+
+const openAsIs: DevContainerOpening = async () => {};
+let devContainerPrompt: DevContainerPrompt | null = null;
+
+/** Asks about a dev container whose configuration changed; `signal` closes the question. */
+export function provideDevContainerPrompt(value: DevContainerPrompt): () => void {
+  devContainerPrompt = value;
+  return () => {
+    if (devContainerPrompt === value) devContainerPrompt = null;
+  };
+}
+
+/** How to open dev container `target`, once the user has answered; `null`: cancelled. */
+export async function askDevContainer(
+  target: DevContainerTarget,
+  signal?: AbortSignal,
+): Promise<DevContainerOpening | null> {
+  return devContainerPrompt ? devContainerPrompt(target, signal) : openAsIs;
+}
+
 /** Connects; when another build's backend still holds the project, stops it once the user agrees. */
 async function connectOrReplace(target: RemoteTarget, path: string, onProgress: Channel<RemoteProgress>) {
   try {
@@ -366,9 +390,14 @@ async function connectOrReplace(target: RemoteTarget, path: string, onProgress: 
 
 /**
  * Opens `path` of `target` (an SSH host or a WSL distribution) in this window. A dev container's
- * project folder is the one in the container: `path` is then only a label.
+ * project folder is the one in the container: `path` is then only a label, and `opening` the
+ * answer of `askDevContainer` when the caller has asked already.
  */
-export async function connectRemote(target: RemoteTarget, path: string): Promise<RemoteProject> {
+export async function connectRemote(
+  target: RemoteTarget,
+  path: string,
+  opening?: DevContainerOpening,
+): Promise<RemoteProject> {
   const location = remoteLocation(target, path);
   const previousSession = useRemote.getState().session;
   useProject.setState({ opening: true, openingPath: location });
@@ -385,6 +414,15 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
     location,
   });
   try {
+    if (target.kind === "devContainer") {
+      const abandoned = new AbortController();
+      const off = useRemoteProgress.subscribe(() => !current() && abandoned.abort());
+      const prepare = opening ?? (await askDevContainer(target, abandoned.signal).finally(off));
+      off();
+      if (!prepare || !current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+      await prepare();
+      if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+    }
     const r = await connectOrReplace(target, path, onProgress);
     // Another connect replaced this one, or the user cancelled. Disconnecting here
     // would drop the connection that replacement published.
@@ -411,7 +449,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
   } catch (error) {
     if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
     if (!isErrorKind(error, "timedOut") || !retryOpenPrompt) throw error;
-    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path);
+    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path, openAsIs);
     throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
   } finally {
     if (current()) {
@@ -496,6 +534,7 @@ export function reconnectRemote(): Promise<void> {
 }
 
 let transportSwitchSource: string | null = null;
+let switchingTransport = false;
 
 /** Consumes the previous project location when an SSH ↔ P2P transport switch is carrying editor layout across scopes. */
 export function takeTransportSwitchSource(): string | null {
@@ -503,6 +542,9 @@ export function takeTransportSwitchSource(): string | null {
   transportSwitchSource = null;
   return from;
 }
+
+/** Whether the project is being attached over another transport: the same host, though its location changes. */
+export const isSwitchingTransport = () => switchingTransport;
 
 /**
  * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
@@ -520,9 +562,11 @@ export function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
       );
       abandonIfStale(attempt);
       transportSwitchSource = previousLocation;
+      switchingTransport = true;
       try {
         await attachRemote(r, session.root, sessionReconnectGuard(attempt));
       } finally {
+        switchingTransport = false;
         transportSwitchSource = null;
       }
     },
@@ -653,7 +697,9 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
         : kind === "iroh"
           ? { kind, host: name }
           : { kind, folder: name, config };
-  return { target, path: rest.slice(slash) };
+  const path = rest.slice(slash);
+  // A Windows host's folder (`C:/src/app`) has no leading slash.
+  return { target, path: (kind === "ssh" || kind === "iroh") && /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path };
 }
 
 /**

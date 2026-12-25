@@ -217,6 +217,7 @@ fn the_negotiating_request_carries_both_versions() {
     expected["_meta"] = json!({
         "parameterizedModelPicker": true,
         "subagents": {},
+        "opencode/child-session-updates": true,
         "jetbrains": { "air": { "capabilities": ["modelList", "knownModels", "providerModels"] } },
     });
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
@@ -482,7 +483,7 @@ fn a_captured_v2_turn_folds_into_the_timeline() {
     let [diff] = diffs.as_slice() else { panic!() };
     assert_eq!(diff.path, IpcPath("/work/proj/note.txt".into()));
     assert_eq!((diff.added, diff.removed), (1, 0));
-    assert_eq!(e[3], AgentEntry::Agent { text: "done".into() });
+    assert!(matches!(&e[3], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"), "{:?}", e[3]);
 }
 
 /// jcode's memory notices arrive as `notice` updates and fold one muted entry each.
@@ -514,7 +515,7 @@ fn notice_updates_fold_into_their_own_entries() {
             meta: None,
         }
     );
-    assert_eq!(e[2], AgentEntry::Agent { text: "It is in lexer.rs".into() });
+    assert!(matches!(&e[2], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "It is in lexer.rs"), "{:?}", e[2]);
 }
 
 #[test]
@@ -536,7 +537,7 @@ fn a_captured_subagent_gets_its_card_and_timeline() {
     let child = c.timeline(&Some(id.clone())).unwrap();
     assert_eq!(tool(&child.entries[1]), ("ls", AgentToolStatus::Completed, Some("note.txt")));
     // The answer's chunks make one message.
-    let AgentEntry::Agent { text } = c.main.entries.last().unwrap() else { panic!() };
+    let AgentEntry::Agent { text, .. } = c.main.entries.last().unwrap() else { panic!() };
     assert!(text.starts_with("当前目录里只有一个文件") && text.ends_with("核。"), "{text}");
     assert_eq!(c.owner(Some(&root)), None);
 }
@@ -554,7 +555,11 @@ fn a_replayed_history_clears_each_message_before_its_chunks() {
     // The resume without a replay sent only its state snapshot; the replay, the history.
     assert_eq!(replay[0].1, json!({ "sessionUpdate": "state_update", "state": "idle" }));
     assert_eq!(t.entries.len(), 4);
-    assert_eq!(t.entries[3], AgentEntry::Agent { text: "done".into() });
+    assert!(
+        matches!(&t.entries[3], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"),
+        "{:?}",
+        t.entries[3]
+    );
 }
 
 #[test]
@@ -810,6 +815,53 @@ fn invalid_air_subagent_updates_are_ignored() {
         }
         assert!(recorder.seen.lock().is_empty());
     }
+}
+
+#[test]
+fn opencode_children_get_cards_and_run_as_background_tasks() {
+    let recorder = Arc::new(Recorder::default());
+    let dialect = Dialect::wrap(recorder.clone());
+    dialect.generation.store(1, Ordering::Release);
+    let mut c = Conversation::default();
+    // Returns the children reported at work.
+    let mut report = |parent: &str, child: &str, event: Value| -> Vec<String> {
+        let mut params = json!({ "rootSessionId": "root", "parentSessionId": parent, "childSessionId": child });
+        params.as_object_mut().unwrap().extend(event.as_object().unwrap().clone());
+        dialect.on_notification("opencode/session/child_update", params);
+        let mut working = Vec::new();
+        for (method, params) in recorder.seen.lock().drain(..) {
+            assert_eq!(method, "session/update");
+            let update = &params["update"];
+            if update["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE {
+                assert_eq!(params["sessionId"], "root");
+                let tasks = update["tasks"].as_array().unwrap();
+                assert!(tasks.iter().all(|t| t["task_type"] == "local_agent"));
+                working = tasks.iter().map(|t| t["task_id"].as_str().unwrap().to_owned()).collect();
+            }
+            c.apply(params["sessionId"].as_str(), update, 1.0);
+        }
+        working
+    };
+    let status = |status: &str| json!({ "type": "status", "title": "Explore", "status": status });
+    assert_eq!(report("root", "a", status("created")), ["a"]);
+    assert_eq!(report("a", "b", status("created")), ["a", "b"]);
+    let tool = json!({ "sessionUpdate": "tool_call", "toolCallId": "a:t", "title": "Explore: a.rs", "kind": "read",
+        "_meta": { "opencode/child-session": { "id": "a", "title": "Explore" } } });
+    report("root", "a", json!({ "type": "update", "update": tool }));
+    assert_eq!(report("root", "a", status("completed")), ["b"], "a nested child works on");
+    let mut failed = status("failed");
+    failed["error"] = json!({ "type": "unknown", "message": "offline" });
+    assert!(report("a", "b", failed).is_empty());
+    assert_eq!(report("root", "a", status("running")), ["a"], "a child can start again");
+    assert!(report("root", "a", status("interrupted")).is_empty());
+
+    assert!(matches!(c.main.entries.as_slice(), [AgentEntry::Subagent {
+        title: Some(title), status: AgentSubagentStatus::Cancelled, activity: Some(activity), ..
+    }] if title == "Explore" && activity == "a.rs"));
+    assert!(matches!(c.timeline(&Some("a".into())).unwrap().entries.as_slice(), [
+        AgentEntry::Subagent { status: AgentSubagentStatus::Failed, error: Some(error), .. },
+        AgentEntry::Tool { title, .. },
+    ] if title == "a.rs" && error == "offline"));
 }
 
 #[test]

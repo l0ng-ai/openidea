@@ -6,7 +6,7 @@
 //! the editor (one per character except emoji and other astral characters).
 
 use crate::mcp::page::{OFFSET, Page};
-use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
+use crate::mcp::tool::{Call, Output, Param, ParamType, Tool, shown};
 use crate::mcp::util::{INDEXING_PARTIAL_RESULT_REASON, MEDIUM_TIMEOUT};
 use crate::ops::fs::DirFilter;
 use crate::ops::search::SearchEvent;
@@ -351,12 +351,55 @@ pub(crate) struct PathScope {
     masks: Option<(Vec<String>, Vec<String>)>,
     /// The folders the included globs lie in, `None` when one may match anywhere (`**/a.rs`).
     roots: Option<Vec<PathBuf>>,
+    /// Set when only `root` is meant: a project attached to the window's, which reaches the window's
+    /// other projects by these absolute globs only, or one in Restricted Mode, which reaches none.
+    elsewhere: Option<GlobSet>,
 }
 
 impl PathScope {
     pub(crate) fn of(call: &Call) -> IdeResult<Self> {
-        let attached = if call.project().is_trusted() { call.project().content_roots() } else { Vec::new() };
-        Self::new(call.root(), &attached, &call.str_list("paths")?)
+        let (content, patterns) = (call.content_roots(), call.str_list("paths")?);
+        if call.is_attached() {
+            return Self::attached(
+                call.root(),
+                &content,
+                &patterns,
+                &crate::ops::search::shown_as(call.window_root(), call.root()),
+            );
+        }
+        let mut scope = Self::new(call.root(), &content, &patterns)?;
+        if !call.is_trusted() {
+            scope.elsewhere = Some(GlobSet::empty());
+        }
+        Ok(scope)
+    }
+
+    /// The scope of a call for the project at `root` attached to the window's, which Find in
+    /// Files shows as `prefix`.
+    fn attached(root: &Path, content: &[PathBuf], patterns: &[String], prefix: &str) -> IdeResult<Self> {
+        let mut scope = Self::new(root, content, patterns)?;
+        let mut elsewhere = GlobSetBuilder::new();
+        let mut folders = vec![root.to_path_buf()];
+        for raw in patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && !p.starts_with('!')) {
+            let glob = normalize_glob(raw, root, content)?;
+            if is_absolute_pattern(&glob) {
+                folders.extend(glob_folder(&glob, root));
+                elsewhere.add(build_glob(&glob)?);
+                // A folder is named with the files below it, as in `new`.
+                elsewhere.add(build_glob(&format!("{}/**", glob.trim_end_matches('/')))?);
+            }
+        }
+        scope.elsewhere = Some(elsewhere.build().map_err(|e| IdeError::invalid(format!("Invalid glob pattern: {e}")))?);
+        // Masks go by the window's project. Those of a call that leaves the attached one, or whose
+        // name reads as a glob, are applied afterwards.
+        let plain = folders.len() == 1 && index_of_glob_char(prefix).is_none() && !prefix.contains([',', '!']);
+        scope.masks = scope.masks.filter(|_| plain).map(|(include, exclude)| {
+            let below = |masks: Vec<String>| masks.into_iter().map(|m| format!("{prefix}/{m}")).collect();
+            (below(include), below(exclude))
+        });
+        // A glob that may match anywhere is meant below `root`.
+        scope.roots.get_or_insert(folders);
+        Ok(scope)
     }
 
     /// `attached`: the content roots, whose files outside `root` the globs name by absolute path.
@@ -406,16 +449,34 @@ impl PathScope {
             exclude: build(exclude)?,
             masks: maskable.then_some((include_masks, exclude_masks)),
             roots: (has_include && !anywhere).then_some(roots),
+            elsewhere: None,
         })
     }
 
+    /// Whether every path is in.
     pub(crate) fn is_all(&self) -> bool {
+        self.is_unset() && self.elsewhere.is_none()
+    }
+
+    /// Whether the call named no `paths`: what a language server finds from a place in the project
+    /// then stays whole, wherever it lies.
+    pub(crate) fn is_unset(&self) -> bool {
         self.include.is_none() && self.exclude.is_empty()
+    }
+
+    /// What Find in Files searches for it.
+    fn search_scope(&self) -> SearchScope {
+        match &self.elsewhere {
+            Some(elsewhere) if elsewhere.is_empty() => SearchScope::Directory { path: self.root.clone().into() },
+            _ => SearchScope::Project,
+        }
     }
 
     /// `path` is project-relative with `/` (absolute outside the project).
     pub(crate) fn matches(&self, path: &str) -> bool {
-        self.include.as_ref().is_none_or(|s| s.is_match(path)) && !self.exclude.is_match(path)
+        self.elsewhere.as_ref().is_none_or(|s| !is_absolute_pattern(path) || s.is_match(path))
+            && self.include.as_ref().is_none_or(|s| s.is_match(path))
+            && !self.exclude.is_match(path)
     }
 
     pub(crate) fn matches_path(&self, path: &Path) -> bool {
@@ -435,11 +496,6 @@ impl PathScope {
     pub(crate) fn roots(&self) -> Option<&[PathBuf]> {
         self.roots.as_deref()
     }
-}
-
-/// `path` as the tools give it: relative to `root` with `/`, absolute (with `/`) outside it.
-fn shown(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 /// The folder a normalized glob lies in (the whole segments before its first glob character),
@@ -649,7 +705,7 @@ async fn text_search(call: Call, is_regex: bool) -> IdeResult<Output> {
         whole_word: false,
         include,
         exclude,
-        scope: SearchScope::Project,
+        scope: scope.search_scope(),
         max_matches,
         context: Default::default(),
         include_excluded: call.flag("includeExcluded", false)?,
@@ -847,7 +903,7 @@ async fn file_search(call: Call) -> IdeResult<Output> {
     let include_excluded = call.flag("includeExcluded", false)?;
     let root = call.root().to_path_buf();
     let project = call.project().clone();
-    let content = if project.is_trusted() { project.content_roots() } else { Vec::new() };
+    let content = call.content_roots();
     let normalized_q = normalize_glob(&q, &root, &content)?;
     let glob = GlobSetBuilder::new()
         .add(build_glob(&normalized_q)?)
@@ -1247,9 +1303,9 @@ async fn symbol_search(call: Call) -> IdeResult<Output> {
         let budget = MEDIUM_TIMEOUT.saturating_sub(started.elapsed());
         let (symbols, out_of_time) = workspace_symbols(&call, &q, budget).await;
         timed_out = out_of_time;
-        let mut roots = if project.is_trusted() { project.content_roots() } else { Vec::new() };
-        if project.is_trusted() {
-            roots.extend(crate::mcp::tool::attached_projects(call.root()));
+        let mut roots = call.content_roots();
+        if call.is_trusted() {
+            roots.extend(crate::mcp::tool::attached_projects(call.window_root()));
         }
         for (name, container, location) in symbols {
             let path = location.uri.clone().unwrap_or_else(|| call.display(&location.path));

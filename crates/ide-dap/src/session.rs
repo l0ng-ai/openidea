@@ -131,7 +131,11 @@ pub(crate) struct Session {
     /// The run whose JVM this session attached to (Debug of a build tool's run, Attach to
     /// Process on a run): that run's thread dumps go through this session.
     pub run: Option<RunId>,
+    /// Delve's `core` mode: the session shows a crashed program's memory, nothing runs.
+    pub core_dump: bool,
     pub stream_tracer: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::StreamTracer>>>,
+    pub(crate) class_redefiner: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::ClassRedefiner>>>,
+    pub(crate) hot_swap: Arc<tokio::sync::Mutex<crate::hot_swap::HotSwap>>,
     /// Given at start: the class breakpoints must be armed before `configurationDone`.
     pub(crate) exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
     /// A notebook kernel's session: the prefix of its notebook's cell URIs (`…/a.ipynb#`).
@@ -393,7 +397,10 @@ impl Session {
             dotnet: Mutex::default(),
             jvm_memory: tokio::sync::Mutex::default(),
             run: None,
+            core_dump: false,
             stream_tracer: parking_lot::Mutex::new(None),
+            class_redefiner: parking_lot::Mutex::new(None),
+            hot_swap: Arc::default(),
             exception_classes: None,
             notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
@@ -495,8 +502,11 @@ impl Session {
     /// Sends the breakpoints of one file (disabled ones omitted, plus an optional
     /// temporary line) and returns verification states aligned with `breakpoints`.
     /// Whether this session gets the breakpoints of `path`: a notebook cell's go only to the
-    /// session of that notebook's kernel, which knows the cell's code.
+    /// session of that notebook's kernel, which knows the cell's code. A core dump gets none.
     pub(crate) fn takes(&self, path: &Path) -> bool {
+        if self.core_dump {
+            return false;
+        }
         let path = path.to_string_lossy();
         !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
             || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
@@ -953,12 +963,18 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));
                 reason = quirks.stop_reason(reason);
             }
+            let mut description = str_("description").or_else(|| str_("text"));
+            // Delve stops on the thread that crashed by failing to continue: "runtime error".
+            if s.core_dump {
+                reason = "core dump".into();
+                description = None;
+            }
             mgr.restore_breakpoints(s).await;
             s.suspended.emit_synced(|| {
                 s.emit(DebugEvent::Stopped {
                     thread_id: int("threadId").unwrap_or(0),
                     reason,
-                    description: str_("description").or_else(|| str_("text")),
+                    description,
                     all_threads_stopped: all,
                 });
             });
@@ -993,7 +1009,8 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         }
         // The program the adapter started: Stop must wait for it, not for the adapter's reply.
         // `process` is the DAP event; java-debug announces the same thing as `processid`.
-        "process" | "processid" => {
+        // A core dump's pid is the crashed program's: here it may be any other process.
+        "process" | "processid" if !s.core_dump => {
             if let Some(pid) = int("systemProcessId").or_else(|| int("processId")).filter(|p| *p > 0) {
                 s.debuggee_pid.store(pid, Ordering::Release);
             }

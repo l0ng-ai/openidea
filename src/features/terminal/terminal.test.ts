@@ -120,6 +120,105 @@ describe("terminal links", () => {
     expect(loc("错误：src/a.ts:3，请检查")).toEqual([["src/a.ts:3", "src/a.ts", 3, undefined]]);
   });
 
+  it.each([
+    "./app/[id]/page.tsx",
+    "app/(shop)/cart/page.tsx",
+    "/w/app/[[...slug]]/page.tsx",
+    "src/app/@modal/(..)(..)photo/[id]/page.tsx",
+    "src/routes/[year=integer]-[slug]/+page.ts",
+    "app/(home,search)/[user].tsx",
+    "pages/posts/[...slug].vue",
+    "app\\(shop)\\[id]\\page.tsx",
+    "C:\\w\\app\\[id]\\page.tsx",
+    "app/[编号]/page.tsx",
+  ])("keeps brackets in the folder and file names of %s", (path) => {
+    const start = "    at Page (".length;
+    expect(findTerminalLinks(`${path}:3:5`)).toMatchObject([{ kind: "file", start: 0, path, line: 3, col: 5 }]);
+    expect(findTerminalLinks(`    at Page (${path}:3:5)`)).toMatchObject([{ start, path, line: 3, col: 5 }]);
+    expect(findTerminalLinks(`${path}(3,5): error TS2322: no`)).toMatchObject([{ path, line: 3, col: 5 }]);
+  });
+
+  it("keeps brackets around or against a path out of it", () => {
+    const paths = (text: string) => findTerminalLinks(text).map((l) => l.kind === "file" && l.path);
+    for (const text of [
+      "(src/a.ts:1:2)",
+      "[src/a.ts:1:2]",
+      "[vite]src/a.ts:1:2",
+      "x(src/a.ts:1:2)",
+      "docs/[a](src/a.ts:1:2)",
+    ]) {
+      expect(paths(text)).toEqual(["src/a.ts"]);
+    }
+    for (const text of ["[ERROR]/w/a.ts:1:2", "ok)/w/a.ts:1:2", "a/b(/w/a.ts:1:2", "a/(b]/w/a.ts:1:2"]) {
+      expect(paths(text)).toEqual(["/w/a.ts"]);
+    }
+    for (const label of [
+      "turbopack:///[project]",
+      "webpack-internal:///(rsc)",
+      "webpack://(rsc)",
+      "webpack://_N_E/(rsc)",
+      "webpack://@acme/web/(rsc)",
+    ]) {
+      expect(paths(`    at Page (${label}/app/[id]/page.tsx:1:2)`)).toEqual(["/app/[id]/page.tsx"]);
+    }
+    expect(paths("webpack-internal:///./app/(shop)/page.tsx:1:2")).toEqual(["/page.tsx"]);
+    expect(paths("src/a.cs(10,5)src/b.cs(3,1)")).toEqual(["src/a.cs", "src/b.cs"]);
+    expect(paths("src/a.cs(10)-src/b.cs(3)")).toEqual(["src/a.cs", "-src/b.cs"]);
+  });
+
+  it.each([
+    ['  File "/w/app.py", line 12, in g', 'File "/w/app.py", line 12', "/w/app.py", 12],
+    ['  File "/w/my dir/mod.py", line 2 in f', 'File "/w/my dir/mod.py", line 2', "/w/my dir/mod.py", 2],
+    ['    |   File "rel.py", line 1', 'File "rel.py", line 1', "rel.py", 1],
+    ['  File "C:\\my dir\\a.py", line 3, in <module>', 'File "C:\\my dir\\a.py", line 3', "C:\\my dir\\a.py", 3],
+    ["Warning: Undefined variable $x in /w/b.php on line 2", "/w/b.php on line 2", "/w/b.php", 2],
+    ["  thrown in /w/my dir/b.php on line 5", "/w/my dir/b.php on line 5", "/w/my dir/b.php", 5],
+    ["Warning: Undefined variable $q in /w/tool on line 3", "/w/tool on line 3", "/w/tool", 3],
+    ['Parse error: unexpected token ";" in src/bad.php on line 7', "src/bad.php on line 7", "src/bad.php", 7],
+    ["Warning: x in C:\\my dir\\b.php on line 4", "C:\\my dir\\b.php on line 4", "C:\\my dir\\b.php", 4],
+    [
+      "Warning: x in /w/work in progress/b.php on line 5",
+      "/w/work in progress/b.php on line 5",
+      "/w/work in progress/b.php",
+      5,
+    ],
+    ["error in /w/a.php: bad include in b.php on line 6", "b.php on line 6", "b.php", 6],
+  ])("reads the line named after the path in %s", (output, text, path, line) => {
+    expect(findTerminalLinks(output)).toEqual([
+      { kind: "file", start: output.indexOf(text), end: output.indexOf(text) + text.length, text, path, line },
+    ]);
+  });
+
+  it("reads each location of a line that has several", () => {
+    const locations = (text: string) => findTerminalLinks(text).map((l) => l.kind === "file" && [l.path, l.line]);
+    expect(locations("string given, called in /w/b.php on line 6 and defined in /w/c.php:5")).toEqual([
+      ["/w/b.php", 6],
+      ["/w/c.php", 5],
+    ]);
+    expect(locations("called in /w/b.php on line 6 and defined in /w/c.php on line 5")).toEqual([
+      ["/w/b.php", 6],
+      ["/w/c.php", 5],
+    ]);
+    expect(locations("Undefined variable $x in /w/b.php(3) : eval()'d code on line 1")).toEqual([["/w/b.php", 3]]);
+  });
+
+  it.each([
+    '  File "<string>", line 1, in <module>',
+    '  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load',
+    "Warning: Undefined variable $z in Command line code on line 1",
+    "Parse error in Standard input code on line 1",
+    "a mistake in the file on line 3",
+    "syntax error in /etc/app.conf near 'x' on line 3",
+    "syntax error in /etc/app.conf near foo.bar on line 3",
+    "syntax error in /etc/app.conf, foo.bar on line 3",
+    "syntax error in /etc/app.conf: unexpected end on line 3",
+    "in main.c line 3",
+    "Error in phar:///w/tool.phar/src/a.php on line 3",
+    "see /w/b.php on line",
+  ])("finds no file location in %s", (output) => {
+    expect(findTerminalLinks(output)).toEqual([]);
+  });
+
   it("ignores plain numbers and URL ports", () => {
     expect(findTerminalLinks("12:30 http://localhost:3000").map((l) => l.kind)).toEqual(["url"]);
   });

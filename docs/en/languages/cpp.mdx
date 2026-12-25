@@ -57,7 +57,7 @@ Live templates for C and C++ include `main`, `fori`, `iter` (range-based `for`),
 
 ### Generate
 
-**Generate…** (`⌘N` / `Alt+Insert`) in a C++ class or struct offers **Constructor**, **Getter**, **Setter**, **Getter and Setter**, **Equality Operators** (`operator==` and `operator!=`) and **Stream Output Operator** (`operator<<`, adding `#include <ostream>` when needed), beside clangd's own generate actions. The fields are chosen in a dialog, and the members are written inline at the end of the class, in a `public:` section. Accessors are named after the field without its `m_`, `_` or trailing `_` (`getName`, `isEnabled`, `setName`), and return scalars and pointers by value, other types by `const &`.
+**Generate…** (`⌘N` / `Alt+Insert`) in a C++ class or struct offers **Constructor**, **Getter**, **Setter**, **Getter and Setter**, **Equality Operators** (`operator==` and `operator!=`) and **Stream Output Operator** (`operator<<`, adding `#include <ostream>` when needed), beside clangd's own generate actions. The fields are chosen in a dialog, and the members are written inline at the end of the class, in a `public:` section. Accessors are named after the field without its `m_`, `_` or trailing `_` (`getName`, `isEnabled`, `setName`), and return scalars and pointers by value, other types by `const &`. Constructors and setters take move-only types such as `std::unique_ptr` by value and move them into the field; they leave out fields that can't be copied or moved, such as `std::mutex` and `std::atomic`. An array field gets a getter returning a pointer to its first element and is compared element by element, but has no setter or constructor parameter and is left out of `operator<<`; `std::function` fields are left out of the operators, which they do not support. Arrays of arrays and pointers to functions are not listed.
 
 ### Apple's clangd
 
@@ -160,13 +160,15 @@ A CMake profile picks the toolchain as usual (**Toolchain**); a saved profile wh
 
 #### Test executables
 
-An executable target whose sources include GoogleTest (`gtest/…`, `gmock/…`), Catch2 v3 (`catch2/catch_…`) or doctest is a test configuration: running it lists its tests in the test tree, with each failure's message and location. Catch2 runs with `--reporter teamcity` and doctest with `--duration=true` so each test is reported, unless the configuration chooses its own reporter or duration option.
+An executable target whose sources include GoogleTest (`gtest/…`, `gmock/…`), Catch2 v3 (`catch2/catch_…`) or doctest is a test configuration: running it lists its tests in the test tree, with each failure's message and location. A GoogleTest suite whose set-up or tear-down fails gets a failed **SetUpTestSuite or TearDownTestSuite** entry beside its tests. Catch2 runs with `--reporter teamcity` and doctest with `--duration=true` so each test is reported, unless the configuration chooses its own reporter or duration option. For a failed equality (`EXPECT_EQ`, `CHECK(a == b)`), **Show Diff** opens its two values side by side, labelled **Left** and **Right**.
 
-In a source of a test executable, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` and `TEST_CASE_METHOD` get a gutter run icon. It runs that test only (`--gtest_filter`, a Catch2 test spec, doctest's `--test-case`) and turns green or red with its last result.
+In a source of a test executable, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` and their fixture and template forms (`TEST_CASE_METHOD`, `TEST_CASE_FIXTURE`, `TEMPLATE_TEST_CASE`, `TEST_CASE_TEMPLATE`…) get a gutter run icon. It runs that test only, a template with all its types (`--gtest_filter`, a Catch2 test spec, doctest's `--test-case`) and turns green or red with its last result; a parameterized, typed or template test is red when one of its instances failed.
 
 ### Makefiles
 
 A `Makefile`, `makefile` or `GNUmakefile` gives one `make <target>` configuration per target. `test` and `check` targets are marked as tests.
+
+While you edit a makefile, targets complete among prerequisites and variables complete in `$(…)`, `${…}` and `ifdef`. **Go to Declaration** on a prerequisite goes to its rule, on a variable to its assignments (a chooser lists them when there are several), and on the path in an `include` to that file. Files included by a path without variables or wildcards are searched too; relative paths start at the folder of the open file.
 
 ### Single files
 

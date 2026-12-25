@@ -287,6 +287,20 @@ ${SUMMARY}ERROR test_bad.py - ModuleNotFoundError: No module named 'nowhere_to_b
     expect(await rerunIds(r)).toEqual(["test_bad.py"]);
   });
 
+  it("two files of one name that can't be collected keep their own errors", () => {
+    const r = results(`==================================== ERRORS ====================================
+_______________________ ERROR collecting api/test_bad.py _______________________
+E   NameError: api
+_________________________ ERROR collecting test_bad.py _________________________
+E   NameError: root
+${SUMMARY}ERROR api/test_bad.py - NameError: api
+ERROR test_bad.py - NameError: root
+============================== 2 errors in 0.04s ===============================
+`);
+    expect(output(r, "api/test_bad.py")).toBe("E   NameError: api");
+    expect(output(r, "test_bad.py")).toBe("E   NameError: root");
+  });
+
   it("finds the file a test was inherited in (-vv)", async () => {
     const r = results(`test_b.py::TestB::test_get <- test_base.py FAILED                         [ 50%]
 test_c.py::TestB::test_get <- test_base.py FAILED                         [100%]
@@ -317,5 +331,234 @@ E       AssertionError: assert 'api class' == ''
 `);
     expect(at(r, "TestUser", "test_create")?.own).toBe("failed");
     expect(output(r, "TestUser", "test_create")).toContain("api class");
+  });
+});
+
+/** The `test_a.py` below, run by pytest 9.2 (traceback bodies shortened): `test_u` and `test_msg` are `TestCase` methods. */
+const SUBTEST_SECTIONS = `
+=================================== FAILURES ===================================
+___________________________ T.test_msg [a - b] (i=1) ___________________________
+
+E           AssertionError: boom - x
+
+test_a.py:11: AssertionError
+__________________________________ T.test_msg __________________________________
+
+E       AssertionError: own
+
+test_a.py:12: AssertionError
+----------------------------- Captured stdout call -----------------------------
+SUBFAILED[a - b] (i=1)                            [ 16%]
+________________________________ T.test_u (i=1) ________________________________
+
+E               AssertionError: 1 == 1
+
+test_a.py:7: AssertionError
+____________________________ test_sub [even] (i=1) _____________________________
+
+E               assert 1 != 1
+
+test_a.py:22: AssertionError
+___________________________________ test_sub ___________________________________
+contains 1 failed subtest
+___________________________ test_par[a b] (p='a b') ____________________________
+
+E           AssertionError: assert 'a b' == 'c'
+
+test_a.py:35: AssertionError
+________________________________ test_par[a b] _________________________________
+contains 1 failed subtest
+=========================== short test summary info ============================
+SUBFAILED[a - b] (i=1) test_a.py::T::test_msg - AssertionError: boom - x
+FAILED test_a.py::T::test_msg - AssertionError: own
+SUBFAILED(i=1) test_a.py::T::test_u - AssertionError: 1 == 1
+SUBFAILED[even] (i=1) test_a.py::test_sub - assert 1 != 1
+FAILED test_a.py::test_sub - contains 1 failed subtest
+SUBFAILED(p='a b') test_a.py::test_par[a b] - AssertionError: assert 'a b' ==...
+FAILED test_a.py::test_par[a b] - contains 1 failed subtest
+`;
+const SUBTEST_TOTAL = "============== 7 failed, 4 passed, 4 subtests passed in 0.05s ==============\n";
+/** The pytest-subtests plugin (pytest < 9): a test with failed subtests passes, and the words come last. */
+const plugin = (text: string) =>
+  text
+    .replace(/^SUBFAILED(\S.*?[\])]) (?=test_a)/gm, "$1 SUBFAIL ")
+    .replace(/^FAILED test_a.py::test_.*\n/gm, "")
+    .replace(/^_+ test_\S+(?: b\])? _+\ncontains 1 failed subtest\n/gm, "");
+
+const SUBTEST_RUNS: Record<string, string> = {
+  verbose: `test_a.py::T::test_clean PASSED                                          [ 14%]
+test_a.py::T::test_msg FAILED                                            [ 28%]
+test_a.py::T::test_u PASSED                                              [ 42%]
+test_a.py::test_sub SUBPASSED[even] (i=0)                                [ 57%]
+test_a.py::test_sub SUBFAILED[even] (i=1)                                [ 57%]
+test_a.py::test_sub FAILED                                               [ 57%]
+test_a.py::test_par[a b] SUBFAILED(p='a b')                              [ 71%]
+test_a.py::test_par[a b] FAILED                                          [ 71%]
+test_a.py::test_par[c] SUBPASSED(p='c PASSED d')                         [ 85%]
+test_a.py::test_par[c] PASSED                                            [ 85%]
+test_a.py::test_skip SUBSKIPPED[s] (no)                                  [100%]
+test_a.py::test_skip PASSED                                              [100%]
+${SUBTEST_SECTIONS}${SUBTEST_TOTAL}`,
+  xdist: `[gw1] [ 14%] SUBPASSED(i='0') test_a.py::T::test_clean 
+[gw1] [ 14%] PASSED test_a.py::T::test_clean 
+[gw0] [ 28%] SUBFAILED[a - b] (i=1) test_a.py::T::test_msg 
+[gw0] [ 28%] FAILED test_a.py::T::test_msg 
+[gw1] [ 42%] SUBFAILED(i=1) test_a.py::T::test_u 
+[gw1] [ 42%] PASSED test_a.py::T::test_u 
+[gw0] [ 57%] SUBFAILED[even] (i=1) test_a.py::test_sub 
+[gw0] [ 57%] FAILED test_a.py::test_sub 
+[gw0] [ 71%] SUBFAILED(p='a b') test_a.py::test_par[a b] 
+[gw0] [ 71%] FAILED test_a.py::test_par[a b] 
+[gw0] [ 85%] PASSED test_a.py::test_par[c] 
+[gw0] [100%] PASSED test_a.py::test_skip 
+${SUBTEST_SECTIONS}${SUBTEST_TOTAL}`,
+  "progress letters": `test_a.py .F.uFuF..                                                      [100%]
+${SUBTEST_SECTIONS}${SUBTEST_TOTAL}`,
+  "pytest-subtests plugin": `test_a.py::T::test_clean PASSED                                          [ 14%]
+test_a.py::T::test_msg FAILED                                            [ 28%]
+test_a.py::T::test_u PASSED                                              [ 42%]
+test_a.py::test_sub [even] (i=0) SUBPASS                                 [ 57%]
+test_a.py::test_sub [even] (i=1) SUBFAIL                                 [ 57%]
+test_a.py::test_sub PASSED                                               [ 57%]
+test_a.py::test_par[a b] (p='a b') SUBFAIL                               [ 71%]
+test_a.py::test_par[a b] PASSED                                          [ 71%]
+test_a.py::test_par[c] (p='c PASSED d') SUBPASS                          [ 85%]
+test_a.py::test_par[c] PASSED                                            [ 85%]
+test_a.py::test_skip [s] SUBSKIP (no)                                    [100%]
+test_a.py::test_skip PASSED                                              [100%]
+${plugin(SUBTEST_SECTIONS)}============== 5 failed, 6 passed, 4 subtests passed in 0.06s ==============
+`,
+};
+
+describe("pytest subtests", () => {
+  for (const [name, text] of Object.entries(SUBTEST_RUNS)) {
+    it(`a failed subtest fails its test: ${name}`, async () => {
+      const r = results(text);
+      expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
+      expect((await rerunIds(r)).sort()).toEqual([
+        "test_a.py::T::test_msg",
+        "test_a.py::T::test_u",
+        "test_a.py::test_par[a b]",
+        "test_a.py::test_sub",
+      ]);
+      expect(at(r, "test_a.py", "T", "test_u")?.output[0]).toBe("T.test_u (i=1)");
+      expect(output(r, "test_a.py", "T", "test_u")).toContain("1 == 1");
+      expect(at(r, "test_a.py", "T", "test_u")?.location).toMatchObject({ path: "test_a.py", line: 7 });
+      const msg = output(r, "test_a.py", "T", "test_msg");
+      expect(msg).toContain("T.test_msg [a - b] (i=1)");
+      expect(msg).toContain("boom - x");
+      expect(msg).toContain("AssertionError: own");
+      expect(output(r, "test_a.py", "test_sub")).toContain("assert 1 != 1");
+      expect(output(r, "test_a.py", "test_par", "[a b]")).toContain("'a b' == 'c'");
+      expect(at(r, "test_a.py", "test_par", "[a b]")?.location?.line).toBe(35);
+      // Subtests aren't tests of their own: 7 tests ran.
+      expect(r.counts()).toMatchObject({ passed: 3, failed: 4 });
+    });
+  }
+
+  it("passed and skipped subtests leave their test's own result", () => {
+    const r = results(`test_a.py::test_ok SUBPASSED[a PASSED b]                                 [ 50%]
+test_a.py::test_ok SUBSKIPPED[s] (no)                                    [ 50%]
+test_a.py::test_ok SUBXFAIL(i=1) (known)                                 [ 50%]
+test_a.py::test_ok SKIPPED (later)                                       [ 50%]
+test_a.py::test_case[x SUBFAILED(i=1)] PASSED                            [100%]
+`);
+    expect(at(r, "test_a.py")!.children.map((n) => n.name)).toEqual(["test_ok", "test_case"]);
+    expect(at(r, "test_a.py", "test_ok")?.own).toBe("skipped");
+    expect(at(r, "test_a.py", "test_case", "[x SUBFAILED(i=1)]")?.own).toBe("passed");
+  });
+
+  it("reads each progress column style after a failed subtest", () => {
+    for (const progress of ["", "   [ 33%]", "   [ 4/10]", "   412.1us"]) {
+      const r = results(`test_a.py::test_sub SUBFAILED[even] (i=1)${progress}
+
+=================================== FAILURES ===================================
+____________________________ test_sub [even] (i=1) _____________________________
+E               assert 1 != 1
+`);
+      expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
+      expect(output(r, "test_a.py", "test_sub")).toContain("assert 1 != 1");
+    }
+  });
+
+  it("subtests with one name in two files go to the test each belongs to", () => {
+    const section = (file: string) => `____________________________ test_sub (i=1) _____________________________
+E   from ${file}
+
+${file}:3: AssertionError
+`;
+    const r = results(`a.py u.                                                                  [ 50%]
+b.py u.                                                                  [100%]
+
+=================================== FAILURES ===================================
+${section("a.py")}${section("b.py")}${SUMMARY}SUBFAILED(i=1) a.py::test_sub - from a.py
+SUBFAILED(i=1) b.py::test_sub - from b.py
+============================== 2 failed, 2 passed in 0.01s ===============================
+`);
+    expect(output(r, "a.py", "test_sub")).toContain("from a.py");
+    expect(output(r, "b.py", "test_sub")).toContain("from b.py");
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 2 });
+  });
+
+  it("a file keeps its result when tests were rerun (pytest-rerunfailures)", () => {
+    const r = results(`test_a.py R..                                                            [ 50%]
+test_b.py RRF                                                            [ 75%]
+test_c.py Rs                                                             [100%]
+`);
+    expect(r.roots.map((n) => [n.name, n.own])).toEqual([
+      ["test_a.py", "passed"],
+      ["test_b.py", "failed"],
+      ["test_c.py", "skipped"],
+    ]);
+  });
+
+  it("leaves a file without a result while its failed subtests aren't named", () => {
+    const r = results("test_a.py ..                    [ 40%]\ntest_b.py u.                    [ 80%]\n");
+    expect(r.roots.map((n) => [n.name, n.own])).toEqual([["test_a.py", "passed"]]);
+  });
+
+  it("counts a test skipped after a failed subtest once", () => {
+    const r = results(`test_a.py::test_x SUBFAILED(i=1)                                         [ 50%]
+test_a.py::test_x SKIPPED (later)                                        [ 50%]
+test_a.py::test_y PASSED                                                 [100%]
+=================== 1 failed, 1 passed, 1 skipped in 0.01s ====================
+`);
+    expect(r.counts()).toMatchObject({ passed: 1, failed: 1, skipped: 0, total: 2 });
+  });
+
+  it("keeps a failure's lines that look like progress", () => {
+    const r = results(`test_a.py::test_x FAILED                                                 [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+----------------------------- Captured stdout call -----------------------------
+setup.py -
+`);
+    expect(output(r, "test_a.py", "test_x")).toContain("setup.py -");
+    expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
+  });
+
+  it("a passing test opens at its def whatever file its output names (-rA)", () => {
+    const r = results(`test_a.py::test_ok PASSED                                                [100%]
+
+==================================== PASSES ====================================
+___________________________________ test_ok ____________________________________
+lib/foo.py:10: DeprecationWarning: x
+${SUMMARY}PASSED test_a.py::test_ok
+============================== 1 passed in 0.01s ===============================
+`);
+    expect(output(r, "test_a.py", "test_ok")).toContain("lib/foo.py:10");
+    expect(at(r, "test_a.py", "test_ok")?.location).toMatchObject({ path: "test_a.py", test: ["test_ok"] });
+  });
+
+  it("doesn't take printed text for a test or a file (-s)", () => {
+    const r = results(`test_a.py::test_x working... SUBFAILED(i=1)
+test_a.py::test_x working... (i=1) SUBFAIL
+run.py -F
+manage.py -x
+test_a.py::test_x FAILED
+`);
+    expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
+    expect(at(r, "test_a.py")!.children.map((n) => n.name)).toEqual(["test_x"]);
   });
 });

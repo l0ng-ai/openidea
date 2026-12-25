@@ -208,6 +208,22 @@ describe("Introduce Variable fallback", () => {
     expect(v.state.doc.toString()).toBe(javaSrc);
   });
 
+  it("checks the typed name against the keywords of the file's language", async () => {
+    files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+    const from = javaSrc.indexOf("new String");
+    const v = editor(javaSrc, "java", "/p/src/A.java", { anchor: from, head: from + 'new String("123")'.length });
+    javaTree();
+    await introduceFallback(v, "variable", "notReady");
+    const reopen = popup();
+    submitName("switch");
+    expect(showHint).toHaveBeenCalledTimes(1);
+    expect(v.state.doc.toString()).toContain("var string = ");
+    useLspPopup.setState({ popup: reopen });
+    submitName("end");
+    expect(showHint).toHaveBeenCalledTimes(1);
+    expect(v.state.doc.toString()).toContain("var end = ");
+  });
+
   it("uses the constructed type below Java 10 and refuses when the type is unknown", async () => {
     files["/p/pom.xml"] = "<properties><maven.compiler.source>1.8</maven.compiler.source></properties>";
     const from = javaSrc.indexOf("new String");

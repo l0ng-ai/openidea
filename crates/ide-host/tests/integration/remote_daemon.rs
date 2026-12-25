@@ -1371,6 +1371,9 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    // The desktop workbench a phone shows in Samsung DeX draws the host's menu bar.
+    let menu = invoke_in(&phone, &window, "menu_model", json!({})).await.unwrap();
+    assert!(menu.as_array().is_some_and(|nodes| !nodes.is_empty()), "{menu}");
     phone.kill();
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;

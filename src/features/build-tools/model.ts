@@ -7,6 +7,8 @@
  * Tasks (grouped), Run Configurations and its subprojects.
  */
 import { tx } from "@/platform/i18n";
+import { isAbsolutePath } from "@/platform/paths";
+import type { BuildNodeContext } from "@/workbench/contributions";
 import { gradleRunTasks, isSyncedGradleTestTask } from "@/platform/buildModel";
 import type {
   GradleModel,
@@ -452,6 +454,51 @@ export function nodeLabel(node: BuildNode): string {
   }
 }
 
+/** What a plugin's menu entry is told about `node`; null for profiles and run configurations, which have no project. */
+export function buildNodeContext(
+  node: BuildNode,
+  root: string,
+  mavenProjects: readonly MavenProject[],
+): BuildNodeContext | null {
+  const absolute = (path: string) => (isAbsolutePath(path) ? path : path ? `${root}/${path}` : root);
+  if ("build" in node) {
+    const { project } = node;
+    return {
+      tool: "gradle",
+      kind: node.kind === "gradleProject" ? "project" : node.kind,
+      name: node.kind === "tasks" ? node.kind : nodeLabel(node),
+      projectDir: absolute(project.dir),
+      projectFile: project.buildFile === null ? null : absolute(project.buildFile),
+      projectPath: project.path,
+    };
+  }
+  const project =
+    node.kind === "dependency"
+      ? mavenProjects.find((p) => p.pom === node.pom)
+      : "project" in node
+        ? node.project
+        : undefined;
+  if (!project) return null;
+  // Folders are named in the interface language: a plugin gets the same name in any.
+  const folder = node.kind === "lifecycle" || node.kind === "plugins" || node.kind === "dependencies";
+  const name =
+    node.kind === "mavenProject"
+      ? project.artifactId
+      : node.kind === "plugin"
+        ? pluginCoordinates(node.plugin)
+        : folder
+          ? node.kind
+          : nodeLabel(node);
+  return {
+    tool: "maven",
+    kind: node.kind === "mavenProject" ? "project" : node.kind,
+    name,
+    projectDir: absolute(project.dir),
+    projectFile: absolute(project.pom),
+    projectPath: null,
+  };
+}
+
 export function nodeIcon(node: BuildNode): string {
   switch (node.kind) {
     case "profiles":
@@ -520,10 +567,13 @@ export function splitArgs(line: string): string[] {
   return out;
 }
 
-/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` is ignored). */
+/** The Maven command a typed line may start with; `mvnd` is the Maven Daemon's. */
+export const MAVEN_COMMAND = /^(?:(?:\.[/\\])?mvnw?(?:\.cmd)?|mvnd(?:\.(?:cmd|exe|sh))?)(?=\s|$)/i;
+
+/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` / `mvnd` is ignored). */
 export function parseGoalLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.[/\\])?mvnw?(\.cmd)?$/i.test(args[0])) args.shift();
+  if (args[0] && !args[0].replace(MAVEN_COMMAND, "")) args.shift();
   return args;
 }
 

@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -5,6 +6,9 @@ import type { AgentEntry, AgentTask } from "@/bindings";
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({
       status: "ok",
       data: useAgents.getState().entries.get(task.id) ?? [],

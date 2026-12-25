@@ -151,7 +151,7 @@ impl ClientHandler {
         })
     }
 
-    fn progress(&self, mgr: &LspManager, params: Value) {
+    fn progress(&self, mgr: &LspManager, mut params: Value) {
         if let Some(token) = params["token"].as_str() {
             if token == "java-analyzer/load"
                 && params["value"]["kind"] == "end"
@@ -164,6 +164,12 @@ impl ClientHandler {
                     .is_some()
             {
                 mgr.refresh_java_libraries(&self.server);
+            }
+            if token.starts_with(crate::server::PARTIAL_RESULT_PREFIX) {
+                let token = token.to_owned();
+                let value = params.get_mut("value").map(Value::take).unwrap_or(Value::Null);
+                self.server.deliver_partial_result(&token, value);
+                return;
             }
             if let Some(id) = token.strip_prefix(crate::server::REQUEST_PROGRESS_PREFIX) {
                 if let (Ok(id), Ok(update)) = (id.parse::<u32>(), serde_json::from_value(params["value"].clone())) {
@@ -979,6 +985,9 @@ impl Handler for ClientHandler {
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
                 crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params);
                 self.kotlin_import_failure(&mgr, &params);
+            }
+            "workspace/projectInitializationComplete" if self.server.name == crate::roslyn::NAME => {
+                mgr.on_roslyn_projects_loaded(self.server.clone(), self.generation);
             }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
                 if self.server.initialized_gen(self.generation).is_some()

@@ -158,6 +158,27 @@ describe("Diff toolbar", () => {
     }
   });
 
+  it("opens the diff viewer documentation from Help", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      render(
+        <>
+          <DiffEditor input={input} />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Help" }));
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        "https://openidea.sh/en/guide/vcs#diff-viewer",
+        "_blank",
+        "noopener",
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it("keeps options another viewer saved after this one opened when changing its own", async () => {
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
     const mounted = render(<DiffEditor input={input} />);
@@ -1144,7 +1165,7 @@ describe("Unified Revert", () => {
   });
 });
 
-it("reverts a deletion from the aligned split diff alongside commit inclusion controls", async () => {
+it.each([true, false])("reverts a deletion from the split diff's left gutter (aligned: %s)", async (alignChanges) => {
   const { status, byPath } = useVcs.getState();
   const changed: FileStatus = {
     path: "/p/a.ts",
@@ -1157,10 +1178,7 @@ it("reverts a deletion from the aligned split diff alongside commit inclusion co
     status: [changed],
     byPath: new Map([[changed.path, changed]]),
   });
-  localStorage.setItem(
-    "openidea.vcs.diffOptions",
-    JSON.stringify({ mode: "split", alignChanges: true, collapse: false }),
-  );
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", alignChanges, collapse: false }));
   const middle = "same 1\nsame 2\nsame 3\nsame 4\n";
   diffHunks.mockResolvedValue([
     { kind: "deleted", oldStart: 1, oldLines: 1, oldText: "removed\n", start: 1, lines: 0 },
@@ -1178,6 +1196,8 @@ it("reverts a deletion from the aligned split diff alongside commit inclusion co
     const [left, right] = mounted.container.querySelectorAll<HTMLElement>(".cm-editor");
     expect((await within(right!).findAllByRole("checkbox")).length).toBeGreaterThan(0);
     const [first] = await within(left!).findAllByRole("button", { name: "Revert Change" });
+    // Nothing covers the bands between the panes.
+    expect(mounted.container.querySelector(".cm-diffDivider button")).toBeNull();
     fireEvent.click(first!);
     await waitFor(() =>
       expect(EditorView.findFromDOM(right!)!.state.doc.toString()).toBe(`start\nremoved\n${middle}new ending\n`),

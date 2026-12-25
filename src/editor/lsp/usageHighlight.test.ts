@@ -168,6 +168,28 @@ describe("highlights of the element at the caret", () => {
     await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2));
   });
 
+  it("keeps the usages shown when a later empty answer arrives for the same caret position (#13466)", async () => {
+    cmd.lspDocumentHighlights
+      .mockImplementationOnce(() =>
+        ok([
+          { range: range(5, 13, 5, 14), kind: "write" },
+          { range: range(6, 11, 6, 12), kind: "read" },
+        ]),
+      )
+      .mockImplementation(() => ok([]));
+    const v = editor(0);
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2));
+    // The caret stays on the usage and the language server answers empty a moment later: the marks remain.
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2);
+    // Moving to a position without usages still clears them.
+    click(v, at(1, 4));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0));
+  });
+
   it("forgets them after an edit", async () => {
     cmd.lspDocumentHighlights.mockImplementationOnce(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
     const v = editor(0);

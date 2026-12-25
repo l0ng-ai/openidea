@@ -11,8 +11,6 @@
 //! (`settings-main`, `comparison-project-2-3`, `diff-main-0`); their [`Launch`] says what to show.
 
 mod cli;
-#[cfg(target_os = "macos")]
-pub use cli::LINK_SCHEME;
 #[cfg(windows)]
 mod single_instance;
 #[cfg(windows)]
@@ -21,6 +19,7 @@ pub use single_instance::allow_external_launches;
 use crate::remote_dev::RemoteTarget;
 use crate::state::AppState;
 use crate::theme_frame::builtin_frame;
+use ide_cli::link::{Link, LocalFile};
 use ide_core::settings::AppearanceSettings;
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
@@ -398,19 +397,20 @@ pub struct WindowsState {
     /// Auxiliary windows being built: commands run in parallel, so a burst of the same request
     /// (Settings pressed repeatedly) would otherwise pass the already-open check together.
     creating: Mutex<HashSet<String>>,
-    /// Logical sizes remembered per [`AuxKind`] on macOS (`auxiliary-windows.json`), avoiding
+    /// Logical sizes remembered per [`AuxKind`] (`auxiliary-windows.json`), avoiding
     /// `tauri-plugin-window-state`'s physical-pixel scale-factor drift across mixed-DPI displays.
-    #[cfg(target_os = "macos")]
+    /// Linux keeps them with its other window sizes (`linux_window_state`).
+    #[cfg(not(target_os = "linux"))]
     aux_geometry: Mutex<Option<HashMap<String, AuxGeometry>>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 const AUX_STATE_FILE: &str = "auxiliary-windows.json";
 /// How long an auxiliary window waits for the main thread to fit it over its parent.
 #[cfg(target_os = "macos")]
 const FIT_ON_MAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(target_os = "linux"), test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AuxGeometry {
     pub width: f64,
@@ -1164,6 +1164,27 @@ pub fn cycle_target(sorted: &[String], current: &str, forward: bool) -> Option<S
 /// The first path, for ordinary opening and the Windows recent-project shortcut.
 pub fn cli_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
     cli::parse(args, cwd).ok().and_then(|r| r.path.or(r.file))
+}
+
+/// What the app's arguments ask for.
+#[derive(Debug, PartialEq)]
+pub enum ExternalLaunch {
+    Launch(Launch),
+    /// A link to a local file; the user may have to allow it ([`on_second_instance`] asks).
+    LinkedFile(LocalFile),
+}
+
+/// The remote project or local file of a link in `args`, else [`cli_launch`]. The host of a link must
+/// be one of this machine's SSH configurations (`ssh`).
+pub fn external_launch(args: &[String], cwd: &Path, ssh: &ide_ssh::SshManager) -> IdeResult<Option<ExternalLaunch>> {
+    let folder = match ide_cli::link::in_args(args.get(1..).unwrap_or_default()).map_err(IdeError::invalid)? {
+        Some(Link::Folder(folder)) => folder,
+        Some(Link::File(file)) => return Ok(Some(ExternalLaunch::LinkedFile(file))),
+        None => return Ok(cli_launch(args, cwd)?.map(ExternalLaunch::Launch)),
+    };
+    let config = ssh.find_config(&folder.host)?.id;
+    let remote = RemoteLaunch { target: RemoteTarget::Ssh { config }, path: folder.path };
+    Ok(Some(ExternalLaunch::Launch(Launch { remote: Some(remote), ..Default::default() })))
 }
 
 /// A positional folder plus `--file` opens that file in its project. Without a folder,
@@ -1923,7 +1944,12 @@ pub enum Holds {
         distro: String,
         path: String,
     },
-    /// An SSH or dev container remote project.
+    /// A project on the host of SSH configuration `config`.
+    Ssh {
+        config: String,
+        path: String,
+    },
+    /// A dev container or P2P remote project.
     Other,
 }
 
@@ -1931,17 +1957,18 @@ impl Holds {
     fn of_remote(remote: &RemoteLaunch) -> Self {
         match &remote.target {
             RemoteTarget::Wsl { distro } => Holds::Wsl { distro: distro.clone(), path: remote.path.clone() },
-            RemoteTarget::Ssh { .. } | RemoteTarget::DevContainer { .. } | RemoteTarget::Iroh { .. } => Holds::Other,
+            RemoteTarget::Ssh { config } => Holds::Ssh { config: config.clone(), path: remote.path.clone() },
+            RemoteTarget::DevContainer { .. } | RemoteTarget::Iroh { .. } => Holds::Other,
         }
     }
 
-    fn is_wsl_folder(&self, remote: &RemoteLaunch) -> bool {
-        match (self, &remote.target) {
-            (Holds::Wsl { distro, path }, RemoteTarget::Wsl { distro: d }) => {
-                distro.eq_ignore_ascii_case(d) && path.trim_end_matches('/') == remote.path.trim_end_matches('/')
-            }
-            _ => false,
-        }
+    fn is_remote_folder(&self, remote: &RemoteLaunch) -> bool {
+        let (same_host, path) = match (self, &remote.target) {
+            (Holds::Wsl { distro, path }, RemoteTarget::Wsl { distro: d }) => (distro.eq_ignore_ascii_case(d), path),
+            (Holds::Ssh { config, path }, RemoteTarget::Ssh { config: c }) => (config == c, path),
+            _ => return false,
+        };
+        same_host && path.trim_end_matches('/') == remote.path.trim_end_matches('/')
     }
 }
 
@@ -1977,7 +2004,7 @@ pub enum OpenStep {
     Launch(String, Box<Launch>),
     /// A new window opens the project folder or (without one) the files in LightEdit.
     New(Option<PathBuf>, Vec<PathBuf>),
-    /// A new window connects to a WSL distribution.
+    /// A new window connects to the remote project's host.
     NewRemote(RemoteLaunch),
 }
 
@@ -2013,7 +2040,7 @@ pub fn plan_open(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)]) -> Ve
     for dir in dirs {
         // A folder of a WSL distro opens as a WSL project, not as a network folder.
         if let Some(remote) = wsl_launch(&dir) {
-            steps.push(match windows.iter().find(|(_, h)| h.is_wsl_folder(&remote)) {
+            steps.push(match windows.iter().find(|(_, h)| h.is_remote_folder(&remote)) {
                 Some((label, _)) => OpenStep::Focus(label.clone()),
                 None => match free.next() {
                     Some(label) => {
@@ -2305,6 +2332,11 @@ pub(crate) fn run_open_at(
                 }
             }
             OpenStep::Launch(label, mut launch) => {
+                if let Some(remote) = &launch.remote
+                    && wake_dormant_remote(app, remote)?
+                {
+                    continue;
+                }
                 if let Some(root) = launch.project.as_deref() {
                     let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
@@ -2350,11 +2382,11 @@ pub(crate) fn run_open_at(
                 open_launch_window(app, title, launch, wait_for_window)?;
             }
             OpenStep::NewRemote(remote) => {
-                let remote_loc = PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path));
-                if crate::window_groups::wake_dormant_by_path(app, &remote_loc, &[], None)?.is_some() {
+                if wake_dormant_remote(app, &remote)? {
                     continue;
                 }
-                let title = remote.path.trim_end_matches('/').rsplit('/').next().map(str::to_owned);
+                let title = remote.path.trim_end_matches('/').rsplit('/').next();
+                let title = title.filter(|n| !n.is_empty()).map(str::to_owned);
                 let launch = Launch { remote: Some(remote), ..Default::default() };
                 open_launch_window(app, title, launch, wait_for_window)?;
             }
@@ -2363,10 +2395,17 @@ pub(crate) fn run_open_at(
     Ok(())
 }
 
+/// Wakes the dormant tab of a remote project, if it has one.
+fn wake_dormant_remote(app: &AppHandle, remote: &RemoteLaunch) -> IdeResult<bool> {
+    let location = PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path));
+    Ok(crate::window_groups::wake_dormant_by_path(app, &location, &[], None)?.is_some())
+}
+
 /// Local files and folders of the URLs macOS asks the app to open (Finder's Open With, the Dock).
 #[cfg(target_os = "macos")]
 pub fn opened_paths(urls: &[tauri::Url]) -> Vec<PathBuf> {
-    urls.iter().filter_map(|u| u.to_file_path().ok()).collect()
+    // `to_file_path` reads `openidea:///folder` as a local path too.
+    urls.iter().filter(|u| u.scheme() == "file").filter_map(|u| u.to_file_path().ok()).collect()
 }
 
 /// What a window opens for a command-line path: a folder as its project, a file in LightEdit.
@@ -2420,13 +2459,14 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
             return;
         }
     }
-    match cli_launch(&args, Path::new(&cwd)) {
-        Ok(Some(Launch { diff: Some(diff), .. })) => {
+    match external_launch(&args, Path::new(&cwd), &app.state::<AppState>().ssh) {
+        Ok(Some(ExternalLaunch::LinkedFile(file))) => open_linked_file(app, file),
+        Ok(Some(ExternalLaunch::Launch(Launch { diff: Some(diff), .. }))) => {
             if let Err(error) = open_diff_files_at(app, *diff, true) {
                 report_cli_error(app, error);
             }
         }
-        Ok(Some(launch)) => {
+        Ok(Some(ExternalLaunch::Launch(launch))) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
             let plan = plan_cli_launch(
@@ -2441,6 +2481,43 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(None) => focus_any(app),
         Err(error) => report_cli_error(app, error),
     }
+}
+
+/// Opens the file of a link. Any web page can offer one, so a file outside the open projects needs the
+/// user's consent, and is not touched before: looking at a path can already reach a network drive.
+fn open_linked_file(app: &AppHandle, file: LocalFile) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let args: Vec<String> = std::iter::once(String::new()).chain(file.args()).collect();
+    if open_project_roots(app).iter().any(|root| file.is_in(root)) {
+        return dispatch_cli(app, args, String::new());
+    }
+    // One question at a time, however many links a page opens.
+    if ASKING.swap(true, Ordering::SeqCst) {
+        tracing::warn!("ignoring a file link while another one is waiting for an answer");
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(format!("A link wants to open a file outside your open projects:\n\n{}", file.path.display()))
+        .title("Open File from Link")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Open".into(), "Cancel".into()))
+        .show(move |open| {
+            ASKING.store(false, Ordering::SeqCst);
+            if open {
+                on_second_instance(&handle, args, String::new());
+            }
+        });
+}
+
+/// Opens `link` for the installed command. Its host is looked up here already, so that the terminal
+/// is told why a link can't open; the link then waits for its turn like one from the system.
+pub fn open_link(app: &AppHandle, link: String) -> IdeResult<()> {
+    let args = vec![String::new(), link];
+    external_launch(&args, Path::new(""), &app.state::<AppState>().ssh)?;
+    on_second_instance(app, args, String::new());
+    Ok(())
 }
 
 /// Focuses the window the user last looked at, else opens a new one.
@@ -2510,7 +2587,7 @@ fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)], new_window: bool
     let files: Vec<_> = launch.files.into_iter().map(|f| f.0).collect();
     let Some(project) = launch.project else {
         if let Some(remote) = launch.remote {
-            return vec![match windows.iter().find(|(_, h)| h.is_wsl_folder(&remote)) {
+            return vec![match windows.iter().find(|(_, h)| h.is_remote_folder(&remote)) {
                 Some((label, _)) => OpenStep::Focus(label.clone()),
                 None => match windows.iter().find(|(_, h)| *h == Holds::Nothing) {
                     Some((label, _)) => {
@@ -2699,13 +2776,13 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     config.title = aux.title.into();
     // Frameless on Windows and Linux like project windows (tauri.<os>.conf.json): the page draws
     // the title bar in the app theme instead of a system caption that follows the OS theme.
-    #[cfg(target_os = "macos")]
-    let macos_geom = aux_geometry_for(app, &windows, aux.kind, aux.size, aux.min_size);
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
+    let geometry = aux_geometry_for(app, &windows, aux.kind, aux.size, aux.min_size);
+    #[cfg(not(target_os = "linux"))]
     {
-        (config.width, config.height) = (macos_geom.width, macos_geom.height);
+        (config.width, config.height) = (geometry.width, geometry.height);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         (config.width, config.height) = aux.size;
     }
@@ -2763,16 +2840,24 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     #[cfg(target_os = "macos")]
     {
         if let Err(e) =
-            fit_over_parent(&window, &parent, (macos_geom.width, macos_geom.height), aux.min_size, macos_geom.maximized)
+            fit_over_parent(&window, &parent, (geometry.width, geometry.height), aux.min_size, geometry.maximized)
         {
             tracing::warn!("cannot fit {} window: {e}", aux.kind.name());
         }
-        track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     }
     #[cfg(not(target_os = "macos"))]
     if let Err(e) = place_over_parent(&window, &parent) {
         tracing::warn!("cannot place {} window: {e}", aux.kind.name());
     }
+    // After placement, which works on the restored frame.
+    #[cfg(target_os = "windows")]
+    if geometry.maximized
+        && let Err(e) = window.maximize()
+    {
+        tracing::warn!("cannot maximize {} window: {e}", aux.kind.name());
+    }
+    #[cfg(not(target_os = "linux"))]
+    track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     focus(&window);
     Ok(())
 }
@@ -3021,7 +3106,7 @@ pub fn open_connect_window(app: &AppHandle, parent: &WebviewWindow, background: 
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(target_os = "linux"), test))]
 fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), min_size: (f64, f64)) -> AuxGeometry {
     match saved.filter(|g| g.width.is_finite() && g.height.is_finite() && g.width > 0.0 && g.height > 0.0) {
         Some(g) => {
@@ -3035,12 +3120,12 @@ fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), mi
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn aux_state_path(app: &AppHandle) -> Option<PathBuf> {
     ide_host::data_dirs::config_dir(&app.config().identifier).ok().map(|dir| dir.join(AUX_STATE_FILE))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn load_aux_geometry_map(path: &Path) -> HashMap<String, AuxGeometry> {
     std::fs::read(path)
         .ok()
@@ -3048,7 +3133,7 @@ fn load_aux_geometry_map(path: &Path) -> HashMap<String, AuxGeometry> {
         .unwrap_or_default()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn aux_geometry_for(
     app: &AppHandle,
     windows: &WindowsState,
@@ -3061,7 +3146,7 @@ fn aux_geometry_for(
     resolve_aux_geometry(map.get(kind.name()).copied(), default_size, min_size)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub fn flush_auxiliary_geometry(app: &AppHandle) {
     let Some(path) = aux_state_path(app) else { return };
     let Some(snapshot) = app.try_state::<WindowsState>().and_then(|w| w.aux_geometry.lock().clone()) else {
@@ -3083,25 +3168,39 @@ fn same_cocoa_frame(a: objc2_foundation::NSRect, b: objc2_foundation::NSRect) ->
         && (a.size.height - b.size.height).abs() <= 2.0
 }
 
+/// The logical content size of a window the user sees, and whether it is maximized; `None` while it
+/// is hidden, minimized or in full screen.
 #[cfg(target_os = "macos")]
+fn shown_aux_size(window: &WebviewWindow) -> Option<((f64, f64), bool)> {
+    objc2::MainThreadMarker::new()?;
+    let ns_win = unsafe { &*window.ns_window().ok()?.cast::<objc2_app_kit::NSWindow>() };
+    if !ns_win.isVisible()
+        || ns_win.isMiniaturized()
+        || ns_win.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)
+    {
+        return None;
+    }
+    let frame = ns_win.frame();
+    let content = ns_win.contentRectForFrameRect(frame);
+    let maximized = ns_win.screen().is_some_and(|s| same_cocoa_frame(frame, s.visibleFrame()));
+    Some(((content.size.width, content.size.height), maximized))
+}
+
+#[cfg(target_os = "windows")]
+fn shown_aux_size(window: &WebviewWindow) -> Option<((f64, f64), bool)> {
+    if !window.is_visible().ok()? || window.is_minimized().ok()? || window.is_fullscreen().ok()? {
+        return None;
+    }
+    let size = window.inner_size().ok()?.to_logical::<f64>(window.scale_factor().ok()?);
+    Some(((size.width, size.height), window.is_maximized().ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn track_auxiliary_geometry(window: &WebviewWindow, kind: AuxKind, default_size: (f64, f64), min_size: (f64, f64)) {
     let tracked = window.clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::Resized(_) => {
-            if objc2::MainThreadMarker::new().is_none() {
-                return;
-            }
-            let Ok(ptr) = tracked.ns_window() else { return };
-            let ns_win = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
-            if !ns_win.isVisible()
-                || ns_win.isMiniaturized()
-                || ns_win.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)
-            {
-                return;
-            }
-            let frame = ns_win.frame();
-            let content = ns_win.contentRectForFrameRect(frame);
-            let maximized = ns_win.screen().is_some_and(|s| same_cocoa_frame(frame, s.visibleFrame()));
+            let Some((size, maximized)) = shown_aux_size(&tracked) else { return };
             let Some(state) = tracked.try_state::<WindowsState>() else { return };
             let mut guard = state.aux_geometry.lock();
             let map = guard.get_or_insert_with(|| {
@@ -3113,9 +3212,8 @@ fn track_auxiliary_geometry(window: &WebviewWindow, kind: AuxKind, default_size:
                 maximized: false,
             });
             entry.maximized = maximized;
-            if !maximized && content.size.width >= min_size.0 && content.size.height >= min_size.1 {
-                entry.width = content.size.width;
-                entry.height = content.size.height;
+            if !maximized && size.0 >= min_size.0 && size.1 >= min_size.1 {
+                (entry.width, entry.height) = size;
             }
         }
         tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
@@ -3346,7 +3444,7 @@ fn workbench_navigation(dev_origin: Option<&str>, next: &tauri::Url) -> bool {
 }
 
 fn tool_window_navigation(page: &tauri::Url, next: &tauri::Url) -> bool {
-    if next.as_str() == "about:blank" {
+    if matches!(next.as_str(), "about:blank" | "about:srcdoc") {
         return true;
     }
     let mut target = next.clone();
@@ -3735,6 +3833,7 @@ mod tests {
         let allowed = |url| tool_window_navigation(&page, &tauri::Url::parse(url).unwrap());
         for url in [
             "about:blank",
+            "about:srcdoc",
             "tauri://localhost/tool-window.html",
             "tauri://localhost/tool-window.html#float-42",
             "openidea-plugin://localhost/.frame",
@@ -4673,8 +4772,89 @@ mod tests {
         );
         // Another distro's folder is a different project.
         let other = Holds::Wsl { distro: format!("{distro}-other"), path: linux_path.into() };
-        assert!(!other.is_wsl_folder(&remote));
+        assert!(!other.is_remote_folder(&remote));
         assert_eq!(launch_for(p(share), true).remote, Some(remote));
+    }
+
+    #[test]
+    fn a_link_launches_the_project_of_a_configured_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let files = ide_ssh::SshFiles { known_hosts: temp.path().join("known_hosts"), config: None };
+        let ssh = ide_ssh::SshManager::with_files(temp.path().join("ssh-passwords.json"), files);
+        ssh.set_configs(vec![ide_core::remote_settings::SshConfiguration {
+            id: "ssh-1".into(),
+            name: "DevBox".into(),
+            host: "devbox".into(),
+            user: "me".into(),
+            ..Default::default()
+        }]);
+        let launch = |args: &[&str]| external_launch(&s(args), Path::new("/work"), &ssh);
+        let remote = RemoteLaunch { target: RemoteTarget::Ssh { config: "ssh-1".into() }, path: "/srv/my app".into() };
+        for link in ["openidea://open?ssh=me@devbox&project=/srv/my%20app", "ssh://DevBox/srv/my%20app"] {
+            let expected = ExternalLaunch::Launch(Launch { remote: Some(remote.clone()), ..Default::default() });
+            assert_eq!(launch(&["openidea", link]).unwrap(), Some(expected), "{link}");
+        }
+        for link in [
+            "openidea://open?ssh=other.example.com&project=/srv/app",
+            "openidea://open?ssh=root@devbox&project=/srv/app",
+            "openidea://open?ssh=devbox&project=srv/app",
+            "openidea://open?file=hosts",
+            "ssh://other.example.com/srv/app",
+        ] {
+            assert!(launch(&["openidea", link]).is_err(), "{link}");
+        }
+        // A quote in a clicked link must not reach the other options.
+        let link = "openidea://open?ssh=devbox&project=/srv/app";
+        assert!(launch(&["openidea", link, "--file", "/etc/hosts"]).is_err());
+        assert_eq!(launch(&["openidea"]).unwrap(), None);
+        let diff = ["openidea", "diff", "a.txt", "b.txt"];
+        let compared = cli_launch(&s(&diff), Path::new("/work")).unwrap().map(ExternalLaunch::Launch);
+        assert_eq!(launch(&diff).unwrap(), compared);
+        // A file is never launched right away, even one that doesn't exist.
+        let root = if cfg!(windows) { "C:/srv" } else { "/srv" };
+        let file = LocalFile { path: format!("{root}/none.php").into(), line: Some(3), column: None };
+        let link = format!("openidea://open?file={root}/none.php&line=3");
+        assert_eq!(launch(&["openidea", &link]).unwrap(), Some(ExternalLaunch::LinkedFile(file)));
+    }
+
+    #[test]
+    fn a_linked_project_opens_once() {
+        let folder = |config: &str, path: &str| RemoteLaunch {
+            target: RemoteTarget::Ssh { config: config.into() },
+            path: path.into(),
+        };
+        let open = |config: &str, path: &str| Holds::of_remote(&folder(config, path));
+        let launch = Launch { remote: Some(folder("ssh-1", "/srv/app")), ..Default::default() };
+        let plan = |windows: &[(String, Holds)]| plan_cli_launch(launch.clone(), windows, false);
+        // The window that has it open comes to the front, also one that is still connecting.
+        assert_eq!(
+            plan(&[w("main", Holds::Nothing), w("project-1", open("ssh-1", "/srv/app/"))]),
+            [OpenStep::Focus("project-1".into())]
+        );
+        assert_eq!(plan(&[w("main", pending_holds(Some(&launch)))]), [OpenStep::Focus("main".into())]);
+        // Another worktree or host is another project, and no open project makes way for the link.
+        let others = [
+            w("main", open("ssh-1", "/srv/app-2")),
+            w("project-1", open("ssh-2", "/srv/app")),
+            w("project-2", Holds::Project(p("/srv/app"))),
+        ];
+        assert_eq!(plan(&others), [OpenStep::NewRemote(folder("ssh-1", "/srv/app"))]);
+        let free = [others.as_slice(), &[w("project-3", Holds::Nothing)]].concat();
+        assert_eq!(plan(&free), [OpenStep::Launch("project-3".into(), Box::new(launch.clone()))]);
+    }
+
+    #[test]
+    fn installers_register_the_link_scheme() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let schemes = config.pointer("/plugins/deep-link/desktop/schemes").unwrap();
+        assert_eq!(*schemes, serde_json::json!([ide_cli::link::SCHEME]));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn only_file_urls_open_local_paths() {
+        let urls = ["file:///Users/me/a%20b.txt", "openidea:///Users/me/app", "openidea://localhost/Users/me/app"];
+        assert_eq!(opened_paths(&urls.map(|url| url.parse().unwrap())), [p("/Users/me/a b.txt")]);
     }
 
     #[test]

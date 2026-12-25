@@ -280,6 +280,8 @@
     bytes: () => call("document.bytes"),
     size: () => call("document.size"),
     readRange: (offset, length) => call("document.readRange", { offset, length }),
+    /** The id of the language the text editor would use for a binary custom editor's file. */
+    resolveLanguage: () => call("document.resolveLanguage"),
     setOutline: (nodes) => call("document.setOutline", { nodes }),
     onOutlineNavigate: (fn) => {
       if (typeof fn === "function") outlineNavigateListeners.push(fn);

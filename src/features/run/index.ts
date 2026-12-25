@@ -64,6 +64,8 @@ import {
   modifyContext,
   prepareMenu,
   runContextAction,
+  runPoints,
+  type RunPoint,
 } from "./contextRun";
 import { runWithExecutor } from "./executors";
 import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
@@ -139,10 +141,12 @@ import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
+import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
 import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
@@ -803,6 +807,7 @@ export function activate(): () => void {
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
     registerExternalTools(),
     activateStackTrace(),
+    activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
@@ -824,6 +829,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
+    registerEditorContribution({ id: "run.terraform", order: 58, extensions: terraformGutter }),
     registerMenuGroup({
       id: "run.context",
       menus: ["editor", "projectView", "editorTab"],
@@ -1314,6 +1320,24 @@ export function activate(): () => void {
             prepared: true,
           });
           if (!session || session.status === "failed") throw new Error("The run did not start");
+        },
+      },
+      {
+        id: "run.mcpPoints",
+        title: "Find Run Points for an Agent",
+        description:
+          "Reports the run points of `{ path, text, line }` to the MCP server's `get_run_configurations`: all of the file's, or the one at `line`.",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { path, text, line, onFound } = arg as {
+            path: string;
+            text: string;
+            line: number | null;
+            onFound: (points: RunPoint[]) => void;
+          };
+          onFound(await runPoints(path, text, line));
         },
       },
       {

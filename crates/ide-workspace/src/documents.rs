@@ -1533,17 +1533,23 @@ impl Documents {
     /// Search overlays include closed properties files when their disk spelling
     /// differs from the text that opening the document would display.
     pub fn search_text_of(&self, path: &Path) -> Option<String> {
+        self.search_text_at(path).map(|(text, _)| text)
+    }
+
+    /// [`Self::search_text_of`], and for an open document its id and the version of the text.
+    pub fn search_text_at(&self, path: &Path) -> Option<(String, Option<(DocId, u32)>)> {
         if let Some(id) = self.by_path(path)
-            && let Ok(text) = self.with_doc(id, |st| Ok(st.doc.text()))
+            && let Ok((text, version)) = self.with_doc(id, |st| Ok((st.doc.text(), st.doc.version())))
         {
-            return Some(text);
+            return Some((text, Some((id, version))));
         }
         // Closed files skip a second `by_path`; conversion comes from defaults.
         if !self.file_defaults().native_to_ascii_for(path) {
             return None;
         }
         let loaded = self.load_file(path).ok()?;
-        (!loaded.binary && !loaded.too_large).then(|| ide_text::normalize_line_endings(&loaded.text).into_owned())
+        (!loaded.binary && !loaded.too_large)
+            .then(|| (ide_text::normalize_line_endings(&loaded.text).into_owned(), None))
     }
 
     /// Toggle Read-only Attribute: sets the file's writable bit and, when the

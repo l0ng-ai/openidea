@@ -7,6 +7,13 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { conditionalIntentions } from "./conditional";
+import { deMorganIntentions } from "./deMorgan";
+import { flipComparisonIntentions } from "./flipComparison";
+import { flipIfIntentions } from "./flipIf";
+import { splitIfIntentions } from "./splitIf";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -197,6 +204,15 @@ const javascriptSemantics: LanguageSemantics = {
       classes.push("cm-sem-global-function");
     }
   },
+  intentions: (view) => [
+    ...flipIfIntentions(view),
+    ...deMorganIntentions(view),
+    ...flipComparisonIntentions(view),
+    ...conditionalIntentions(view),
+    ...splitIfIntentions(view),
+    ...numberLiteralIntentions(view, "javascript"),
+    ...switchIfIntentions(view),
+  ],
 };
 
 registerLanguageSemantics(

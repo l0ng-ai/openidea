@@ -4,13 +4,21 @@ import DOMPurify from "dompurify";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { ALLOWED_URI } from "./allowedUri";
 import { mathExtension } from "./markdownMath";
+import { isPythonLanguage, preprocessPythonDocstring, pythonDocstringExtension } from "./pythonDocstring";
 import { renderMath } from "./renderMarkdownMath";
 
 // Servers escape literal brackets and parens into hover prose (`\[`, `\(`), see `isPaddedMath`.
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension({ strictBrackets: true }));
+const pythonMarked = new Marked({ gfm: true, breaks: false })
+  .use(mathExtension({ strictBrackets: true }))
+  .use(pythonDocstringExtension());
 
-export function markdownToSafeHtml(markdown: string, passive = true): string {
-  const html = marked.parse(markdown, { async: false }) as string;
+export function markdownToSafeHtml(markdown: string, passive = true, language: string | null = null): string {
+  const html = (
+    isPythonLanguage(language)
+      ? pythonMarked.parse(preprocessPythonDocstring(markdown), { async: false })
+      : marked.parse(markdown, { async: false })
+  ) as string;
   // Comments and docs come from anyone; a `<style>` here would restyle the whole IDE.
   const root = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },

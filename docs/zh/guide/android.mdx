@@ -56,8 +56,12 @@ Logcat 调用的是 Android SDK platform-tools 里的 `adb`，OpenIDEA 不自带
 | `process:MyApp`                              | 进程名包含 `MyApp`                            |
 | `pid:4242`                                   | 进程 ID 或线程 ID 为 4242                     |
 | `level:error`、`level:warn,error`、`level:e` | 级别为其中之一（可写名称或首字母）            |
+| `age:5m`                                     | 最近 5 分钟内的日志（`s`、`m`、`h` 或 `d`）   |
+| `is:crash`                                   | 应用崩溃的日志行（Java 或原生）               |
+| `is:stacktrace`                              | Java 堆栈跟踪的日志行，不限级别               |
 | `-tag:chatty`                                | 排除匹配的行（也可以用 `!`）                  |
 | `a b`                                        | 同时满足（也可以用 `&`）                      |
+| `tag:a tag:b`                                | 满足其一：不写运算符而重复同一字段            |
 | `a\|b`                                       | 满足其一                                      |
 | `(a\|b) -c`                                  | 分组                                          |
 | `message~:^Tile.*`                           | 不区分大小写的正则表达式                      |

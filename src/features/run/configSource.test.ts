@@ -52,6 +52,25 @@ describe("configSource", () => {
     expect(await configSource(app)).toEqual({ path: `${ROOT}/api/src/main/java/com/acme/App.java`, line: 3 });
   });
 
+  const SHARE = "//?/UNC/nas/work/shop";
+
+  it("opens a script on the project's network share", async () => {
+    files.set(`${SHARE}/tools/x.py`, "");
+    useProject.setState({ project: { root: SHARE } as never });
+    const python = config({ kind: "python", cwd: `${SHARE}/tools`, params: { script: "x.py" } });
+    expect(await configSource(python)).toEqual({ path: `${SHARE}/tools/x.py`, line: 0 });
+  });
+
+  // On Windows, opening `//server/share` signs in to that server with the user's credentials.
+  it.each([SHARE, "C:/shop", ROOT])("opens nothing on a share a project in %s is not on", async (root) => {
+    files.set("//evil/share/x.py", "");
+    useProject.setState({ project: { root } as never });
+    const inFolder = config({ kind: "python", cwd: "//evil/share", params: { script: "x.py" } });
+    const absolute = config({ kind: "python", cwd: root, params: { script: "//evil/share/x.py" } });
+    expect(await configSource(inFolder)).toBeNull();
+    expect(await configSource(absolute)).toBeNull();
+  });
+
   it("opens a unittest target's module at the class or test it names", async () => {
     files.set(
       `${ROOT}/tests/test_models.py`,

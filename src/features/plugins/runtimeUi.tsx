@@ -41,6 +41,7 @@ import type {
   WorkbenchEvent,
 } from "@/bindings";
 import { useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
@@ -76,7 +77,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
-import { askNetPermission } from "./netAsk";
+import { askPluginPermission } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
@@ -521,6 +522,7 @@ export function refreshEventKinds() {
           post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
         }
       }
+      if (document.hasFocus()) postWindowFocused();
       syncInputMethodWatch(true);
     })
     .catch(() => {});
@@ -541,6 +543,7 @@ function post(event: WorkbenchEvent) {
     event.kind === "projectTreeExpanded" ||
     event.kind === "inputModeChanged" ||
     event.kind === "inputMethodChanged" ||
+    event.kind === "windowFocused" ||
     event.kind === "httpEnvironmentChanged"
   ) {
     queue.push(event);
@@ -567,6 +570,11 @@ function post(event: WorkbenchEvent) {
 function postProjectTreeExpanded(paths: readonly string[]) {
   if (!wanted.has("project-tree-expanded") || !paths.length) return;
   post({ kind: "projectTreeExpanded", value: [...paths] });
+}
+
+/** This window has the focus. The host drops repeats, which only it can tell across windows. */
+function postWindowFocused() {
+  if (wanted.has("window-focused")) post({ kind: "windowFocused" });
 }
 
 function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
@@ -626,8 +634,13 @@ function trackWorkbenchEvents(): () => void {
   refreshEventKinds();
   const onWindowFocus = () => {
     if (inputMethodTimer) void pollInputMethod();
+    postWindowFocused();
   };
   window.addEventListener("focus", onWindowFocus);
+  // Returning to a window whose focus is inside a plugin's frame sends the page no `focus` event.
+  const offNativeFocus = isTauri()
+    ? getCurrentWindow().onFocusChanged(({ payload }) => payload && postWindowFocused())
+    : null;
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
@@ -720,6 +733,7 @@ function trackWorkbenchEvents(): () => void {
     offLocalProblems();
     offHttpEnv();
     window.removeEventListener("focus", onWindowFocus);
+    void offNativeFocus?.then((off) => off());
     stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
@@ -732,7 +746,12 @@ function trackWorkbenchEvents(): () => void {
 const openPrompts = new Map<string, AbortController>();
 
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(
+  pluginId: string,
+  promptId: string,
+  prompt: Prompt,
+  signal: AbortSignal,
+): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -832,18 +851,15 @@ async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): P
       return result.button === "ok" ? [] : null;
     }
     case "netPermission":
-      // The host's own question: answered before this (`answerPrompt`).
-      return null;
+    case "programPermission":
+      return askPluginPermission(pluginId, prompt, signal);
   }
 }
 
 async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) {
   const controller = new AbortController();
   openPrompts.set(promptId, controller);
-  const answer =
-    prompt.kind === "netPermission"
-      ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(promptId, prompt, controller.signal);
+  const answer = await askUser(pluginId, promptId, prompt, controller.signal);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
   const backend = pluginsBackend();

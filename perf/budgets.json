@@ -14,6 +14,7 @@
     "startupInteractive.firstShortcutMs": 100,
     "startupInteractive.paletteOpenMs": 50,
     "startupInteractive.openFileMs": 150,
+    "startupInteractive.loadingFeatureShortcutMs": 600,
 
     "feedback.themeToggleMs": 50,
     "feedback.settingsOpenMs": 100,
@@ -22,9 +23,9 @@
     "feedback.gitLogContentMs": 900,
 
     "idle.cpuPct": 2,
-    "idle.timerWakesPerSec": 10,
+    "idle.timerWakesPerSec": 4,
     "idle.rafWakesPerSec": 1,
-    "idle.activeTimers": 10,
+    "idle.activeTimers": 2,
     "idle.activeIntervals": 2,
     "idle.activeRafs": 2,
     "idle.heapGrowthMb": 2,
@@ -34,13 +35,14 @@
 
     "tabsMemory.heapMb": 90,
     "tabsMemory.heapAfterCloseMb": 50,
+    "tabsMemory.domNodesAfterClose": 2000,
     "tabsMemory.retainedHeapGrowthMb": 12,
-    "tabsMemory.retainedDomNodeGrowth": 3000,
-    "tabsMemory.retainedListenerGrowth": 150,
+    "tabsMemory.retainedDomNodeGrowth": 400,
+    "tabsMemory.retainedListenerGrowth": 60,
 
     "projectClose.heapAfterCloseMb": 35,
-    "projectClose.domNodesAfterClose": 1600,
-    "projectClose.listenersAfterClose": 1000,
+    "projectClose.domNodesAfterClose": 1400,
+    "projectClose.listenersAfterClose": 750,
     "projectClose.activeTimersAfterClose": 10,
     "projectClose.activeIntervalsAfterClose": 2,
     "projectClose.activeRafsAfterClose": 2,

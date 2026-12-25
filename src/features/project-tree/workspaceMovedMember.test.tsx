@@ -29,6 +29,7 @@ function fs(): ProjectFs {
     rename: (a, b) => mem.rename(a, b),
     delete: (p) => mem.delete(p),
     copy: (a, b) => mem.copy(a, b),
+    copyAll: (copies) => mem.copyAll(copies),
     sameFile: (a, b) => mem.sameFile(a, b),
     importLocal: (a, b) => mem.importLocal(a, b),
     refresh: (paths) => mem.refresh(paths),

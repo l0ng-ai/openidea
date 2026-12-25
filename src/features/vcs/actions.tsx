@@ -9,12 +9,14 @@ import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
-import { Menu, type MenuItem } from "@/ui";
+import { hideContextMenu, Menu, useContextMenuStore, type MenuItem } from "@/ui";
+import { topPopupElement } from "@/ui/popupState";
 import {
   editorService,
   maybeEditorService,
   notifications,
   projectViewContextLead,
+  projectViewFolders,
   projectViewSelection,
   toolWindowService,
   type WorktreeReview,
@@ -94,7 +96,7 @@ import {
 } from "./gutter";
 import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
-import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
+import { logPathRepository, openFoldersHistory, openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
 import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
@@ -129,6 +131,7 @@ import {
   rootOfKind,
   statusOf,
   useVcs,
+  vcsKindOf,
 } from "./store";
 import {
   bulkStagePaths,
@@ -378,7 +381,35 @@ function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): st
 
 /** Uses the Project view's selection while the tree has focus or owns the context. */
 function focusedPaths(arg: unknown, ctx: { projectViewFocus?: unknown }): string[] {
-  return ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
+  const paths = ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
+  // Several members of a file (Show Members) are rows of one path.
+  return [...new Set(paths)];
+}
+
+/**
+ * Several paths have a history together only when all are folders in Git, and either all or none
+ * are repository roots, as in IDEA (`FileHistoryUtil.createLogPathsFilter`).
+ */
+function haveHistory(paths: readonly string[]): boolean {
+  if (paths.length < 2) return true;
+  const folders = new Set(projectViewFolders());
+  const { roots } = useVcs.getState();
+  const repos = paths.map((path) => logPathRepository(path, roots));
+  const rootCount = paths.filter((path, i) => path === repos[i]).length;
+  return (
+    repos.every((repo) => repo !== null && vcsKindOf(repo) === "git") &&
+    (rootCount === paths.length || (rootCount === 0 && paths.every((path) => folders.has(path))))
+  );
+}
+
+/** A Changes tree's context menu takes focus but still owns the Add to VCS targets. */
+function changesMenuAddPaths(): string[] | undefined {
+  const menu = useContextMenuStore.getState().menu;
+  if (!menu?.owner?.matches("[data-changes-tree]")) return;
+  const active = menu.document.activeElement;
+  if (!active?.closest('[role="menu"]') || !topPopupElement()?.contains(active)) return;
+  const add = menu.items.find((item) => item.kind === "action" && item.action === "vcs.addToVcs");
+  return add?.kind === "action" ? (argPaths(add.arg) ?? []) : [];
 }
 
 /** The chosen repository, or every repository (only those with uninitialized submodules when `missing`). */
@@ -1330,10 +1361,12 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "history",
       when: VCS,
+      enabled: ({ arg, ctx }) => haveHistory(focusedPaths(arg, ctx)),
       run: ({ arg, ctx }) => {
-        const path = focusedPaths(arg, ctx)[0];
-        if (!path) return;
-        openLogTab("history", path);
+        const paths = focusedPaths(arg, ctx);
+        if (!paths.length) return;
+        if (paths.length > 1) openFoldersHistory(paths);
+        else openLogTab("history", paths[0]!);
         showGitWindow();
       },
     },
@@ -1601,7 +1634,11 @@ export function registerVcsActions(): () => void {
       icon: "plus",
       when: VCS,
       keywords: ["git add", "stage"],
-      run: ({ arg, ctx }) => addToVcs(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => {
+        const paths = arg === undefined ? changesMenuAddPaths() : undefined;
+        if (paths) hideContextMenu();
+        return addToVcs(paths ?? focusedPaths(arg, ctx));
+      },
     },
     {
       id: "vcs.stash",
