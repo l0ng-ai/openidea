@@ -253,6 +253,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 给单个名称赋一个列表字面量，并在其后连续调用 `name.append(…)` 时，如果可以写成一个列表字面量，会报告弱警告：`a = []` 后跟 `a.append(1)` 和 `a.append(2)` 会变为 `a = [1, 2]`，非空字面量（如 `a = [0]`）则在其原有元素之后加上追加的元素。将光标放在赋值语句上，按 `⌥⏎` / `Alt+Enter` 会提供 **替换为列表字面量**，它会替换该字面量并删除被合并的 `append` 语句。只合并同一块中针对同一名称的连续 `append` 调用：其他语句、给其他名称的赋值、`extend` 等其他方法、用到该列表本身的参数（如 `a.append(len(a))`）、字面量或调用内部以及语句之间的注释，以及带多个参数、关键字参数或 `*`/`**` 解包的 `append` 调用都会终止该序列。带注解、链式、元组和属性目标（如 `self.a = []`），以及不是列表字面量的值（如 `a = list()`）不检查。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyListCreation` 抑制。
 
+### 嵌套的装饰器
+
+位于 `@classmethod` 或 `@staticmethod` 上方的装饰器在两者嵌套时会报告为弱警告：`classmethod` 和 `staticmethod` 先执行并返回描述符而非普通可调用对象，大多数装饰器并不期望收到这种对象。只检查最内层装饰器为纯 `classmethod` 或 `staticmethod` 引用（包括 `builtins.classmethod` 和 `builtins.staticmethod`）的情况，且只报告其上方最外层受影响的装饰器。已知能处理该描述符的外层装饰器不报告：`final`、`no_type_check`、`overload`、`override`、`type_check_only`、`singledispatchmethod`、`field_validator`、`model_validator`、`validator`、`cache_page` 和 `retry`。将光标放在被报告的装饰器上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除装饰器**，它会删除该装饰器所在行。装饰器或签名中存在语法错误的定义会跳过。该检查只读取语法树，按装饰器的最后一个名称组件匹配（`typing.overload` 视为 `overload`），不解析别名；可使用 `# noinspection PyNestedDecorators` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
