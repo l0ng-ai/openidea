@@ -751,10 +751,14 @@ export const fontZoom = StateField.define<number>({
               : Number.parseFloat(document.documentElement.style.getPropertyValue("--openidea-presentation-size"));
           const baseSize =
             Number.isFinite(presentationSize) && presentationSize > 0 ? presentationSize : editor?.fontSize || 13;
+          const configuredSize = editor?.fontSize || 13;
+          const baseLine = editor?.lineHeight || 22;
+          // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
+          const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / configuredSize) * 100) / 100 : 1.6;
           const spacing = prefs.wholePixelWidth
             ? wholePixelLetterSpacing(editor?.fontFamily, prefs.fallbackFont, baseSize + z)
             : null;
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)${prefs.wholePixelWidth ? `; --openidea-editor-letter-spacing: ${spacing === null ? "normal" : `${spacing}px`}` : ""}`;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)${prefs.wholePixelWidth ? `; --openidea-editor-letter-spacing: ${spacing === null ? "normal" : `${spacing}px`}` : ""}`;
         }
         return attrs;
       }),

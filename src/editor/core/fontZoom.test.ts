@@ -127,6 +127,13 @@ describe("editor font zoom (active editor by default, all editors when configure
     expect(off.dom.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("");
   });
 
+  it("steps the zoomed line height by the configured multiplier", () => {
+    useProject.setState({ settings: { editor: { fontSize: 13, lineHeight: 22, lineSpacing: 1.5 } } } as never);
+    const view = makeView();
+    view.dispatch({ effects: setFontZoom.of(2) });
+    expect(view.dom.style.getPropertyValue("--openidea-editor-line-height")).toContain("+ 3.38px");
+  });
+
   it("keeps the shared zoom within -6..36", () => {
     const first = makeView();
     const second = makeView();

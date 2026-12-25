@@ -11,7 +11,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { editorsFor, openEditorPaths, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { invalidateNavigationProviders } from "@/editor/navigationProviders";
-import { resolveTemplateInProject, templateFiles, templateName } from "@/editor/templateResolution";
+import { isTemplateName, resolveTemplateInProject, templateFiles, templateName } from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId, type Location, type SearchQuery } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
@@ -781,13 +781,6 @@ export function djangoTemplateUrlCompletionExtension(doc: EditorDocContext): Ext
   return doc.language === "django-html" && !doc.virtual && !doc.readOnly
     ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateUrlCompletion }])
     : [];
-}
-
-/** Whether `name` is a relative template name that may be created under `templates/`. */
-export function isTemplateName(name: string): boolean {
-  if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0")) return false;
-  if (/^[A-Za-z]:/.test(name)) return false;
-  return !name.split("/").includes("..");
 }
 
 /** Whether text before `offset` has an `extends` tag, outside comments and raw blocks. */

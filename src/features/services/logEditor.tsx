@@ -447,8 +447,8 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
   return (
     <div ref={rootRef} className={logStyles.pane} onKeyDown={onKeyDown}>
       <div className={logStyles.toolbar}>
-        <Toggle checked={timestamps} onChange={setTimestamps} label="Timestamps" aria-label="Timestamps" />
-        <Toggle checked={wrap} onChange={setWrap} label="Soft-wrap" aria-label="Soft-wrap" />
+        <Toggle checked={timestamps} onChange={setTimestamps} label={tx("Timestamps")} aria-label={tx("Timestamps")} />
+        <Toggle checked={wrap} onChange={setWrap} label={tx("Soft-wrap")} aria-label={tx("Soft-wrap")} />
         <span className={logStyles.flex} />
         <IconButton icon="search" size="small" title="Find in Logs" onClick={openFind} />
         <IconButton icon="scroll-to-end" size="small" title="Scroll to End" pressed={follow} onClick={toggleFollow} />
