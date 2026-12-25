@@ -23,6 +23,7 @@ import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
@@ -158,6 +159,10 @@ export function activate(): () => void {
         run: () => void showStructuralDialog(true),
       },
     ]),
+    registerEditorContribution({
+      id: "analysis.python-simplify-boolean",
+      extensions: pythonSimplifyBooleanCheckExtension,
+    }),
     registerEditorContribution({
       id: "analysis.python-loop-target-inspection",
       extensions: pythonLoopTargetInspectionExtension,

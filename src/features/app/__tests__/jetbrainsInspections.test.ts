@@ -96,6 +96,23 @@ it("carries the unresolved TOML reference inspection over to version catalogs", 
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the redundant boolean check and its options over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PySimplifyBooleanCheckInspection" enabled="false" level="ERROR" enabled_by_default="false">' +
+    '<option name="ignoreComparisonToZero" value="false" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-simplify-boolean-check": {
+      enabled: false,
+      severity: "error",
+      options: { ignoreComparisonToZero: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the assignment to a loop or with parameter inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
