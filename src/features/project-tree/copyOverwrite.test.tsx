@@ -157,7 +157,7 @@ describe("a file pasted or dropped where it already is", () => {
     fireEvent.change(screen.getByLabelText("New name"), { target: { value: "edited.txt" } });
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() =>
-      expect(imported).toHaveBeenCalledExactlyOnceWith("/alias/a.txt", "/p/src/edited.txt", undefined),
+      expect(imported).toHaveBeenCalledExactlyOnceWith("/alias/a.txt", "/p/src/edited.txt", expect.anything()),
     );
     expect(askMock).not.toHaveBeenCalled();
   });
@@ -182,7 +182,7 @@ describe("a file pasted or dropped where it already is", () => {
     vi.spyOn(fs, "sameFile").mockImplementation(async (a, b) => a === "/alias/a.txt" && b === "/p/src/a.txt");
     const imported = vi.spyOn(fs, "importLocal").mockResolvedValue([]);
     await importExternal(["/alias/a.txt"], "/p/src");
-    expect(imported).toHaveBeenCalledExactlyOnceWith("/alias/a.txt", "/p/src/a copy.txt", undefined);
+    expect(imported).toHaveBeenCalledExactlyOnceWith("/alias/a.txt", "/p/src/a copy.txt", expect.anything());
     expect(askMock).not.toHaveBeenCalled();
     expect(size("/p/src/a.txt")).toBe(7);
   });

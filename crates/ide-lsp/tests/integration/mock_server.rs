@@ -16461,3 +16461,195 @@ async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load
 
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_partial_result_token_streams_batches_and_merges_final_response() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, a) = h.open("a.mk", "fn foo() {}\nfoo();\n");
+    let b = h.root.join("b.mk");
+    std::fs::write(&b, "foo();\n").unwrap();
+    let c = h.root.join("c.mk");
+    std::fs::write(&c, "foo();\n").unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+
+    let loc = |path: &Path, line: u32| {
+        json!({
+            "uri": uri_of(path),
+            "range": { "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 3 } }
+        })
+    };
+    let loc_a = loc(&a, 1);
+    let loc_b = loc(&b, 0);
+    let loc_c = loc(&c, 0);
+    // Unescaped virtual URI + huge float character to verify `normalize_uris` and `clamp_positions`.
+    let loc_virtual = json!({
+        "uri": "csharp:/My Assembly/Foo.cs",
+        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 9_999_999_999_999.0 } }
+    });
+
+    let gate1 = Arc::new(Gate::default());
+    let gate2 = Arc::new(Gate::default());
+    let s = h.launcher.state("mock");
+    let loc_a_cl = loc_a.clone();
+    let loc_b_cl = loc_b.clone();
+    let loc_c_cl = loc_c.clone();
+    let loc_v_cl = loc_virtual.clone();
+    let gate1_srv = gate1.clone();
+    let gate2_srv = gate2.clone();
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let call_num_srv = call_num.clone();
+    *s.responder.lock() = Some(Arc::new(move |state, method, params| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        let n = call_num_srv.fetch_add(1, Ordering::SeqCst);
+        let Some(token) = params.get("partialResultToken").and_then(Value::as_str) else {
+            return Some(json!([loc_a_cl, loc_b_cl, loc_c_cl]));
+        };
+        let peer = state.peer();
+        if n == 0 {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a_cl] })).unwrap();
+            gate1_srv.hold();
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_b_cl, loc_v_cl] })).unwrap();
+            gate2_srv.hold();
+            // Include a duplicate of loc_b alongside the final tail loc_c to verify deduplication.
+            Some(json!([loc_b_cl, loc_c_cl]))
+        } else {
+            // Pure LSP 3.17 mode: all results via `$/progress`, final response is `null`.
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a_cl, loc_b_cl] })).unwrap();
+            Some(Value::Null)
+        }
+    }));
+
+    let partials: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let partials_cb = partials.clone();
+    let gate1_cb = gate1.clone();
+    let gate2_cb = gate2.clone();
+    let on_partial = move |refs: References| {
+        let len = refs.locations.len();
+        partials_cb.lock().push(len);
+        if len >= 1 {
+            gate1_cb.open();
+        }
+        if len >= 3 {
+            gate2_cb.open();
+        }
+    };
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&on_partial))
+        .await
+        .unwrap();
+
+    assert_eq!(found.locations.len(), 4);
+    assert!(found.locations.iter().any(|l| l.uri.as_deref() == Some("csharp:/My%20Assembly/Foo.cs")));
+    let seen_partials = partials.lock().clone();
+    assert!(
+        seen_partials.contains(&1) && seen_partials.contains(&3),
+        "expected deterministic partial updates [1, 3], got {seen_partials:?}"
+    );
+    // Partial result `$/progress` must not surface as a background Task bar.
+    assert!(
+        !h.events.lock().iter().any(|e| matches!(e, IdeEvent::Task { .. })),
+        "partialResultToken progress leaked as IdeEvent::Task"
+    );
+    let first_req = s.requested("textDocument/references")[0].clone();
+    assert!(first_req.get("partialResultToken").and_then(Value::as_str).is_some());
+
+    // Pure LSP 3.17 mode (`null` final response after `$/progress` batch).
+    let noop = |_: References| {};
+    let pure = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&noop))
+        .await
+        .unwrap();
+    assert_eq!(pure.locations.len(), 2);
+
+    // Scoped probes (`project_wide = false`, e.g. Code Vision) must never send `partialResultToken`,
+    // even when the caller supplies a partial callback.
+    let scoped = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, false, false, CancellationToken::new(), Some(&noop))
+        .await
+        .unwrap();
+    assert_eq!(scoped.locations.len(), 3);
+    let third_req = s.requested("textDocument/references")[2].clone();
+    assert!(third_req.get("partialResultToken").is_none());
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_partial_result_token_preserves_first_pass_during_widening() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, a) = h.open("a.mk", "fn foo() {}\nfoo();\n");
+    let b = h.root.join("b.mk");
+    std::fs::write(&b, "foo();\n").unwrap();
+    let c = h.root.join("c.mk");
+    std::fs::write(&c, "foo();\n").unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+
+    let c_cand = c.clone();
+    h.mgr.set_candidates_hook(Box::new(move |_, _| ide_lsp::CandidateFiles {
+        files: vec![c_cand.clone()],
+        limit_hit: false,
+    }));
+
+    let loc = |path: &Path, line: u32| {
+        json!({
+            "uri": uri_of(path),
+            "range": { "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 3 } }
+        })
+    };
+    let loc_a = loc(&a, 1);
+    let loc_b = loc(&b, 0);
+    let loc_c = loc(&c, 0);
+
+    let pass2_gate = Arc::new(Gate::default());
+    let pass2_gate_srv = pass2_gate.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = calls.clone();
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(Arc::new(move |state, method, params| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+        let token = params.get("partialResultToken").and_then(Value::as_str).unwrap();
+        let peer = state.peer();
+        if n == 0 {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a, loc_b] })).unwrap();
+            Some(json!([]))
+        } else {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_c] })).unwrap();
+            pass2_gate_srv.hold();
+            Some(json!([]))
+        }
+    }));
+
+    let seen_counts: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = seen_counts.clone();
+    let pass2_gate_cb = pass2_gate.clone();
+    let on_partial = move |refs: References| {
+        let len = refs.locations.len();
+        seen_cb.lock().push(len);
+        if len >= 3 {
+            pass2_gate_cb.open();
+        }
+    };
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&on_partial))
+        .await
+        .unwrap();
+
+    assert_eq!(found.locations.len(), 3);
+    let counts = seen_counts.lock().clone();
+    assert!(counts.contains(&3), "expected widened streaming update with 3 locations, got {counts:?}");
+    // Monotonic: pass 2 streaming must never shrink the already-shown pass 1 results (2 -> 1).
+    for pair in counts.windows(2) {
+        assert!(pair[1] >= pair[0], "partial results shrank during widening: {counts:?}");
+    }
+
+    h.mgr.shutdown_all().await;
+}

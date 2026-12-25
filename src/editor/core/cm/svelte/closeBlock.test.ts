@@ -149,7 +149,6 @@ describe("the closing tag of a Svelte block", () => {
     expect(typed("{#if a}\n  x\n  |{/if}", "{/if}")).toBe("{#if a}\n  x\n{/if}|");
     expect(typed("|", "{#if a}\nx\n{/if}")).toBe("{#if a}\n  x\n{/if}|");
     expect(typed("{#if a}x|\n{/if}", "{/if}")).toBe("{#if a}x{/if}|");
-    expect(typed("{#if a}{#if b}x|{/if}", "{/if}")).toBe("{#if a}{#if b}x{/if}|{/if}");
   });
 
   it("isn't mixed up with a regular expression", () => {
@@ -180,6 +179,120 @@ describe("the closing tag of a Svelte block", () => {
     type(v, "{#if a}x");
     for (const key of ["<Esc>", "G", "."]) Vim.handleKey(cm, key, "user");
     expect(v.state.doc.toString()).toBe(`{#if a}x{/if}${after}\n\nxend`);
+  });
+});
+
+describe("the closing tag typed as `{/`", () => {
+  it.each(["if a", "each items as item", "await load()", "key value", "snippet row(item)"])(
+    "is completed for {#%s}",
+    (start) => {
+      const name = start.split(" ")[0];
+      expect(typed(`{#${start}}<p/>|`, "{/")).toBe(`{#${start}}<p/>{/${name}}|`);
+      expect(typed(`{#${start}}<p/>|<p/>`, "{/")).toBe(`{#${start}}<p/>{/${name}}|<p/>`);
+    },
+  );
+
+  it("is completed with and without the added brace", () => {
+    expect(typed("{#if a}x{|}", "/")).toBe("{#if a}x{/if}|");
+    expect(typed("{#if a}x{|", "/")).toBe("{#if a}x{/if}|");
+  });
+
+  it("gets the block's indentation", () => {
+    expect(typed("<div>\n  {#if a}\n    x\n    |\n</div>", "{/")).toBe("<div>\n  {#if a}\n    x\n  {/if}|\n</div>");
+  });
+
+  it("closes the innermost open block", () => {
+    expect(typed("{#if a}\n{#each b as c}{c}{/each}\n|", "{/")).toBe("{#if a}\n{#each b as c}{c}{/each}\n{/if}|");
+    expect(typed("{#if a}\n  {#each b as c}\n  |\n{/if}", "{/")).toBe("{#if a}\n  {#each b as c}\n  {/each}|\n{/if}");
+    expect(typed("{#if a}\n  {#if b}\n    x\n  |\n{/if}", "{/")).toBe("{#if a}\n  {#if b}\n    x\n  {/if}|\n{/if}");
+    expect(typed("{#if a}{#if b}x|{/if}", "{/")).toBe("{#if a}{#if b}x{/if}|{/if}");
+  });
+
+  it("is completed after a branch", () => {
+    expect(typed("{#if a}x{:else if b}y{:else}z|", "{/")).toBe("{#if a}x{:else if b}y{:else}z{/if}|");
+    expect(typed("{#if a}\n  x\n{:else}\n  y\n|", "{/")).toBe("{#if a}\n  x\n{:else}\n  y\n{/if}|");
+  });
+
+  it("isn't completed when the block has one", () => {
+    expect(typed("{#if a}|{/if}", "{/")).toMatch(/^\{#if a\}\{\/\|\}?\{\/if\}$/);
+    expect(typed("{#if a}\n  x\n  |\n{/if}", "{/")).toBe("{#if a}\n  x\n  {/|}\n{/if}");
+    expect(typed("{#if a}\n  |\n{:else}\n  y\n{/if}", "{/")).toBe("{#if a}\n  {/|}\n{:else}\n  y\n{/if}");
+    // The block above has none, but the tag below is indented as this one.
+    expect(typed("{#if x}\n<p/>\n  {#if a}\n    y\n    |\n  {/if}", "{/")).toBe(
+      "{#if x}\n<p/>\n  {#if a}\n    y\n    {/|}\n  {/if}",
+    );
+  });
+
+  it("isn't completed in an empty block that has one", () => {
+    expect(typed("{#if x}\n<p/>\n{#if a}\n  |\n{/if}", "{/")).toBe("{#if x}\n<p/>\n{#if a}\n  {/|}\n{/if}");
+  });
+
+  it("isn't typed over, like the end of an HTML tag", () => {
+    expect(typed("{#if a}x|", "{/if}")).toBe("{#if a}x{/if}if}|");
+    expect(typed("<p>x|", "</p>")).toBe("<p>x</p>p>|");
+  });
+
+  it("isn't completed without an open block", () => {
+    expect(typed("<p>|</p>", "{/")).toMatch(/^<p>\{\/\|\}?<\/p>$/);
+    expect(typed("{#if a}x{/if}\n|", "{/")).toBe("{#if a}x{/if}\n{/|}");
+    expect(typed("|\n{#if a}", "{/")).toBe("{/|}\n{#if a}");
+  });
+
+  it("isn't completed before a name", () => {
+    expect(typed("{#if a}x{|if}", "/")).toBe("{#if a}x{/|if}");
+  });
+
+  it("isn't completed outside markup", () => {
+    for (const [before, after] of [
+      ["{#if a}<script>const a = {", "}</script>"],
+      ["{#if a}<!-- {", "} -->"],
+      ["{#if a}<p title={", "}></p>"],
+      ['{#if a}<p title="{', '}"></p>'],
+      ['{#if a}{"{', '}"}'],
+      ["{#if a}<p on:click={() => {", "}}/>"],
+      ["{#if a}<p on:click={() => {\n  b();\n  if (c) {", "}\n}}/>"],
+      ["{#if a}{items.map(() => {", "})}"],
+      ["{#if a}{@const f = () => {", "}}"],
+    ]) {
+      expect(typed(`${before}|${after}`, "/")).toBe(`${before}/|${after}`);
+    }
+  });
+
+  it("isn't completed by another slash", () => {
+    expect(typed("{#if a}x{b |}", "/")).toBe("{#if a}x{b /|}");
+    expect(typed("{#if a}<br |>", "/")).toBe("{#if a}<br /|>");
+  });
+
+  it("isn't completed at several carets or in a read-only editor", () => {
+    const several = editor("{#if a}{|}\n{}");
+    several.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(8), EditorSelection.cursor(11)]) });
+    type(several, "/");
+    expect(several.state.doc.toString()).toBe("{#if a}{/}\n{/}");
+    several.destroy();
+    const readOnly = editor("{#if a}{|}", { readOnly: true });
+    const handlers = readOnly.state.facet(EditorView.inputHandler);
+    handlers.some((h) => h(readOnly, 8, 8, "/", () => readOnly.state.update({})));
+    expect(shown(readOnly)).toBe("{#if a}{|}");
+  });
+
+  it.each(["{#if a}x|", "{#if a}x|<p></p>", "{#if a}\n  x\n  |"])("isn't repeated by Vim's `.` after %j", (start) => {
+    const v = editor(`${start}\n\nend`, {
+        extra: [vim(), EditorView.editorAttributes.of({ "data-openidea-vim": "true" })],
+      }),
+      cm = getCM(v)!;
+    Vim.handleKey(cm, start.endsWith("|") ? "a" : "i", "user");
+    type(v, "{/z");
+    for (const key of ["<Esc>", "G", "."]) Vim.handleKey(cm, key, "user");
+    const doc = v.state.doc.toString();
+    expect(doc).toContain("{/if}z");
+    expect(doc.split("\n").at(-1)).toBe(start.endsWith("|") ? "eznd" : "zend");
+  });
+
+  it("is taken out by one undo", () => {
+    const v = editor("{#if a}x{|}");
+    type(v, "/");
+    undo(v);
+    expect(v.state.doc.toString()).toBe("{#if a}x{}");
   });
 });
 

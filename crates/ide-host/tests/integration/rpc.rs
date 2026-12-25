@@ -462,6 +462,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "http_history",
         "http_history_get",
         "http_history_clear",
+        "http_save_response",
         "http_cookies",
         "http_cookie_delete",
         "http_cookies_clear",

@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Sdk } from "@/bindings";
+import type { ProjectInfo, Sdk } from "@/bindings";
 import { setLocale } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
+import { notifications, provideNotificationService, type NotificationService } from "@/workbench/contributions";
+import { notify, useNotifications } from "@/workbench/notificationStore";
+import { cancelTask, useTasks } from "@/workbench/tasks";
+import { DEFAULT_SETTINGS } from "../model/schema";
+import { stage, stageKey, useSettingsDialog } from "../model/staging";
 
 const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
@@ -10,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   interpreter: vi.fn(),
   choosePath: vi.fn(),
+  settingsGetGlobal: vi.fn(),
+  settingsSet: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -22,6 +30,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       sdkPythonCreateVenv: mocks.createVenv,
       sdkPythonHatchEnvs: mocks.hatchEnvs,
       sdkPythonInterpreter: mocks.interpreter,
+      settingsGetGlobal: mocks.settingsGetGlobal,
+      settingsSet: mocks.settingsSet,
       cancelRequest: mocks.cancel,
     },
   };
@@ -29,7 +39,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.choosePath }));
 
 const { AddInterpreterDialog } = await import("../languages/AddInterpreterDialog");
-const { useSdks } = await import("../languages/api");
+const { detectSdks, rememberSdk, useSdks } = await import("../languages/api");
+const { formatVenvFailure, resetCreateVenvTasks, runCreateVenvTask } = await import("../languages/createVenvTask");
 
 const SYSTEM: Sdk = {
   path: "/usr/bin/python3",
@@ -49,17 +60,31 @@ const VENV: Sdk = {
 };
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
+let previousNotifications: NotificationService;
 
 beforeEach(() => {
   Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1 } });
+  previousNotifications = notifications();
+  provideNotificationService({ notify });
+  const base = structuredClone(DEFAULT_SETTINGS);
   mocks.detect.mockResolvedValue(ok([VENV, SYSTEM]));
   mocks.createVenv.mockResolvedValue(new Promise(() => {}));
   mocks.hatchEnvs.mockResolvedValue(ok(["default", "docs"]));
   mocks.interpreter.mockResolvedValue(ok(null));
-  useSdks.setState({ byKind: {}, loading: {}, errors: {} });
+  mocks.settingsGetGlobal.mockResolvedValue(base);
+  mocks.settingsSet.mockResolvedValue(ok(base));
+  useProject.setState({ project: { root: "/project", name: "project" } as ProjectInfo, settings: base });
+  useSettingsDialog.setState({ base, globalBase: base, staged: {} });
+  useSdks.setState({ byKind: {}, loading: {}, errors: {}, revisions: {} });
+  useTasks.setState({ tasks: [], indexing: null });
+  useNotifications.setState({ items: [] });
+  resetCreateVenvTasks();
 });
 afterEach(() => {
   cleanup();
+  provideNotificationService(previousNotifications);
+  resetCreateVenvTasks();
+  useTasks.setState({ tasks: [], indexing: null });
   vi.clearAllMocks();
 });
 
@@ -106,12 +131,77 @@ describe("Add Python Interpreter", () => {
     }
   });
 
+  it("closes the dialog immediately on OK, streams progress, supports Cancel, and notifies with output on failure (#13486)", async () => {
+    let finish!: (res: unknown) => void;
+    let channel: { onmessage?: (raw: string) => void } | undefined;
+    mocks.createVenv.mockImplementation((_t, _b, _l, _i, _s, _req, ch) => {
+      channel = ch as { onmessage?: (raw: string) => void };
+      return new Promise((r) => (finish = r));
+    });
+    const onClose = vi.fn();
+    render(<AddInterpreterDialog root="/project" onClose={onClose} onAdded={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(onClose).toHaveBeenCalledOnce();
+
+    const task = useTasks.getState().tasks.find((t) => !t.done && t.title === "Creating environment");
+    expect(task).toBeDefined();
+    expect(task?.message).toBe("/project/.venv");
+
+    // Streamed output updates the status bar task message.
+    act(() => {
+      channel?.onmessage?.("$ /usr/bin/python3 -m venv /project/.venv");
+      channel?.onmessage?.("Installing pip…");
+    });
+    expect(useTasks.getState().tasks.find((t) => t.id === task!.id)?.message).toBe("Installing pip…");
+
+    // Cancelling from Background Tasks cancels the backend request and does not notify an error.
+    act(() => cancelTask(task!.id));
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+    await act(async () => finish({ status: "error", error: { kind: "cancelled", message: "cancelled" } }));
+    expect(useTasks.getState().tasks.find((t) => t.id === task!.id)).toBeUndefined();
+    expect(useNotifications.getState().items).toHaveLength(0);
+
+    // Failures surface an error notification carrying the command output.
+    mocks.createVenv.mockImplementationOnce((_t, _b, _l, _i, _s, _req, ch) => {
+      channel = ch as { onmessage?: (raw: string) => void };
+      return new Promise((r) => (finish = r));
+    });
+    cleanup();
+    render(<AddInterpreterDialog root="/project" onClose={vi.fn()} onAdded={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    act(() => {
+      channel?.onmessage?.("$ /usr/bin/python3 -m venv /project/.venv");
+      channel?.onmessage?.("Error: ensurepip is not available");
+    });
+    await act(async () =>
+      finish({
+        status: "error",
+        error: {
+          kind: "io",
+          message: "/usr/bin/python3 exited with exit status: 1\nError: ensurepip is not available",
+        },
+      }),
+    );
+    expect(useTasks.getState().tasks).toHaveLength(0);
+    const notice = useNotifications.getState().items.find((n) => n.level === "error");
+    expect(notice?.title).toBe("Cannot create Python environment");
+    expect(notice?.body).toContain("Error: ensurepip is not available");
+    expect(notice?.body).toContain("$ /usr/bin/python3 -m venv /project/.venv");
+    expect(formatVenvFailure(new Error("cmd exited with 1\n\x1b[31mboom\x1b[0m"), ["$ cmd", "boom"])).toBe(
+      "cmd exited with 1\n$ cmd\nboom",
+    );
+  });
+
   it("creates a virtualenv with the base interpreter by default", async () => {
     let finish: (sdk: Sdk) => void = () => {};
     mocks.createVenv.mockReturnValue(new Promise((r) => (finish = (s) => r(ok(s)))));
-    const onAdded = open();
+    const onClose = vi.fn();
+    render(<AddInterpreterDialog root="/project" onClose={onClose} onAdded={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(onClose).toHaveBeenCalledOnce();
     expect(mocks.createVenv).toHaveBeenCalledWith(
       "venv",
       "/usr/bin/python3",
@@ -122,7 +212,20 @@ describe("Add Python Interpreter", () => {
       expect.anything(),
     );
     await act(async () => finish(VENV));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("/project/.venv/bin/python"));
+    await waitFor(() =>
+      expect(mocks.settingsSet).toHaveBeenCalledWith(
+        "project",
+        "languages.python.interpreter",
+        JSON.stringify("/project/.venv/bin/python"),
+      ),
+    );
+    expect(mocks.settingsSet).toHaveBeenCalledWith(
+      "global",
+      "languages.python.interpreters",
+      JSON.stringify(["/project/.venv/bin/python"]),
+    );
+    expect(useSdks.getState().byKind.python?.some((s) => s.path === "/project/.venv/bin/python")).toBe(true);
+    expect(useNotifications.getState().items.some((n) => n.title === "Python environment created")).toBe(true);
   });
 
   it("shows a base interpreter picked with Browse… and creates the virtualenv with it", async () => {
@@ -490,5 +593,299 @@ describe("Add Python Interpreter", () => {
     );
     expect(onAdded).not.toHaveBeenCalled();
     expect(useSdks.getState().byKind.python?.some((s) => s.path === "/broken/bin/python")).toBe(false);
+  });
+
+  it("deduplicates concurrent creations for the same location", async () => {
+    let finish!: (v: unknown) => void;
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenCalledTimes(1);
+    expect(useTasks.getState().tasks).toHaveLength(1);
+    await act(async () => finish(ok(VENV)));
+    await waitFor(() => expect(useTasks.getState().tasks[0]?.done).toBe(true));
+  });
+
+  it("registers globally without overwriting another project opened while the environment builds", async () => {
+    let finish!: (v: unknown) => void;
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    useProject.setState({ project: { root: "/other", name: "other" } as ProjectInfo });
+    await act(async () => finish(ok(VENV)));
+    expect(mocks.settingsSet).toHaveBeenCalledWith(
+      "global",
+      "languages.python.interpreters",
+      JSON.stringify([VENV.path]),
+    );
+    expect(mocks.settingsSet).not.toHaveBeenCalledWith("project", "languages.python.interpreter", expect.anything());
+    expect(useSettingsDialog.getState().base.languages.python.interpreter).toBe("");
+    expect(useSettingsDialog.getState().globalBase.languages.python.interpreters).toContain(VENV.path);
+  });
+
+  it("assigns the global interpreter when created under Global scope without overwriting a project override", async () => {
+    let finish!: (v: unknown) => void;
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    // Backend returns effective settings still keeping the project's own override (`""`).
+    mocks.settingsSet.mockImplementation(async () => ok(structuredClone(DEFAULT_SETTINGS)));
+    render(<AddInterpreterDialog root="/project" assignScope="global" onClose={vi.fn()} onAdded={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await act(async () => finish(ok(VENV)));
+    expect(mocks.settingsSet).toHaveBeenCalledWith("global", "languages.python.interpreter", JSON.stringify(VENV.path));
+    expect(mocks.settingsSet).not.toHaveBeenCalledWith("project", "languages.python.interpreter", expect.anything());
+    expect(useSettingsDialog.getState().globalBase.languages.python.interpreter).toBe(VENV.path);
+    expect(useSettingsDialog.getState().base.languages.python.interpreter).toBe("");
+
+    // When the project inherits global, backend returns `VENV.path` as effective and both bases update.
+    const inherited = structuredClone(DEFAULT_SETTINGS);
+    inherited.languages.python.interpreter = VENV.path;
+    mocks.settingsSet.mockImplementation(async () => ok(structuredClone(inherited)));
+    mocks.createVenv.mockResolvedValueOnce(ok(VENV));
+    await act(async () => {
+      await runCreateVenvTask({
+        tool: "venv",
+        base: SYSTEM.path,
+        location: "/project/.venv",
+        installPackages: false,
+        inheritPackages: false,
+        root: "/project",
+        assignScope: "global",
+      });
+    });
+    expect(useSettingsDialog.getState().base.languages.python.interpreter).toBe(VENV.path);
+  });
+
+  it("queues a replacement creation for the same location while a cancelled run is cleaning up", async () => {
+    let finishFirst!: (v: unknown) => void;
+    let finishSecond!: (v: unknown) => void;
+    mocks.createVenv
+      .mockImplementationOnce(() => new Promise((r) => (finishFirst = r)))
+      .mockImplementationOnce(() => new Promise((r) => (finishSecond = r)));
+
+    const first = runCreateVenvTask({
+      tool: "venv",
+      base: "/usr/bin/python3.11",
+      location: "/project/.venv",
+      installPackages: false,
+      inheritPackages: false,
+      root: "/project",
+      assignScope: "project",
+    });
+    const firstTask = useTasks.getState().tasks[0]!;
+    act(() => cancelTask(firstTask.id));
+
+    const second = runCreateVenvTask({
+      tool: "uv",
+      base: "/usr/bin/python3.13",
+      location: "/project/.venv",
+      installPackages: false,
+      inheritPackages: false,
+      root: "/project",
+      assignScope: "project",
+    });
+    // Replacement waits until the cancelled run finishes cleanup before launching.
+    expect(mocks.createVenv).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishFirst({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+      await first;
+    });
+    await waitFor(() => expect(mocks.createVenv).toHaveBeenCalledTimes(2));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "uv",
+      "/usr/bin/python3.13",
+      "/project/.venv",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    await act(async () => {
+      finishSecond(ok(VENV));
+      await second;
+    });
+    expect(useSettingsDialog.getState().base.languages.python.interpreter).toBe(VENV.path);
+    expect(useSettingsDialog.getState().projectHas["languages.python.interpreter"]).toBe(true);
+  });
+
+  it("does not persist or notify success when Cancel raced with creation resolving", async () => {
+    let finish!: (v: unknown) => void;
+    mocks.createVenv.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    const run = runCreateVenvTask({
+      tool: "venv",
+      base: SYSTEM.path,
+      location: "/project/.venv",
+      installPackages: false,
+      inheritPackages: false,
+      root: "/project",
+      assignScope: "project",
+    });
+    act(() => cancelTask(useTasks.getState().tasks[0]!.id));
+    await act(async () => {
+      finish(ok(VENV));
+      await run;
+    });
+    expect(mocks.settingsSet).not.toHaveBeenCalled();
+    expect(useNotifications.getState().items).toHaveLength(0);
+    expect(useTasks.getState().tasks).toHaveLength(0);
+  });
+
+  it("keeps staged interpreter removals while adding the newly created environment and drops no-op staged entries", async () => {
+    let finish!: (v: unknown) => void;
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    stage("python.interpreters", "global", "languages.python.interpreters", ["/keep/bin/python"]);
+    stage("python.interpreters", "global", "languages.python.hiddenInterpreters", [VENV.path]);
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await act(async () => finish(ok(VENV)));
+    const staged = useSettingsDialog.getState().staged;
+    expect(staged[stageKey("global", "languages.python.interpreters")]?.value).toEqual(["/keep/bin/python", VENV.path]);
+    expect(staged[stageKey("global", "languages.python.hiddenInterpreters")]).toBeUndefined();
+  });
+
+  it("does not poison detectSdks when rememberSdk runs before the first scan", async () => {
+    mocks.detect.mockResolvedValueOnce(ok([SYSTEM]));
+    rememberSdk("python", VENV);
+    expect(useSdks.getState().byKind.python).toEqual([VENV]);
+    const list = await detectSdks("python");
+    expect(mocks.detect).toHaveBeenCalledWith("python");
+    expect(list.map((s) => s.path)).toEqual([VENV.path, SYSTEM.path]);
+  });
+
+  it("ignores trailing output channel lines after settlement", async () => {
+    let finish!: (v: unknown) => void;
+    let channel: { onmessage?: (raw: string) => void } | undefined;
+    mocks.createVenv.mockImplementationOnce((_t, _b, _l, _i, _s, _req, ch) => {
+      channel = ch as { onmessage?: (raw: string) => void };
+      return new Promise((r) => (finish = r));
+    });
+    const run = runCreateVenvTask({
+      tool: "venv",
+      base: SYSTEM.path,
+      location: "/project/.venv",
+      installPackages: false,
+      inheritPackages: false,
+      root: "/project",
+      assignScope: "project",
+    });
+    await act(async () => {
+      finish({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+      await run;
+    });
+    expect(useTasks.getState().tasks).toHaveLength(0);
+    act(() => channel?.onmessage?.("late stdout line"));
+    expect(useTasks.getState().tasks).toHaveLength(0);
+  });
+
+  it("warns and does not mark unsaved project settings as applied when persistence fails", async () => {
+    mocks.createVenv.mockResolvedValueOnce(ok(VENV));
+    mocks.settingsSet.mockImplementation(async (scope, key) => {
+      if (scope === "project" && key === "languages.python.interpreter") {
+        return { status: "error", error: { kind: "io", message: "read-only .openidea/settings.toml" } };
+      }
+      return ok(structuredClone(DEFAULT_SETTINGS));
+    });
+    await act(async () => {
+      await runCreateVenvTask({
+        tool: "venv",
+        base: SYSTEM.path,
+        location: "/project/.venv",
+        installPackages: false,
+        inheritPackages: false,
+        root: "/project",
+        assignScope: "project",
+      });
+    });
+    expect(useSettingsDialog.getState().base.languages.python.interpreter).toBe("");
+    expect(useSettingsDialog.getState().globalBase.languages.python.interpreters).toContain(VENV.path);
+    const warning = useNotifications.getState().items.find((n) => n.level === "warning");
+    expect(warning?.title).toBe("Cannot save Python environment settings");
+    expect(warning?.body).toContain("read-only .openidea/settings.toml");
+  });
+
+  it("serializes concurrent global interpreter writes so neither created environment is lost", async () => {
+    const VENV_A: Sdk = { ...VENV, path: "/project/.venv-a/bin/python", home: "/project/.venv-a" };
+    const VENV_B: Sdk = { ...VENV, path: "/project/.venv-b/bin/python", home: "/project/.venv-b" };
+    const persisted = structuredClone(DEFAULT_SETTINGS);
+    mocks.settingsGetGlobal.mockImplementation(async () => structuredClone(persisted));
+    mocks.settingsSet.mockImplementation(async (scope, key, value) => {
+      if (scope === "global" && key === "languages.python.interpreters") {
+        await Promise.resolve();
+        persisted.languages.python.interpreters = JSON.parse(value as string) as string[];
+      }
+      return ok(structuredClone(persisted));
+    });
+    mocks.createVenv.mockResolvedValueOnce(ok(VENV_A)).mockResolvedValueOnce(ok(VENV_B));
+    await act(async () => {
+      await Promise.all([
+        runCreateVenvTask({
+          tool: "venv",
+          base: SYSTEM.path,
+          location: "/project/.venv-a",
+          installPackages: false,
+          inheritPackages: false,
+          root: "/project",
+          assignScope: "project",
+        }),
+        runCreateVenvTask({
+          tool: "venv",
+          base: SYSTEM.path,
+          location: "/project/.venv-b",
+          installPackages: false,
+          inheritPackages: false,
+          root: "/project",
+          assignScope: "project",
+        }),
+      ]);
+    });
+    expect(persisted.languages.python.interpreters).toEqual([VENV_A.path, VENV_B.path]);
+  });
+
+  it("still notifies failures when the creation-success notification is muted", async () => {
+    const base = structuredClone(DEFAULT_SETTINGS);
+    base.notifications.muted = [{ id: "python-venv.created", title: "Python environment created", verbatim: false }];
+    useProject.setState({ settings: base });
+    mocks.createVenv.mockResolvedValueOnce({ status: "error", error: { kind: "io", message: "venv failed" } });
+    await act(async () => {
+      await runCreateVenvTask({
+        tool: "venv",
+        base: SYSTEM.path,
+        location: "/project/.venv",
+        installPackages: false,
+        inheritPackages: false,
+        root: "/project",
+        assignScope: "project",
+      });
+    });
+    expect(
+      useNotifications
+        .getState()
+        .items.some((n) => n.level === "error" && n.title === "Cannot create Python environment"),
+    ).toBe(true);
+  });
+
+  it("merges streamed output with ide_sdk and conda failure text without duplicating lines", () => {
+    const tail = ["$ /usr/bin/python3 -m venv /project/.venv", "Error: ensurepip is not available"];
+    const withEmbeddedTail = new Error(`python exited with status 1:\n${tail[1]}`);
+    expect(formatVenvFailure(withEmbeddedTail, tail)).toBe(
+      "python exited with status 1:\n$ /usr/bin/python3 -m venv /project/.venv\nError: ensurepip is not available",
+    );
+    expect(
+      formatVenvFailure(
+        new Error("PackagesNotFoundError: The following packages are not available:\n  - python=3.99"),
+        [
+          "Collecting package metadata: done",
+          "PackagesNotFoundError: The following packages are not available:",
+          "  - python=3.99",
+          "Current channels: https://repo.anaconda.com/pkgs/main",
+        ],
+      ),
+    ).toBe("PackagesNotFoundError: The following packages are not available:\n  - python=3.99");
+    expect(formatVenvFailure(new Error("permission denied"), [])).toBe("permission denied");
   });
 });

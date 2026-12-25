@@ -856,6 +856,41 @@ fn merge_locations(first: Vec<Location>, more: Vec<Location>) -> Vec<Location> {
     out
 }
 
+/// Normalizes URIs and clamps positions on an incoming LSP 3.17 `$/progress` partial
+/// references payload, parsing per element so one malformed item never drops a whole batch.
+fn parse_partial_locations(mut val: Value, conv: &convert::Conv<'_>, server_name: &str) -> Vec<Location> {
+    virtual_doc::normalize_uris(&mut val);
+    convert::clamp_positions(&mut val);
+    let Value::Array(items) = val else {
+        if !val.is_null() {
+            tracing::warn!("{server_name}: ignoring non-array partial references payload");
+        }
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match serde_json::from_value::<lsp::Location>(item) {
+            Ok(loc) => {
+                if let Some(converted) = conv.location(&loc) {
+                    out.push(converted);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("{server_name}: skipping invalid partial reference location: {e}");
+            }
+        }
+    }
+    out
+}
+
+/// Time between two updates of a streamed usage list. Every update carries the whole list, so the
+/// time grows with it: a search with tens of thousands of usages doesn't keep resending them.
+fn partial_interval(shown: usize) -> Duration {
+    const BASE: Duration = Duration::from_millis(60);
+    const LOCATIONS_PER_STEP: usize = 1000;
+    BASE * u32::try_from(shown / LOCATIONS_PER_STEP).unwrap_or(u32::MAX).clamp(1, 50)
+}
+
 fn goto_method(kind: GotoKind) -> (&'static str, &'static str, &'static str) {
     match kind {
         GotoKind::Definition => ("textDocument/definition", "definitionProvider", "go to definition"),
@@ -3899,24 +3934,174 @@ impl LspManager {
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
                 let in_libraries = java && libraries && java_library_usages::supported(t);
-                let query = || async move {
-                    let mut params = snap.pos_params(t, pos);
-                    params["context"] = json!({ "includeDeclaration": include_declaration });
-                    let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
-                        USAGES_TIMEOUT
-                    } else {
-                        LONG_TIMEOUT
-                    };
-                    let locs: Option<Vec<lsp::Location>> =
-                        self.call(t, "textDocument/references", params, Some(cancel), timeout).await?;
-                    let conv = self.conv(t.enc());
-                    Ok(locs.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<Location>>())
+                // Only project-wide single-server searches stream `partialResultToken` chunks;
+                // scoped Code Vision probes (`project_wide == false`) stay quiet single-shot calls.
+                let stream_partial =
+                    partial.filter(|_| project_wide && single && t.server.name != CSS_SERVER && !angular);
+                // Preserves pass-1 locations across `scope::widened`'s second pass so pass-2
+                // partial updates never shrink or replace already-shown usages in the UI.
+                let streamed_baseline: Mutex<Option<Vec<Location>>> = Mutex::new(None);
+                let query = || {
+                    let streamed_baseline = &streamed_baseline;
+                    async move {
+                        let mut params = snap.pos_params(t, pos);
+                        params["context"] = json!({ "includeDeclaration": include_declaration });
+                        let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
+                            USAGES_TIMEOUT
+                        } else {
+                            LONG_TIMEOUT
+                        };
+                        let conv = self.conv(t.enc());
+                        if let Some(on_partial) = stream_partial {
+                            let mut stream = t.server.begin_partial_results();
+                            params["partialResultToken"] = json!(stream.token());
+                            let baseline = streamed_baseline.lock().clone();
+                            let indexing_at_start = baseline.is_none() && t.server.indexing();
+                            let mut pass_deduper = convert::LocationDeduper::default();
+                            let mut pass_locs: Vec<Location> = Vec::new();
+                            let mut ui_deduper = convert::LocationDeduper::default();
+                            let mut ui_locs: Vec<Location> = Vec::new();
+                            if let Some(base) = baseline {
+                                for mut loc in base {
+                                    if ui_deduper.insert(&mut loc) {
+                                        ui_locs.push(loc);
+                                    }
+                                }
+                            }
+                            let mut has_workspace_loc = pass_locs.iter().any(|l| l.uri.is_none());
+                            let mut emitted_once = false;
+                            let mut dirty = false;
+                            let mut last_emit = tokio::time::Instant::now();
+                            let mut stream_closed = false;
+
+                            let ingest = |val: Value,
+                                              pass_deduper: &mut convert::LocationDeduper,
+                                              pass_locs: &mut Vec<Location>,
+                                              ui_deduper: &mut convert::LocationDeduper,
+                                              ui_locs: &mut Vec<Location>,
+                                              has_workspace_loc: &mut bool,
+                                              dirty: &mut bool| {
+                                let batch = parse_partial_locations(val, &conv, &t.server.name);
+                                if batch.is_empty() {
+                                    return;
+                                }
+                                let mut new_uris: Vec<Option<String>> = Vec::new();
+                                for mut loc in batch {
+                                    if loc.uri.is_none() {
+                                        *has_workspace_loc = true;
+                                    }
+                                    if pass_deduper.insert(&mut loc) {
+                                        let mut ui_loc = loc.clone();
+                                        pass_locs.push(loc);
+                                        if ui_deduper.insert(&mut ui_loc) {
+                                            new_uris.push(ui_loc.uri.clone());
+                                            ui_locs.push(ui_loc);
+                                            *dirty = true;
+                                        }
+                                    }
+                                }
+                                if !new_uris.is_empty() {
+                                    self.note_virtual(&t.server, new_uris.iter().map(Option::as_deref));
+                                }
+                            };
+
+                            let call = self.call::<_, Option<Vec<lsp::Location>>>(
+                                t,
+                                "textDocument/references",
+                                params,
+                                Some(cancel),
+                                timeout,
+                            );
+                            futures::pin_mut!(call);
+                            let final_locs = loop {
+                                let can_emit = dirty && !cancel.is_cancelled() && !(indexing_at_start && !has_workspace_loc);
+                                let flush_at = last_emit + partial_interval(ui_locs.len());
+                                let wait_flush = can_emit && emitted_once;
+                                tokio::select! {
+                                    biased;
+                                    res = &mut call => break res?,
+                                    maybe_val = stream.recv(), if !stream_closed => {
+                                        match maybe_val {
+                                            Some(val) => {
+                                                ingest(
+                                                    val,
+                                                    &mut pass_deduper,
+                                                    &mut pass_locs,
+                                                    &mut ui_deduper,
+                                                    &mut ui_locs,
+                                                    &mut has_workspace_loc,
+                                                    &mut dirty,
+                                                );
+                                                while let Some(more) = stream.try_recv() {
+                                                    ingest(
+                                                        more,
+                                                        &mut pass_deduper,
+                                                        &mut pass_locs,
+                                                        &mut ui_deduper,
+                                                        &mut ui_locs,
+                                                        &mut has_workspace_loc,
+                                                        &mut dirty,
+                                                    );
+                                                }
+                                                let ready_to_emit = dirty
+                                                    && !cancel.is_cancelled()
+                                                    && !(indexing_at_start && !has_workspace_loc)
+                                                    && (!emitted_once || last_emit.elapsed() >= partial_interval(ui_locs.len()));
+                                                if ready_to_emit {
+                                                    on_partial(References {
+                                                        locations: ui_locs.clone(),
+                                                        libraries_searched: in_libraries,
+                                                        ..Default::default()
+                                                    });
+                                                    emitted_once = true;
+                                                    dirty = false;
+                                                    last_emit = tokio::time::Instant::now();
+                                                }
+                                            }
+                                            None => stream_closed = true,
+                                        }
+                                    }
+                                    () = tokio::time::sleep_until(flush_at), if wait_flush => {
+                                        if dirty && !cancel.is_cancelled() && !(indexing_at_start && !has_workspace_loc) {
+                                            on_partial(References {
+                                                locations: ui_locs.clone(),
+                                                libraries_searched: in_libraries,
+                                                ..Default::default()
+                                            });
+                                            dirty = false;
+                                            last_emit = tokio::time::Instant::now();
+                                        }
+                                    }
+                                }
+                            };
+                            while let Some(val) = stream.try_recv() {
+                                for mut loc in parse_partial_locations(val, &conv, &t.server.name) {
+                                    if pass_deduper.insert(&mut loc) {
+                                        pass_locs.push(loc);
+                                    }
+                                }
+                            }
+                            if let Some(raw) = final_locs {
+                                for loc in raw.iter().filter_map(|l| conv.location(l)) {
+                                    let mut loc = loc;
+                                    if pass_deduper.insert(&mut loc) {
+                                        pass_locs.push(loc);
+                                    }
+                                }
+                            }
+                            return Ok(pass_locs);
+                        }
+                        let locs: Option<Vec<lsp::Location>> =
+                            self.call(t, "textDocument/references", params, Some(cancel), timeout).await?;
+                        Ok(locs.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<Location>>())
+                    }
                 };
                 let files =
                     |v: &Vec<Location>| v.iter().filter(|l| l.uri.is_none()).map(|l| l.path.to_path_buf()).collect();
                 // With one server, what it finds in its own scope is shown while the files beyond
                 // it are searched. The CSS server's answer still loses the rule's own selector.
                 let shown = |first: &Vec<Location>| {
+                    *streamed_baseline.lock() = Some(first.clone());
                     if let Some(partial) = partial
                         && single
                         && t.server.name != CSS_SERVER
@@ -5003,8 +5188,7 @@ impl LspManager {
         moves: &[(PathBuf, PathBuf)],
         cancel: CancellationToken,
     ) -> IdeResult<FileRenameEdits> {
-        let moves: Vec<(PathBuf, PathBuf, bool)> =
-            moves.iter().map(|(f, t)| (f.clone(), t.clone(), f.is_dir())).collect();
+        let moves = with_kind(moves);
         let servers = self.servers_for_paths(&moves.iter().map(|(f, _, d)| (f.clone(), *d)).collect::<Vec<_>>());
         for s in &servers {
             self.ensure_started(s);
@@ -5012,21 +5196,118 @@ impl LspManager {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(FILE_OP_START_WAIT))).await;
         let targets: Vec<Target> =
             servers.iter().zip(ready).filter_map(|(s, run)| Some(Target::new(s.clone(), run?))).collect();
+        self.file_rename_edits(targets, &moves, LONG_TIMEOUT, cancel).await
+    }
+
+    /// Whether a running Java server serves one of `paths`.
+    pub fn has_java_server(&self, paths: &[PathBuf]) -> bool {
+        !self.java_targets(paths.iter()).is_empty()
+    }
+
+    fn java_targets<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> Vec<Target> {
+        let java = LanguageId::new("java");
+        let mut targets: Vec<Target> = Vec::new();
+        for s in paths.flat_map(|path| self.servers_for(&java, path)) {
+            if !targets.iter().any(|t| t.server.id == s.id)
+                && let Some(run) = s.running()
+            {
+                targets.push(Target::new(s, run));
+            }
+        }
+        targets
+    }
+
+    /// The edits [`Self::will_rename_files`] would make for Java files and folders that are copied
+    /// instead (`copies`: from → to, before the copy). A copy doesn't wait for a server to start:
+    /// only the running ones are asked.
+    ///
+    /// `texts` is what the copy of each Java file will have. Edits are positions in the text the
+    /// server has, and a server may read a file on disk differently, so each file is open there with
+    /// that very text for the request. Fails when an editor has it open with another one.
+    pub async fn java_copy_edits(
+        &self,
+        copies: &[(PathBuf, PathBuf)],
+        texts: &[(PathBuf, String)],
+    ) -> IdeResult<FileRenameEdits> {
+        let java = LanguageId::new("java");
+        let targets = self.java_targets(copies.iter().map(|(from, _)| from));
+        let unsure = |path: &Path| {
+            IdeError::invalid(format!(
+                "{} has unsaved changes or is open in another way than as this Java file",
+                path.display()
+            ))
+        };
+        // Before `file_rename_edits` opens a sample file with the text on disk.
+        let mut held = Vec::new();
+        for t in &targets {
+            if !t.caps().open_close {
+                return Err(IdeError::invalid(format!("{} doesn't take the text of files", t.server.name)));
+            }
+            let mut opened = scope::TransientFiles::empty(self, t);
+            let mut versions = Vec::with_capacity(texts.len());
+            for (path, text) in texts {
+                let version = self.served_version(t, path, text).ok_or_else(|| unsure(path))?;
+                if version.is_none() && !opened.hold_alone(path, &java, text) {
+                    return Err(unsure(path));
+                }
+                versions.push(version);
+            }
+            held.push((opened, versions));
+        }
+        let edits = self
+            .file_rename_edits(targets.clone(), &with_kind(copies), DEFAULT_TIMEOUT, CancellationToken::new())
+            .await?;
+        for (t, (_, versions)) in targets.iter().zip(&held) {
+            for ((path, text), version) in texts.iter().zip(versions) {
+                // An editor may have opened, changed or closed the file meanwhile.
+                let taken = version.is_none() && !t.server.suppresses_diagnostics(path);
+                if taken || self.served_version(t, path, text).as_ref() != Some(version) {
+                    return Err(IdeError::invalid(format!("{} was changed meanwhile", path.display())));
+                }
+            }
+        }
+        Ok(edits)
+    }
+
+    /// The document and version at which an editor has `path` open on `t` with exactly `text`,
+    /// `Some(None)` when no editor has it open. `None`: open with another text, on another server
+    /// or through a link, or `t` was restarted.
+    fn served_version(&self, t: &Target, path: &Path, text: &str) -> Option<Option<(DocId, i32)>> {
+        t.server.running().filter(|run| run.generation == t.run.generation)?;
+        let docs = self.docs.lock();
+        let mut version = None;
+        for (id, d) in docs.iter().filter(|(_, d)| d.path == path || d.canonical == path) {
+            let served = d.servers.iter().any(|a| a.server.id == t.server.id && a.opened_gen == Some(t.run.generation));
+            if d.path != path || !served || d.text.as_str() != text {
+                return None;
+            }
+            version = Some((*id, d.version));
+        }
+        Some(version)
+    }
+
+    async fn file_rename_edits(
+        &self,
+        targets: Vec<Target>,
+        moves: &[(PathBuf, PathBuf, bool)],
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> IdeResult<FileRenameEdits> {
         let mut out = FileRenameEdits::default();
         let mut svelte = WorkspaceEdit::default();
         for t in targets {
-            let Some(params) = Self::file_op_params(&t, "willRename", &moves) else {
+            let Some(params) = Self::file_op_params(&t, "willRename", moves) else {
                 if t.server.config.tsserver_project && t.caps().commands().iter().any(|c| c == ts_file_moves::COMMAND) {
                     out.servers.push(t.server.name.clone());
-                    let opened = self.open_for_file_op(&t, &moves);
-                    for (from, to, _) in &moves {
+                    let opened = self.open_for_file_op(&t, moves);
+                    for (from, to, _) in moves {
                         let r: IdeResult<Value> = self
                             .call(
                                 &t,
                                 "workspace/executeCommand",
                                 ts_file_moves::request(from, to),
                                 Some(&cancel),
-                                LONG_TIMEOUT,
+                                timeout,
                             )
                             .await;
                         match r {
@@ -5038,8 +5319,8 @@ impl LspManager {
                     drop(opened);
                 } else if t.server.name == svelte_file_moves::SERVER {
                     out.servers.push(t.server.name.clone());
-                    let opened = self.open_for_file_op(&t, &moves);
-                    for (from, to, _) in &moves {
+                    let opened = self.open_for_file_op(&t, moves);
+                    for (from, to, _) in moves {
                         if cancel.is_cancelled() {
                             return Err(IdeError::cancelled());
                         }
@@ -5049,7 +5330,7 @@ impl LspManager {
                                 svelte_file_moves::METHOD,
                                 svelte_file_moves::request(from, to),
                                 Some(&cancel),
-                                LONG_TIMEOUT,
+                                timeout,
                             )
                             .await;
                         // VS Code asks after the move; here the edits join the move's preview and
@@ -5058,13 +5339,7 @@ impl LspManager {
                         // there. Asking for the way back restores its project, whether the move is
                         // made or not; the documents it dropped are sent again.
                         let back: IdeResult<Value> = self
-                            .call(
-                                &t,
-                                svelte_file_moves::METHOD,
-                                svelte_file_moves::request(to, from),
-                                None,
-                                LONG_TIMEOUT,
-                            )
+                            .call(&t, svelte_file_moves::METHOD, svelte_file_moves::request(to, from), None, timeout)
                             .await;
                         if let Err(e) = back {
                             tracing::debug!("{}: {}: {e:?}", t.server.name, svelte_file_moves::METHOD);
@@ -5084,9 +5359,26 @@ impl LspManager {
                 continue;
             };
             out.servers.push(t.server.name.clone());
-            let opened = self.open_for_file_op(&t, &moves);
-            let r: IdeResult<Option<lsp::WorkspaceEdit>> =
-                self.call(&t, "workspace/willRenameFiles", params, Some(&cancel), LONG_TIMEOUT).await;
+            let opened = self.open_for_file_op(&t, moves);
+            let start = std::time::Instant::now();
+            let mut attempt = 0;
+            // A server still taking in a file change withdraws the answer (`ContentModified`).
+            let r: IdeResult<Option<lsp::WorkspaceEdit>> = loop {
+                let left = timeout.saturating_sub(start.elapsed());
+                match self.call(&t, "workspace/willRenameFiles", params.clone(), Some(&cancel), left).await {
+                    Err(e) if e.kind == ErrorKind::Cancelled && !cancel.is_cancelled() => {
+                        attempt += 1;
+                        if attempt >= RENAME_ATTEMPTS || start.elapsed() + RENAME_RETRY_DELAY >= timeout {
+                            break Err(IdeError::invalid(format!(
+                                "{} was still analysing a change and withdrew its answer",
+                                t.server.name
+                            )));
+                        }
+                        tokio::time::sleep(RENAME_RETRY_DELAY).await;
+                    }
+                    r => break r,
+                }
+            };
             drop(opened);
             match r {
                 Ok(Some(edit)) => out.edit.files.extend(convert::workspace_edit(&self.conv(t.enc()), edit).files),
@@ -5096,7 +5388,7 @@ impl LspManager {
             }
         }
         // After the others: what they already update is left out.
-        svelte_file_moves::merge(&mut out.edit, svelte, &moves);
+        svelte_file_moves::merge(&mut out.edit, svelte, moves);
         Ok(out)
     }
 
@@ -7211,6 +7503,11 @@ impl Drop for LspManager {
     }
 }
 
+/// `moves` with whether each is a folder.
+fn with_kind(moves: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf, bool)> {
+    moves.iter().map(|(from, to)| (from.clone(), to.clone(), from.is_dir())).collect()
+}
+
 /// Up to `limit` files below `dir` (hidden folders, `node_modules` and `target` skipped).
 fn sample_files(dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -7322,6 +7619,19 @@ mod timeout_tests {
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Protocol("bad".into()))));
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Cancelled)));
         assert!(!is_timeout(&IdeError::new(ErrorKind::Protocol, "jdtls: NoSuchMethodError")));
+    }
+}
+
+#[cfg(test)]
+mod partial_interval_tests {
+    use super::*;
+
+    #[test]
+    fn long_usage_lists_are_resent_less_often() {
+        assert_eq!(partial_interval(0), Duration::from_millis(60));
+        assert_eq!(partial_interval(1999), Duration::from_millis(60));
+        assert_eq!(partial_interval(10_000), Duration::from_millis(600));
+        assert_eq!(partial_interval(usize::MAX), Duration::from_secs(3));
     }
 }
 

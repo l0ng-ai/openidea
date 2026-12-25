@@ -1,6 +1,7 @@
-//! The files of the library archives listed under External Libraries, for the Files tab with
-//! non-project items. Each project keeps the list of its current roots, with every archive's entry
-//! names as read at the archive's stamp: a change of roots reads again only the archives that changed.
+//! The files of the library archives and folders listed under External Libraries, for the Files tab
+//! with non-project items. Each project keeps the list of its current roots, with every root's file
+//! names as read at the root's stamp: a change of roots reads again only those that changed. A folder
+//! is read again when its own time changes, as it does when a package is installed or removed.
 
 use ide_index::{FileList, FileMatch};
 use parking_lot::Mutex;
@@ -12,8 +13,12 @@ use std::time::SystemTime;
 
 type Stamp = (Option<SystemTime>, u64);
 
-/// The archives of a set of roots, each with its stamp and the folders listed (`""` = all of it).
+/// The archives of a set of roots, each with its stamp and the folders listed (`""` = all of it),
+/// and the folders among them (nothing listed).
 type Key = Vec<(PathBuf, Stamp, Vec<String>)>;
+
+/// The most files listed of one library folder.
+const MAX_FOLDER_FILES: usize = 200_000;
 
 /// One per project: the list of its current External Libraries.
 pub(crate) type Cache = Mutex<Option<Arc<Lists>>>;
@@ -53,6 +58,8 @@ fn key(roots: &[PathBuf]) -> Key {
     for root in roots {
         if let Some((archive, dir)) = ide_vfs::split_archive_path(root) {
             archives.entry(archive).or_default().push(dir);
+        } else {
+            archives.entry(root.clone()).or_default();
         }
     }
     archives
@@ -79,9 +86,10 @@ fn lists(cache: &Cache, roots: &[PathBuf]) -> Arc<Lists> {
     }
     let read: Vec<Option<Arc<[String]>>> = key
         .par_iter()
-        .map(|(archive, stamp, _)| {
+        .map(|(archive, stamp, dirs)| {
             let kept = prev.as_ref().and_then(|p| p.names.get(archive)).filter(|(s, _)| s == stamp);
-            kept.map(|(_, names)| names.clone()).or_else(|| read_names(archive))
+            kept.map(|(_, names)| names.clone())
+                .or_else(|| if dirs.is_empty() { folder_names(archive) } else { read_names(archive) })
         })
         .collect();
     // Same roots, and the archives that failed still fail: nothing new to list.
@@ -94,13 +102,27 @@ fn lists(cache: &Cache, roots: &[PathBuf]) -> Arc<Lists> {
     let (mut files, mut classes, mut names) = (Vec::new(), Vec::new(), HashMap::new());
     for ((archive, stamp, dirs), read) in key.iter().zip(read) {
         let Some(read) = read else { continue };
-        for name in read.iter() {
-            let listed = dirs
+        if dirs.is_empty() {
+            // Shown with the folder's own name: `gin.go` alone doesn't say which module it is of.
+            let folder = archive.file_name().unwrap_or_default().to_string_lossy();
+            // A root inside another (`site-packages` in the standard library's folder) lists its own files.
+            let nested: Vec<&Path> = key
                 .iter()
-                .any(|d| d.is_empty() || name.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('/')));
-            if listed {
-                let entry = (ide_vfs::archive_entry_path(archive, name), name.clone());
-                if is_class(name) { classes.push(entry) } else { files.push(entry) }
+                .filter_map(|(other, ..)| other.strip_prefix(archive).ok())
+                .filter(|rest| !rest.as_os_str().is_empty())
+                .collect();
+            for name in read.iter().filter(|name| !nested.iter().any(|dir| Path::new(name).starts_with(dir))) {
+                files.push((archive.join(name), format!("{folder}/{name}")));
+            }
+        } else {
+            for name in read.iter() {
+                let listed = dirs
+                    .iter()
+                    .any(|d| d.is_empty() || name.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('/')));
+                if listed {
+                    let entry = (ide_vfs::archive_entry_path(archive, name), name.clone());
+                    if is_class(name) { classes.push(entry) } else { files.push(entry) }
+                }
             }
         }
         names.insert(archive.clone(), (*stamp, read));
@@ -118,6 +140,27 @@ fn is_class(name: &str) -> bool {
 fn read_names(archive: &Path) -> Option<Arc<[String]>> {
     let mut names = ide_vfs::archive_file_names(archive).ok()?;
     // Listed through a map: sorted, ties between equal matches don't change from one read to the next.
+    names.sort_unstable();
+    Some(names.into())
+}
+
+/// The files of a library folder, relative to it and with `/`, without compiled Python.
+fn folder_names(folder: &Path) -> Option<Arc<[String]>> {
+    if !folder.is_dir() {
+        return None;
+    }
+    let mut names: Vec<String> = ignore::WalkBuilder::new(folder)
+        .standard_filters(false)
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some("__pycache__" | ".git")))
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
+        .filter_map(|e| {
+            let name = e.path().strip_prefix(folder).ok()?.to_str()?;
+            Some(if cfg!(windows) { name.replace('\\', "/") } else { name.to_owned() })
+        })
+        .take(MAX_FOLDER_FILES)
+        .collect();
     names.sort_unstable();
     Some(names.into())
 }
@@ -183,6 +226,35 @@ mod tests {
         // An archive changed on disk is read again.
         write_zip(&b, &["META-INF/MANIFEST.MF", "config/app.yml", "config/banner.txt"]);
         assert_eq!(entries(&find(&cache, &roots, "banner", 10)), [entry(&b, "config/banner.txt")]);
+    }
+
+    #[test]
+    fn finds_files_of_library_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (python, project) = (dir.path().join("python3.13"), dir.path().join("project"));
+        let site = python.join("site-packages");
+        for file in ["asyncio/tasks.py", "asyncio/__pycache__/tasks.pyc", "site-packages/celery/tasks.py"] {
+            let path = python.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let cache = Cache::default();
+        let roots = vec![python.clone(), site.clone(), project];
+        let found = find(&cache, &roots, "tasks", 10);
+        let mut shown: Vec<_> = found.iter().map(|m| m.rel_path.as_str()).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, ["python3.13/asyncio/tasks.py", "site-packages/celery/tasks.py"]);
+        assert!(found.iter().any(|m| m.path == site.join("celery").join("tasks.py")));
+
+        // An installed package is found.
+        std::fs::create_dir(site.join("redis")).unwrap();
+        std::fs::write(site.join("redis").join("client.py"), "").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        // Windows doesn't open a folder as a file; there the new entry alone changes its time.
+        if let Ok(folder) = std::fs::File::open(&site) {
+            folder.set_modified(later).ok();
+        }
+        assert_eq!(find(&cache, &roots, "redis/client", 10).len(), 1);
     }
 
     #[test]

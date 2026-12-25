@@ -46,6 +46,17 @@ describe("quoting", () => {
 });
 
 describe("pathLink", () => {
+  it("reads Windows paths: with a drive, and with backslashes in a Windows folder", () => {
+    const ssl = { path: "C:/Python/Lib/ssl.py", line: 464 };
+    expect(pathLink(String.raw`C:\Python\Lib\ssl.py:465-472`, "D:/repo")).toEqual(ssl);
+    expect(pathLink("C:/Python/Lib/ssl.py:465", "D:/repo")).toEqual(ssl);
+    expect(pathLink(String.raw`.venv\Lib\site-packages\urllib3\util.py`, "D:/repo")).toEqual({
+      path: "D:/repo/.venv/Lib/site-packages/urllib3/util.py",
+    });
+    expect(pathLink(String.raw`src\a.ts`, "/repo")).toBeNull();
+    expect(pathLink("C:/", "D:/repo")).toBeNull();
+  });
+
   const cwd = "/repo";
   it("resolves relative paths with a line and column", () => {
     expect(pathLink("src/lib.rs", cwd)).toEqual({ path: "/repo/src/lib.rs" });

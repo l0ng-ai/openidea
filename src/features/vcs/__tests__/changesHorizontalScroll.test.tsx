@@ -76,6 +76,7 @@ describe("changes tree width (#6080)", () => {
     const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
     const action = row.querySelector("[data-row-action]") as HTMLElement;
     expect(action).not.toBeNull();
+    expect(action).toHaveAttribute("data-tooltip-delay", "full");
     // Hovering the row body breaks it out.
     fireEvent.pointerEnter(row, { clientX: 60, clientY: 50 });
     expect(row).toHaveAttribute("data-tree-popout");

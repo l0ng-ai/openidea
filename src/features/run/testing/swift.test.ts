@@ -55,6 +55,55 @@ describe("swift test", () => {
     expect(events.some((e) => "path" in e && e.path.join("/") === "M/S")).toBe(false);
   });
 
+  describe("with tests ended by Test.cancel()", () => {
+    // Swift 6.4, without the fields the tree doesn't read.
+    const event = (kind: string, messages = "[]") =>
+      `{"kind":"event","payload":{"instant":{"absolute":1,"since1970":2},"kind":"${kind}","messages":${messages},"testID":"M.S\\/a()\\/F.swift:3:4"},"version":0}`;
+    const ended = (symbol: string, text: string) =>
+      event("testEnded", JSON.stringify([{ symbol, text: `Test a() ${text}` }]));
+    const cancelled = ended("skip", 'was cancelled after 0.001 seconds: "no network"');
+    const own = (...lines: string[]) =>
+      leaf(results([event("testStarted"), ...lines].join("\n")), "M", "S", "a()")?.own;
+
+    it("skips the test", () => {
+      expect(own(event("testCancelled"), cancelled)).toBe("skipped");
+    });
+
+    it("skips a test that a trait cancels before it starts", () => {
+      expect(leaf(results(event("testCancelled")), "M", "S", "a()")?.own).toBe("skipped");
+    });
+
+    it("fails a test with an issue before or after the cancellation", () => {
+      const issue = event("issueRecorded", '[{"symbol":"fail","text":"Expectation failed: 1 == 2"}]');
+      const failed = ended("fail", "failed after 0.001 seconds with 1 issue.");
+      expect(own(issue, event("testCancelled"), failed)).toBe("failed");
+      expect(own(event("testCancelled"), issue, failed)).toBe("failed");
+      expect(own(issue, event("testCancelled"), event("testEnded"))).toBe("failed");
+    });
+
+    it("passes a parameterized test with cancelled cases", () => {
+      const passed = ended("pass", "with 3 test cases passed after 0.001 seconds.");
+      expect(own(event("testCaseCancelled"), passed)).toBe("passed");
+      expect(own(event("testCaseCancelled"), event("testEnded"))).toBe("passed");
+      expect(own(event("testCancelled"), passed)).toBe("passed");
+    });
+
+    it("skips the test wherever the messages of its end are broken", () => {
+      for (let i = cancelled.indexOf('"messages"'); i <= cancelled.indexOf('"testID"'); i++) {
+        const broken = `${cancelled.slice(0, i)}✔ Test b() passed.\n${cancelled.slice(i)}`;
+        expect(own(event("testCancelled"), broken), `at ${i}`).toBe("skipped");
+      }
+    });
+
+    it("skips the test wherever the record of the cancellation is broken after its kind", () => {
+      const record = event("testCancelled");
+      for (let i = record.indexOf(',"messages"'); i <= record.indexOf('"testID"'); i++) {
+        const broken = `${record.slice(0, i)}✔ Test b() passed.\n${record.slice(i)}`;
+        expect(own(broken, event("testEnded")), `at ${i}`).toBe("skipped");
+      }
+    });
+  });
+
   describe("with text on the lines of the results", () => {
     const record = (kind: string, test: string) =>
       `{"kind":"event","payload":{"instant":{"absolute":1},"kind":"${kind}","messages":[{"symbol":"default","text":"{\\"version\\":0}"}],"testID":"M.S\\/${test}\\/F.swift:3:4"},"version":0}`;

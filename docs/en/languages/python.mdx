@@ -146,11 +146,11 @@ With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' w
 
 ### Flip comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '\<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
 
 ### Negate comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '\<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
 
 ### Split and join if statements
 
@@ -169,6 +169,10 @@ With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform
 ### Copy string literal
 
 With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy string literal content to clipboard**. It copies the string's value: escape sequences such as `\n`, `\t`, `\xHH`, `\uXXXX` and octal escapes are decoded, while raw strings keep their backslashes. Triple-quoted, bytes and implicitly concatenated literals are supported, and concatenated parts are copied as one joined string. In an f-string, each `{...}` replacement field becomes `?` and doubled braces become single braces. The action works in read-only files and does not change the document.
+
+### Type comments
+
+With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python `requires-python` allows. The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
 
 ### Triple-quoted strings
 

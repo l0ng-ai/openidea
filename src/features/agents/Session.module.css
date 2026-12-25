@@ -2019,6 +2019,23 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.changeComments {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.agentCommentFooter {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1-5);
+}
 
 /* Group and commit rows of the grouped Changes pane. */
 .changeGroup {
@@ -2274,11 +2291,17 @@
   background: var(--bg-toolbar-hover);
   color: var(--fg);
 }
-.subagentChipTitle {
+.subagentChipTitle,
+.subagentChipType {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.subagentChipType {
+  flex-shrink: 0;
+  max-width: 96px;
+  color: var(--fg-muted);
 }
 
 /* Questions and forms use the same inset selection rows as the workbench lists. */

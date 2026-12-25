@@ -453,16 +453,15 @@ fn ignored_by_ancestors(dir: &Path) -> bool {
 /// Compares two path components, case-insensitively on Windows and macOS to match filesystem
 /// and [`FileMask`] semantics.
 fn components_eq(a: Component<'_>, b: Component<'_>) -> bool {
-    if a == b {
-        return true;
-    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        if let (Some(a), Some(b)) = (a.as_os_str().to_str(), b.as_os_str().to_str()) {
-            return a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase();
+        if let (Some(a), Some(b)) = (a.as_os_str().to_str(), b.as_os_str().to_str())
+            && (a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase())
+        {
+            return true;
         }
     }
-    false
+    a == b
 }
 
 /// Strips `scope_root` from `path` and rejects `.git` (both as `scope_root` and as any descendant
@@ -875,6 +874,8 @@ impl Ctx<'_> {
         // whose text is past the longest the parser takes has none, so it is not read for them.
         let in_context = match self.literals {
             Some(literals) => 'context: {
+                // The searcher counts its offsets from after the file's byte order mark.
+                let mut mark = 0;
                 let text = match (self.text.overlay)(path) {
                     Some(text) => text,
                     None => {
@@ -890,7 +891,10 @@ impl Ctx<'_> {
                         }
                         match std::fs::read(path) {
                             Ok(bytes) => match String::from_utf8(bytes) {
-                                Ok(text) => text,
+                                Ok(text) => {
+                                    mark = text.len() - without_bom(&text).len();
+                                    text
+                                }
                                 // Binary content has nothing to classify.
                                 Err(e) => {
                                     match ide_vfs::decode_text(e.as_bytes(), (self.text.fallback)(path).as_deref()) {
@@ -903,7 +907,7 @@ impl Ctx<'_> {
                         }
                     }
                 };
-                let ranges = literals(path, &text);
+                let ranges = literals(path, &text[mark..]);
                 if ranges.is_none() && self.context.needs_literals() {
                     return;
                 }
@@ -935,7 +939,7 @@ impl Ctx<'_> {
             return;
         }
         self.ctl.files.fetch_add(1, Relaxed);
-        (self.on_file)(FileMatches { path: path.into(), rel_path: rel, matches: sink.lines });
+        (self.on_file)(FileMatches { path: path.into(), rel_path: rel, matches: sink.lines, doc: None });
     }
 
     /// Streams the file's bytes; a file that turns out not to be UTF-8 (GBK,

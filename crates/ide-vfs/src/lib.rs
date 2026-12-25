@@ -11,7 +11,7 @@ mod private;
 mod rules;
 mod watch;
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -362,6 +362,17 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     ops::copy(from, to)
 }
 
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
+    ops::copy_with(from, to, before)
+}
+
+/// The number of items below `path`, not following links; 0 for a file.
+pub fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    ops::count_items(path, cancel)
+}
+
 /// Walks every non-ignored file of a project in parallel (ignore crate),
 /// honouring .gitignore, .ignore and `excludes`. Shared by index and search.
 ///
@@ -417,6 +428,9 @@ pub struct FsBatch {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// The paths above that nothing reported (sorted): what a renamed or moved folder brought or
+    /// took along. The folder itself is only in the lists above.
+    pub with_folder: Vec<PathBuf>,
     /// VCS metadata (`.git/HEAD`, `index`, `refs/**`): reported separately so
     /// generic `fsChanged` consumers do not treat the backend's own index
     /// refresh as a worktree edit and schedule another `vcs_status` (which

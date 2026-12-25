@@ -72,7 +72,15 @@ export function carriedLines(before: Text, changes: ChangeDesc, after: Text): (l
   });
   return (line) => {
     const number = line + 1;
-    const region = regions.findLast((r) => r.fromA <= number);
+    // The last region that starts at or before the line. By halves: one edit can change thousands of lines.
+    let lo = 0;
+    let hi = regions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (regions[mid]!.fromA <= number) lo = mid + 1;
+      else hi = mid;
+    }
+    const region = regions[lo - 1];
     if (!region) return line;
     if (number > region.toA) return line + region.toB - region.toA;
     const { fromA, toA, fromB, toB } = region;

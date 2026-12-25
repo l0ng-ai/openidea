@@ -7,7 +7,7 @@ import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
 import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -2773,17 +2773,15 @@ export class EditorController implements SlotHost {
 
   private onFilesRemoved(removed: string[]) {
     if (!removed.length) return;
+    const isRemoved = insideAnyOf(removed);
     // A deleted (or renamed-away) file has no state worth remembering.
-    for (const root of removed)
-      for (const path of [...this.closedViews.keys()])
-        if (path === root || path.startsWith(`${root}/`)) this.closedViews.delete(path);
+    for (const path of [...this.closedViews.keys()]) if (isRemoved(path)) this.closedViews.delete(path);
     const kinds = useContributions.getState().editorKinds;
     const inputs = new Map<string, EditorInput>();
     for (const pane of Object.values(useTabs.getState().panes))
       for (const tab of pane.tabs) {
         const path = tab.input.path;
-        if (path && removed.some((root) => path === root || path.startsWith(`${root}/`)))
-          inputs.set(tab.input.key, tab.input);
+        if (path && isRemoved(path)) inputs.set(tab.input.key, tab.input);
       }
     const gone: string[] = [];
     for (const input of inputs.values()) {
@@ -2973,9 +2971,14 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  async saveAll(opts?: { skipUntitled?: boolean; written?: Set<string> }): Promise<void> {
+  async saveAll(opts?: { skipUntitled?: boolean; keepDiskChanges?: boolean; written?: Set<string> }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll("explicit", opts?.skipUntitled, undefined, opts?.written),
+      this.manager.saveAll(
+        "explicit",
+        opts?.skipUntitled,
+        opts?.keepDiskChanges ? new Set() : undefined,
+        opts?.written,
+      ),
       this.saveCustomDocuments(false, opts?.written),
     ]);
     const errors = failures(results);

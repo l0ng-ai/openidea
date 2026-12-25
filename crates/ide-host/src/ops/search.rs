@@ -3,9 +3,11 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, RequestId};
 use ide_index::FilesMatch;
-use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary};
+use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary, SearchedDoc};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 /// Built-in language IDs for data, serialized assets, documentation, config, and logs.
@@ -117,6 +119,9 @@ pub(crate) fn literals_of(
     Some(syntax.literals(&language, text)?.into_iter().map(literal_range).collect())
 }
 
+/// Finding what a search leaves out longer than this is logged: nothing shows meanwhile.
+const SLOW_SETUP: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Find in Files. Results stream through `on_event`; ends with `Done`.
 /// Cancel with `cancel_request(request)`.
 #[command(trust = always)]
@@ -133,8 +138,13 @@ pub async fn search_start(
     let syntax = host.syntax();
     let summary = host
         .blocking(move || {
+            let started = std::time::Instant::now();
             if !query.include_excluded {
                 query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+            }
+            let elapsed = started.elapsed();
+            if elapsed > SLOW_SETUP {
+                tracing::info!(ms = elapsed.as_millis() as u64, "find in files: slow to find the excluded folders");
             }
             search_project(&project, &syntax, &query, &cancel, &|file| {
                 let _ = events.send(SearchEvent::File { file });
@@ -155,11 +165,11 @@ pub(crate) fn search_project(
     emit: &(dyn Fn(FileMatches) + Sync),
 ) -> IdeResult<SearchSummary> {
     let root = &project.root;
-    let roots = project.roots();
     let set = match query.scope {
         ide_search::SearchScope::FileSet { set } => Some(set),
         _ => None,
     };
+    let roots = matches!(set, Some(ProjectFileSet::Production | ProjectFileSet::Test)).then(|| project.roots());
     let workspace = ide_workspace::workspace::Workspace::load(root)?.is_some_and(|w| w.is_container(root));
     // A directory inside a content root is searched from that root, so that the project's
     // exclusions (a `.*` name) meet the paths there as in a whole-project search.
@@ -187,13 +197,21 @@ pub(crate) fn search_project(
         _ => within.into_iter().collect(),
     };
     let filter = |rel: &str| match set {
-        Some(ProjectFileSet::Production) => !roots.is_test(rel),
-        Some(ProjectFileSet::Test) => roots.is_test(rel),
+        Some(ProjectFileSet::Production) => !roots.as_ref().is_some_and(|r| r.is_test(rel)),
+        Some(ProjectFileSet::Test) => roots.as_ref().is_some_and(|r| r.is_test(rel)),
         _ => true,
     };
     let literals = |path: &Path, text: &str| literals_of(project, syntax, path, text);
     // Search's UTF-8 fast path does not need to resolve the configured encoding.
     let fallback = |path: &Path| project.documents.configured_encoding_for(path);
+    let read = Mutex::new(HashMap::<PathBuf, SearchedDoc>::new());
+    let overlay = |path: &Path| {
+        let (text, doc) = project.documents.search_text_at(path)?;
+        if let Some((id, version)) = doc {
+            read.lock().insert(path.to_path_buf(), SearchedDoc { id, version });
+        }
+        Some(text)
+    };
     let prioritize = !matches!(query.scope, ide_search::SearchScope::Files { .. });
     let code_files = prioritize.then(|| CodeFileClassifier::new(&project.languages));
     let open_files: Vec<PathBuf> = if prioritize {
@@ -284,13 +302,14 @@ pub(crate) fn search_project(
             &remaining,
             Some(&filter),
             Some(&literals),
-            ide_search::TextSource { overlay: &|p| project.documents.search_text_of(p), fallback: &fallback },
+            ide_search::TextSource { overlay: &overlay, fallback: &fallback },
             priority,
             cancel,
             &|mut file| {
                 if let Some(prefix) = &prefix {
                     file.rel_path = format!("{prefix}/{}", file.rel_path);
                 }
+                file.doc = read.lock().remove(&*file.path);
                 emit(file);
             },
         )?;

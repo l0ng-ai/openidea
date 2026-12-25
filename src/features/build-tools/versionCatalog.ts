@@ -55,7 +55,7 @@ export interface CatalogEntry {
 }
 
 /** A name in the catalog that stands for another entry; offsets include the quotes. */
-interface CatalogReference {
+export interface CatalogReference {
   section: Section;
   name: string;
   from: number;
@@ -69,6 +69,8 @@ export interface Catalog {
   entries: CatalogEntry[];
   references: CatalogReference[];
   byAlias: Map<string, CatalogEntry>;
+  /** False when a statement could not be read as an entry, so an alias may be missing. */
+  complete: boolean;
 }
 
 const SECTIONS: ReadonlySet<string> = new Set(["versions", "libraries", "bundles", "plugins"]);
@@ -210,6 +212,7 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
   };
 
   let table: KeyPart[] = [];
+  let complete = true;
   for (;;) {
     blank(true);
     if (pos >= text.length) break;
@@ -220,6 +223,7 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
       ok = !!key && eat("]");
       // Keys after a header that can't be read belong to no known table.
       table = ok ? key! : [];
+      complete &&= ok;
       if (ok) declare(table, undefined, text.slice(from, pos));
     } else {
       const key = readKey();
@@ -227,12 +231,14 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
         const value = readValue(0);
         ok = value !== null;
         const end = ok ? pos : lineEnd(text, from);
+        // `versions = { … }`: a whole table as a value, which `declare` doesn't read.
+        if (!table.length && key.length === 1 && SECTIONS.has(key[0]!.text)) complete = false;
         declare([...table, ...key], value, text.slice(from, end).trimEnd());
-      }
+      } else complete = false;
     }
     pos = lineEnd(text, ok ? pos : from);
   }
-  return { name, path, entries, byAlias, references: references(entries) };
+  return { name, path, entries, byAlias, references: references(entries), complete };
 }
 
 function lineEnd(text: string, pos: number): number {
@@ -290,6 +296,11 @@ function findEntry(catalog: Catalog, section: Section, segments: readonly string
 /** TOML references use alias identity, without getter capitalization. */
 function aliasKey(section: string, alias: string): string {
   return section + "." + alias.replace(/[-_]/g, ".");
+}
+
+/** The references of `catalog` no entry of it answers to. */
+export function unresolvedReferences({ references, byAlias, complete }: Catalog): CatalogReference[] {
+  return complete ? references.filter((r) => r.name && !byAlias.has(aliasKey(r.section, r.name))) : [];
 }
 
 /** What may follow an alias in a chain: members of the `Provider` an accessor returns. */

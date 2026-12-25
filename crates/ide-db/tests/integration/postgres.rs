@@ -2,7 +2,7 @@
 //! `OPENIDEA_TEST_POSTGRES=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction};
+use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, QueryResult};
 
 fn server() -> Option<(String, u16, String, String)> {
     endpoint("OPENIDEA_TEST_POSTGRES")
@@ -746,6 +746,76 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
         db.execute_from("p", query, 100, 100, &c, None).await?;
         db.release_result("p", query, None);
         assert_eq!(db.execute("p", "SELECT 1", 1, &c).await?.rows[0][0].as_deref(), Some("1"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_rows_cursor_smoke_reads_chunks_limit_release_and_rejects_writes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let path = format!("all-rows-pg-{}.sql", uuid::Uuid::new_v4().simple());
+    let console = ConsoleId::new("test", &path);
+    let ids = |r: &QueryResult| r.rows.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>();
+
+    // A read-only query continues one cursor across chunks.
+    let query = "SELECT g AS id, repeat('x', 8) AS pad FROM generate_series(1, 12) AS g ORDER BY g";
+    let load = format!("all-{}", uuid::Uuid::new_v4().simple());
+    let first = db.execute_in_console_cursor("p", query, 0, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4", "5"]);
+    assert!(first.has_more);
+    assert_eq!(first.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "pad"]);
+    let second = db.execute_in_console_cursor("p", query, 5, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&second), vec!["6", "7", "8", "9", "10"]);
+    assert!(second.has_more);
+    let third = db.execute_in_console_cursor("p", query, 10, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&third), vec!["11", "12"]);
+    assert!(!third.has_more);
+
+    // The query's LIMIT is preserved across chunks.
+    let limited = "SELECT g AS id FROM generate_series(1, 20) AS g ORDER BY g LIMIT 7";
+    let load_limit = format!("limit-{}", uuid::Uuid::new_v4().simple());
+    let first =
+        db.execute_in_console_cursor("p", limited, 0, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3"]);
+    assert!(first.has_more);
+    let second =
+        db.execute_in_console_cursor("p", limited, 3, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&second), vec!["4", "5", "6"]);
+    assert!(second.has_more);
+    let third =
+        db.execute_in_console_cursor("p", limited, 6, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&third), vec!["7"]);
+    assert!(!third.has_more);
+
+    // Releasing the load closes its cursor; a later chunk fails instead of re-running.
+    let release_query = "SELECT g AS id FROM generate_series(1, 12) AS g ORDER BY g";
+    let load_release = format!("release-{}", uuid::Uuid::new_v4().simple());
+    let first = db
+        .execute_in_console_cursor("p", release_query, 0, 4, &c, None, Some(console), true, Some(&load_release))
+        .await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4"]);
+    assert!(first.has_more);
+    db.release_console_result("p", release_query, None, Some(console), Some(&load_release));
+    let error = db
+        .execute_in_console_cursor("p", release_query, 4, 4, &c, None, Some(console), true, Some(&load_release))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer open"), "{}", error.message);
+
+    // Writes and data-modifying CTEs are rejected before they reach the server.
+    for write in [
+        "INSERT INTO oi_all_rows_write_guard VALUES (1)",
+        "DELETE FROM oi_all_rows_write_guard WHERE 1 = 0",
+        "UPDATE oi_all_rows_write_guard SET id = 2",
+        "WITH gone AS (DELETE FROM oi_all_rows_write_guard RETURNING *) SELECT * FROM gone",
+    ] {
+        let error = db
+            .execute_in_console_cursor("p", write, 0, 4, &c, None, Some(console), true, Some("all-write"))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("only available for read-only queries"), "{write}: {}", error.message);
     }
     Ok(())
 }

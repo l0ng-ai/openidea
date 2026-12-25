@@ -422,10 +422,15 @@ export function activate(): () => void {
         !!focused.closest("[data-project-view]") &&
         undoLastFileOperation(),
     ),
-    provideProjectViewSelection(() =>
-      selectedNodes()
-        .filter((n) => !n.group)
-        .map((n) => n.path),
+    provideProjectViewSelection(
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group)
+          .map((n) => n.path),
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group && n.dir)
+          .map((n) => n.path),
     ),
     provideProjectViewExpanded(() => expandedFolderPaths(useProjectTree.getState())),
     useProjectTree.subscribe((s, prev) => {

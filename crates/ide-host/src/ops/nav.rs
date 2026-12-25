@@ -125,7 +125,7 @@ pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) ->
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
 }
 
-/// Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+/// Files of the libraries `roots` (a folder, `<archive>!`, or a folder inside an archive such as the
 /// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
 /// files, then up to `limit` `.class` entries.
 #[command(trust = always)]

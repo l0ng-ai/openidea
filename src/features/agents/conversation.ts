@@ -115,8 +115,8 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
 
 /**
  * The file an inline code span names (`src/lib.rs`, `src/main.rs:12`, `a/b.ts:3:5`,
- * `~/notes/todo.md`, `/abs/x.py#L7`, `a.ts:10-20`), resolved against `cwd` (or `home` for `~/` paths);
- * null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
+ * `~/notes/todo.md`, `/abs/x.py#L7`, `C:\Python\Lib\ssl.py`, `a.ts:10-20`), resolved against `cwd`
+ * (or `home` for `~/` paths); null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
  */
 export function pathLink(text: string, cwd: string, home?: string | null): PathLink | null {
   const t = text.trim();
@@ -127,8 +127,15 @@ export function pathLink(text: string, cwd: string, home?: string | null): PathL
     const expanded = expandHomePath(`~/${m[1]!}`, home);
     return expanded ? linkAt(expanded, m) : null;
   }
+  const drive = /^[a-z]:[\\/]/i.exec(t)?.[0];
+  if (drive) {
+    const m = PATH.exec(t.slice(drive.length).replace(/\\/g, "/"));
+    return m ? linkAt(`${drive.slice(0, 2)}/${m[1]!}`, m) : null;
+  }
   const absolute = t.startsWith("/");
-  const m = PATH.exec(absolute ? t.slice(1) : t);
+  // In a Windows folder, `src\a.ts` names a file too; elsewhere a backslash is an escape.
+  const slashed = /^[a-z]:[\\/]/i.test(cwd) ? t.replace(/\\/g, "/") : t;
+  const m = PATH.exec(absolute ? t.slice(1) : slashed);
   if (!m) return null;
   const rel = m[1]!;
   const path = absolute ? `/${rel}` : `${cwd.replace(/\/$/, "")}/${rel}`;

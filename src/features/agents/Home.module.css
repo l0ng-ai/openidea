@@ -189,7 +189,7 @@
 :global(:root[data-form-factor="phone"]) {
   .home.docked {
     justify-content: flex-end;
-    padding: var(--space-3) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+    padding: var(--space-3) var(--space-3) calc(var(--space-3) + var(--safe-area-bottom, 0px));
   }
   .home.docked .inner {
     flex: 1;

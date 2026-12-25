@@ -25,7 +25,7 @@ import {
 } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isWebMode } from "@/platform/webBridge";
-import { notifications } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import {
   Button,
   copyMenuFor,
@@ -48,6 +48,7 @@ import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions 
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { CookiesDialog } from "./CookiesDialog";
 import { COPY_RESPONSE_BODY } from "./copyResponse";
+import { dispositionFilename, SAVE_RESPONSE_BODY, saveResponseBody } from "./saveResponse";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, selectRunning, useHttpClient } from "./store";
@@ -127,11 +128,17 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
     }
   }, [streaming, tab, body]);
   const copyArg = body != null && body !== "" ? { text: body, truncated: r?.truncated ?? false } : undefined;
+  const canSave = !streaming && r != null && (r.rawBodySaved || r.savedTo != null || r.body != null);
+  const saveArg = canSave
+    ? { id: ex.entry.id, url: ex.request.url, headers: r.headers, contentType: r.contentType }
+    : undefined;
+  const binaryFilename = body == null && r ? dispositionFilename(r.headers) : null;
   const bodyMenu = (e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const items: MenuItem[] = copyMenuFor(e.target) ?? [];
     if (items.length) items.push({ kind: "separator" });
     items.push({ kind: "action", action: COPY_RESPONSE_BODY, arg: copyArg });
+    items.push({ kind: "action", action: SAVE_RESPONSE_BODY, arg: saveArg });
     showContextMenu(e, items);
   };
   const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
@@ -253,6 +260,19 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
           ))}
         </div>
       )}
+      {r?.savedTo && (
+        <div className={styles.savedTo}>
+          <span className={styles.savedToLabel}>{tx("Saved to")}</span>
+          <button
+            type="button"
+            className={styles.savedToLink}
+            title={r.savedTo}
+            onClick={() => void editorService().openFile(r.savedTo!, { focus: true })}
+          >
+            {r.savedTo}
+          </button>
+        </div>
+      )}
       <Tabs
         variant="compact"
         activeId={tab}
@@ -310,6 +330,13 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
                     actionArg={copyArg}
                     disabled={!copyArg}
                   />
+                  <IconButton
+                    icon="download"
+                    title="Save Response…"
+                    action={SAVE_RESPONSE_BODY}
+                    actionArg={saveArg}
+                    disabled={!saveArg}
+                  />
                 </>
               )}
             </>
@@ -351,7 +378,17 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
           (r == null ? (
             <pre className={styles.pre}>{ex.entry.error}</pre>
           ) : body == null ? (
-            <EmptyState title={streaming ? "Receiving binary response" : "Binary response"}>
+            <EmptyState
+              title={streaming ? "Receiving binary response" : "Binary response"}
+              actions={
+                saveArg ? (
+                  <Button icon="download" onClick={() => void saveResponseBody(saveArg)}>
+                    <T>Save Response…</T>
+                  </Button>
+                ) : undefined
+              }
+            >
+              {binaryFilename ? `${binaryFilename} · ` : ""}
               {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
             </EmptyState>
           ) : page != null ? (
