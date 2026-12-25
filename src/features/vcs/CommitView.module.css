@@ -218,6 +218,12 @@
   --pad: var(--space-2);
   flex: 1;
   min-height: 40px;
+  /* A short panel (a small window, or the splitter dragged up) must clip the editor here —
+     its own scroller keeps every line reachable — instead of spilling over the commit
+     buttons below (#13797). */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border-block: 1px solid var(--border);
   color: var(--fg-editor);
   line-height: var(--lh-code);
@@ -228,6 +234,10 @@
   background:
     linear-gradient(var(--border), var(--border)) calc(var(--pad) + var(--guide)) 0 / 1px 100% no-repeat,
     var(--bg-editor);
+}
+.message > :global(.cm-editor) {
+  flex: 1;
+  min-height: 0;
 }
 .message > :global(.cm-editor.cm-focused) {
   outline: none;

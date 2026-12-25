@@ -425,7 +425,7 @@ fn resolve_redirect_path(
             "response redirect `{written}` requires a saved request file or an open project"
         )));
     };
-    let canonical_boundary = std::fs::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
+    let canonical_boundary = ide_core::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
     let candidate = if Path::new(trimmed).is_absolute() {
         std::path::PathBuf::from(trimmed)
     } else {
@@ -439,7 +439,7 @@ fn resolve_redirect_path(
 
     if let Ok(meta) = std::fs::symlink_metadata(&normalized) {
         if meta.file_type().is_symlink() {
-            let resolved = std::fs::canonicalize(&normalized)
+            let resolved = ide_core::canonicalize(&normalized)
                 .map_err(|_| IdeError::invalid(format!("response redirect `{written}` is outside the project")))?;
             if !resolved.starts_with(&canonical_boundary) {
                 return Err(IdeError::invalid(format!("response redirect `{written}` is outside the project")));
@@ -468,7 +468,7 @@ fn resolve_redirect_path(
         };
         existing = parent;
     }
-    let mut resolved = std::fs::canonicalize(existing)
+    let mut resolved = ide_core::canonicalize(existing)
         .map_err(|_| IdeError::invalid(format!("response redirect `{written}` is outside the project")))?;
     if !resolved.starts_with(&canonical_boundary) {
         return Err(IdeError::invalid(format!("response redirect `{written}` is outside the project")));
