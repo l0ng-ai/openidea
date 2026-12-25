@@ -1879,7 +1879,7 @@
   cursor: zoom-in;
 }
 .imageButtonRetry {
-  cursor: pointer;
+  cursor: default;
 }
 .image {
   display: block;
