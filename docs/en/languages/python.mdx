@@ -202,6 +202,10 @@ With the caret in a list comprehension that is the whole value of an assignment,
 
 A `for` loop or `with` statement target that repeats a name already bound by an enclosing `for` or `with` target in the same function is highlighted as a weak warning. The name `_` is ignored, and attribute and subscript targets (`for obj.x in …`, `for d[0] in …`) are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. No quick fix is offered.
 
+### Single quoted docstrings
+
+Module, class and function docstrings whose delimiters are not `"""` — single-quoted `'…'`, double-quoted `"…"`, triple-single-quoted `'''…'''` and their `r`/`u`-prefixed forms — are reported as a weak warning at the opening and closing quotes. With the caret on either quote, `⌥⏎` / `Alt+Enter` offers **Convert docstring to the triple double-quoted string form**, which keeps the prefix and escapes quotes when needed. Empty docstrings are left to linters such as Ruff D419, and bytes and f-strings are not docstrings.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -314,5 +318,6 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
 - Code intelligence and diagnostics come from the language server, with a few syntax-only inspections computed by the IDE itself, such as the redundant boolean checks and the Python inheritance checks.
 - Code intelligence and diagnostics come from the language server; the IDE computes a few syntax-only inspections itself, such as the loop/with target check and the Python inheritance checks.
+- Code intelligence and diagnostics come from the language server; the IDE computes only a few syntax-only inspections itself, such as the single quoted docstring check and the Python inheritance checks.
 - Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.
