@@ -28,6 +28,7 @@ import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
+import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
 import { registerLogPaneActions } from "./logPaneActions";
@@ -38,6 +39,7 @@ import {
   type BranchComparisonData,
 } from "./CompareBranches";
 import { registerPerforce } from "./perforce";
+import { useStagingArea } from "./staging";
 import {
   controlLabel,
   controlOperation,
@@ -191,8 +193,9 @@ export function trackCommitWindow(): () => void {
         headerContent: lazyComponent(() => import("./CommitView").then((m) => m.CommitTabs)),
         tabsReplaceTitle: true,
         useBadge: () => {
-          const n = useVcs((s) => s.status.length);
-          return n || null;
+          const staging = useStagingArea();
+          // A file added to the index, then deleted from disk is no change to list, except as staged.
+          return useVcs((s) => s.status.filter((f) => listedGroup(f, staging)).length || null);
         },
       });
       // The Git window's Local Changes / Shelf / Stash tabs are gone: back to its Log.

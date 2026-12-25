@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import type { RemoteSession } from "@/bindings";
+import { useRemote } from "@/platform/remote";
 import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
 import { provideEditorService } from "@/workbench/contributions";
 import { detailsKey, disconnect, openDdl, prefetchDdl, reloadDdl, useDatabase } from "./store";
@@ -90,6 +92,41 @@ describe("DDL prefetch cache", () => {
       expect(opened).toEqual([]);
     } finally {
       setMachineRoute(null);
+      useDatabase.setState({ dialog: null });
+    }
+  });
+
+  it("writes the generated file on the project host in a remote window", async () => {
+    const deleted: string[] = [];
+    const created: [string, string][] = [];
+    setInvokeRoute((cmd, args) => {
+      const a = args as Record<string, string>;
+      if (cmd === "db_ddl") return Promise.resolve("CREATE TABLE goods (id INTEGER, note TEXT);");
+      if (cmd === "db_console_path") return Promise.resolve("/data/consoles/db/s1/console.sql");
+      if (cmd === "db_export_file") {
+        written.push([a.path!, a.text!]);
+        return Promise.resolve(null);
+      }
+      if (cmd === "fs_delete") {
+        deleted.push(a.path!);
+        return Promise.resolve(null);
+      }
+      if (cmd === "fs_create_file_bytes") {
+        created.push([a.path!, a.data!]);
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(null);
+    });
+    useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
+    try {
+      await openDdl("s1", "main", "goods");
+      expect(deleted).toEqual([file]);
+      expect(created.map(([p]) => p)).toEqual([file]);
+      expect(atob(created[0]![1])).toContain("CREATE TABLE goods");
+      expect(written).toEqual([]);
+      expect(opened).toEqual([file]);
+    } finally {
+      useRemote.setState({ session: null });
       useDatabase.setState({ dialog: null });
     }
   });

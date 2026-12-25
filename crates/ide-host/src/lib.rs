@@ -1082,6 +1082,11 @@ impl Host {
         self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
+    /// System Settings › Block background network requests.
+    pub fn background_requests_blocked(&self) -> bool {
+        self.global_settings.read_effective(|s| s.general.block_background_requests)
+    }
+
     /// Tools › Download sources.
     pub fn tool_downloads(&self) -> ide_core::settings::ToolDownloadSettings {
         self.global_settings.effective().tool_downloads.clone()

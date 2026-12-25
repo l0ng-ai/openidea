@@ -954,7 +954,7 @@ for (const [layout, viewport] of [
   ["below the caret, preview on the left", { width: 1050, height: 900 }],
   ["above the caret", { width: 1400, height: 480 }],
   ["below the caret, stacked", { width: 640, height: 1100 }],
-  ["above the caret, stacked", { width: 640, height: 480 }],
+  ["above the caret, stacked", { width: 640, height: 540 }],
 ] as const) {
   test(`moving the mouse over the intentions never moves the list (${layout})`, async ({ workbench: page }) => {
     const { popup, preview, row, caretLine } = await openPreviewedIntentions(page, viewport);

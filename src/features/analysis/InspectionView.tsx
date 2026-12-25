@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
+import { AtResult, ResultLine, currentRange, resultAt } from "@/editor/resultPositions";
 import { tx } from "@/platform/i18n";
 import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
@@ -196,8 +197,9 @@ const inspectionMenu = (inspection: InspectionRef | null): MenuItem[] =>
   inspection ? [{ kind: "separator" }, ...problemControls(inspection)] : [];
 
 function open(p: InspectionProblem, focus = true): Promise<void> {
+  const { line, col } = currentRange(resultAt(p.d.range));
   return editorService().openFile(p.path, {
-    selection: { line: p.d.range.start.line, col: p.d.range.start.col },
+    selection: { line, col },
     focus,
     preview: !focus,
   });
@@ -330,7 +332,9 @@ export function InspectionView() {
         return (
           <span className={clsx(styles.row, off)} title={n.p.d.message}>
             <span className={styles.message}>{n.p.d.message.split("\n")[0]}</span>
-            <span className={styles.resultMeta}>:{n.p.d.range.start.line + 1}</span>
+            <span className={styles.resultMeta}>
+              :<ResultLine path={n.p.path} result={resultAt(n.p.d.range)} />
+            </span>
           </span>
         );
     }
@@ -510,7 +514,9 @@ function ProblemDetails({ node, root }: { node: Node | null; root: string }) {
           ))}
           {pathParts.at(-1)}
           <span className={styles.detailsCoordinates}>
-            :{p.d.range.start.line + 1}:{p.d.range.start.col + 1}
+            <AtResult path={p.path} result={resultAt(p.d.range)}>
+              {({ line, col }) => `:${line + 1}:${col + 1}`}
+            </AtResult>
           </span>
         </div>
         <p className={clsx(styles.detailsMessage, selectableText)}>{p.d.message}</p>

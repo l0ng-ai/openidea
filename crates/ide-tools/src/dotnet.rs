@@ -5,6 +5,7 @@
 use ide_core::error::ErrorKind;
 use ide_core::{IdeError, IdeResult};
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
 
 pub const SDK_DOWNLOAD_URL: &str = "https://dotnet.microsoft.com/download";
 pub const NUGET_ORG_SOURCE: &str = "https://api.nuget.org/v3/index.json";
@@ -51,6 +52,55 @@ pub fn nuget_errors(output: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// Moves the program behind `command`, which `dotnet tool install` put in `<dir>/tool`, to
+/// `<dir>/app` and returns its executable there. The tool store repeats the package's name and
+/// version in its folders: from the default data directory on Windows, Roslyn's build host for .NET
+/// Framework projects ends up past 260 characters and cannot be started. `None`, with nothing
+/// moved, for a tool that runs through `dotnet`, or when the folder cannot be moved.
+pub fn move_out_of_store(dir: &Path, command: &str) -> Option<PathBuf> {
+    let (program, entry) = executable_program(&dir.join("tool").join(".store"), command, STORE_DEPTH)?;
+    let app = dir.join("app");
+    match std::fs::rename(&program, &app) {
+        Ok(()) => Some(app.join(entry)),
+        Err(e) => {
+            tracing::warn!("cannot move {} to {}: {e}", program.display(), app.display());
+            None
+        }
+    }
+}
+
+/// `<package>/<version>/<package>.<rid>/<version>/tools/<framework>/<rid>`.
+const STORE_DEPTH: usize = 7;
+
+/// The folder at most `depth` levels below `dir` whose `DotnetToolSettings.xml` runs `command` as
+/// a program of its own, and that program's file name.
+fn executable_program(dir: &Path, command: &str, depth: usize) -> Option<(PathBuf, String)> {
+    if let Ok(settings) = std::fs::read_to_string(dir.join("DotnetToolSettings.xml"))
+        && let Some(entry) = executable_entry(&settings, command)
+        && dir.join(&entry).is_file()
+    {
+        return Some((dir.to_path_buf(), entry));
+    }
+    let entries = std::fs::read_dir(dir).ok().filter(|_| depth > 0)?;
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .find_map(|e| executable_program(&e.path(), command, depth - 1))
+}
+
+/// The `EntryPoint` of `command` in a `DotnetToolSettings.xml`, when its `Runner` is `executable`.
+fn executable_entry(settings: &str, command: &str) -> Option<String> {
+    let attribute = |tag: &str, name: &str| {
+        let value = tag.split_once(&format!(" {name}=\""))?.1;
+        Some(value.split_once('"')?.0.to_string())
+    };
+    settings.split("<Command ").skip(1).find_map(|rest| {
+        let tag = format!(" {}", rest.split('>').next()?);
+        let named = attribute(&tag, "Name")? == command && attribute(&tag, "Runner")? == "executable";
+        attribute(&tag, "EntryPoint").filter(|_| named)
+    })
 }
 
 pub fn registration_url(package: &str) -> String {
@@ -184,6 +234,41 @@ pub fn pick_tool_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_in_the_tool_store_moves_to_a_short_path() {
+        let settings = |runner: &str, entry: &str| {
+            format!(
+                "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DotNetCliTool Version=\"2\">\n  <Commands>\n    \
+                 <Command Name=\"server\" EntryPoint=\"{entry}\" Runner=\"{runner}\" />\n  </Commands>\n</DotNetCliTool>"
+            )
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let install = |name: &str, runner: &str, entry: &str| {
+            let dir = tmp.path().join(name);
+            // The package that only lists its platforms comes with the platform's own.
+            let any = dir.join("tool/.store/server/5.13.0-1/server/5.13.0-1/tools/any/any");
+            std::fs::create_dir_all(&any).unwrap();
+            std::fs::write(any.join("DotnetToolSettings.xml"), "<Command Name=\"server\" />").unwrap();
+            let program = dir.join("tool/.store/server/5.13.0-1/server.win-x64/5.13.0-1/tools/net10.0/win-x64");
+            std::fs::create_dir_all(program.join("BuildHost-net472")).unwrap();
+            std::fs::write(program.join("BuildHost-net472/BuildHost.exe"), "").unwrap();
+            std::fs::write(program.join(entry), "").unwrap();
+            std::fs::write(program.join("DotnetToolSettings.xml"), settings(runner, entry)).unwrap();
+            dir
+        };
+
+        let dir = install("executable", "executable", "server.exe");
+        assert_eq!(move_out_of_store(&dir, "other"), None);
+        assert_eq!(move_out_of_store(&dir, "server"), Some(dir.join("app").join("server.exe")));
+        assert!(dir.join("app/server.exe").is_file());
+        assert!(dir.join("app/BuildHost-net472/BuildHost.exe").is_file());
+
+        // Started through `dotnet` by its own launcher in `tool`, which needs the store.
+        let dir = install("managed", "dotnet", "server.dll");
+        assert_eq!(move_out_of_store(&dir, "server"), None);
+        assert!(!dir.join("app").exists());
+    }
     use std::collections::HashMap;
 
     #[test]

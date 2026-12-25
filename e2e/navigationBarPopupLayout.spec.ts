@@ -241,6 +241,55 @@ test("the status-bar navigation list resets speed search across folders and acti
   await expect(list).toBeHidden();
 });
 
+test("the navigation list keeps the row chosen with the keyboard under a resting pointer", async ({
+  workbench: page,
+}) => {
+  const directory = "/dev/acme-api/src";
+  const path = `${directory}/Overview.ts`;
+  await page.evaluate(async (path) => {
+    const backend = "/src/editor/core/backend.ts";
+    (await import(/* @vite-ignore */ backend)).docBackend().files.set(path, "export const overview = 1;\n");
+    const service = "/src/workbench/contributions.ts";
+    await (await import(/* @vite-ignore */ service)).editorService().openFile(path);
+  }, path);
+  await expect(page.locator(".cm-content")).toContainText("overview");
+  await stubDesktop(page);
+  await page.evaluate(async (directory) => {
+    window.__ipc.handlers.fs_read_dir = () =>
+      Array.from({ length: 60 }, (_, i) => ({
+        name: `Report-${i}.ts`,
+        path: `${directory}/Report-${i}.ts`,
+        kind: "file",
+        size: 1,
+      }));
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("navigate.navigationBar");
+  }, directory);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowDown");
+  const list = page.getByRole("listbox", { name: "Children" });
+  const row = (i: number) => list.getByRole("option", { name: `Report-${i}.ts`, exact: true });
+  const at = (await row(4).boundingBox())!;
+  const [x, y] = [at.x + 30, at.y + at.height / 2];
+  await page.mouse.move(x, y);
+  await expect(row(4)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("End");
+  await expect(row(59)).toBeInViewport({ ratio: 0.9 });
+  // The browser reports the row that scrolled under the pointer a moment later.
+  await page.waitForTimeout(500);
+  await expect(row(59)).toHaveAttribute("aria-selected", "true");
+  // A real move takes the selection back, also within the row that scrolled there.
+  await page.mouse.move(x + 2, y);
+  const selected = () =>
+    list.evaluate(
+      (el, [x, y]) =>
+        document.elementFromPoint(x!, y!)?.closest("[role=option]") === el.querySelector("[aria-selected=true]"),
+      [x + 2, y],
+    );
+  await expect.poll(selected).toBe(true);
+  await expect(row(59)).toHaveAttribute("aria-selected", "false");
+});
+
 for (const position of ["top", "statusBar"] as const) {
   test(`the ${position} navigation list opens toward the editor and keeps folder navigation`, async ({
     workbench: page,

@@ -99,6 +99,7 @@ import {
   fenceExitBeforeAt,
   fenceForwardDeleteAt,
   formatAttachmentSize,
+  hasLineReference,
   indentLineChange,
   insideFencedBlock,
   isPathQuery,
@@ -415,22 +416,23 @@ export function Composer(props: ComposerProps) {
   const taskCapabilities = useAgents((s) => s.tasks.get(id)?.capabilities);
   const capabilities = props.capabilities !== undefined ? props.capabilities : (taskCapabilities ?? null);
   const currentFile =
-    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
+    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath) : null;
   const chip =
     currentFile &&
     !removed?.untilSend &&
     removed?.path !== editorPath &&
+    !(draft && hasLineReference(draft, currentFile)) &&
     !text.startsWith("!") &&
     !/^\s*\/[a-zA-Z][\w:.-]*(?:\s|$)/.test(text)
-      ? currentFile
+      ? currentFile.rel
       : null;
   const dirty = useDocMeta((s) => !!editorPath && !!s[editorPath]?.dirty);
   useEditorChip(id, chip ? editorPath : null, dirty);
   useEffect(() => {
-    if (removed && !removed.untilSend && currentFile && editorPath !== removed.path) {
+    if (removed && !removed.untilSend && currentFile?.rel && editorPath !== removed.path) {
       updateComposer(id, { removedEditor: undefined });
     }
-  }, [id, removed, currentFile, editorPath]);
+  }, [id, removed, currentFile?.rel, editorPath]);
   const draftImages = draft?.images ?? NO_IMAGES;
   const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
@@ -1199,7 +1201,7 @@ export function Composer(props: ComposerProps) {
   /**
    * Adds paths as `@` references (a file or a folder), each once. A path outside the workspace's
    * projects is attached when `attachOutside` (local clipboard or drop), else skipped with a
-   * notice.
+   * notice; so is a folder dragged from the Project view, which can't be attached.
    */
   const addPaths = useCallback(
     (paths: readonly string[], attachOutside = false) => {
@@ -1212,7 +1214,7 @@ export function Composer(props: ComposerProps) {
         if (!/^(\/|[A-Za-z]:[\\/])/.test(raw)) continue;
         const ref = refOf(raw);
         if (ref === null) {
-          if (!attachOutside || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere()) {
+          if (!attachOutside || /[\\/]$/.test(raw) || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere()) {
             skipped++;
             continue;
           }
@@ -1808,7 +1810,7 @@ export function Composer(props: ComposerProps) {
   }, [addLocalFiles]);
 
   // Files and folders dragged from the Project view, changed files dragged from the Commit tool
-  // window, and file tabs dragged from the editor: the same `@` references.
+  // window, and file tabs dragged from the editor: the same `@` references; a library's file is attached.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -1821,8 +1823,8 @@ export function Composer(props: ComposerProps) {
         setFileOver(false);
         if (data.type === EDITOR_TAB_MIME) {
           const path = tabFilePath(data.payload);
-          if (path) addPaths([path]);
-        } else addPaths(data.payload.split("\n").filter(Boolean));
+          if (path) addPaths([path], true);
+        } else addPaths(data.payload.split("\n").filter(Boolean), true);
       },
     });
   }, [addPaths]);

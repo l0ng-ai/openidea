@@ -4588,6 +4588,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "ide-core",
+ "percent-encoding",
  "rayon",
  "roxmltree",
  "serde",

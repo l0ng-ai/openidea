@@ -214,11 +214,17 @@ describe("Composer dropped paths", () => {
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/dir", "/p/src/a.ts"]);
   });
 
-  it("maps project files and folders into the task worktree, rejecting external paths", () => {
+  it("maps project files and folders into the task worktree and attaches external files", () => {
     const box = renderComposer("/worktree");
     drop(box, "/p/src/a.ts\n/p/src/dir/\n/external/a.ts\n/p-other/a.ts\n/p/../external/b.ts\nrelative.ts");
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
-    expect(toPrompt(composerDraft(ID)).files).toEqual(["/worktree/src/a.ts", "/worktree/src/dir"]);
+    expect(toPrompt(composerDraft(ID)).files).toEqual([
+      "/worktree/src/a.ts",
+      "/worktree/src/dir",
+      "/external/a.ts",
+      "/p-other/a.ts",
+      "/p/../external/b.ts",
+    ]);
   });
 
   describe("in a workspace", () => {
@@ -238,11 +244,11 @@ describe("Composer dropped paths", () => {
       ]);
     });
 
-    it("says why a path outside the projects is not added", () => {
+    it("says why a folder outside the projects is not added", () => {
       const notify = vi.fn();
       provideNotificationService({ notify } as never);
       const box = renderComposer();
-      drop(box, "/external/a.ts\n/front/b.ts");
+      drop(box, "/external/lib/\n/front/b.ts");
       expect(textOf(box)).toBe("@front/b.ts ");
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Only files of this window's projects can be referenced" }),
@@ -651,6 +657,62 @@ describe("Composer current file", () => {
       typeIn(box, "again");
       await act(() => sendMessage(ID, false));
       expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "again", files: [], images: [] });
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("sends the selected lines once and keeps explicit attachments (#13738)", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer("/worktree");
+      const text = "explain @src/main.ts:6-8 and @src/main.ts:12";
+      act(() =>
+        updateComposer(ID, {
+          text,
+          files: [
+            { path: "/worktree/src/main.ts", rel: "src/main.ts" },
+            { path: "/outside/main.ts", rel: "main.ts", attached: true },
+          ],
+        }),
+      );
+      expect(box).toHaveTextContent("6–8");
+      expect(screen.getByTitle("/outside/main.ts")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text,
+        files: ["/worktree/src/main.ts", "/outside/main.ts"],
+        images: [],
+      });
+      expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("restores the open file when switching files or clearing the selection reference", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer();
+      act(() => updateComposer(ID, { files: [{ path: "/p/src/main.ts", rel: "src/main.ts" }] }));
+      typeIn(box, "@src/main.ts:66 explain");
+      const openFile = () => screen.queryByRole("button", { name: "Remove Open File" });
+      expect(openFile()).toBeNull();
+      file.select("/p/test/main.ts");
+      expect(screen.getByTitle("test/main.ts")).toBeInTheDocument();
+      file.select("/p/src/main.ts");
+      expect(openFile()).toBeNull();
+      typeIn(box, "@src/main.ts explain");
+      expect(openFile()).toBeInTheDocument();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/src/main.ts", visible: true, dirty: false },
+      });
     } finally {
       file.dispose();
     }

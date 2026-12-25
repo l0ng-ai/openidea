@@ -1819,6 +1819,11 @@ export const commands = {
 	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
+	/**
+	 *  A plugin can opt into rename policy for the document and anchor, including
+	 *  an indexed symbol whose edits are provided by the host rather than the plugin.
+	 */
+	lspRenamePolicy: (doc: DocId, pos: Pos, newName: string | null) => typedError<RenamePolicyCheck, IdeError>(__TAURI_INVOKE("lsp_rename_policy", { doc, pos, newName })),
 	/**  Re-emits the language servers' current diagnostics (the UI loaded after they arrived). */
 	lspResendDiagnostics: () => typedError<null, IdeError>(__TAURI_INVOKE("lsp_resend_diagnostics")),
 	lspResolveClassFile: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("lsp_resolve_class_file", { path })),
@@ -2305,6 +2310,16 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**
+	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+	 */
+	pluginDownloadUpdate: (id: string) => typedError<{
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+} | null, IdeError>(__TAURI_INVOKE("plugin_download_update", { id })),
 	/**  Optional plugin label and tooltip. The editor shows the normal title while this runs. */
 	pluginEditorTabTitle: (path: string) => typedError<{
 	title: string | null,
@@ -2528,6 +2543,11 @@ export const commands = {
 	 *  window does not have, or an invalid snapshot answers with no marks.
 	 */
 	pluginSyntaxDecorations: (request: RequestId, doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { request, doc, ranges, nodes, epoch })),
+	/**
+	 *  The plugin updates downloaded ahead, for the first window of this process to install;
+	 *  later calls get none, so updates downloaded while the IDE runs wait for the next start.
+	 */
+	pluginTakeDownloadedUpdates: () => typedError<DownloadedPluginUpdate[], IdeError>(__TAURI_INVOKE("plugin_take_downloaded_updates")),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
@@ -3302,7 +3322,10 @@ export const commands = {
 	 */
 	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 } | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
@@ -4999,7 +5022,11 @@ reply: string | null;
 /**  Tool calls it made. */
 tools: number; 
 /**  Title of its latest tool call. */
-activity: string | null; startedMs: number | null; 
+activity: string | null; 
+/**  The model it runs on, as its agent reports it. */
+model?: string | null; 
+/**  Its context use, as its agent reports it. */
+context?: AgentSubagentContext | null; startedMs: number | null; 
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
@@ -6699,6 +6726,14 @@ export type AgentStatusline = {
 	refreshIntervalSeconds: number | null,
 };
 
+/**  How full a subagent's context window is, as its agent reports it. */
+export type AgentSubagentContext = {
+	/**  Tokens in its context window, as its latest request counted them. */
+	used: number,
+	/**  Size of its model's context window, when known. */
+	size?: number | null,
+};
+
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 
 /**  One of its requests (a permission) waits for an answer. */
@@ -7832,6 +7867,10 @@ export type AutoImportSettings = {
 	addUnambiguous?: boolean,
 	optimizeOnTheFly?: boolean,
 	importsOnPaste?: ImportsOnPaste,
+	/**  Python: show the import popup while the caret is on an unresolved name. */
+	showImportPopup?: boolean,
+	/**  Python: rank the preferred import statement first when a server offers both styles. */
+	preferredImportStyle?: PreferredImportStyle,
 };
 
 /**  How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`). */
@@ -9231,9 +9270,9 @@ export type Commit_Deserialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
@@ -9268,9 +9307,9 @@ export type Commit_Serialize = {
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
 	/**
-	 *  Local and remote branches whose tip reaches this commit, computed without the visible
-	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-	 *  branches share takes the colour of the branch that outranks the other.
+	 *  The branch the graph colours this commit by, computed without the visible filters: of the
+	 *  branches whose first-parent line reaches it, the one that outranks the others. At most one
+	 *  name; [`LogDetails::containing_branches`] lists them all.
 	 */
 	containingBranches?: string[],
 	author: string,
@@ -12004,6 +12043,14 @@ export type DownloadProgress = {
 	total: number,
 };
 
+/**  A plugin update downloaded ahead, installed from `dir` (its checked package). */
+export type DownloadedPluginUpdate = {
+	id: string,
+	name: string,
+	version: string,
+	dir: string,
+};
+
 export type DuplicateGroup = {
 	tokens: number,
 	/**  Lines of the first fragment. */
@@ -13397,6 +13444,18 @@ export type GeneralSettings = {
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
 	updateChannel?: string,
 	autoCheckUpdates?: boolean,
+	/**
+	 *  System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+	 *  plugins. The daily marketplace read (revocations) happens either way.
+	 */
+	autoCheckPluginUpdates?: boolean,
+	/**  Download those updates without asking; they are installed the next time OpenIDEA starts. */
+	autoDownloadPluginUpdates?: boolean,
+	/**
+	 *  System Settings › Block background network requests: OpenIDEA itself connects only for what
+	 *  the user opened or started. The settings of the individual checks keep their values.
+	 */
+	blockBackgroundRequests?: boolean,
 	/**  System Settings › Updates: open the What's New page after the app starts a new version. */
 	showWhatsNewAfterUpdate?: boolean,
 	/**  The version the app last started with, so the first start after an update is recognisable. */
@@ -19573,6 +19632,9 @@ export type PrState = "open" | "closed" | "merged";
 
 export type PrStateFilter = "open" | "closed" | "merged" | "all";
 
+/**  PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`. */
+export type PreferredImportStyle = "from" | "import";
+
 export type PreparedPartialCommit = {
 	/**  LF version of the selected text before running the language server. */
 	before: string,
@@ -20904,6 +20966,12 @@ export type RemoteUpgradeResult = {
 	method: RemoteUpgradeMethod,
 };
 
+/**  Whether an applicable policy permits the rename. A nonempty reason refuses it. */
+export type RenamePolicyCheck = {
+	applies: boolean,
+	reason: string | null,
+};
+
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
 	preview?: boolean,
@@ -22184,10 +22252,16 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
-/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+/**
+ *  The user's answer to [`SettingsSyncResult::needs_choice`], or an overwrite chosen in
+ *  Settings Sync, and the repository it is about.
+ */
 export type SettingsSyncAnswer = {
 	mode: SettingsSyncMode,
-	/**  [`SettingsSyncResult::target`] of the question. */
+	/**
+	 *  [`SettingsSyncResult::target`] of the question; empty names the repository configured
+	 *  now, as an overwrite chosen against the current settings does.
+	 */
 	target: string,
 };
 

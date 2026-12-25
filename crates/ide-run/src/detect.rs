@@ -1070,10 +1070,17 @@ fn spring_boot_class(src: &str, file: &Path, annotations: &mut BootAnnotations) 
         let jvm_name =
             code.lines().find_map(|l| l.trim().strip_prefix("@file:JvmName(")?.split('"').nth(1).map(str::to_owned));
         let facade = jvm_name.unwrap_or_else(|| {
-            let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            // Kotlin's package part name replaces non-letters/non-digits and prefixes a leading digit.
+            static INVALID: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"[^\p{L}0-9]").unwrap());
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            let stem = INVALID.replace_all(&stem, "_");
             let mut chars = stem.chars();
-            let upper: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-            format!("{upper}Kt")
+            match chars.next() {
+                Some(c) if c.is_ascii_digit() => format!("_{stem}Kt"),
+                Some(c) => format!("{}{}Kt", c.to_uppercase(), chars.as_str()),
+                None => "Kt".into(),
+            }
         });
         return Some(qualify(&facade));
     }

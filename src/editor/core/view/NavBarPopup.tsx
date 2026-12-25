@@ -12,7 +12,16 @@ import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
-import { HighlightedText, Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  listNavigate,
+  pointerRests,
+  Popup,
+  revealHorizontally,
+  revealVertically,
+  T,
+} from "@/ui";
 import { editorController, useEditorStatus } from "../controller";
 import { useOutline } from "../model/document";
 import { symbolChain } from "./outline";
@@ -200,7 +209,8 @@ function NavChildList({
             role="option"
             aria-selected={i === active || !!marked?.has(i)}
             className={clsx(styles.row, (i === active || marked?.has(i)) && styles.rowActive)}
-            onMouseEnter={() => onSelect(i)}
+            onMouseEnter={(e) => !pointerRests(e) && onSelect(i)}
+            onMouseMove={(e) => i !== active && !pointerRests(e) && onSelect(i)}
             onClick={(e) => {
               if (child.kind === "dir" && e.detail === 1) onDoublePress(() => onRevealFolder(child.path));
               onChoose(child);

@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, defaultHighlightStyle, highlightingFor } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { invalidateNavigationProviders, viewShown } from "@/editor/api";
 const ipc = vi.hoisted(() => ({
@@ -40,6 +42,45 @@ it("highlights only the embedded slice with its own parser and the editor theme"
     expect(cursor.value.spec.class).toMatch(/\S/);
     cursor.next();
   }
+});
+it("shows the embedded language in place of the host's string colour", async () => {
+  vi.useFakeTimers();
+  const doc = 'q = "SELECT a FROM t";';
+  ipc.pluginLanguageVisuals.mockResolvedValue({
+    status: "ok",
+    data: {
+      version: 2,
+      injections: [{ range: { start: { line: 0, col: 5 }, end: { line: 0, col: 20 } }, language: "sql" }],
+      colors: [],
+      gutterActions: [],
+    },
+  });
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: [
+        iconAreaExtension,
+        syntaxHighlighting(defaultHighlightStyle),
+        syntaxHighlightField,
+        pluginLanguageVisuals(ctx),
+      ],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  view.dispatch({ effects: setSyntaxHighlights.of({ kinds: ["string"], data: [4, 21, 0] }) });
+  await vi.advanceTimersByTimeAsync(300);
+  await vi.waitFor(() => expect(view.dom.querySelector(".cm-injected-text")).not.toBeNull());
+  /** The class of the innermost element around `text`, which decides its colour. */
+  const inner = (text: string) => {
+    const walker = document.createTreeWalker(view.contentDOM, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) if (walker.currentNode.textContent!.includes(text)) break;
+    return walker.currentNode.parentElement!.className;
+  };
+  const string = inner('"');
+  expect(string).toBe(highlightingFor(view.state, [tags.string]));
+  expect(inner("SELECT")).toBe(highlightingFor(view.state, [tags.keyword]));
+  expect(inner(" a ")).toBe("cm-injected-text");
 });
 it("renders owned gutter commands and drops answers to superseded buffers", async () => {
   vi.useFakeTimers();
