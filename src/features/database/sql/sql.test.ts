@@ -1057,6 +1057,35 @@ describe("resolve", () => {
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
   });
 
+  it("accepts output aliases defined after CASE…END", () => {
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by grp;")).toEqual([]);
+    const sql = "select id, case when id > 1 then 1 else 2 end grp from users order by grp;";
+    const r = new SqlResolver(sql, "sqlite", model);
+    expect(r.resolveAt(sql.indexOf("grp") + 2)).toBeNull(); // the alias being defined is not a name
+    const use = r.resolveAt(sql.lastIndexOf("grp") + 2)!;
+    expect(use.problem).toBeUndefined();
+    expect(use.symbol).toBeNull();
+    expect(
+      problems("select email, case when id > 1 then 1 else 2 end grp from users group by email having grp > 1;"),
+    ).toEqual([]);
+    expect(problems("select id, case id when 1 then 2 end grp from users order by grp;", "postgres")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 'a' else 'b' end grp from users order by grp;", "mysql")).toEqual(
+      [],
+    );
+    expect(
+      new SqlResolver(
+        "select id, case when id > 1 then 1 end grp from users order by grp;",
+        "duckdb",
+        model,
+      ).problems(),
+    ).toEqual([]);
+    // The AS form and genuinely unresolved names keep their behavior.
+    expect(problems("select id, case when id > 1 then 1 else 2 end as grp from users order by grp;")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by nope;")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
   it("accepts output aliases defined without AS", () => {
     expect(problems("select id n from users order by n;")).toEqual([]);
     expect(problems('select id "n" from users order by n;')).toEqual([]);
