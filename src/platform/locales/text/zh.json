@@ -16233,5 +16233,7 @@
   "assigned variable": "赋值变量",
   "loop object": "循环对象",
   "loop property": "循环属性",
-  "loop counter": "循环计数器"
+  "loop counter": "循环计数器",
+  "Quote property names": "为属性名加引号",
+  "Unquote property names": "去掉属性名的引号"
 }
