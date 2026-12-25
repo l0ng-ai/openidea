@@ -375,6 +375,16 @@ impl SshManager {
         unused
     }
 
+    /// Connects anew for the next caller instead of sharing `session`, whose host has stopped
+    /// answering. Its other holders keep it: the keepalive ends it if the connection is gone.
+    pub fn forget(&self, id: &str, session: &Arc<Session>) {
+        let mut sessions = self.sessions.lock();
+        if sessions.get(id).is_some_and(|(_, s)| Arc::ptr_eq(s, session)) {
+            sessions.remove(id);
+            session.abort_config_listeners();
+        }
+    }
+
     /// Ids of the configurations with an open session.
     pub fn connected(&self) -> Vec<String> {
         self.sessions.lock().iter().filter(|(_, (_, s))| !s.is_closed()).map(|(k, _)| k.clone()).collect()
