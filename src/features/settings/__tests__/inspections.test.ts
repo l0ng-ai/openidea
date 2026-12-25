@@ -176,6 +176,7 @@ describe("inspections tree", () => {
     expect(find(tree, "group:JavaScript and TypeScript")!.children.map((n) => n.id)).toEqual([
       "builtin:js-shorthand-object-property",
       "builtin:js-operator-assignment",
+      "builtin:js-arrow-function-braces",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     // A server of several languages appears under each, as the same inspection.

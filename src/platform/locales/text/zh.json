@@ -16280,5 +16280,8 @@
   "End partialdef name doesn't match": "结束 partialdef 名称不匹配",
   "Unresolved static reference": "未解析的 static 引用",
   "Reports unresolved references to static resources.": "报告未解析的静态资源引用。",
-  "Unresolved static reference '{name}'": "未解析的 static 引用 '{name}'"
+  "Unresolved static reference '{name}'": "未解析的 static 引用 '{name}'",
+  "Redundant braces around arrow function body": "箭头函数体周围的多余花括号",
+  "Remove braces around arrow function body": "移除箭头函数体的花括号",
+  "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.": "报告只包含一条 return 语句的箭头函数体周围的花括号，例如 (x) => { return x + 1; }，并提供移除花括号和 return 的操作：(x) => x + 1。需要时会用括号包裹表达式，例如对象字面量。花括号内的注释、指令序言、包含多条语句的代码块以及不完整的代码不作提示。"
 }

@@ -7,6 +7,7 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrowFunctionBraces";
 import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
@@ -226,10 +227,12 @@ const javascriptSemantics: LanguageSemantics = {
     ...stringQuotesIntentions(view),
     ...quotePropertyNamesIntentions(view),
     ...operatorAssignmentIntentions(view),
+    ...arrowFunctionBracesIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
     ...operatorAssignmentFixes(view, from, to),
+    ...arrowFunctionBracesFixes(view, from, to),
   ],
 };
 
