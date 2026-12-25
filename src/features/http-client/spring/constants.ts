@@ -68,6 +68,13 @@ function expressions(file: SourceFile): Expr[] {
 
 /** Classes `file` takes constants from: qualifiers in annotations and constant initializers, and the inherited ones. */
 export function referencedClasses(file: SourceFile): string[] {
+  let found = referenced.get(file);
+  if (!found) referenced.set(file, (found = findReferencedClasses(file)));
+  return found;
+}
+const referenced = new WeakMap<SourceFile, string[]>();
+
+function findReferencedClasses(file: SourceFile): string[] {
   const out = new Set(inheritedClasses(file));
   for (const expr of expressions(file)) qualifiers(expr, out);
   const own = new Set(allClasses(file).map((c) => c.name));
@@ -84,6 +91,10 @@ function onlyMember(file: SourceFile, name: string): boolean {
 export class ConstantPool {
   /** Class name → constants of its file; `null` when no project file declares it. */
   private readonly classes = new Map<string, Constants | null>();
+  /** Class name → its file, when it was found, and the walk that found it and looks up the classes it uses. */
+  private readonly sources = new Map<string, { file: SourceFile; at: number; walk: Promise<unknown> }>();
+  private found = 0;
+  private readonly walks = new Set<Promise<unknown>>();
   private readonly pending = new Map<string, Promise<SourceFile | null>>();
   private readonly resolving = new Set<string>();
   private readonly libraryFiles = new WeakSet<SourceFile>();
@@ -111,8 +122,54 @@ export class ConstantPool {
     };
   }
 
-  /** Loads the classes `files` take constants from, and theirs in turn; true when one of them is now known. */
+  /**
+   * Loads the classes `files` take constants from, and theirs in turn; true when one of them is now known:
+   * call it again then, as another call may still be looking up the rest.
+   */
   async load(files: readonly SourceFile[]): Promise<boolean> {
+    const since = this.found;
+    let end = () => {};
+    const walk = new Promise<void>((resolve) => (end = resolve));
+    this.walks.add(walk);
+    let added: boolean;
+    try {
+      added = await this.walk(files, walk);
+    } finally {
+      this.walks.delete(walk);
+      end();
+    }
+    return added || this.awaitOthers(files, since);
+  }
+
+  /** `load` for a caller that looks at the constants only once. */
+  async loadAll(files: readonly SourceFile[]): Promise<void> {
+    if (await this.load(files)) await this.awaitOthers(files, this.found);
+  }
+
+  /** Waits for the classes behind `files` that other calls are still looking up; true when one was found after `since`. */
+  private async awaitOthers(files: readonly SourceFile[], since: number): Promise<boolean> {
+    let added = false;
+    const seen = new Set<string>();
+    const queue: { file: SourceFile; walk?: Promise<unknown> }[] = files.map((file) => ({ file }));
+    for (const { file, walk } of queue)
+      for (const name of referencedClasses(file)) {
+        if (seen.has(name)) continue;
+        // oxlint-disable-next-line no-await-in-loop -- what a class uses is only known once it is found
+        if (!this.classes.has(name) && walk && this.walks.has(walk)) await walk;
+        const lookup = this.pending.get(name);
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        if (lookup) await lookup;
+        const source = this.sources.get(name);
+        // Another class may lead to a call that still looks it up.
+        if (!source) continue;
+        seen.add(name);
+        added ||= source.at > since;
+        queue.push(source);
+      }
+    return added;
+  }
+
+  private async walk(files: readonly SourceFile[], walk: Promise<unknown>): Promise<boolean> {
     let added = false;
     let round = [...files];
     for (let depth = 0; depth < MAX_DEPTH && round.length; depth++) {
@@ -123,7 +180,7 @@ export class ConstantPool {
           if (!this.pending.has(name) && this.classes.size >= MAX_CLASSES) continue;
           const isNew = !this.pending.has(name);
           // oxlint-disable-next-line no-await-in-loop -- lookup seeds classes/pending and the loaded file drives the next breadth-first round
-          const loaded = await this.lookup(name, file);
+          const loaded = await this.lookup(name, file, walk);
           if (!loaded) continue;
           added = true;
           if (isNew) next.push(loaded);
@@ -133,7 +190,7 @@ export class ConstantPool {
     return added;
   }
 
-  private lookup(name: string, from: SourceFile): Promise<SourceFile | null> {
+  private lookup(name: string, from: SourceFile, walk: Promise<unknown>): Promise<SourceFile | null> {
     const running = this.pending.get(name);
     if (running) return running;
     this.classes.set(name, null);
@@ -146,8 +203,10 @@ export class ConstantPool {
           // Nested classes too: `Outer.Inner.NAME` names `Inner`; a project's class replaces one from a jar.
           for (const c of allClasses(file)) {
             const known = this.classes.get(c.name);
-            if (c.name === name || !known || (!fromJar && this.libraryConstants.has(known)))
+            if (c.name === name || !known || (!fromJar && this.libraryConstants.has(known))) {
               this.classes.set(c.name, constants);
+              this.sources.set(c.name, { file, at: ++this.found, walk });
+            }
           }
         }
         return file;

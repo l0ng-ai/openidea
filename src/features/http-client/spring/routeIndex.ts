@@ -445,7 +445,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   const files = [...sources.values()].flatMap((s) => (s.file ? [s.file] : []));
   // Mapping paths built from other classes' constants need those classes first.
   const pool = constantPool();
-  await pool.load(files);
+  await pool.loadAll(files);
   const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file));
   const routes: EndpointEntry[] = [];
   const controllers: ControllerTarget[] = [];

@@ -27,6 +27,7 @@ import { xcodeType } from "./xcodeType";
 import { androidType } from "./androidType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
+import { cargoType, isCargoTest } from "./cargoType";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
@@ -644,6 +645,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   dotnetTestType,
   goBuildType,
   goTestType,
+  cargoType,
   applicationType,
   jarApplicationType,
   springBootType,
@@ -730,6 +732,9 @@ export function withParams(config: RunConfig, params: Record<string, string>, ty
     params: params.goKind ? { ...params, programArgv: JSON.stringify(parseArgs(params.programArgs ?? "")) } : params,
     ...(config.kind === "go-test" && !config.id.startsWith("template:") ? { kind: "go" } : {}),
     ...(params.goKind ? { isTest: params.goKind === "test" } : {}),
+    ...(type?.id === "cargo" && isCargoTest(config.args) !== isCargoTest(line.args)
+      ? { isTest: isCargoTest(line.args) }
+      : {}),
     command: line.command,
     args: line.args,
     // "Use classpath of module": the chosen module; else it is found again for another main class.

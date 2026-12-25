@@ -302,6 +302,9 @@ pub fn structure_plan(
             step.args.extend(["-cp".into(), classpath(cp)]);
         }
         step.args.extend(single::release_args(level, jdk.map(|j| j.major)));
+        if jdk.is_some_and(|j| j.major >= 23) {
+            step.args.push("-proc:full".into());
+        }
         step.args.extend(roots.javac_options.iter().cloned());
         step.args.push(format!("@{}", args_file.to_string_lossy()));
         step.env = env.clone();
@@ -380,7 +383,18 @@ pub fn structure_compile_file_plan(
 
     let (level, env, javac) = structure_compiler(root, ps, jdk, language_level);
     let release = single::release_args(level, jdk.map(|j| j.major));
-    let step = single::build_javac_step(&javac, root, out_dir, &cp, encoding, &src_roots, release, file, env)?;
+    let step = single::build_javac_step(
+        &javac,
+        root,
+        out_dir,
+        &cp,
+        encoding,
+        &src_roots,
+        release,
+        jdk.map(|j| j.major).is_some_and(|m| m >= 23),
+        file,
+        env,
+    )?;
     Ok(BuildPlan { system: BuildSystem::Javac, title: format!("Compile {name}"), steps: vec![step] })
 }
 
@@ -1020,6 +1034,12 @@ fn structure_javac_options(
         "-g".into(),
     ];
     args.extend(single::release_args(level, Some(jdk_major)));
+    // JDK 23+ disables implicit annotation processing, so Lombok on the classpath stops
+    // generating members during javac builds (#13939). `extra` comes after, so a user's
+    // own `-proc:none` still wins.
+    if jdk_major >= 23 {
+        args.push("-proc:full".into());
+    }
     args.extend(extra.iter().cloned());
     args
 }
@@ -1450,6 +1470,37 @@ mod tests {
         let test_cp = cp(test);
         assert_eq!(Path::new(test_cp.split(sep).next().unwrap()), root.join("out/production/shop"));
         assert!(test_cp.contains("junit.jar"));
+    }
+
+    #[test]
+    fn jdk_23_re_enables_annotation_processing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        write(&root.join("src/A.java"), "class A {}");
+        let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
+        let plan = |major: u32| {
+            let jdk = StructureJdk { home: PathBuf::from("/jdk"), major };
+            structure_plan(
+                &root,
+                &ProjectStructureSettings::default(),
+                &roots,
+                Some(&jdk),
+                "21",
+                BuildKind::Build,
+                &tmp.path().join("cache"),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // JDK 23+ disables implicit annotation processing; without `-proc:full` Lombok on the
+        // classpath never runs, and a build before launch fails on generated members (#13939).
+        assert!(plan(23).steps[0].args.contains(&"-proc:full".to_owned()));
+        assert!(!plan(21).steps[0].args.contains(&"-proc:full".to_owned()));
+        // The resident-server path builds its options through the same rule.
+        let options =
+            |major: u32| structure_javac_options(&root.join("out"), &[], &root.join("gen"), None, major, "UTF-8", &[]);
+        assert!(options(23).contains(&"-proc:full".to_owned()));
+        assert!(!options(21).contains(&"-proc:full".to_owned()));
     }
 
     #[test]
