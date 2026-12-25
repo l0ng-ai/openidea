@@ -198,6 +198,10 @@ With the caret on a `from … import` statement, `⌥⏎` / `Alt+Enter` offers *
 
 With the caret in a list comprehension that is the whole value of an assignment, `⌥⏎` / `Alt+Enter` offers **Convert list comprehension to for loop**: `result = [x * 2 for x in items if x > 0]` becomes `result = []` with `for x in items:` and `if x > 0:` nested under it and `result.append(x * 2)` in the innermost block. Multiple `for` and `if` clauses are nested in the order they are written. The targets, iterable, conditions and element are kept as written, and a comment after the statement stays on the `result = []` line. The action is not offered for set, dict or generator comprehensions, for tuple or chained assignments (`a, b = …`, `a = b = …`), for annotated assignments, when the comprehension is only part of the value, when it contains a comment, or for `async for`.
 
+### Assignments to loop and with targets
+
+A `for` loop or `with` statement target that repeats a name already bound by an enclosing `for` or `with` target in the same function is highlighted as a weak warning. The name `_` is ignored, and attribute and subscript targets (`for obj.x in …`, `for d[0] in …`) are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. No quick fix is offered.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -309,5 +313,6 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
 - Code intelligence and diagnostics come from the language server, with a few syntax-only inspections computed by the IDE itself, such as the redundant boolean checks and the Python inheritance checks.
+- Code intelligence and diagnostics come from the language server; the IDE computes a few syntax-only inspections itself, such as the loop/with target check and the Python inheritance checks.
 - Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.

@@ -148,6 +148,7 @@ describe("inspections tree", () => {
       "builtin:python-redundant-override",
       "builtin:python-method-may-be-static",
       "builtin:python-simplify-boolean-check",
+      "builtin:python-assignment-to-loop-or-with-parameter",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
