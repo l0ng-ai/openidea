@@ -287,7 +287,15 @@ mod tests {
         allowed.sort_unstable();
         assert_eq!(
             allowed,
-            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+            [
+                "lsp_message_request_answer",
+                "lsp_restart",
+                "lsp_stop",
+                "plugin_web_page",
+                "tools_catalog",
+                "tools_install",
+                "tools_list",
+            ]
         );
     }
 
