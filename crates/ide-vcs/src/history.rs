@@ -699,7 +699,6 @@ fn log_indexed(
     let authors: Vec<_> =
         q.author.iter().chain(&q.authors).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
     if !q.summary_only
-        && !q.list_only
         && q.skip == 0
         && q.limit == 1
         && range.is_none()
@@ -713,10 +712,20 @@ fn log_indexed(
         && q.since_ms.is_none()
         && q.until_ms.is_none()
     {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut guard = lock(shared);
         let index = &mut *guard;
-        update_head_reachable(&repo, index, head, cancel)?;
         let id = tips[0];
+        if q.list_only {
+            let mut commit = (*index.get(&repo, id)?).clone();
+            commit.refs = decorations.get(&id).cloned().unwrap_or_default();
+            commit.message = index.message(&repo, id)?;
+            commit.message_truncated = false;
+            return Ok(vec![commit]);
+        }
+        update_head_reachable(&repo, index, head, cancel)?;
         let record = index.get(&repo, id)?;
         let mut commit = (*record).clone();
         let shown_parents: Vec<String> = if shallow.contains(&id) {
@@ -1965,7 +1974,7 @@ fn merge_commit_changes(
 
 #[cfg(test)]
 mod tests {
-    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, revision_args};
+    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, log_indexed, revision_args};
     use gix::ObjectId;
     use std::time::{Duration, Instant};
 
@@ -1997,6 +2006,23 @@ mod tests {
         cache.store(before_refresh, refreshed, entry("E"));
         cache.store(cache.generation, now, entry("E"));
         assert_eq!(cache.get(&id, refreshed).unwrap().code, "G");
+    }
+
+    #[test]
+    fn the_single_commit_path_checks_for_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m one";
+        for args in ["init -q", args] {
+            let status = std::process::Command::new("git").args(args.split(' ')).current_dir(tmp.path()).status();
+            assert!(status.unwrap().success());
+        }
+        let repo = crate::Repo::discover(tmp.path()).unwrap().unwrap();
+        let query = crate::LogQuery { limit: 1, list_only: true, ..Default::default() };
+        let cancel = ide_core::CancellationToken::new();
+        assert_eq!(log_indexed(&repo, &query, &cancel, &Default::default()).unwrap().len(), 1);
+        cancel.cancel();
+        let error = log_indexed(&repo, &query, &cancel, &Default::default()).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[test]
