@@ -122,7 +122,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
         "DeepSeek Harness",
         Driver::Acp,
         &["dsh", "--profile", "acp"],
-        "Run `dsh` in a terminal and sign in.",
+        "Run `dsh --profile web` in a terminal and sign in.",
     ),
     ("gemini", "Gemini CLI", Driver::Acp, &["gemini", "--experimental-acp"], "Run `gemini` in a terminal and sign in."),
     (
@@ -1722,6 +1722,8 @@ mod tests {
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
         assert_eq!(args("antigravity-acp"), ["acp", "--login"]);
+        // dsh requires an explicit profile; bare `dsh` exits with an error.
+        assert_eq!(args("deepseek-harness"), ["--profile", "web"]);
         assert!(args("qwen").is_empty());
     }
 
