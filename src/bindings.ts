@@ -868,6 +868,7 @@ export const commands = {
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
+	dbSkippedSources: () => typedError<DbSkippedSource[], IdeError>(__TAURI_INVOKE("db_skipped_sources")),
 	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
@@ -10240,7 +10241,7 @@ export type DbDriver = "sqlite" | "postgres" |
 /**  Microsoft SQL Server. */
 "sqlServer" | "clickhouse" | 
 /**  Oracle Database (pure-Rust thin driver, no client library). */
-"oracle" | "snowflake" | "jdbc";
+"oracle" | "snowflake" | "mongodb" | "jdbc";
 
 /**  How to open an existing DuckLake catalog read-only through DuckDB. */
 export type DbDuckLake = DbDuckLake_Serialize | DbDuckLake_Deserialize;
@@ -10610,6 +10611,13 @@ export type DbSessionContext = {
 	role: string,
 	warehouses: string[],
 	roles: string[],
+};
+
+/**  A data source left out because this version has no driver for it: a newer one wrote it. */
+export type DbSkippedSource = {
+	id: string,
+	name: string,
+	driver: string,
 };
 
 /**
