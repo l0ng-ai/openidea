@@ -8,6 +8,7 @@ import { editorsFor } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { callArgs, masks, pyString, type PyArg } from "./pyscan";
+import { settingsFiles } from "./settings";
 
 const LIMIT = 5000;
 const EXCLUDED = /\/(?:site-packages|node_modules|\.venv|venv|__pycache__)\//;
@@ -80,7 +81,10 @@ async function readTexts(paths: readonly string[]): Promise<Map<string, string>>
 
 let cache: Promise<TemplateLibrary[]> | null = null;
 
-/** Every project templatetags library and what it registers; installed packages are left out. */
+/**
+ * Every project templatetags library that a template has to load, and what it registers; installed
+ * packages and the settings' `builtins` are left out.
+ */
 export function templateLibraries(): Promise<TemplateLibrary[]> {
   const read = (cache ??= loadTemplateLibraries().catch(() => []));
   // Nothing found (the index may still be building): ask again next time.
@@ -95,6 +99,20 @@ export function forgetTemplateLibraries() {
   cache = null;
 }
 
+/** The modules a settings file lists as `"builtins"` in `TEMPLATES`, which every template has loaded. */
+export function builtinLibraryModules(src: string): string[] {
+  const { code } = masks(src);
+  return [...code.matchAll(/["']builtins["']\s*:\s*[[(]([^\])]*)[\])]/g)].flatMap((m) =>
+    [...m[1]!.matchAll(/["']([\w.]+)["']/g)].map((name) => name[1]!),
+  );
+}
+
+async function projectBuiltinModules(): Promise<string[]> {
+  const files = await settingsFiles().catch(() => []);
+  if (!files.length) return [];
+  return [...(await readTexts(files)).values()].flatMap(builtinLibraryModules);
+}
+
 async function loadTemplateLibraries(): Promise<TemplateLibrary[]> {
   const matches = await call(commands.findFiles("templatetags/", LIMIT)).catch(() => []);
   const files: Array<{ name: string; path: string }> = [];
@@ -104,7 +122,10 @@ async function loadTemplateLibraries(): Promise<TemplateLibrary[]> {
     if (file) files.push(file);
   }
   if (!files.length) return [];
-  const texts = await readTexts([...new Set(files.map((file) => file.path))]);
+  const [texts, builtins] = await Promise.all([
+    readTexts([...new Set(files.map((file) => file.path))]),
+    projectBuiltinModules(),
+  ]);
   const byName = new Map<string, TemplateLibrary>();
   for (const file of files) {
     let library = byName.get(file.name);
@@ -118,7 +139,7 @@ async function loadTemplateLibraries(): Promise<TemplateLibrary[]> {
     for (const tag of found.tags) library.tags.add(tag);
     for (const filter of found.filters) library.filters.add(filter);
   }
-  return [...byName.values()];
+  return [...byName.values()].filter(({ name }) => !builtins.some((module) => module.endsWith(`.${name}`)));
 }
 
 // --- static registration scan ------------------------------------------------

@@ -49,6 +49,21 @@ afterEach(() => {
 });
 
 describe("project Django template libraries", () => {
+  it("leaves out the libraries the settings load into every template", async () => {
+    const register = "register = template.Library()\n@register.filter\ndef price(value): ...\n";
+    const settings = `TEMPLATES = [{"OPTIONS": {"builtins": ["shop.templatetags.shop_tags"]}}]\n`;
+    serve({
+      "/p/shop/templatetags/shop_tags.py": register,
+      "/p/shop/templatetags/other.py": register,
+      "/p/site/settings.py": settings,
+    });
+    const findFilesNamed = vi
+      .spyOn(commands, "findFilesNamed")
+      .mockImplementation((name) => ok(name === "settings.py" ? ["/p/site/settings.py"] : []));
+    expect((await templateLibraries()).map((library) => library.name)).toEqual(["other"]);
+    findFilesNamed.mockRestore();
+  });
+
   it("finds modules and packages under templatetags, skips other files and unions same-named libraries", async () => {
     serve({
       "/p/app/templatetags/shop_tags.py": `from django import template

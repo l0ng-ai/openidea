@@ -102,7 +102,7 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
-      if (changed.some(isTemplateTags)) forgetTemplateLibraries();
+      if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
     }),
     // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
