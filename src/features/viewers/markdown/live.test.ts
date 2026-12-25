@@ -50,39 +50,41 @@ describe("Markdown source scroll", () => {
     expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
   });
 
-  it("coalesces drag-selection caret updates to one per frame", () => {
-    const pending = new Map<number, FrameRequestCallback>();
-    let seq = 0;
-    vi.stubGlobal(
-      "requestAnimationFrame",
-      vi.fn((callback: FrameRequestCallback) => {
-        pending.set(++seq, callback);
-        return seq;
-      }),
-    );
-    vi.stubGlobal(
-      "cancelAnimationFrame",
-      vi.fn((id: number) => {
-        pending.delete(id);
-      }),
-    );
-    try {
-      const position = () => useLiveMarkdown.getState()[ctx.path]!;
-      expect(position()?.caretSeq ?? 0).toBe(0);
-      const drag = (pos: number) =>
-        view.dispatch({ selection: EditorSelection.cursor(pos), userEvent: "select.pointer" });
-      drag(3);
-      drag(5);
-      // Both drag frames land before the animation frame: only the last position is published.
-      expect(position()?.caretSeq ?? 0).toBe(0);
-      const callback = pending.get(1)!;
-      pending.delete(1);
-      callback(1);
-      expect(position()?.caretSeq).toBe(1);
-      expect(position()?.caretLine).toBe(0);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  describe("dragging a selection", () => {
+    const state = () => useLiveMarkdown.getState()[ctx.path]!;
+    const pointer = (anchor: number, head = anchor) =>
+      view.dispatch({ selection: EditorSelection.single(anchor, head), userEvent: "select.pointer" });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("tells the preview once it pauses", () => {
+      pointer(0);
+      const before = state();
+      for (const head of [2, 3, 4]) pointer(0, head);
+      expect(state()).toBe(before);
+      vi.advanceTimersByTime(500);
+      expect(state().caretSeq).toBe(before.caretSeq + 1);
+      expect(state().editorSelection).toBe(view.state.sliceDoc(0, 4));
+    });
+
+    it("tells the preview of a click at once", () => {
+      const before = state().caretSeq;
+      pointer(3);
+      expect(state().caretSeq).toBe(before + 1);
+    });
+
+    it("keeps the last position when the editor closes", () => {
+      pointer(0);
+      const before = state().caretSeq;
+      pointer(0, 4);
+      view.destroy();
+      expect(state().caretSeq).toBe(before + 1);
+    });
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {

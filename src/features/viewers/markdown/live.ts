@@ -387,35 +387,31 @@ export function markdownLivePlugin(path: string) {
         });
       }
 
-      private caretFrame = 0;
-      private pendingCaretNav = false;
+      private selectionTimer: ReturnType<typeof setTimeout> | undefined;
+      private pendingNav = false;
 
-      /** Publishes at most one caret update per frame, keeping the latest position (#13733). */
-      private queueCaret(isNav: boolean) {
-        this.pendingCaretNav = this.pendingCaretNav || isNav;
-        if (this.caretFrame) return;
-        this.caretFrame = requestAnimationFrame(() => {
-          this.caretFrame = 0;
-          const nav = this.pendingCaretNav;
-          this.pendingCaretNav = false;
-          this.publishCaret(nav);
-          if (nav) this.view.requestMeasure(this.measureSource);
-        });
-      }
-
-      private flushCaret() {
-        if (!this.caretFrame) return;
-        cancelAnimationFrame(this.caretFrame);
-        this.caretFrame = 0;
-        const nav = this.pendingCaretNav;
-        this.pendingCaretNav = false;
+      private publishSelection() {
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        const nav = this.pendingNav;
+        this.pendingNav = false;
+        const editorSelection = editorSelectionOf(this.view.state);
+        if ((useLiveMarkdown.getState()[path]?.editorSelection ?? "") !== editorSelection)
+          publish(path, { editorSelection });
         this.publishCaret(nav);
-        if (nav) this.view.requestMeasure(this.measureSource);
+        if (nav && !this.destroyed) this.view.requestMeasure(this.measureSource);
       }
 
       update(u: ViewUpdate) {
         const zoom = u.state.field(fontZoom, false) ?? 0;
         if (zoom !== (u.startState.field(fontZoom, false) ?? 0)) publish(path, { fontZoom: zoom });
+
+        // Every step of a drag selects something else. The preview renders and searches its whole
+        // text for each, so it waits for a pause (#13733).
+        const dragging =
+          !u.docChanged &&
+          !u.state.selection.main.empty &&
+          u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
 
         const findChanged =
           u.docChanged ||
@@ -431,7 +427,7 @@ export function markdownLivePlugin(path: string) {
           const nextEditorSel = editorSelectionOf(u.state);
           const patch: Partial<LiveMarkdown> = {};
           if (!sameFind(prev?.find, nextFind)) patch.find = nextFind;
-          if ((prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
+          if (!dragging && (prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
           if (u.selectionSet && nextEditorSel && this.previewSel) {
             this.previewSel = "";
             patch.previewSelection = "";
@@ -457,15 +453,17 @@ export function markdownLivePlugin(path: string) {
           this.clearScrollSuppression();
         }
         if (!u.docChanged) {
-          // A drag selection emits a transaction per pointermove. Publishing each one re-renders
-          // the whole editor and preview per frame and makes long documents feel laggy (#13733);
-          // coalesce to one caret update per frame — the last one wins.
           if (u.selectionSet && !fromPreview) {
-            const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
-            this.queueCaret(isNav);
+            this.pendingNav ||= u.transactions.some((tr) => tr.selection && isNavigation(tr));
+            clearTimeout(this.selectionTimer);
+            if (dragging) this.selectionTimer = setTimeout(() => this.publishSelection(), TEXT_DELAY);
+            else this.publishSelection();
           }
           return;
         }
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        this.pendingNav = false;
         const pending = this.pendingEdit;
         this.pendingEdit = {
           before: pending?.before ?? u.startState.doc,
@@ -485,8 +483,7 @@ export function markdownLivePlugin(path: string) {
 
       destroy() {
         this.destroyed = true;
-        // Flush a pending caret update so the final position isn't dropped.
-        this.flushCaret();
+        if (this.selectionTimer) this.publishSelection();
         clearTimeout(this.timer);
         this.clearScrollSuppression();
         this.unsubscribe();
