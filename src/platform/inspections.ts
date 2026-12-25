@@ -347,6 +347,8 @@ export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-doc
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
 export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
 export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
+export const PYTHON_UNNECESSARY_BACKSLASH_PRODUCER = "python-unnecessary-backslash";
+export const PYTHON_UNNECESSARY_BACKSLASH_INSPECTION = "builtin:python-unnecessary-backslash";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -738,6 +740,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_UNNECESSARY_BACKSLASH_INSPECTION,
+    suppressId: "PyUnnecessaryBackslash",
+    producer: PYTHON_UNNECESSARY_BACKSLASH_PRODUCER,
+    name: "Redundant backslash",
+    group: "Python",
+    description:
+      "Reports a backslash line continuation inside parentheses, brackets, braces, parameter lists or argument lists where the brackets already join the lines. Backslashes outside brackets and inside strings or comments are not reported. Alt+Enter removes the unnecessary backslash.",
+    defaultLevel: "warning",
   },
 ];
 
