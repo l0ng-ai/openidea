@@ -510,7 +510,7 @@
 .contextGroup {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 .contextGroupTitle {
   padding: 2px 4px;
@@ -521,7 +521,7 @@
 .contextGroupOptions {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px var(--space-3);
+  gap: var(--space-0-5) var(--space-3);
   padding: 0 4px;
 }
 .contextCustom {
