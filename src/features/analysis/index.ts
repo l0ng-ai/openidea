@@ -24,6 +24,7 @@ import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
@@ -178,6 +179,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-unnecessary-backslash",
       extensions: pythonUnnecessaryBackslashExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-method-first-arg-assignment",
+      extensions: pythonMethodFirstArgAssignmentExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
