@@ -305,7 +305,7 @@ function StripeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={side === "left" ? "Resize tool window bar" : "Resize right tool window bar"}
+      aria-label={side === "left" ? tx("Resize tool window bar") : tx("Resize right tool window bar")}
       tabIndex={0}
       className={clsx(styles.stripeHandle, side === "right" && styles.stripeHandleRight)}
       onPointerDown={onPointerDown}
@@ -556,7 +556,7 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
         anchor={ref}
         items={items}
         placement={side === "left" ? "right-start" : "left-start"}
-        aria-label="Tool windows"
+        aria-label={tx("Tool windows")}
       />
     </>
   );
@@ -623,7 +623,7 @@ export function ToolWindowStripe({
 
   return (
     <nav
-      aria-label={side === "left" ? "Tool windows" : "Right tool windows"}
+      aria-label={side === "left" ? tx("Tool windows") : tx("Right tool windows")}
       role="toolbar"
       aria-orientation="vertical"
       data-stripe-side={side}
