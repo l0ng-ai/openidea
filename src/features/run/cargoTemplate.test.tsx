@@ -45,7 +45,6 @@ let dispose: () => void;
 beforeEach(() => {
   dispose = registerBuiltinTypes();
   resetRuns();
-  localStorage.clear();
   useProject.setState({ project: { root: input.root, trusted: true } as never });
   ipc.runTemplates.mockResolvedValue({ status: "ok", data: [] });
   ipc.runSaveTemplates.mockImplementation(async (templates: RunConfig[]) => {
@@ -56,13 +55,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   cacheRunTemplates([]);
-  localStorage.clear();
   useProject.setState({ project: null });
   dispose();
   vi.clearAllMocks();
 });
 
-it("saves global Cargo arguments separately and restores the project override for new and gutter tests", async () => {
+it("applies the saved Cargo template to new configurations and gutter tests", async () => {
   const open = async () => {
     useRun.setState({ configs: [], loaded: true, editorOpen: true });
     render(<EditConfigsOverlay />);
@@ -74,45 +72,21 @@ it("saves global Cargo arguments separately and restores the project override fo
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() => expect(useRun.getState().editorOpen).toBe(false));
     cleanup();
+    cacheRunTemplates([]);
+    await loadRunTemplates();
   };
-  const global = () => screen.getByRole("textbox", { name: "Global test arguments" });
-  const project = () => screen.getByRole("textbox", { name: "Test arguments" });
+  const testArguments = () => screen.getByRole("textbox", { name: "Test arguments" });
   await open();
-  fireEvent.change(global(), { target: { value: "--nocapture" } });
+  fireEvent.change(testArguments(), { target: { value: "--nocapture" } });
   await save();
-  expect(ipc.runSaveTemplates).not.toHaveBeenCalled();
-  expect(gutter()).toEqual(["test", "--", "prints", "--exact", "--nocapture"]);
-  await open();
-  expect(global()).toHaveValue("--nocapture");
-  fireEvent.change(project(), { target: { value: "--test-threads=1" } });
-  await save();
-  cacheRunTemplates([]);
-  await loadRunTemplates();
-  expect(gutter()).toEqual(["test", "--", "prints", "--exact", "--test-threads=1"]);
-  expect(newConfigOfType(typeFor("cargo")!, [], runTemplate("cargo")).args).toEqual(["test", "--", "--test-threads=1"]);
-  await open();
-  expect(project()).toHaveValue("--test-threads=1");
-  fireEvent.change(project(), { target: { value: "" } });
-  await save();
-  await loadRunTemplates();
   expect(gutter()).toEqual(["test", "--", "prints", "--exact", "--nocapture"]);
   expect(newConfigOfType(typeFor("cargo")!, [], runTemplate("cargo")).args).toEqual(["test", "--", "--nocapture"]);
-});
-
-it("uses a pending global default for a new Cargo configuration without committing it on Cancel", async () => {
-  useRun.setState({ configs: [], loaded: true, editorOpen: true });
-  render(<EditConfigsOverlay />);
-  fireEvent.click(screen.getByRole("button", { name: "Edit configuration templates…" }));
-  fireEvent.click(screen.getByRole("option", { name: "Cargo" }));
-  fireEvent.change(screen.getByLabelText("Global test arguments"), { target: { value: "--nocapture" } });
-  fireEvent.click(screen.getByRole("button", { name: "Back to configurations" }));
-  fireEvent.click(screen.getByRole("button", { name: "Add New Configuration" }));
-  const search = await screen.findByLabelText("Search configuration types");
-  fireEvent.change(search, { target: { value: "Cargo" } });
-  fireEvent.keyDown(search, { key: "Enter" });
-  expect(screen.getByLabelText("Test arguments")).toHaveValue("--nocapture");
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await open();
+  expect(testArguments()).toHaveValue("--nocapture");
+  fireEvent.change(testArguments(), { target: { value: "" } });
+  await save();
   expect(gutter()).toEqual(["test", "--", "prints", "--exact"]);
+  expect(newConfigOfType(typeFor("cargo")!, [], runTemplate("cargo")).args).toEqual(["test"]);
 });
 
 it("builds Cargo tests with one separator, preserving filters, explicit options and quoted values", () => {

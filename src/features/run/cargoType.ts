@@ -4,21 +4,6 @@ import { commandName } from "./commandName";
 import { runTemplate } from "./runTemplates";
 import { libtestOptions, withoutCargoTargets } from "./testing/cargoRerun";
 
-const GLOBAL_TEST_ARGS = "openidea.run.cargo.testArgs";
-
-export function globalCargoTestArgs(): string {
-  try {
-    return globalThis.localStorage?.getItem(GLOBAL_TEST_ARGS) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function saveGlobalCargoTestArgs(value: string): void {
-  if (value.trim()) localStorage.setItem(GLOBAL_TEST_ARGS, value);
-  else localStorage.removeItem(GLOBAL_TEST_ARGS);
-}
-
 export function isCargoTest(args: string[]): boolean {
   const subcommand = args[args[0]?.startsWith("+") ? 1 : 0];
   return subcommand === "test" || subcommand === "t";
@@ -37,7 +22,7 @@ export function cargoTestArgs(args: string[], target: string[] = [], testArgs?: 
   const after = split < 0 ? [] : args.slice(split + 1);
   if (isCargoTest(args)) {
     if (target.length) before = withoutCargoTargets(before);
-    const defaults = parseArgs(testArgs ?? (runTemplate("cargo")?.params?.testArgs?.trim() || globalCargoTestArgs()));
+    const defaults = parseArgs(testArgs ?? runTemplate("cargo")?.params?.testArgs ?? "");
     const seen = new Set(libtestOptions(after, true).map(optionKey));
     for (const option of libtestOptions(defaults, testArgs !== undefined)) {
       const key = optionKey(option);

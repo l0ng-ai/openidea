@@ -27,7 +27,7 @@ import { xcodeType } from "./xcodeType";
 import { androidType } from "./androidType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
-import { cargoType, globalCargoTestArgs, isCargoTest } from "./cargoType";
+import { cargoType, isCargoTest } from "./cargoType";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
@@ -867,7 +867,6 @@ export function newConfigOfType(
     }
   }
   const params = { ...newConfigDefaults(type), ...(template?.params ?? {}) };
-  if (type.id === "cargo") params.testArgs ??= globalCargoTestArgs();
   const next = withParams({ ...base, ...copied }, params, type);
   return type.debugAdapter ? { ...next, debugAdapter: type.debugAdapter } : next;
 }

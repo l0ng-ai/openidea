@@ -1,8 +1,6 @@
 {
   "Cargo": "Cargo",
   "Cargo command": "Cargo 命令",
-  "Global test arguments": "全局测试参数",
-  "New and gutter tests use the project value below if set.": "新配置和行号栏测试优先使用下方的项目测试参数。",
   "Passed after -- for cargo test.": "执行 cargo test 时在 -- 后传入。",
   "1 comment": "1 条评论",
   "Discard all {count} queued comments?": "丢弃全部 {count} 条待发送评论？",
