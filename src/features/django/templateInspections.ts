@@ -15,7 +15,13 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { forgetTemplates, templateFiles } from "@/editor/templateResolution";
+import {
+  createTemplate,
+  createTemplatePath,
+  forgetTemplates,
+  isTemplateName,
+  templateFiles,
+} from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { onIndexListChanged } from "@/platform/indexState";
 import {
@@ -24,19 +30,13 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
-import { call, commands, emitLocalIdeEvent, IpcError, onIdeEvent } from "@/platform/ipc";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { editorService, notifications } from "@/workbench/contributions";
-import {
-  isTemplateName,
-  parseDjangoTemplate,
-  resolveDjangoTemplate,
-  templateFileOf,
-  type TemplateReference,
-} from "./templates";
+import { notifications } from "@/workbench/contributions";
+import { parseDjangoTemplate, resolveDjangoTemplate, templateFileOf, type TemplateReference } from "./templates";
 
-export { isTemplateName };
+export { createTemplate as createDjangoTemplate, createTemplatePath, isTemplateName };
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
@@ -106,32 +106,9 @@ export async function templatesElsewhere(names: ReadonlySet<string>): Promise<Se
   return found;
 }
 
-/** The project's `templates/<name>` path, or null for a name that may not be created there. */
-export function createTemplatePath(root: string, name: string): string | null {
-  if (!isTemplateName(name)) return null;
-  const base = ipcPath(root).replace(/\/+$/, "");
-  return base ? `${base}/templates/${name}` : null;
-}
-
-/** Creates `<root>/templates/<name>` empty and opens it. */
-export async function createDjangoTemplate(root: string, name: string): Promise<string> {
-  const path = createTemplatePath(root, name);
-  if (!path) throw new Error(`Invalid template name: ${name}`);
-  const dir = path.slice(0, path.lastIndexOf("/"));
+async function createMissingTemplate(root: string, name: string): Promise<void> {
   try {
-    await call(commands.fsCreateDir(dir));
-  } catch (e) {
-    if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
-  }
-  await call(commands.fsCreateFile(path));
-  emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
-  await editorService().openFile(path, { focus: true });
-  return path;
-}
-
-async function createTemplate(root: string, name: string): Promise<void> {
-  try {
-    await createDjangoTemplate(root, name);
+    await createTemplate(root, name);
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -258,7 +235,7 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
           // The document may have changed while the popup was open.
           if (view.state.readOnly || view.state.doc !== doc) return;
           const current = projectRoot();
-          if (current) await createTemplate(current, problem.name);
+          if (current) await createMissingTemplate(current, problem.name);
         },
       });
     }
