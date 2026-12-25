@@ -15,11 +15,14 @@ const IDS: Record<string, string> = { [HTML]: "gohtml", [TEXT]: "gotmpl", [HELM]
 let open: EditorView | undefined;
 afterEach(() => {
   open?.destroy();
+  open = undefined;
   useProject.setState({ settings: null });
 });
 
 /** An editor in `mode` on `marked`, its caret at `|`, with the extensions of an editor tab. */
 async function editor(mode: string, marked: string, extra: Extension = []): Promise<EditorView> {
+  open?.destroy();
+  open = undefined;
   const at = marked.indexOf("|");
   const doc = marked.replace("|", "");
   const state = completedSyntaxState(
