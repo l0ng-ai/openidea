@@ -952,12 +952,27 @@ describe("smooth caret", () => {
     expect(plain.dom.className).not.toMatch(/smoothCaretBlink|caretMotion/);
   });
 
-  it("glides selection-only moves and puts the caret in place at once when typing", () => {
+  it("glides selection moves and typing, and snaps on non-selection document edits or off-screen jumps", () => {
     const v = smoothCaret();
     v.dispatch({ selection: { anchor: 1 } });
+    // Glide turns on synchronously before measure so drawSelection cannot beat it in the measure queue.
+    expect(glides(v)).toBe(true);
     measure(v);
     expect(glides(v)).toBe(true);
+
+    // Typing glides like VS Code's `cursorSmoothCaretAnimation: "on"`.
     v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(true);
+
+    // A non-selection document edit (e.g. external reload/format) snaps.
+    v.dispatch({ changes: { from: 0, insert: "y" } });
+    expect(glides(v)).toBe(false);
+
+    // Off-screen moves cancel the glide on measure.
+    v.coordsAtPos = () => ({ left: 0, right: 0, top: 200, bottom: 210 });
+    v.dispatch({ selection: { anchor: 0 } });
+    measure(v);
     expect(glides(v)).toBe(false);
   });
 
@@ -1084,19 +1099,23 @@ describe("smooth caret", () => {
     expect(cancelled).toEqual([]);
     expect(glides(v)).toBe(true);
 
-    // A document change still cancels the glide immediately.
+    // A non-selection document change still cancels the glide immediately.
     v.dispatch({ changes: { from: 0, insert: "x" } });
     expect(cancelled).toEqual(["left"]);
     expect(glides(v)).toBe(false);
   });
 
-  it("commits transition styles on existing carets when re-enabling glide after typing", () => {
+  it("commits transition styles on existing carets when re-enabling glide after a drag", () => {
     const v = smoothCaret();
     const win = v.dom.ownerDocument.defaultView!;
-    // Ensure a cursor element exists before typing disables glide.
+    // Ensure a cursor element exists before a drag disables glide.
     v.dispatch({ selection: { anchor: 1 } });
     measure(v);
-    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    const drag = pointer(v);
+    drag.press();
+    drag.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    drag.release();
     measure(v);
     expect(glides(v)).toBe(false);
 

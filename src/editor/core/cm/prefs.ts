@@ -979,12 +979,12 @@ const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
 
 /**
  * Use smooth caret movement. The cursor layer reuses its caret elements, so a
- * CSS transition on their position animates a move (VS Code's
- * `cursorSmoothCaretAnimation: "explicit"`). Only moves of the selection
- * alone glide; typing, edits, a changed number of carets, layout changes,
- * scrolling and pointer drags put the caret in place at once (a drag moves the
- * selection end on every mousemove, so a transition would leave it trailing).
- * Clicks, double-clicks and Shift+clicks still glide.
+ * CSS transition on their position animates a move (matching VS Code's
+ * `cursorSmoothCaretAnimation: "on"`). Navigation, clicks, typing and edits
+ * glide smoothly while the caret stays on screen; a changed number of carets,
+ * scrolling, off-screen jumps, layout-only shifts and pointer drags put the
+ * caret in place at once (a drag moves the selection end on every mousemove,
+ * so a transition would leave it trailing).
  */
 const caretGlide = ViewPlugin.fromClass(
   class {
@@ -1029,12 +1029,13 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.geometryChanged) {
-        this.measureId++;
-        this.set(false);
+      if (!u.selectionSet) {
+        if (u.docChanged || u.geometryChanged) {
+          this.measureId++;
+          this.set(false);
+        }
         return;
       }
-      if (!u.selectionSet) return;
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
@@ -1046,13 +1047,23 @@ const caretGlide = ViewPlugin.fromClass(
         this.set(false);
         return;
       }
+      // Enable glide synchronously before requestMeasure so drawSelection's LayerView.draw can
+      // never move the caret ahead of us if its measureReq was already queued earlier in the frame.
+      this.set(true);
       const measureId = ++this.measureId;
-      // Measured before the editor scrolls the new caret into view.
+      const fromPos = u.changes.mapPos(from.main.head, -1);
+      const scrollTop = u.view.scrollDOM.scrollTop;
+      const scrollLeft = u.view.scrollDOM.scrollLeft;
+      // Cancel the glide if the editor scrolled or either endpoint is off screen.
       u.view.requestMeasure({
         key: this,
-        read: (view) => caretOnScreen(view, from.main.head) && caretOnScreen(view, to.main.head),
+        read: (view) =>
+          view.scrollDOM.scrollTop === scrollTop &&
+          view.scrollDOM.scrollLeft === scrollLeft &&
+          caretOnScreen(view, fromPos) &&
+          caretOnScreen(view, to.main.head),
         write: (on) => {
-          if (measureId === this.measureId) this.set(on);
+          if (measureId === this.measureId && !on) this.set(false);
         },
       });
     }
@@ -1079,8 +1090,7 @@ const caretGlide = ViewPlugin.fromClass(
       layer.classList.toggle("cm-openidea-caretGlide", on);
       if (on) {
         // Commit the transition rule at each caret's current position before drawSelection writes
-        // the new coordinates in the same measure pass, so engines like WebKit animate the first
-        // click or jump after typing, scrolling, or dragging.
+        // the new coordinates, so engines like WebKit animate the first move after a drag or scroll.
         for (const caret of layer.querySelectorAll(".cm-cursor")) {
           const style = this.win.getComputedStyle(caret);
           void style.left;
