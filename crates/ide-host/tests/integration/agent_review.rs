@@ -6,7 +6,9 @@ use ide_agent::{
 use ide_core::{ChangeSet, FileEdit, Pos, Range, RequestId, TextChange, TextEdit, WorkspaceEdit};
 use ide_host::{
     Host,
-    ops::{Channel, agent::*, fs::*, project::settings_set, refactor::refactor_copy_files, vcs::vcs_commit},
+    ops::{
+        Channel, agent::*, doc::doc_save, fs::*, project::settings_set, refactor::refactor_copy_files, vcs::vcs_commit,
+    },
 };
 use ide_workspace::SettingsScope;
 use std::{
@@ -1224,7 +1226,7 @@ async fn agent_review_keep_writes_nothing_and_works_during_a_turn() {
 /// The IDE quits and starts again over the same stores.
 fn restart(f: Fixture) -> Fixture {
     let Fixture { review, host, root, tmp } = f;
-    let base = root.parent().unwrap().to_path_buf();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     host.project("main").unwrap().agents.shutdown();
     drop(host);
     let host = Arc::new(Host::new(common::host_config(&base)));
@@ -1268,4 +1270,658 @@ async fn agent_review_restart_keeps_what_waits_and_reads_commits_made_meanwhile(
         Fixture { review, host, root, tmp }
     };
     assert!(agent_review_files(&f.host, "main").await.unwrap().is_empty());
+}
+
+/// Runs a turn in which the agent leaves `after` in a committed file that held `before`.
+async fn rewrite(before: &[u8], after: &[u8]) -> (Fixture, PathBuf, Vec<AgentReviewFile>) {
+    let f = Fixture::new();
+    let path = f.root.join("a");
+    fs::write(&path, before).unwrap();
+    f.commit();
+    let id = f.start().await;
+    fs::write(&path, after).unwrap();
+    f.notify(std::slice::from_ref(&path));
+    let files = f.finish(&id).await;
+    (f, path, files)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_encoding_changed_by_the_agent_is_refused() {
+    let gbk = |text: &str| ide_vfs::encode(text, "gbk", false).unwrap();
+    let latin = |text: &str| ide_vfs::encode(text, "windows-1252", false).unwrap();
+    let chinese = "第一行是一些中文内容，用来识别编码。\n第二行也是中文内容。\n";
+    let french = "Voilà une ligne écrite en français, à côté d'une autre.\nDéjà créé.\n";
+    let cases = [
+        ("GBK to UTF-8", gbk(chinese), format!("{chinese}new\n").into_bytes()),
+        ("Latin-1 to UTF-8", latin(french), format!("{french}new\n").into_bytes()),
+        ("BOM added", b"old\n".to_vec(), b"\xef\xbb\xbfnew\n".to_vec()),
+        ("BOM removed", b"\xef\xbb\xbfold\n".to_vec(), b"new\n".to_vec()),
+        ("CRLF to LF", b"one\r\nold\r\n".to_vec(), b"one\nnew\n".to_vec()),
+        ("LF to CRLF", b"one\nold\n".to_vec(), b"one\r\nnew\r\n".to_vec()),
+    ];
+    for (name, before, after) in cases {
+        let (f, path, files) = rewrite(&before, &after).await;
+        assert_eq!(files.len(), 1, "{name}");
+        let hunks = agent_review_hunks(&f.host, "main", path.clone()).await.unwrap().hunks;
+        assert!(hunks.iter().all(|h| !h.old_text.contains('\u{fffd}')), "{name}: {hunks:?}");
+        let undone = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+        assert!(undone.is_err(), "{name}: wrote {:?}", fs::read(&path).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), after, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_encoding_kept_by_the_agent_restores_the_bytes() {
+    let gbk = |text: &str| ide_vfs::encode(text, "gbk", false).unwrap();
+    let chinese = "第一行是一些中文内容，用来识别编码。\n第二行也是中文内容。\n";
+    for (before, after) in [
+        (gbk(chinese), gbk(&format!("{chinese}第三行是代理写的中文内容。\n"))),
+        (b"\xef\xbb\xbfone\r\nold\r\n".to_vec(), b"\xef\xbb\xbfone\r\nnew\r\n".to_vec()),
+        // Plain ASCII reads the same in UTF-8.
+        (b"old\n".to_vec(), "old\nnaïve\n".as_bytes().to_vec()),
+    ] {
+        let (f, path, files) = rewrite(&before, &after).await;
+        agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_project_below_the_repository_root() {
+    let mut f = Fixture::new();
+    let repo = f.root.clone();
+    f.root = repo.join("app");
+    f.write("a", "a\n");
+    let outside = repo.join("lib/x");
+    fs::create_dir_all(repo.join("lib")).unwrap();
+    fs::write(&outside, "one\ntwo\nold\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "snapshot"]);
+    let id = f.start().await;
+    fs::write(&outside, "one\ntwo\nnew\n").unwrap();
+    assert_eq!(f.finish(&id).await.len(), 1);
+    let project = f.host.project("main").unwrap();
+    let docs = project.documents.clone();
+    #[track_caller]
+    fn shown_at(f: &Fixture, outside: &Path) -> Vec<(u32, String)> {
+        let project = f.host.project("main").unwrap();
+        let hunks = project.agents.review_hunks(outside).unwrap().hunks;
+        hunks.into_iter().map(|h| (h.start, h.old_text)).collect()
+    }
+    let shown = |f: &Fixture| shown_at(f, &outside);
+    // The user types above the change in the open file.
+    let doc = docs.open(&outside).unwrap();
+    let change = TextChange { from: 0, to: 0, insert: "x\ny\n".into() };
+    docs.edit(doc.id, doc.version, ChangeSet { changes: vec![change] }).unwrap();
+    assert_eq!(shown(&f), [(4, "old\n".to_owned())]);
+    docs.save(doc.id).unwrap();
+    docs.close(doc.id);
+    // Another program writes the file, which no watcher of the project sees.
+    fs::write(&outside, "z\nx\ny\none\ntwo\nnew\n").unwrap();
+    let _doc = docs.open(&outside).unwrap();
+    assert_eq!(shown(&f), [(5, "old\n".to_owned())]);
+    drop((project, docs));
+    let f = restart(f);
+    assert_eq!(shown(&f), [(5, "old\n".to_owned())]);
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    // What the editor's Undo asks: the answer names the queued file the path leads to.
+    let answer = agent_review_hunks(&f.host, "main", outside.clone()).await.unwrap();
+    assert_eq!(answer.path, files[0].path);
+    assert!(answer.exact);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!(read(&outside), "z\nx\ny\none\ntwo\nold\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_restart_after_a_quit_during_a_turn() {
+    let f = Fixture::new();
+    let a = f.write("a", "old\ngap\nlast\n");
+    let b = f.write("b", "old\n");
+    f.commit();
+    f.start().await;
+    f.write("a", "agent\ngap\nlast\n");
+    f.notify(std::slice::from_ref(&a));
+    f.count(1).await;
+    // Written just before the quit: no watcher has told the IDE.
+    f.write("b", "agent\n");
+    let Fixture { review, host, root, tmp } = f;
+    host.project("main").unwrap().agents.shutdown();
+    drop(host);
+    // Another editor, before the next start.
+    fs::write(&a, "agent\ngap\nmine\n").unwrap();
+    let host = Arc::new(Host::new(common::host_config(root.parent().unwrap())));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let f = Fixture { review, host, root, tmp };
+    let old = |path: &Path| {
+        let project = f.host.project("main").unwrap();
+        let hunks = project.agents.review_hunks(path).map(|h| h.hunks).unwrap_or_default();
+        hunks.into_iter().map(|h| h.old_text).collect::<Vec<_>>()
+    };
+    assert_eq!(old(&a), ["old\n"]);
+    assert_eq!(old(&b), ["old\n"]);
+}
+
+/// Undo after a turn may leave the file as the agent did, or put back its exact bytes.
+async fn undo_probe(f: &Fixture, path: &Path, before: &[u8], after: &[u8]) {
+    let id = f.start().await;
+    fs::write(path, after).unwrap();
+    f.notify(&[path.to_path_buf()]);
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 1, "the change is listed");
+    let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+    let now = fs::read(path).unwrap();
+    assert!(now == before || now == after, "wrote {:?}", String::from_utf8_lossy(&now));
+}
+
+#[cfg(unix)]
+fn filtered() -> (Fixture, PathBuf) {
+    let f = Fixture::new();
+    // The smudge command leaves a trace: review must not run it.
+    let trace = f.tmp.path().join("smudged");
+    let smudge = format!("touch '{}'; sed s/stored/WORKING/g", trace.display());
+    git(&f.root, &["config", "filter.up.smudge", &smudge]);
+    git(&f.root, &["config", "filter.up.clean", "sed s/WORKING/stored/g"]);
+    f.write(".gitattributes", "a filter=up\n");
+    let path = f.write("a", "WORKING\nold\n");
+    f.commit();
+    (f, path)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_of_a_filtered_file_writes_nothing_of_the_stored_form() {
+    let (f, path) = filtered();
+    undo_probe(&f, &path, b"WORKING\nold\n", b"WORKING\nnew\n").await;
+    assert!(!f.tmp.path().join("smudged").exists(), "review ran the filter");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_commit_of_a_filtered_file_accepts_the_users_only() {
+    let (f, path) = filtered();
+    let id = f.start().await;
+    f.write("a", "WORKING\nnew\n");
+    f.notify(std::slice::from_ref(&path));
+    f.count(1).await;
+    // The agent's own commit, while its turn runs.
+    git(&f.root, &["commit", "-qam", "agent"]);
+    f.count(1).await;
+    f.write("a", "WORKING\nnewer\n");
+    f.notify(std::slice::from_ref(&path));
+    assert_eq!(f.finish(&id).await.len(), 1);
+    git(&f.root, &["commit", "-qam", "user"]);
+    f.count(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_commit_under_autocrlf_accepts_the_users_only() {
+    let f = Fixture::new();
+    git(&f.root, &["config", "core.autocrlf", "true"]);
+    let path = f.write("a", "old\r\nlast\r\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("a", "new\r\nlast\r\n");
+    f.notify(std::slice::from_ref(&path));
+    f.count(1).await;
+    git(&f.root, &["commit", "-qam", "agent"]);
+    f.count(1).await;
+    f.write("a", "newer\r\nlast\r\n");
+    f.notify(std::slice::from_ref(&path));
+    assert_eq!(f.finish(&id).await.len(), 1);
+    git(&f.root, &["commit", "-qam", "user"]);
+    f.count(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_of_mixed_line_endings_is_refused() {
+    for (before, after) in
+        [(&b"one\r\ntwo\nold\n"[..], &b"one\r\ntwo\nnew\n"[..]), (b"one\rtwo\nold\n", b"one\rtwo\nnew\n")]
+    {
+        let f = Fixture::new();
+        let path = f.root.join("a");
+        fs::write(&path, before).unwrap();
+        f.commit();
+        undo_probe(&f, &path, before, after).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_after_a_failing_filter_is_refused() {
+    let f = Fixture::new();
+    let path = f.write("a", "\u{feff}old\n");
+    f.write(".gitattributes", "a filter=broken\n");
+    f.commit();
+    git(&f.root, &["config", "filter.broken.smudge", "false"]);
+    git(&f.root, &["config", "filter.broken.required", "true"]);
+    git(&f.root, &["config", "filter.broken.clean", "cat"]);
+    undo_probe(&f, &path, "\u{feff}old\n".as_bytes(), b"new\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_of_an_entry_saved_without_its_format_is_refused() {
+    let f = Fixture::new();
+    let path = f.write("a", "one\r\nold\r\n");
+    f.commit();
+    let files = turn(&f, &[("a", "one\nnew\n")]).await;
+    assert_eq!(files.len(), 1);
+    let Fixture { review, host, root, tmp } = f;
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    host.project("main").unwrap().agents.shutdown();
+    drop(host);
+    assert_eq!(strip_formats(&base), 1);
+    let host = Arc::new(Host::new(common::host_config(&base)));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let f = Fixture { review, host, root, tmp };
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(agent_review_undo_files(&f.host, "main", targets(&files)).await.is_err());
+    assert_eq!(read(&path), "one\nnew\n");
+}
+
+/// What a build before formats were recorded left in the store.
+fn strip_formats(dir: &Path) -> usize {
+    let mut stripped = 0;
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            stripped += strip_formats(&path);
+        } else if path.ends_with("review/index.json") {
+            let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for file in index["files"].as_array_mut().unwrap() {
+                stripped += usize::from(file.as_object_mut().unwrap().remove("format").is_some());
+            }
+            fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+        }
+    }
+    stripped
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_does_not_follow_a_folder_replaced_by_a_link() {
+    for new_file in [false, true] {
+        let f = Fixture::new();
+        f.write("d/kept", "");
+        let path = f.root.join("d/a");
+        if !new_file {
+            fs::write(&path, "old\n").unwrap();
+        }
+        f.commit();
+        let id = f.start().await;
+        f.write("d/a", "new\n");
+        f.notify(std::slice::from_ref(&path));
+        let files = f.finish(&id).await;
+        assert_eq!(files.len(), 1);
+        let outside = f.tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("a"), "new\n").unwrap();
+        fs::remove_dir_all(f.root.join("d")).unwrap();
+        std::os::unix::fs::symlink(&outside, f.root.join("d")).unwrap();
+        let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+        assert_eq!(fs::read_to_string(outside.join("a")).unwrap_or_default(), "new\n", "new file: {new_file}");
+    }
+}
+
+/// Writes each step over `a` during one turn, waiting for the queue to hold `count` files.
+async fn steps(f: &Fixture, path: &Path, writes: &[(&[u8], usize)]) -> Vec<AgentReviewFile> {
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    for &(text, count) in writes {
+        fs::write(path, text).unwrap();
+        f.notify(&[path.to_path_buf()]);
+        until(|| project.agents.review_files().len() == count).await;
+    }
+    f.finish(&id).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_format_after_the_agent_reverts() {
+    // Line endings, then a BOM: the agent changes a line, takes it back and changes it again.
+    for (before, tried, back, new) in [
+        (&b"one\r\nold\r\n"[..], &b"one\ntry\n"[..], &b"one\nold\n"[..], &b"one\nnew\n"[..]),
+        (b"\xef\xbb\xbfold\n", b"try\n", b"old\n", b"new\n"),
+    ] {
+        let f = Fixture::new();
+        let path = f.root.join("a");
+        fs::write(&path, before).unwrap();
+        f.commit();
+        let files = steps(&f, &path, &[(tried, 1), (back, 0), (new, 1)]).await;
+        let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+        let now = fs::read(&path).unwrap();
+        assert!(now == before || now == new, "wrote {:?}", String::from_utf8_lossy(&now));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_format_after_keep_and_a_new_turn() {
+    let f = Fixture::new();
+    let path = f.write("a", "one\nold\n");
+    f.commit();
+    let files = turn(&f, &[("a", "one\nkept\n")]).await;
+    let keep = AgentReviewKeep { path: files[0].path.clone(), revision: files[0].revision, hunk: None };
+    assert!(agent_review_keep(&f.host, "main", vec![keep]).await.unwrap().is_empty());
+    // The user converts the line endings and commits.
+    let theirs = f.write("a", "one\r\nkept\r\n");
+    f.commit();
+    assert_eq!(theirs, path);
+    let files = turn(&f, &[("a", "one\nnew\n")]).await;
+    assert_eq!(files.len(), 1);
+    let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+    let now = read(&path);
+    assert!(now == "one\r\nkept\r\n" || now == "one\nnew\n", "wrote {now:?}");
+}
+
+/// Undo of everything listed: the file must end as `before` had it to the byte, or be left
+/// holding `now` with nothing written.
+async fn restores_or_refuses(f: &Fixture, path: &Path, before: &[u8], now: &[u8], case: &str) {
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    assert!(!files.is_empty(), "{case}: nothing listed");
+    let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+    let after = fs::read(path).unwrap();
+    assert!(after == before || after == now, "{case}: wrote {:?}", String::from_utf8_lossy(&after));
+}
+
+fn committed(bytes: &[u8]) -> (Fixture, PathBuf) {
+    let f = Fixture::new();
+    let path = f.root.join("a");
+    fs::write(&path, bytes).unwrap();
+    f.commit();
+    (f, path)
+}
+
+/// Line endings and a BOM, as the file was before the agent and as it writes it.
+type Versions = [&'static [u8]; 4];
+const FORMATS: [Versions; 2] = [
+    [b"one\r\nold\r\n", b"one\ntry\n", b"one\nold\n", b"one\nnew\n"],
+    [b"\xef\xbb\xbfold\n", b"try\n", b"old\n", b"new\n"],
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_is_never_what_an_earlier_turn_wrote() {
+    for [before, tried, back, new] in FORMATS {
+        // The return to the old text in the second turn or already in the first, with and
+        // without a restart between them.
+        for (returns_first, restarts) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("returns first: {returns_first}, restart: {restarts}");
+            let (mut f, path) = committed(before);
+            let first: &[(&[u8], usize)] = if returns_first { &[(tried, 1), (back, 0)] } else { &[(tried, 1)] };
+            steps(&f, &path, first).await;
+            if restarts {
+                f = restart(f);
+            }
+            let second: &[(&[u8], usize)] = if returns_first { &[(new, 1)] } else { &[(back, 0), (new, 1)] };
+            steps(&f, &path, second).await;
+            restores_or_refuses(&f, &path, before, new, &case).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_through_a_reload_of_the_buffer() {
+    for [before, tried, _, new] in FORMATS {
+        let (f, path) = committed(before);
+        let id = f.start().await;
+        fs::write(&path, tried).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.count(1).await;
+        let docs = f.host.project("main").unwrap().documents.clone();
+        let doc = docs.open(&path).unwrap();
+        let change = TextChange { from: 0, to: 0, insert: "typed\n".into() };
+        docs.edit(doc.id, doc.version, ChangeSet { changes: vec![change] }).unwrap();
+        agent_review_files(&f.host, "main").await.unwrap();
+        fs::write(&path, new).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        docs.discard_and_reload(doc.id).unwrap();
+        f.finish(&id).await;
+        restores_or_refuses(&f, &path, before, new, "reload").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_when_git_would_now_write_the_commit_differently() {
+    let crlf = b"one\r\nold\r\n";
+    let new = b"one\nnew\n";
+    for case in ["eol attribute changed", "autocrlf switched off", "eol attribute without renormalize"] {
+        let f = Fixture::new();
+        let path = f.root.join("a");
+        if case == "autocrlf switched off" {
+            git(&f.root, &["config", "core.autocrlf", "true"]);
+        } else {
+            f.write(".gitattributes", "a text eol=crlf\n");
+        }
+        fs::write(&path, crlf).unwrap();
+        f.commit();
+        if case == "eol attribute without renormalize" {
+            f.write(".gitattributes", "a text eol=lf\n");
+            git(&f.root, &["commit", "-qm", "attributes", ".gitattributes"]);
+            assert_eq!(fs::read(&path).unwrap(), crlf);
+        }
+        let id = f.start().await;
+        match case {
+            "eol attribute changed" => drop(f.write(".gitattributes", "a text eol=lf\n")),
+            "autocrlf switched off" => git(&f.root, &["config", "core.autocrlf", "false"]),
+            _ => {}
+        }
+        fs::write(&path, new).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        let files = agent_review_files(&f.host, "main").await.unwrap();
+        let a: Vec<_> = files.into_iter().filter(|x| x.path.0 == path).collect();
+        assert_eq!(a.len(), 1, "{case}");
+        let _ = agent_review_undo_files(&f.host, "main", targets(&a)).await;
+        let after = fs::read(&path).unwrap();
+        assert!(after == crlf || after == new, "{case}: wrote {:?}", String::from_utf8_lossy(&after));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_of_a_file_taken_out_of_its_filter_mid_turn() {
+    let (f, path) = filtered();
+    let id = f.start().await;
+    f.write(".gitattributes", "");
+    fs::write(&path, "WORKING\nnew\n").unwrap();
+    f.notify(std::slice::from_ref(&path));
+    f.finish(&id).await;
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    let a: Vec<_> = files.into_iter().filter(|x| x.path.0 == path).collect();
+    assert_eq!(a.len(), 1);
+    let _ = agent_review_undo_files(&f.host, "main", targets(&a)).await;
+    let after = read(&path);
+    assert!(after == "WORKING\nold\n" || after == "WORKING\nnew\n", "wrote {after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_with_two_tasks() {
+    let (before, new) = (b"one\r\nold\r\n", b"one\nnew\n");
+    let (f, path) = committed(before);
+    let first = f.start().await;
+    // The older task converts the line endings: no change to review.
+    fs::write(&path, "one\nold\n").unwrap();
+    f.notify(std::slice::from_ref(&path));
+    fs::remove_file(f.tmp.path().join("started")).unwrap();
+    let second = agent_create(
+        &f.host,
+        "main",
+        NewAgentTask {
+            provider: "claude-acp".into(),
+            config: vec![AgentConfigChoice { id: "mode".into(), value: "acceptEdits".into() }],
+            prompt: AgentPrompt { text: "Edit".into(), ..Default::default() },
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    until(|| f.tmp.path().join("started").exists()).await;
+    fs::write(&path, new).unwrap();
+    f.notify(std::slice::from_ref(&path));
+    f.finish(&first).await;
+    f.finish(&second).await;
+    restores_or_refuses(&f, &path, before, new, "two tasks").await;
+}
+
+/// What people do every day must still be undone, to the byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_of_ordinary_files() {
+    for case in ["LF", "CRLF under autocrlf", "uncommitted", "second turn"] {
+        let f = Fixture::new();
+        let path = f.root.join("a");
+        let (before, new): (&[u8], &[u8]) = if case == "CRLF under autocrlf" {
+            git(&f.root, &["config", "core.autocrlf", "true"]);
+            (b"one\r\nold\r\n", b"one\r\nnew\r\n")
+        } else {
+            (b"one\nold\n", b"one\nnew\n")
+        };
+        fs::write(&path, if case == "uncommitted" { &b"committed\n"[..] } else { before }).unwrap();
+        f.commit();
+        fs::write(&path, before).unwrap();
+        if case == "second turn" {
+            steps(&f, &path, &[(b"one\ntry\n", 1)]).await;
+        }
+        steps(&f, &path, &[(new, 1)]).await;
+        let files = agent_review_files(&f.host, "main").await.unwrap();
+        agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(fs::read(&path).unwrap(), before, "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_after_a_turn_that_only_rewrote_the_format() {
+    let (before, new) = (b"one\r\nold\r\n", b"one\nnew\n");
+    let (f, path) = committed(before);
+    // Nothing to review: the same text with other line endings.
+    steps(&f, &path, &[(b"one\nold\n", 0)]).await;
+    steps(&f, &path, &[(new, 1)]).await;
+    restores_or_refuses(&f, &path, before, new, "format only, then a change").await;
+}
+
+/// Types at the top of `path` in the editor and saves it, as the user does.
+async fn user_saves(f: &Fixture, path: &Path) -> Vec<u8> {
+    let docs = f.host.project("main").unwrap().documents.clone();
+    let doc = docs.open(path).unwrap();
+    let change = TextChange { from: 0, to: 0, insert: "mine\n".into() };
+    docs.edit(doc.id, doc.version, ChangeSet { changes: vec![change] }).unwrap();
+    doc_save(&f.host, "main", doc.id).await.unwrap();
+    docs.close(doc.id);
+    fs::read(path).unwrap()
+}
+
+async fn undo_listed(f: &Fixture) -> bool {
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    assert_eq!(files.len(), 1);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.is_ok()
+}
+
+fn with_endings(text: &str, crlf: bool) -> Vec<u8> {
+    if crlf { text.replace('\n', "\r\n").into_bytes() } else { text.as_bytes().to_vec() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_of_what_the_user_saved_during_the_turn() {
+    for crlf in [false, true] {
+        let (f, path) = committed(&with_endings("one\nold\n", crlf));
+        let id = f.start().await;
+        let saved = user_saves(&f, &path).await;
+        assert_eq!(saved, with_endings("mine\none\nold\n", crlf));
+        fs::write(&path, with_endings("mine\none\nnew\n", crlf)).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        assert!(undo_listed(&f).await, "crlf: {crlf}");
+        assert_eq!(fs::read(&path).unwrap(), saved, "crlf: {crlf}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_of_a_save_another_program_wrote_over() {
+    // The agent keeps what the other program left, or brings the saved line endings back.
+    for agent_crlf in [false, true] {
+        let (f, path) = committed(b"one\r\nold\r\n");
+        let id = f.start().await;
+        user_saves(&f, &path).await;
+        fs::write(&path, "mine\none\nold\n").unwrap();
+        f.notify(std::slice::from_ref(&path));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let new = with_endings("mine\none\nnew\n", agent_crlf);
+        fs::write(&path, &new).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        assert!(!undo_listed(&f).await, "agent crlf: {agent_crlf}");
+        assert_eq!(fs::read(&path).unwrap(), new);
+    }
+}
+
+async fn keep_listed(f: &Fixture, hunk: Option<AgentReviewLines>) {
+    let file = agent_review_files(&f.host, "main").await.unwrap().remove(0);
+    let keep = AgentReviewKeep { path: file.path, revision: file.revision, hunk };
+    assert!(agent_review_keep(&f.host, "main", vec![keep]).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_of_what_the_user_kept_during_the_turn() {
+    for crlf in [false, true] {
+        let (f, path) = committed(&with_endings("one\nold\n", crlf));
+        let id = f.start().await;
+        let kept = with_endings("one\nkept\n", crlf);
+        fs::write(&path, &kept).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.count(1).await;
+        keep_listed(&f, None).await;
+        fs::write(&path, with_endings("one\nnew\n", crlf)).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        assert!(undo_listed(&f).await, "crlf: {crlf}");
+        assert_eq!(fs::read(&path).unwrap(), kept, "crlf: {crlf}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_origin_after_keeping_one_hunk() {
+    for (crlf, converted) in [(false, false), (true, false), (true, true)] {
+        let case = format!("crlf: {crlf}, converted: {converted}");
+        let (f, path) = committed(&with_endings("a\ngap\nb\n", crlf));
+        let id = f.start().await;
+        let written = crlf && !converted;
+        fs::write(&path, with_endings("A\ngap\nB\n", written)).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.count(1).await;
+        keep_listed(&f, Some(AgentReviewLines { start: 0, lines: 1 })).await;
+        let new = with_endings("A\ngap\nC\n", written);
+        fs::write(&path, &new).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        assert_eq!(undo_listed(&f).await, !converted, "{case}");
+        let expected = if converted { new } else { with_endings("A\ngap\nb\n", crlf) };
+        assert_eq!(fs::read(&path).unwrap(), expected, "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_buffer_closed_without_saving_leaves_nothing_in_the_queue() {
+    for mid_turn in [false, true] {
+        let (f, path) = committed(b"one\nold\n");
+        let id = f.start().await;
+        fs::write(&path, "one\nnew\n").unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.count(1).await;
+        if !mid_turn {
+            f.finish(&id).await;
+        }
+        let docs = f.host.project("main").unwrap().documents.clone();
+        let doc = docs.open(&path).unwrap();
+        let change = TextChange { from: 0, to: 0, insert: "typed\n".into() };
+        docs.edit(doc.id, doc.version, ChangeSet { changes: vec![change] }).unwrap();
+        agent_review_files(&f.host, "main").await.unwrap();
+        // Don't Save: nothing on disk changes, so no watcher says anything.
+        docs.close(doc.id);
+        if mid_turn {
+            f.finish(&id).await;
+        }
+        let shown = agent_review_hunks(&f.host, "main", path.clone()).await.unwrap();
+        assert_eq!(shown.text, "one\nnew\n", "mid-turn: {mid_turn}");
+        assert!(undo_listed(&f).await, "mid-turn: {mid_turn}");
+        assert_eq!(read(&path), "one\nold\n", "mid-turn: {mid_turn}");
+    }
 }

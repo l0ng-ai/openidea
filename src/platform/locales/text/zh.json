@@ -16057,6 +16057,7 @@
   "Couldn't undo the agent's changes": "无法撤销代理的更改",
   "An agent is working in this project: stop it to undo its changes": "此项目中有代理正在工作：请先停止它，再撤销其更改",
   "This change is no longer the same; review it again": "该更改已发生变化，请重新查看",
+  "The encoding, BOM or line endings changed, or the earlier text can't be read in full": "编码、BOM 或换行符已改变，或无法完整读取之前的文本",
   "The files go back to what they held before the agent. Your changes beside them stay.": "文件将恢复为代理修改前的内容。你在其他位置所做的修改会保留。",
   "These files the agent created will be deleted:": "将删除代理创建的以下文件：",
   "OpenIDEA does not know whether the agent made these files. They will be deleted too:": "OpenIDEA 无法确定这些文件是否由代理创建。它们也将被删除：",

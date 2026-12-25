@@ -9299,6 +9299,7 @@
   "Couldn't undo the agent's changes": "Couldn't undo the agent's changes",
   "An agent is working in this project: stop it to undo its changes": "An agent is working in this project: stop it to undo its changes",
   "This change is no longer the same; review it again": "This change is no longer the same; review it again",
+  "The encoding, BOM or line endings changed, or the earlier text can't be read in full": "The encoding, BOM or line endings changed, or the earlier text can't be read in full",
   "The files go back to what they held before the agent. Your changes beside them stay.": "The files go back to what they held before the agent. Your changes beside them stay.",
   "These files the agent created will be deleted:": "These files the agent created will be deleted:",
   "OpenIDEA does not know whether the agent made these files. They will be deleted too:": "OpenIDEA does not know whether the agent made these files. They will be deleted too:",

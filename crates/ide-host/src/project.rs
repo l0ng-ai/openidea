@@ -4538,6 +4538,12 @@ impl DocumentObserver for ReviewObserver {
         }
     }
 
+    fn closed(&self, _: ide_core::DocId, path: &Path) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_edit(path, ide_agent::review::Origin::Closed, "", "");
+        }
+    }
+
     fn saved(&self, _: ide_core::DocId, path: &Path, text: &str, _: &[u8]) {
         if let Some(agents) = self.0.upgrade() {
             agents.review_edit(path, ide_agent::review::Origin::Save, "", text);

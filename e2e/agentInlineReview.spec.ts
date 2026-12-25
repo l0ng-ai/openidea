@@ -29,7 +29,7 @@ async function review(page: Page, path: string, text: string, hunks: Hunk[]) {
       h.vcs_line_hunks = () => [
         { kind: "added", start: 0, lines: text.split("\n").length - 1, oldStart: 0, oldLines: 0, oldText: "" },
       ];
-      h.agent_review_hunks = () => ({ revision: 1, hunks });
+      h.agent_review_hunks = () => ({ path, revision: 1, hunks, text, exact: true });
       const service = "/src/workbench/contributions.ts";
       await (await import(/* @vite-ignore */ service)).editorService().openFile(path);
       const vcs = "/src/features/vcs/store.ts";
@@ -411,12 +411,16 @@ test("Keep and Undo leave the line the user works on where it is", async ({ work
   const top = async () => Math.round((await line.boundingBox())!.y);
   const before = await top();
 
-  await page.evaluate((hunks) => {
-    const h = window.__ipc.handlers;
-    h.agent_review_keep = () => [];
-    h.doc_autosave = () => true;
-    h.agent_review_hunks = () => ({ revision: 2, pending: false, hunks });
-  }, hunks.slice(1));
+  const text = lines.join("\n") + "\n";
+  await page.evaluate(
+    ({ hunks, text }) => {
+      const h = window.__ipc.handlers;
+      h.agent_review_keep = () => [];
+      h.doc_autosave = () => true;
+      h.agent_review_hunks = () => ({ path: "/dev/acme-api/scroll.txt", revision: 2, hunks, text, exact: true });
+    },
+    { hunks: hunks.slice(1), text },
+  );
   await editor.getByRole("button", { name: /^Keep/ }).first().click();
   await page.evaluate(async () => {
     const queue = "/src/features/agents/review/store.ts";
@@ -427,9 +431,13 @@ test("Keep and Undo leave the line the user works on where it is", async ({ work
   await expect(editor.getByRole("button", { name: /^Keep/ })).toHaveCount(2);
   await expect.poll(top).toBe(before);
 
-  await page.evaluate((hunks) => {
-    window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks });
-  }, hunks.slice(1));
+  await page.evaluate(
+    ({ hunks, text }) => {
+      const path = "/dev/acme-api/scroll.txt";
+      window.__ipc.handlers.agent_review_hunks = () => ({ path, revision: 2, hunks, text, exact: true });
+    },
+    { hunks: hunks.slice(1), text },
+  );
   await editor.getByRole("button", { name: /^Undo/ }).first().click();
   await expect(editor.locator(".cm-content > .cm-line", { hasText: "old 95 a" })).toHaveCount(1);
   // Three removed lines take the place of one, above the caret's line.
@@ -447,7 +455,15 @@ test("Undo takes back the agent's line and keeps what the user typed beside it",
   await page.keyboard.press("End");
   // The backend's next answers count the typed line.
   await page.evaluate((hunk) => {
-    window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks: [{ ...hunk, start: 2 }] });
+    const text = "one\ntyped by hand\nagent\nthree\n";
+    window.__ipc.handlers.agent_review_hunks = () => ({
+      path: "/dev/acme-api/manual.txt",
+      revision: 2,
+      pending: false,
+      hunks: [{ ...hunk, start: 2 }],
+      text,
+      exact: true,
+    });
     window.__ipc.handlers.doc_autosave = () => true;
   }, hunk);
   await page.keyboard.press("Enter");

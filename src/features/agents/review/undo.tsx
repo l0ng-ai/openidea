@@ -10,7 +10,7 @@ import { relativePath, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { holdingCaretLine, place, setReview, type ReviewHunk } from "./hunks";
-import { queuedFile, queuePath } from "./store";
+import { queuedFile } from "./store";
 import { agentWorking } from "./working";
 
 const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
@@ -36,13 +36,27 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
     await whenSynced(view);
     const { doc } = view.state;
     // What is pending now, not what was last drawn.
-    const answer = await call(commands.agentReviewHunks(queuePath(ctx.path)));
-    const fresh = answer.hunks.map((h) => place(h, doc));
+    // Asked by the buffer's own path, which it is saved by: a folder replaced by a link may
+    // lead it to another file by now.
+    const answer = await call(commands.agentReviewHunks(ctx.path));
+    const inPlace = answer.path === file.path;
+    // Hunks of another text than the buffer's would replace the wrong lines.
+    const same = inPlace && view.state.doc === doc && answer.text === doc.toString();
+    if (same && !answer.exact) {
+      warn(
+        "Couldn't undo the agent's changes",
+        tx("The encoding, BOM or line endings changed, or the earlier text can't be read in full"),
+      );
+      return;
+    }
+    const fresh = same ? answer.hunks.map((h) => place(h, doc)) : [];
     const chosen = hunk
-      ? fresh.filter((h) => h.from === hunk.from && h.to === hunk.to && h.oldText === hunk.oldText)
+      ? fresh.filter(
+          (h) => h.from === hunk.from && h.to === hunk.to && h.oldText === hunk.oldText && h.newText === hunk.newText,
+        )
       : fresh;
-    if (view.state.doc !== doc || answer.pending || !chosen.length) {
-      if (view.state.doc === doc) view.dispatch({ effects: setReview.of(answer) });
+    if (answer.pending || !chosen.length) {
+      if (same) view.dispatch({ effects: setReview.of(answer) });
       warn("This change is no longer the same; review it again");
       return;
     }

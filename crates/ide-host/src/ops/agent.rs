@@ -1121,6 +1121,7 @@ pub async fn agent_review_undo_files(
         }
         let paths: Vec<&std::path::Path> = plan.iter().map(|file| file.path.as_path()).collect();
         project.record_before_refactoring(&paths, "Undo agent changes");
+        project.agents.review_check_paths(&plan)?;
         let id = project.documents.apply_workspace_edit_quietly(&edit)?;
         project.agents.review_undone(&plan);
         Ok(id)

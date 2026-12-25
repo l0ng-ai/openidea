@@ -5138,7 +5138,9 @@ impl AgentManager {
         let pending = task.permissions.lock().remove(&permission);
         match pending {
             Some(request) => {
-                if matches!(option.as_deref(), Some("plan-accept-edits" | "plan-default")) {
+                if matches!(option.as_deref(), Some("plan-accept-edits" | "plan-default"))
+                    && self.shared.review_option()
+                {
                     let mut next = task.state.lock().snapshot();
                     if next.provider == "claude" {
                         let mode =
@@ -7250,12 +7252,15 @@ impl AgentManager {
         self.shared.mcp_session_nonces.lock().clear();
         self.shared.swarm_mcp.clear();
         self.detach_sinks();
+        self.shared.review_distrust();
+        // Read before the agents stop: stopping one forgets its background commands.
+        let under_way = self.shared.review_under_way();
         for task in tasks {
             task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
-        self.shared.save_review();
+        self.shared.review_finish(under_way);
     }
 }
 

@@ -439,7 +439,7 @@ export const intellijMacos: Record<string, string[]> = {
   // The agent's change at the caret (keyWhen).
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": ["Alt+Shift+K"],
-  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.keepFile": [],
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],

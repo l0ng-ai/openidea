@@ -51,8 +51,21 @@ const file = (over: Partial<AgentReviewFile> = {}): AgentReviewFile => ({
 let view: EditorView;
 const ctx = { doc: 3, path: PATH, language: "typescript", uiMode: null, readOnly: false };
 
+/** The backend's answer for the text the buffer holds when asked. */
+function answers(revision: number, hunks = HUNKS, over: Partial<AgentReviewHunks> = {}) {
+  backend.agentReviewHunks.mockImplementation(async () => ({
+    revision,
+    pending: false,
+    path: PATH,
+    text: view.state.doc.toString(),
+    exact: true,
+    hunks,
+    ...over,
+  }));
+}
+
 async function open(dirty = false) {
-  backend.agentReviewHunks.mockResolvedValue({ revision: 7, pending: false, hunks: HUNKS });
+  answers(7);
   useDocMeta.setState({ [PATH]: { dirty } as never });
   view = new EditorView({ doc: AGENT, extensions: [history(), reviewExtension(ctx)], parent: document.body });
   receiveReview([file()]);
@@ -87,17 +100,54 @@ describe("Undo of a hunk in the editor", () => {
 
   it("removes the user's edit inside the hunk and keeps the one beside it", async () => {
     await open(true);
-    backend.agentReviewHunks.mockResolvedValue({
-      revision: 8,
-      pending: false,
-      hunks: [HUNKS[0]!, HUNKS[1]!],
-    });
+    answers(8);
     view.dispatch({ changes: { from: view.state.doc.line(2).to, insert: " mine" } });
     view.dispatch({ changes: { from: view.state.doc.line(5).to, insert: " also mine" } });
+    await vi.advanceTimersByTimeAsync(400);
     await undoInEditor(view, ctx, reviewHunks(view.state)[0]);
     expect(text()).toBe("one\ntwo\nthree\nagent four\nfive also mine\n");
     // The buffer had unsaved changes: saving it is the user's to do.
     expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing over a hunk whose new text it has not shown", async () => {
+    await open();
+    const [first] = reviewHunks(view.state);
+    // Reloaded with another version; the hunks are not asked for again yet.
+    view.dispatch({ changes: { from: 4, to: 13, insert: "AGENT TWO" } });
+    await undoInEditor(view, ctx, first);
+    expect(text()).toContain("AGENT TWO");
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["was computed for another text", { text: `typed\n${AGENT}` }],
+    ["cannot put the file back exactly", { exact: false }],
+  ])("writes nothing when the answer %s", async (_, over) => {
+    await open();
+    answers(7, HUNKS, over);
+    await undoInEditor(view, ctx, reviewHunks(view.state)[0]);
+    await undoInEditor(view, ctx);
+    expect(text()).toBe(AGENT);
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing through a path that leads to another file by now", async () => {
+    await open();
+    // A folder above was replaced by a link: the path leads to another queued file now.
+    answers(7, HUNKS, { path: "/elsewhere/a.ts" });
+    await undoInEditor(view, ctx);
+    expect(text()).toBe(AGENT);
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("undoes a file of a folder above the project, where paths cannot be resolved", async () => {
+    // As the backend answers in a project that is a folder of its repository.
+    backend.fsCanonicalize.mockRejectedValue({ kind: "invalidInput", message: "outside the project" });
+    await open();
+    await undoInEditor(view, ctx);
+    expect(text()).toBe(BASE);
+    expect(backend.docAutosave).toHaveBeenCalledWith(3);
   });
 
   it("undoes the whole file in one step that Cmd/Ctrl+Z takes back", async () => {
@@ -111,9 +161,9 @@ describe("Undo of a hunk in the editor", () => {
   it("writes nothing when the hunk has moved on, waits for its author, or an agent works", async () => {
     await open();
     const [first] = reviewHunks(view.state);
-    backend.agentReviewHunks.mockResolvedValue({ revision: 9, pending: false, hunks: [HUNKS[1]!] });
+    answers(9, [HUNKS[1]!]);
     await undoInEditor(view, ctx, first);
-    backend.agentReviewHunks.mockResolvedValue({ revision: 9, pending: true, hunks: HUNKS });
+    answers(9, HUNKS, { pending: true });
     await undoInEditor(view, ctx);
     working.value = true;
     await undoInEditor(view, ctx);

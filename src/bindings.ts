@@ -6286,8 +6286,14 @@ export type AgentReviewFile = {
 };
 
 export type AgentReviewHunks = {
+	/**  The queued file the asked path leads to now. */
+	path: IpcPath,
 	revision: number,
 	pending: boolean,
+	/**  The text `hunks` were computed from. */
+	text: string,
+	/**  Whether Undo can put back the file as it was before the agent, byte for byte. */
+	exact: boolean,
 	hunks: LineHunk[],
 };
 
