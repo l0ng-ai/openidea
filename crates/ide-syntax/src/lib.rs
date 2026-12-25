@@ -25,6 +25,8 @@ mod lines;
 mod locals;
 mod makefile;
 mod nodes;
+mod ruby_blocks;
+mod ruby_conditions;
 mod tree;
 mod types;
 mod xml_comments;
@@ -314,6 +316,27 @@ impl StructureService {
             None => self.cache.syntax().selection_ranges(snap.language, snap.text, offset),
         };
         Ok(ranges)
+    }
+
+    /// The code at `pos` written the other way: a statement with the opposite keyword where that
+    /// reads better (Ruby's `if !a` / `unless a`), a Ruby block with `do … end` or braces. `None`
+    /// where there is nothing to rewrite and for other languages.
+    pub fn rewrite_at(
+        &self,
+        snap: &Snapshot,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> StructureResult<Option<SyntaxRewrite>> {
+        self.run(snap, cancel, |cx| match cx.grammar {
+            "ruby" => {
+                let block = ruby_blocks::rewrite_at(cx, pos, |text, check| {
+                    let cancelled = || cancel.is_cancelled();
+                    Ok(self.cache.syntax().with_parsed(snap.language, text, &cancelled, |p| check(p.tree))?)
+                })?;
+                if block.is_some() { Ok(block) } else { ruby_conditions::rewrite_at(cx, pos) }
+            }
+            _ => Ok(None),
+        })
     }
 
     /// Whether `language` is an HTML container without a grammar of its own

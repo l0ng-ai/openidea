@@ -58,7 +58,7 @@ import org.eclipse.aether.resolution.DependencyRequest;
 import org.eclipse.aether.resolution.DependencyResult;
 
 /**
- * Redirects resources into the IDE's Java build outputs. The prepare run also records how
+ * Sets the Maven session up for the IDE's Java build. The prepare run also records how
  * each project compiles, after {@code process-resources} and the resources plugin's
  * {@code testResources} goal. Generated sources exist and nothing is compiled. Test source
  * generators run after {@code compile} in Maven's lifecycle, so they don't run here.
@@ -114,9 +114,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     /**
-     * With {@code -Dopenidea.build.output=<dir>}, every project's classes and resources go to
-     * {@code <dir>/<groupId>.<artifactId>/classes} (and {@code test-classes}): the IDE's outputs,
-     * apart from what a terminal build or the language server writes to {@code target}.
+     * {@code -Dopenidea.build.output=<dir>} marks a run of the IDE's Java build. It writes to the
+     * projects' own output folders, as Maven does. A project whose folders the IDE can't keep up to
+     * date by itself ({@link #separateOutputs}) gets {@code <dir>/<groupId>.<artifactId>/classes}
+     * and {@code test-classes} instead.
      */
     @Override public void afterProjectsRead(MavenSession session) {
         String output = session.getUserProperties().getProperty("openidea.build.output");
@@ -133,15 +134,63 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
         }
         boolean overwrite = Boolean.parseBoolean(session.getUserProperties().getProperty("maven.resources.overwrite"));
+        // Of every project, not the selected ones: a run for some of them must agree with the others.
+        Set<File> separate = separateOutputs(session.getAllProjects());
         for (MavenProject project : session.getProjects()) {
             if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
             if (overwrite) configureResourceOverwrite(project);
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
             relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
+            if (!separate.contains(project.getBasedir())) continue;
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
         }
+    }
+
+    /**
+     * The folders of the projects that don't get to write their own output folders: another source
+     * set writes the same folder or one inside it, so each would remove the other's classes; the
+     * folder holds the project itself or its sources; or the project has an Eclipse
+     * {@code .project} file, and the language server compiles into the folder in the background.
+     */
+    private static Set<File> separateOutputs(List<MavenProject> projects) {
+        Map<Path, List<File>> outputs = new HashMap<>();
+        for (MavenProject project : projects) {
+            for (String output : outputs(project))
+                outputs.computeIfAbsent(path(output), p -> new ArrayList<>()).add(project.getBasedir());
+        }
+        Set<File> separate = new HashSet<>();
+        for (Map.Entry<Path, List<File>> output : outputs.entrySet()) {
+            if (output.getValue().size() > 1) separate.addAll(output.getValue());
+            for (Path parent = output.getKey().getParent(); parent != null; parent = parent.getParent()) {
+                List<File> outer = outputs.get(parent);
+                if (outer == null) continue;
+                separate.addAll(outer);
+                separate.addAll(output.getValue());
+            }
+        }
+        for (MavenProject project : projects) {
+            List<String> inputs = new ArrayList<>(project.getCompileSourceRoots());
+            inputs.addAll(project.getTestCompileSourceRoots());
+            inputs.add(project.getBasedir().getPath());
+            for (Resource resource : project.getResources()) inputs.add(resource.getDirectory());
+            for (Resource resource : project.getTestResources()) inputs.add(resource.getDirectory());
+            boolean holdsInputs = false;
+            for (String output : outputs(project))
+                for (String input : inputs)
+                    holdsInputs |= input != null && path(input).startsWith(path(output));
+            if (holdsInputs || new File(project.getBasedir(), ".project").exists()) separate.add(project.getBasedir());
+        }
+        return separate;
+    }
+
+    private static List<String> outputs(MavenProject project) {
+        return Arrays.asList(project.getBuild().getOutputDirectory(), project.getBuild().getTestOutputDirectory());
+    }
+
+    private static Path path(String file) {
+        return new File(file).toPath().normalize();
     }
 
     private static void supplyResourcesVersion(MavenProject project, String version) {
@@ -179,7 +228,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those
-    // targets relative so the resources plugin follows the redirected output directory.
+    // targets relative so the resources plugin follows an output directory that is redirected.
     private static void relativizeTargets(List<Resource> resources, String output) {
         Path root = new File(output).toPath().normalize();
         for (Resource resource : resources) {

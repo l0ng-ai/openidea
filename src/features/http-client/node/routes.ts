@@ -2127,48 +2127,61 @@ function joinPath(prefix: string, rule: string): string {
   return `${p.startsWith("/") ? p : `/${p}`}/${r}`;
 }
 
+/** The offset after the `(…)` or `{…}` group at `from`, or `from` when there is none or it isn't closed. */
+function groupEnd(text: string, from: number): number {
+  const open = text[from];
+  if (open !== "(" && open !== "{") return from;
+  const close = open === "(" ? ")" : "}";
+  let depth = 0;
+  for (let k = from; k < text.length; k++) {
+    if (text[k] === "\\") k++;
+    else if (text[k] === open) depth++;
+    else if (text[k] === close && --depth === 0) return k + 1;
+  }
+  return from;
+}
+
 /**
  * Normalizes Node.js path parameters to `{name}`:
  * - `:id`, `:id?`, `:id+`, `:id*` → `{id}`
  * - Express / Koa / Fastify regex `:id(\d+)` and Hono `:id{[0-9]+}` → `{id}`
  * - Express v5 / NestJS 11 named wildcard `*splat` → `{splat}` and optional `{/:id}` → `/{id}`
+ * - Several parameters in one segment, `:from-:to` → `{from}-{to}`; in Hono a parameter is a whole segment and its
+ *   name may contain `-`, so `:user-id` → `{user-id}`
  * - Unnamed wildcard `*` stays `*`; literal RPC colons like `/items:batchGet` stay intact.
  */
-export function normalizePath(path: string): string {
+export function normalizePath(path: string, framework?: NodeFramework): string {
+  const hono = framework === "Hono";
   // Express v5 optional segment `{/:id}` → `/:id`.
   const expanded = path.replace(/\{\/([^}]+)\}/g, "/$1");
+  const paramName = hono ? /^:([A-Za-z_][\w-]*)/ : /^:([A-Za-z_]\w*)/;
+  // A colon after a word or another parameter is an RPC verb, after `:` or `\` an escaped one.
+  const beforeParam = hono ? /\// : /[^\w:\\(){}?+*]/;
   let out = "";
   let i = 0;
+  // Whether the current segment has a parameter already.
+  let inParamSegment = false;
   while (i < expanded.length) {
     const ch = expanded[i]!;
-    if (ch === ":" && (i === 0 || expanded[i - 1] === "/")) {
-      const m = /^:([A-Za-z_][\w-]*)/.exec(expanded.slice(i));
+    if (ch === "/") inParamSegment = false;
+    if (ch === ":" && (i === 0 || beforeParam.test(expanded[i - 1]!))) {
+      const m = paramName.exec(expanded.slice(i));
       if (m) {
         out += `{${m[1]!}}`;
-        i += m[0].length;
-        if (i < expanded.length && (expanded[i] === "(" || expanded[i] === "{")) {
-          const open = expanded[i]!;
-          const close = open === "(" ? ")" : "}";
-          let depth = 0;
-          let k = i;
-          while (k < expanded.length) {
-            if (expanded[k] === "\\" && k + 1 < expanded.length) {
-              k += 2;
-              continue;
-            }
-            if (expanded[k] === open) depth++;
-            else if (expanded[k] === close) {
-              depth--;
-              if (depth === 0) {
-                k++;
-                break;
-              }
-            }
-            k++;
-          }
-          if (depth === 0) i = k;
-        }
+        inParamSegment = true;
+        i = groupEnd(expanded, i + m[0].length);
         if (i < expanded.length && (expanded[i] === "?" || expanded[i] === "+" || expanded[i] === "*")) i++;
+        continue;
+      }
+    }
+    if (!hono && (ch === "(" || ch === "{") && expanded[i - 1] !== "\\") {
+      const end = groupEnd(expanded, i);
+      if (end > i) {
+        // After a parameter, an unnamed regex is a wildcard and an optional part is left out; elsewhere they stay as written.
+        if (!inParamSegment) out += expanded.slice(i, end);
+        else if (ch === "(") out += "*";
+        i = end;
+        if (inParamSegment && /[?+*]/.test(expanded[i] ?? "")) i++;
         continue;
       }
     }
@@ -3494,7 +3507,7 @@ export function routesOf(files: readonly NodeFile[]): NodeRoute[] {
     for (const prefix of new Set(fullPrefixes(r.target, new Set()))) {
       if (prefix === null) continue;
       for (const path of r.paths) {
-        const url = normalizePath(joinPath(prefix, path));
+        const url = normalizePath(joinPath(prefix, path), r.framework);
         for (const method of r.methods) {
           routes.push({
             framework: r.framework,

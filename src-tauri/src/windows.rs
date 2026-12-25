@@ -2771,6 +2771,13 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     if let Err(e) = place_over_parent(&window, &parent) {
         tracing::warn!("cannot place {} window: {e}", aux.kind.name());
     }
+    // After placement, which works on the restored frame.
+    #[cfg(target_os = "windows")]
+    if geometry.maximized
+        && let Err(e) = window.maximize()
+    {
+        tracing::warn!("cannot maximize {} window: {e}", aux.kind.name());
+    }
     #[cfg(not(target_os = "linux"))]
     track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     focus(&window);
@@ -3359,7 +3366,7 @@ fn workbench_navigation(dev_origin: Option<&str>, next: &tauri::Url) -> bool {
 }
 
 fn tool_window_navigation(page: &tauri::Url, next: &tauri::Url) -> bool {
-    if next.as_str() == "about:blank" {
+    if matches!(next.as_str(), "about:blank" | "about:srcdoc") {
         return true;
     }
     let mut target = next.clone();
@@ -3748,6 +3755,7 @@ mod tests {
         let allowed = |url| tool_window_navigation(&page, &tauri::Url::parse(url).unwrap());
         for url in [
             "about:blank",
+            "about:srcdoc",
             "tauri://localhost/tool-window.html",
             "tauri://localhost/tool-window.html#float-42",
             "openidea-plugin://localhost/.frame",

@@ -186,6 +186,315 @@ describe("scala: ScalaTest through sbt", () => {
   });
 });
 
+// Real sbt 1.11.7 output of ScalaTest 3.2.19 specs with scopes, library frames trimmed.
+const funSpec = `[info] AccountSpec:
+[info] Account
+[info] + scope info 
+[info] - opens
+[info]   when overdrawn
+[info]   + inner info 
+[info]   - rejects *** FAILED ***
+[info]     java.lang.RuntimeException: boom
+[info] raw line
+[info]   raw indented
+[info]     at calc.AccountSpec.$anonfun$new$4(More.scala:10)
+[info]     ...
+[info]     twice
+[info]     - closes *** FAILED ***
+[info]       org.scalatest.exceptions.TestFailedException was thrown. (More.scala:11)
+[info]     +
+[info]     - adds
+[info] - fails before scope *** FAILED ***
+[info]   org.scalatest.exceptions.TestFailedException was thrown. (More.scala:14)
+[info]   later
+[info]   - works
+[info]   empty
+[info] Ledger
+[info]   when new
+[info]   - is blank
+`;
+
+const wordSpec = `[info] ListSpec:
+[info] A list
+[info]   when empty
+[info]   - should have size 0 *** FAILED ***
+[info]     org.scalatest.exceptions.TestFailedException was thrown. (More.scala:21)
+[info]     + a note 
+[info]   - should be ignored !!! IGNORED !!!
+[info]   - should be pending (pending)
+[info]   - should be canceled !!! CANCELED !!!
+[info]     no db (All.scala:19)
+[info] A map
+[info]   when empty
+[info]   - should have size 0
+[info] Run completed in 212 milliseconds.
+`;
+
+/** Every test's path and status, in tree order. */
+function tests(r: TestResults): string[] {
+  const visit = (n: TestResults["roots"][number]): string[] =>
+    n.children.length ? n.children.flatMap(visit) : [`${n.path.join(" > ")}: ${n.own}`];
+  return r.roots.flatMap(visit);
+}
+
+describe("scala: ScalaTest scopes", () => {
+  it("puts tests under their nested scopes", () => {
+    expect(tests(results(createTestParser(sbtCfg), funSpec))).toEqual([
+      "AccountSpec > Account > opens: passed",
+      "AccountSpec > Account > when overdrawn > rejects: failed",
+      "AccountSpec > Account > when overdrawn > twice > closes: failed",
+      "AccountSpec > Account > when overdrawn > + > adds: passed",
+      "AccountSpec > Account > fails before scope: failed",
+      "AccountSpec > Account > later > works: passed",
+      "AccountSpec > Ledger > when new > is blank: passed",
+    ]);
+  });
+
+  it("keeps tests of the same name in different scopes apart", () => {
+    expect(tests(results(createTestParser(sbtCfg), wordSpec))).toEqual([
+      "ListSpec > A list > when empty > should have size 0: failed",
+      "ListSpec > A list > when empty > should be ignored: skipped",
+      "ListSpec > A list > when empty > should be pending: skipped",
+      "ListSpec > A list > when empty > should be canceled: skipped",
+      "ListSpec > A map > when empty > should have size 0: passed",
+    ]);
+  });
+
+  it("starts each suite without the scopes of the one before", () => {
+    const r = results(createTestParser(sbtCfg), `${funSpec}[info] CalcSpec:\n[info] - adds`);
+    expect(leaf(r, "CalcSpec", "adds")?.own).toBe("passed");
+  });
+
+  it("keeps the names of the next scopes out of a failure's output", () => {
+    const r = results(createTestParser(sbtCfg), funSpec);
+    const rejects = leaf(r, "AccountSpec", "Account", "when overdrawn", "rejects")!;
+    expect(rejects.output).toEqual([
+      "    java.lang.RuntimeException: boom",
+      "raw line",
+      "  raw indented",
+      "    at calc.AccountSpec.$anonfun$new$4(More.scala:10)",
+      "    ...",
+    ]);
+    expect(rejects.location).toMatchObject({ path: "calc/More.scala", line: 10 });
+    const closes = leaf(r, "AccountSpec", "Account", "when overdrawn", "twice", "closes")!;
+    expect(closes.output).toEqual(["      org.scalatest.exceptions.TestFailedException was thrown. (More.scala:11)"]);
+    expect(closes.location).toEqual({ path: "More.scala", line: 11, resolve: "name" });
+    expect(leaf(r, "AccountSpec", "Account", "fails before scope")!.output).toHaveLength(1);
+  });
+
+  it("keeps a note printed after the failure", () => {
+    const r = results(createTestParser(sbtCfg), wordSpec);
+    expect(leaf(r, "ListSpec", "A list", "when empty", "should have size 0")!.output).toEqual([
+      "    org.scalatest.exceptions.TestFailedException was thrown. (More.scala:21)",
+      "    + a note ",
+    ]);
+  });
+
+  it("reads a list in a failure's message as the message", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] ReportSpec:
+[info] Report
+[info] - lists *** FAILED ***
+[info]   Missing:
+[info]   - apples
+[info]   - pears (More.scala:26)
+[info]   inner
+[info]   - works`,
+    );
+    expect(tests(r)).toEqual(["ReportSpec > Report > lists: failed", "ReportSpec > Report > inner > works: passed"]);
+    const lists = leaf(r, "ReportSpec", "Report", "lists")!;
+    expect(lists.output).toEqual(["  Missing:", "  - apples", "  - pears (More.scala:26)"]);
+    expect(lists.location).toEqual({ path: "More.scala", line: 26, resolve: "name" });
+  });
+
+  it("reads every message to its end", () => {
+    // Real output: an exception's message keeps its own indentation, a cause has a message too.
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] RevSpec:
+[info] Outer
+[info]   in
+[info]   - cause list *** FAILED ***
+[info]     java.lang.RuntimeException: top
+[info]     at calc.RevSpec.$anonfun$new$6(Rev.scala:14)
+[info]     ...
+[info]     Cause: java.lang.RuntimeException: Missing:
+[info]     - apples
+[info]     at calc.RevSpec.$anonfun$new$6(Rev.scala:14)
+[info]     ...
+[info]   - cancel list !!! CANCELED !!!
+[info]     Missing:
+[info]     - apples
+[info]     - pears (Rev.scala:15)
+[info]   - blank *** FAILED ***
+[info]     a
+[info]     
+[info]     at index 2:
+[info]     - b (Rev.scala:17)
+[info]   - raw list *** FAILED ***
+[info]     java.lang.RuntimeException: a
+[info] 
+[info] - b
+[info]     at calc.RevSpec.$anonfun$new$10(Rev.scala:18)
+[info]     ...
+[info]   - ok`,
+    );
+    expect(tests(r)).toEqual([
+      "RevSpec > Outer > in > cause list: failed",
+      "RevSpec > Outer > in > cancel list: skipped",
+      "RevSpec > Outer > in > blank: failed",
+      "RevSpec > Outer > in > raw list: failed",
+      "RevSpec > Outer > in > ok: passed",
+      // A line of the message that looks just like a test of the outer scope.
+      "RevSpec > Outer > b: passed",
+    ]);
+    expect(leaf(r, "RevSpec", "Outer", "in", "cause list")!.output).toHaveLength(7);
+    const blank = leaf(r, "RevSpec", "Outer", "in", "blank")!;
+    expect(blank.output).toEqual(["    a", "    ", "    at index 2:", "    - b (Rev.scala:17)"]);
+    expect(blank.location).toEqual({ path: "Rev.scala", line: 17, resolve: "name" });
+  });
+
+  it("keeps the failure's own place when a test logs a stack", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] ASpec:
+[info] - a *** FAILED ***
+[info]   1 did not equal 2 (ASpec.scala:3)
+java.lang.RuntimeException: logged
+    at calc.Svc.run(Svc.scala:40)
+[info] - b`,
+    );
+    expect(leaf(r, "ASpec", "a")!.location).toEqual({ path: "ASpec.scala", line: 3, resolve: "name" });
+    expect(leaf(r, "ASpec", "b")?.own).toBe("passed");
+  });
+
+  it("reads notes of several lines, and takes no blank line for a scope", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] NoteSpec:
+[info] Outer
+[info] + one
+[info] two
+[info]   three 
+[info] - noted
+[info]   + t1
+[info] t2 
+[info]   in
+[info]   + in one
+[info] in two 
+[info]   - ok
+[info] 
+[info] - last
+[info]   Cause: unknown
+[info]   - scoped`,
+    );
+    expect(tests(r)).toEqual([
+      "NoteSpec > Outer > noted: passed",
+      "NoteSpec > Outer > in > ok: passed",
+      "NoteSpec > Outer > last: passed",
+      "NoteSpec > Outer > Cause: unknown > scoped: passed",
+    ]);
+  });
+
+  it.each([
+    ["a scope without tests before a test", ["B", "- b1", "A", "  empty", "- t"], ["B > b1", "A > t"]],
+    ["a scope without tests before a scope", ["A", "  empty", "    deeper", "  in", "  - t"], ["A > in > t"]],
+    ["a markup in a test", ["A", "- a", "  + *mark*", "  in", "  - t"], ["A > a", "A > in > t"]],
+    ["a scope named like a note", ["A", "  in", "  - a", "  + op", "  - t"], ["A > in > a", "A > + op > t"]],
+    ["an application's log", ["A", "application - Started", "- t"], ["A > t"]],
+    ["a scope named +", ["A", "  +", "  - t"], ["A > + > t"]],
+  ])("finds the scopes after %s", (_, lines, expected) => {
+    const r = results(createTestParser(sbtCfg), ["S:", ...lines].map((l) => `[info] ${l}`).join("\n"));
+    expect(tests(r)).toEqual(expected.map((path) => `S > ${path}: passed`));
+  });
+
+  it("finds a scope named like a cause after a failure with a stack", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] ASpec:
+[info] Outer
+[info] - a *** FAILED ***
+[info]   java.lang.RuntimeException: x
+[info]   at calc.A.b(A.scala:3)
+[info]   ...
+[info] - ok
+[info]   Cause: unknown
+[info]   - scoped`,
+    );
+    expect(tests(r)).toEqual([
+      "ASpec > Outer > a: failed",
+      "ASpec > Outer > ok: passed",
+      "ASpec > Outer > Cause: unknown > scoped: passed",
+    ]);
+  });
+
+  it("reads a list in a property check's message as the message", () => {
+    // The place comes first here, the message after it.
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] TableSpec:
+[info] - table *** FAILED ***
+[info]   TestFailedException was thrown during property evaluation. (Проверка.scala:44)
+[info]     Message: Missing:
+[info]   - apples
+[info]     - pears
+[info]     Location: (Проверка.scala:45)
+[info] - next`,
+    );
+    expect(tests(r)).toEqual(["TableSpec > table: failed", "TableSpec > next: passed"]);
+    const table = leaf(r, "TableSpec", "table")!;
+    expect(table.output).toEqual([
+      "  TestFailedException was thrown during property evaluation. (Проверка.scala:44)",
+      "    Message: Missing:",
+      "  - apples",
+      "    - pears",
+      "    Location: (Проверка.scala:45)",
+    ]);
+    expect(table.location).toEqual({ path: "Проверка.scala", line: 44, resolve: "name" });
+  });
+
+  it("finds the scope after a failure without a stack", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] LoopSpec:
+[info] Retry
+[info] - a *** FAILED ***
+[info]   calc.LoopSpec$$anon$1: x
+[info]   ...
+[info]   deep
+[info]   - b`,
+    );
+    expect(tests(r)).toEqual(["LoopSpec > Retry > a: failed", "LoopSpec > Retry > deep > b: passed"]);
+  });
+
+  it("keeps the details of a failure the run stops at", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] LoopSpec:
+[info] Retry
+[info] - a *** FAILED ***
+[info]   1 did not equal 2 (More.scala:3)`,
+    );
+    const failed = leaf(r, "LoopSpec", "Retry", "a")!;
+    expect(failed.output).toEqual(["  1 did not equal 2 (More.scala:3)"]);
+    expect(failed.location?.line).toBe(3);
+  });
+
+  it("ignores what tests print between a scope and its tests", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] LoopSpec:
+[info] Retry
+  - printed
+[info]   deep
+- printed
+[info]   - b`,
+    );
+    expect(tests(r)).toEqual(["LoopSpec > Retry > deep > b: passed"]);
+  });
+});
+
 describe("scala: MUnit through sbt", () => {
   it("builds a suite with its failed and ignored tests", () => {
     const r = results(createTestParser(sbtCfg), mUnitOnly);

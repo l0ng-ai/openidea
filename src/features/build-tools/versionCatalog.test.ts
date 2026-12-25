@@ -309,6 +309,43 @@ describe("catalogs declared in settings", () => {
     ]);
   });
 
+  it("names a catalog after the property a Kotlin delegate declares", () => {
+    const settings = `dependencyResolutionManagement {
+      versionCatalogs {
+        val tools by creating { from(files("gradle/deps.toml")) }
+        val testing by registering {
+          from(files("gradle/testing.toml"))
+        }
+        val typed: VersionCatalogBuilder by creating { from(files("gradle/typed.toml")) }
+        val lazy: NamedDomainObjectProvider<VersionCatalogBuilder> by registering { from("com.acme:catalog:1.0") }
+        val libs by getting { from(files("gradle/main.toml")) }
+        val shared by existing { from(files("gradle/shared.toml")) }
+      }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "gradle/deps.toml" },
+      { name: "testing", file: "gradle/testing.toml" },
+      { name: "typed", file: "gradle/typed.toml" },
+      { name: "lazy", artifact: "com.acme:catalog:1.0" },
+      { name: "libs", file: "gradle/main.toml" },
+      { name: "shared", file: "gradle/shared.toml" },
+    ]);
+  });
+
+  it("keeps a delegate without a block apart from the catalog after it", () => {
+    const settings = `versionCatalogs {
+      val empty by creating
+      val tools by creating { from(files("tools.toml")) }
+      val other = create("named") { from(files("named.toml")) }
+      creating { from(files("groovy.toml")) }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "tools.toml" },
+      { name: "named", file: "named.toml" },
+      { name: "creating", file: "groovy.toml" },
+    ]);
+  });
+
   it("reads direct file and published imports alongside catalog blocks", () => {
     const settings = `dependencyResolutionManagement {
       versionCatalogs.create("tools") { from(files("gradle/deps.toml")) }
@@ -319,6 +356,49 @@ describe("catalogs declared in settings", () => {
       { name: "tools", file: "gradle/deps.toml" },
       { name: "common", file: "gradle/common.toml" },
       { name: "platformLibs", artifact: "com.acme:platform-catalog:1.4.0" },
+    ]);
+  });
+
+  // Gradle 9.9.4 creates the catalog for each of these.
+  it.each([
+    ["register", 'versionCatalogs.register("tools") { from(files("deps.toml")) }'],
+    ["maybeCreate", 'versionCatalogs.maybeCreate("tools").from(files("deps.toml"))'],
+    ["a lambda argument", 'versionCatalogs.create("tools", { from(files("deps.toml")) })'],
+    ["a lambda argument in the block", 'versionCatalogs { create("tools", { from(files("deps.toml")) }) }'],
+    ["a Groovy command", "versionCatalogs.create 'tools', { from files('deps.toml') }"],
+    ["a Groovy command in the block", "versionCatalogs { register 'tools', { from files('deps.toml') } }"],
+    ["a chained from", 'versionCatalogs.create("tools").from(files("deps.toml"))'],
+    ["a chained from in the block", 'versionCatalogs { create("tools").from(files("deps.toml")) }'],
+    ["a delegate", 'val tools by versionCatalogs.creating { from(files("deps.toml")) }'],
+    ["a typed delegate", 'val tools: VersionCatalogBuilder by versionCatalogs.creating { from(files("deps.toml")) }'],
+  ])("reads a catalog declared with %s", (_, declaration) => {
+    const settings = `dependencyResolutionManagement {
+      ${declaration}
+      versionCatalogs { create("next") { from(files("next.toml")) } }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+  });
+
+  it("keeps a chained computed import apart from the catalog after it", () => {
+    const settings = `versionCatalogs {
+      create("computed").from(files(path))
+      create("tools").from(files("deps.toml"))
+    }
+    val other by configurations.creating { from(files("bad.toml")) }`;
+    expect(declaredCatalogs(settings)).toEqual([{ name: "tools", file: "deps.toml" }]);
+  });
+
+  it("reads the catalog after a chained from that isn't closed yet", () => {
+    const next = 'create("next") { from(files("next.toml")) }';
+    expect(declaredCatalogs(`versionCatalogs { create("tools").from(files("deps.toml")\n${next} }`)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+    expect(declaredCatalogs(`versionCatalogs.create("tools").from(\nversionCatalogs { ${next} }`)).toEqual([
+      { name: "next", file: "next.toml" },
     ]);
   });
 
@@ -536,8 +616,10 @@ describe("in the editor", () => {
 
   it("does nothing for files that aren't Gradle's", () => {
     const ctx = (path: string) => ({ path, virtual: false }) as unknown as EditorDocContext;
-    for (const path of ["/p/src/App.kt", "/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
+    for (const path of ["/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
       expect(versionCatalogExtension(ctx(path))).toEqual([]);
+    const app = 'class App { val x = repo.findVersion("kotlin") }';
+    expect(hoverAt(editor("/p/src/App.kt", app), app.indexOf("kotlin"))).toBeNull();
     const unrelated = editor("/p/Cargo.toml", toml);
     expect(hoverAt(unrelated, toml.indexOf('"springBoot"') + 2)).toBeNull();
     expect(goto(unrelated, toml.indexOf('"springBoot"') + 2)).toBe(false);

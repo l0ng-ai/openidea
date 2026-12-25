@@ -11,6 +11,7 @@ import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
+import { hostOs, useRemote } from "@/platform/remote";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -125,6 +126,12 @@ function StartDirectoryRow() {
   );
 }
 
+/** The placeholder is the name an empty field gives new tabs (`defaultTabBase` of the terminal). */
+function TabNameRow() {
+  const host = useRemote((s) => s.session?.host);
+  return <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder={host || "Local"} />;
+}
+
 const ENV_COLUMNS = [
   { key: "name", title: "Name", placeholder: "NAME", mono: true },
   { key: "value", title: "Value", placeholder: "value", mono: true },
@@ -152,6 +159,7 @@ function ShellPathRow() {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const windows = hostOs() === "windows";
   useEffect(() => {
     if (!isTauri()) return;
     void commands.termDefaultShell().then(setDetected, () => undefined);
@@ -159,7 +167,7 @@ function ShellPathRow() {
   }, []);
   const browse = async () => {
     const path = await choosePath({ directory: false, title: "Shell Path" });
-    if (path) set(quotePath(path));
+    if (path) set(quotePath(path, windows));
   };
   return (
     <Row
@@ -205,8 +213,8 @@ function ShellPathRow() {
           id: p,
           verbatim: true,
           label: p,
-          checked: quotePath(p) === value,
-          run: () => set(quotePath(p)),
+          checked: quotePath(p, windows) === value,
+          run: () => set(quotePath(p, windows)),
         }))}
       />
     </Row>
@@ -955,11 +963,7 @@ export const TOOLS_PAGES: PageSpec[] = [
         title: "Application Settings",
         options: [
           { kind: "custom", label: "Shell path", component: ShellPathRow },
-          {
-            kind: "custom",
-            label: "Default Tab name",
-            component: () => <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder="Local" />,
-          },
+          { kind: "custom", label: "Default Tab name", component: TabNameRow },
           {
             kind: "select",
             key: "terminal.appTitleAsTabName",

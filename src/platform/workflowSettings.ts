@@ -77,6 +77,8 @@ export interface CommitSettingsValid {
   cleanup: boolean;
   /** Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
   fixOnCommit: boolean;
+  /** Apply the fixes `go fix` suggests to Go files before composing the commit. */
+  goFix: boolean;
   blankLineAfterSubject: boolean;
   limitSubject: boolean;
   subjectLimit: number;
@@ -151,6 +153,8 @@ export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
   javacHeapMb?: number;
+  /** JVM options for the IDE's resident javac server. */
+  javacVmOptions: string;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
   /** Extra javac arguments for projects built from their Project Structure. */
@@ -223,6 +227,7 @@ export interface TerminalSettingsValid {
   startDirectory: string;
   env: Record<string, string>;
   shellPath: string;
+  /** Empty = "Local", or the host's name in a remote window. */
   tabName: string;
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
@@ -386,6 +391,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       optimizeImports: false,
       cleanup: false,
       fixOnCommit: false,
+      goFix: false,
       blankLineAfterSubject: true,
       limitSubject: true,
       subjectLimit: 72,
@@ -417,6 +423,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
+    javacVmOptions: "",
     javacOptions: "",
   },
   console: {
@@ -473,7 +480,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     startDirectory: "",
     env: {},
     shellPath: "",
-    tabName: "Local",
+    tabName: "",
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
@@ -590,6 +597,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       optimizeImports: bool(c.optimizeImports, d.commit.optimizeImports),
       cleanup: bool(c.cleanup, d.commit.cleanup),
       fixOnCommit: bool(c.fixOnCommit, d.commit.fixOnCommit),
+      goFix: bool(c.goFix, d.commit.goFix),
       blankLineAfterSubject: bool(c.blankLineAfterSubject, d.commit.blankLineAfterSubject),
       limitSubject: bool(c.limitSubject, d.commit.limitSubject),
       subjectLimit: num(c.subjectLimit, d.commit.subjectLimit, L.messageLimit, true),
@@ -661,6 +669,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
     javacHeapMb: javacHeapMb(v.javacHeapMb) ?? undefined,
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
+    javacVmOptions: text(v.javacVmOptions, d.javacVmOptions),
     javacOptions: text(v.javacOptions, d.javacOptions),
   };
 }

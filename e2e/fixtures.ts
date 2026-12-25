@@ -17,7 +17,8 @@ const bootWorkbench = async (page: Page) => {
 
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
-  // so without this they silently become Ctrl on the Linux CI.
+  // so without this they silently become Ctrl on the Linux CI. Press them as `Meta+…`: `ControlOrMeta` follows
+  // the host, so it is only for the browser's own shortcuts, like copying a selection.
   page: async ({ page }, provide) => {
     await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
     await provide(page);
@@ -199,6 +200,10 @@ export async function stubDesktop(page: Page) {
           // `lsp_hover` gets that hover with no source, as from a backend without plugins.
           if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
             return [await ipc.handlers.lsp_hover(args), null];
+          }
+          // A spec that stubs only `agent_entries` gets the same entries with their images inline.
+          if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
+            return { entries: await ipc.handlers.agent_entries(args), images: [] };
           }
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;

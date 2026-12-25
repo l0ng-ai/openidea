@@ -5,10 +5,11 @@
 //! Agent tool use that launched them: their messages carry it as `parent_tool_use_id`.
 
 use super::tools;
-use crate::{BACKGROUND_TASKS_UPDATE, LIMITS_UPDATE, RETRY_UPDATE};
+use crate::config::tokens_update;
+use crate::{AgentTokens, BACKGROUND_TASKS_UPDATE, LIMITS_UPDATE, RETRY_UPDATE};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One `session/update`: the session it belongs to and the update object.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +23,8 @@ struct ToolUse {
     input: Value,
     /// The session the call belongs to.
     session: String,
+    /// The active working directory of `session` when this call started.
+    cwd: PathBuf,
     /// A `tool_call` went out for it.
     emitted: bool,
 }
@@ -70,6 +73,9 @@ struct Compaction {
 pub(super) struct Translator {
     root: String,
     cwd: PathBuf,
+    /// Per-session active working directories when a session entered a worktree (`EnterWorktree`)
+    /// or emitted messages with a different absolute `cwd`.
+    session_cwds: HashMap<String, PathBuf>,
     /// The client shows subagents as sessions of their own.
     subagents: bool,
     /// Text and thinking blocks that streamed, by API message id: (thought, text).
@@ -94,6 +100,8 @@ pub(super) struct Translator {
     context_max: Option<(Option<String>, u64)>,
     /// The session's cost so far in USD, as the last `result` reported it.
     cost_usd: Option<f64>,
+    /// What the CLI process has used so far, as its last `result` reported it.
+    process_tokens: [u64; 3],
     compaction: Option<Compaction>,
 }
 
@@ -102,6 +110,7 @@ impl Translator {
         Self {
             root: root.to_owned(),
             cwd,
+            session_cwds: HashMap::new(),
             subagents,
             streamed: HashMap::new(),
             streaming: HashMap::new(),
@@ -114,7 +123,23 @@ impl Translator {
             windows: HashMap::new(),
             context_max: None,
             cost_usd: None,
+            process_tokens: [0; 3],
             compaction: None,
+        }
+    }
+
+    /// After compaction, restart, or rollback, only the task may still know these links.
+    /// Seed closed children so none is announced or stopped until its next run.
+    pub fn seed_subagents(&mut self, params: &Value) {
+        if !self.subagents {
+            return;
+        }
+        let Some(links) = params.pointer("/_meta/openidea/subagents").and_then(Value::as_array) else { return };
+        for link in links {
+            let (Some(id), Some(agent)) = (link["sessionId"].as_str(), link["agentId"].as_str()) else { continue };
+            let parent = link["parent"].as_str().unwrap_or(&self.root);
+            self.children.insert(id.to_owned(), Child { parent: parent.to_owned(), done: true, ..Default::default() });
+            self.agent_ids.insert(agent.to_owned(), id.to_owned());
         }
     }
 
@@ -138,9 +163,26 @@ impl Translator {
         self.agent_ids.iter().find(|(_, s)| *s == session).map(|(a, _)| a.clone())
     }
 
-    /// The call `tool_use_id` as a `toolCall` for a permission request.
-    pub fn tool_call(&self, tool_use_id: &str, name: &str, input: &Value) -> Value {
-        let mut call = tools::call_fields(name, input, &self.cwd);
+    fn active_cwd(&self, session: &str) -> &Path {
+        self.session_cwds.get(session).map(PathBuf::as_path).unwrap_or(&self.cwd)
+    }
+
+    fn note_message_cwd(&mut self, session: &str, msg: &Value) {
+        let Some(raw) = msg.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return };
+        if !tools::is_abs_path_str(raw) {
+            return;
+        }
+        let path = PathBuf::from(raw);
+        if path == self.cwd {
+            self.session_cwds.remove(session);
+        } else {
+            self.session_cwds.insert(session.to_owned(), path);
+        }
+    }
+
+    /// The call `tool_use_id` as a `toolCall` for a permission request or tool update in `session`.
+    pub(super) fn tool_call_in(&self, session: &str, tool_use_id: &str, name: &str, input: &Value) -> Value {
+        let mut call = tools::call_fields_in(name, input, &self.cwd, self.active_cwd(session));
         call["toolCallId"] = json!(tool_use_id);
         call
     }
@@ -155,12 +197,19 @@ impl Translator {
         if self.emitted(id) || tools::is_agent(name) && self.subagents {
             return Vec::new();
         }
-        let mut call = self.tool_call(id, name, input);
+        let active_cwd = self.active_cwd(session).to_path_buf();
+        let mut call = self.tool_call_in(session, id, name, input);
         call["sessionUpdate"] = json!("tool_call");
         call["status"] = json!("pending");
         self.tools.insert(
             id.to_owned(),
-            ToolUse { name: name.to_owned(), input: input.clone(), session: session.to_owned(), emitted: true },
+            ToolUse {
+                name: name.to_owned(),
+                input: input.clone(),
+                session: session.to_owned(),
+                cwd: active_cwd,
+                emitted: true,
+            },
         );
         vec![Update { session: session.to_owned(), update: call }]
     }
@@ -242,6 +291,7 @@ impl Translator {
     fn on_assistant(&mut self, msg: &Value) -> Vec<Update> {
         let parent = msg.get("parent_tool_use_id").and_then(Value::as_str);
         let Some(session) = self.owner(parent) else { return Vec::new() };
+        self.note_message_cwd(&session, msg);
         let message = msg.get("message").cloned().unwrap_or_default();
         let msg_id = str_of(&message, "id");
         if parent.is_none() && message.get("model").and_then(Value::as_str) != Some("<synthetic>") {
@@ -286,8 +336,12 @@ impl Translator {
     fn on_tool_use(&mut self, block: &Value, session: &str) -> Vec<Update> {
         let (id, name) = (str_of(block, "id"), str_of(block, "name"));
         let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+        let active_cwd = self.active_cwd(session).to_path_buf();
         if name == "TodoWrite" {
-            self.tools.insert(id, ToolUse { name, input: input.clone(), session: session.to_owned(), emitted: false });
+            self.tools.insert(
+                id,
+                ToolUse { name, input: input.clone(), session: session.to_owned(), cwd: active_cwd, emitted: false },
+            );
             return tools::todo_entries(&input)
                 .map(|entries| vec![Update { session: session.to_owned(), update: plan(entries) }])
                 .unwrap_or_default();
@@ -296,10 +350,13 @@ impl Translator {
             let fresh = !self.children.contains_key(&id);
             self.tools.insert(
                 id.clone(),
-                ToolUse { name, input: input.clone(), session: session.to_owned(), emitted: false },
+                ToolUse { name, input: input.clone(), session: session.to_owned(), cwd: active_cwd, emitted: false },
             );
             if !fresh {
                 return Vec::new();
+            }
+            if let Some(parent_cwd) = self.session_cwds.get(session).cloned() {
+                self.session_cwds.insert(id.clone(), parent_cwd);
             }
             self.children.insert(id.clone(), Child { parent: session.to_owned(), ..Child::default() });
             let s = |k: &str| input.get(k).and_then(Value::as_str);
@@ -324,12 +381,13 @@ impl Translator {
             return out;
         }
         if tools::is_plan(&name) {
-            self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), emitted: false });
+            self.tools
+                .insert(id, ToolUse { name, input, session: session.to_owned(), cwd: active_cwd, emitted: false });
             return Vec::new();
         }
         let was_emitted = self.emitted(&id);
-        let mut fields = self.tool_call(&id, &name, &input);
-        self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), emitted: true });
+        let mut fields = self.tool_call_in(session, &id, &name, &input);
+        self.tools.insert(id, ToolUse { name, input, session: session.to_owned(), cwd: active_cwd, emitted: true });
         fields["sessionUpdate"] = json!(if was_emitted { "tool_call_update" } else { "tool_call" });
         if !was_emitted {
             fields["status"] = json!("pending");
@@ -340,6 +398,7 @@ impl Translator {
     fn on_user(&mut self, msg: &Value, history: bool) -> Vec<Update> {
         let parent = msg.get("parent_tool_use_id").and_then(Value::as_str);
         let Some(session) = self.owner(parent) else { return Vec::new() };
+        self.note_message_cwd(&session, msg);
         let structured = msg.get("tool_use_result").or_else(|| msg.get("toolUseResult"));
         let content = msg.pointer("/message/content");
         let mut out = Vec::new();
@@ -382,22 +441,29 @@ impl Translator {
     fn on_tool_result(&mut self, block: &Value, structured: Option<&Value>) -> Vec<Update> {
         let id = str_of(block, "tool_use_id");
         let Some(tool) = self.tools.get(&id) else { return Vec::new() };
-        let (name, input, session, emitted) =
-            (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.emitted);
+        let (name, input, session, tool_cwd, emitted) =
+            (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.cwd.clone(), tool.emitted);
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
         if tools::is_agent(&name) && self.children.contains_key(&id) {
+            let mut out = Vec::new();
             // Transcripts omit task_started, so replay needs the agent id from the Agent result.
             if let Some(agent) = structured
                 .filter(|s| matches!(s["status"].as_str(), Some("completed" | "async_launched")))
                 .and_then(|s| s["agentId"].as_str())
+                && !self.agent_ids.contains_key(agent)
             {
                 self.agent_ids.insert(agent.to_owned(), id.clone());
+                out.push(Update {
+                    session,
+                    update: json!({"sessionUpdate": "subagent_update", "sessionId": id,
+                        "_meta": {"openidea": {"agentId": agent}}}),
+                });
             }
             // A background launch reports its result later, in a task notification.
             let launched = structured.and_then(|s| s.get("status")).and_then(Value::as_str) == Some("async_launched")
                 || structured.and_then(|s| s.get("isAsync")).and_then(Value::as_bool) == Some(true);
             if launched && !failed {
-                return Vec::new();
+                return out;
             }
             // Its report, without what the harness adds for the model.
             let report = structured
@@ -413,7 +479,8 @@ impl Translator {
                 })
                 .unwrap_or_else(|| tools::result_text(block));
             let state = if failed { "error" } else { "end_turn" };
-            return self.finish_child(&id, state, Some(report));
+            out.extend(self.finish_child(&id, state, Some(report)));
+            return out;
         }
         if tools::is_plan(&name) {
             if !failed && let Some(entries) = self.task_plan(&name, &input, block, structured) {
@@ -424,7 +491,25 @@ impl Translator {
         if !emitted {
             return Vec::new();
         }
-        let mut update = tools::result_fields(&name, &input, block, structured);
+        let mut update = tools::result_fields_in(&name, &input, block, structured, &self.cwd, &tool_cwd);
+        if !failed && name == "EnterWorktree" {
+            let wt_path = structured
+                .and_then(|s| {
+                    s.get("worktreePath")
+                        .or_else(|| s.get("worktree_path"))
+                        .or_else(|| s.get("path"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|p| !p.is_empty());
+            if let Some(wt_path) = wt_path
+                && tools::is_abs_path_str(wt_path)
+            {
+                self.session_cwds.insert(session.clone(), PathBuf::from(wt_path));
+                update["locations"] = json!([{ "path": wt_path }]);
+            }
+        } else if !failed && name == "ExitWorktree" {
+            self.session_cwds.remove(&session);
+        }
         update["sessionUpdate"] = json!("tool_call_update");
         update["toolCallId"] = json!(id);
         vec![Update { session, update }]
@@ -482,17 +567,25 @@ impl Translator {
                         run_id: run_id.map(str::to_owned),
                         tool_use_id: msg["tool_use_id"].as_str().map(str::to_owned),
                     });
-                    if let Some(task) = task {
-                        self.agent_ids.insert(task.to_owned(), id.clone());
-                    }
-                    if resumed {
+                    let mut update = if resumed {
                         child.done = false;
                         child.last_text.clear();
                         // The Agent result has already arrived, so only a notification can finish this run.
                         child.background = Some(true);
-                        return vec![child.state_update(&id)];
+                        Some(child.state_update(&id))
+                    } else {
+                        child.background = msg["is_backgrounded"].as_bool();
+                        None
+                    };
+                    if let Some(task) = task {
+                        let linked = update.get_or_insert_with(|| Update {
+                            session: child.parent.clone(),
+                            update: json!({"sessionUpdate": "subagent_update", "sessionId": id}),
+                        });
+                        linked.update["_meta"] = json!({"openidea": {"agentId": task}});
+                        self.agent_ids.insert(task.to_owned(), id);
                     }
-                    child.background = msg["is_backgrounded"].as_bool();
+                    return update.into_iter().collect();
                 } else if let Some(t) = self.tools.get(&tool_use).filter(|t| t.emitted) {
                     let update =
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool_use, "status": "in_progress" });
@@ -641,6 +734,11 @@ impl Translator {
         self.compaction = None;
     }
 
+    /// A CLI process starts: it counts its tokens from zero.
+    pub fn new_process(&mut self) {
+        self.process_tokens = [0; 3];
+    }
+
     fn end_compaction(&mut self, status: &str, meta: Value) -> Option<Update> {
         let c = self.compaction.as_mut().filter(|c| !c.ended)?;
         c.ended = true;
@@ -747,7 +845,35 @@ impl Translator {
         if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64).filter(|c| c.is_finite()) {
             self.cost_usd = Some(cost);
         }
-        self.stop_compaction().into_iter().chain(self.usage_update()).collect()
+        let tokens = self.tokens_update(result);
+        self.stop_compaction().into_iter().chain(self.usage_update()).chain(tokens).collect()
+    }
+
+    /// What the session used since the last `result`, as a [`crate::TOKENS_UPDATE`]. `modelUsage`
+    /// counts the whole process, subagents included (`usage` leaves them out).
+    fn tokens_update(&mut self, result: &Value) -> Option<Update> {
+        let models = result.get("modelUsage")?.as_object()?;
+        // Empty for a turn stopped before it began.
+        let used = if models.is_empty() {
+            AgentTokens::default()
+        } else {
+            let sum = |keys: &[&str]| {
+                let counts = models.values().flat_map(|u| keys.iter().filter_map(|k| u.get(*k)?.as_u64()));
+                counts.fold(0, u64::saturating_add)
+            };
+            let total = [
+                sum(&["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]),
+                sum(&["cacheReadInputTokens"]),
+                sum(&["outputTokens"]),
+            ];
+            if total == [0; 3] {
+                return None;
+            }
+            let used = AgentTokens::since(total, self.process_tokens).unwrap_or_else(|| AgentTokens::of(total));
+            self.process_tokens = total;
+            used
+        };
+        Some(Update { session: self.root.clone(), update: tokens_update(&used) })
     }
 
     /// The context usage Claude Code reports (`get_context_usage`), as a usage update.

@@ -12,7 +12,7 @@ mod common;
 
 use ide_core::{ChangeSet, DocId, IdeEvent, Pos, Range, RequestId, TextChange};
 use ide_host::{Host, HostConfig, ops};
-use ide_lsp::types::{FormatOptions, GotoKind};
+use ide_lsp::types::{FormatOptions, GotoKind, ReferenceAccess, References};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -407,6 +407,45 @@ impl Smoke {
         .await;
     }
 
+    async fn usage_access(&self, of: At, expected: &[(At, ReferenceAccess)]) {
+        let (doc, pos) = self.locate(of).await;
+        let mut want = Vec::new();
+        for (usage, access) in expected {
+            let (_, start) = self.locate(*usage).await;
+            want.push((self.path(usage.file), start, access));
+        }
+        self.retry("usage access", self.warm_up, || async {
+            let found = ops::lsp::lsp_references(
+                &self.host,
+                WINDOW,
+                RequestId(1),
+                doc,
+                pos,
+                true,
+                true,
+                false,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            let matches = |refs: &References| {
+                want.iter().all(|(path, start, access)| {
+                    refs.classified.iter().any(|r| {
+                        *r.location.path == **path
+                            && r.location.range.start == *start
+                            && r.access
+                                .as_ref()
+                                .is_some_and(|a| std::mem::discriminant(a) == std::mem::discriminant(access))
+                    })
+                })
+            };
+            match &found {
+                Ok(refs) if matches(refs) => Ok(()),
+                _ => Err(found),
+            }
+        })
+        .await;
+    }
+
     async fn hover(&self, over: At, shows: &str) {
         let (doc, pos) = self.locate(over).await;
         self.retry("hover", self.warm_up, || async {
@@ -423,7 +462,16 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(line).await;
         let trigger = line.text.ends_with('.').then(|| ".".to_string());
         self.retry("completion", self.warm_up, || async {
-            let found = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(3), doc, pos, trigger.clone()).await;
+            let found = ops::lsp::lsp_completion(
+                &self.host,
+                WINDOW,
+                RequestId(3),
+                doc,
+                pos,
+                trigger.clone(),
+                ops::Channel::new(|_| {}),
+            )
+            .await;
             match &found {
                 Ok(list)
                     if list.items.iter().any(|i| i.label == offers || i.filter_text.as_deref() == Some(offers)) =>
@@ -622,7 +670,9 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(a.typed).await;
         assert!(!before.contains(a.result), "{a:?}: the file already contains the result");
         self.retry("auto-import completion", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let items = match &list {
                 Ok(l) => l.items.iter().filter(|i| i.label == a.label).cloned().collect::<Vec<_>>(),
                 Err(e) => return Err(format!("{e}")),
@@ -662,7 +712,9 @@ impl Smoke {
     async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
         let (doc, pos, before) = self.type_line(typed).await;
         self.retry("completion without the item", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let labels: Vec<String> = match list {
                 Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
                 Err(e) => vec![e.to_string()],
@@ -1340,6 +1392,19 @@ const GO: Checks = Checks {
 #[ignore = "language smoke: needs gopls"]
 async fn go() {
     smoke("go", GO).await;
+    // Find Usages tells the reads of a field from the writes.
+    let smoke = Smoke::start("go", &GO).await.named("go_usage_access");
+    let next_id = |line| at("internal/store/store.go", line, "nextID");
+    smoke
+        .usage_access(
+            next_id("nextID int"),
+            &[
+                (next_id("return &Store{nextID: 1"), ReferenceAccess::Write),
+                (next_id("n := &Note{ID: s.nextID"), ReferenceAccess::Read),
+                (next_id("s.nextID++"), ReferenceAccess::Write),
+            ],
+        )
+        .await;
 }
 
 const JAVA: Checks = Checks {

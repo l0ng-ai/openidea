@@ -13,6 +13,7 @@ pub(crate) mod lines;
 mod literals;
 mod outline;
 mod php_align;
+mod property_keys;
 mod python_exports;
 mod python_facts;
 mod python_fixtures;
@@ -28,7 +29,7 @@ mod vue;
 mod web;
 
 use crate::{FoldRange, LanguageConfig, LanguageRegistry, ScriptRegion, SymbolTag, shader_languages, ui_toolkit};
-pub use bundler_aliases::bundler_aliases;
+pub use bundler_aliases::{bundler_additional_data, bundler_aliases};
 pub use cache::{MAX_CACHED_TREES, SyntaxCache, SyntaxCacheStats};
 pub use configuration::ConfigurationKey;
 pub use external::{ExternalFold, ExternalSymbol, ExternalSyntax, ExternalToken, set_external_syntax};
@@ -40,6 +41,7 @@ pub use lines::{shift_pos, shift_range};
 pub use literals::{Literal, LiteralKind, SpellingKind, SpellingRegion};
 pub use outline::{merge_flavors, merge_impl_traits, merge_kinds, merge_visibility};
 pub use php_align::PhpAlignment;
+pub use property_keys::PropertyKey;
 pub use python_facts::{MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression};
 pub use python_fixtures::{
     PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport, PytestModule,
@@ -217,6 +219,7 @@ impl Syntax {
                 self.outline(region_lang, region_text)
             }))
         })
+        .or_else(|| external::outline(lang, text))
         .or_else(|| self.builtin_outline(lang, text))
         .unwrap_or_default()
     }

@@ -11,6 +11,14 @@ gopls serves `.go`, `go.mod` and `go.work` files. A workspace starts at the near
 
 If gopls is missing, OpenIDEA shows a **gopls is not installed** notification with an **Install** button. You can also install it in **Settings › Languages & Frameworks › Language Servers**, or select your own `gopls` there. The IDE installs it with `go install golang.org/x/tools/gopls@latest` into its own tools folder, so Go must be on `PATH`. A `gopls` already on `PATH` is used as is.
 
+### HTML templates
+
+`.gohtml` and `.html.gotmpl` files open as Go HTML templates. The template actions are highlighted on top of the HTML, and blocks (`{{ if }}`, `{{ range }}`, `{{ with }}`, `{{ define }}`, `{{ block }}`) fold, indent their content and match their `{{ end }}`. The markup has completion, Emmet and paired tag editing, as in an HTML file. gopls serves the actions, the HTML language server the markup. **Comment with Line Comment** uses `{{/* */}}`.
+
+Typing the closing `}}` of a block action adds its `{{ end }}` after the caret, unless the block has one, and Enter between the two opens a line in the block. This works in `.tmpl` and `.gotmpl` files and Helm templates too.
+
+`.html` and `.html.tmpl` files open as HTML. To read one as a template, use **Override File Type** in its context menu and choose **Go HTML Template**.
+
 ## Setup
 
 ### Go SDK
@@ -37,6 +45,25 @@ Right-click a `go.mod` (in the Project view, an editor tab or the editor) for **
 
 GOROOT and the module cache appear under **External Libraries** in the Project view.
 
+### go fix before a commit
+
+**Run go fix** in the **Commit Options** of the Commit tool window (or **Settings › Version Control › Commit**) applies the fixes `go fix` suggests, such as `any` for `interface{}` or `slices.Sort` for `sort.Slice`, to the Go files of the commit. It is off by default and needs Go 1.26 or later. Fixes are applied before **Reformat code**, only to files in the commit, and only for features the `go` version in `go.mod` allows. Vendored and generated files are skipped, and so are fixes that have to change several files at once. If the package does not compile, go fix changes nothing and the reason is in the **Console** tab of the Git tool window.
+
+`go fix` runs once per file with the project's Go SDK, module settings and build tags. The rest of the package is read from the working tree, so with a partial commit it can include changes you left out.
+
+## Generate a type from JSON
+
+**Type from JSON…** in **Generate…** (`⌘N` / `Alt+Insert`) turns a JSON object or array into a Go type with `json` tags. Find Action lists it as **Generate Go Type from JSON…**. Paste the JSON into the dialog, or select it in the editor first. The type goes after the declaration at the caret. JSON pasted straight into the code and selected is replaced by the type.
+
+- Nested objects become nested structs, and the objects of an array share one struct. A field that some of them lack gets `omitempty`.
+- A value that is sometimes `null` becomes a pointer; slices and maps don't need one. A value of mixed types, or always `null`, becomes `any`.
+- Whole numbers become `int`, or `int64` / `uint64` when they need more than 32 bits. Dates stay `string`.
+- An object with a key that a `json` tag can't hold, such as one with a comma, becomes a map.
+
+## Struct tags
+
+With the caret on a tag such as `json:"user_id"`, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Change field name style in tags**. Choose `camelCase`, `PascalCase`, `snake_case` or `kebab-case` to rewrite the names under that key in every field of the struct. Options such as `omitempty`, other keys and structs nested in this one stay as they are. A style that would give two fields the same name is not listed.
+
 ## Run and test
 
 A root `go.work` defines which modules get run and test configurations. Otherwise OpenIDEA looks for `go.mod` files even in deeply nested directories such as `services/team/notes/api`, skipping excluded folders, dependencies and build outputs. The search is bounded for large repositories. List modules in `go.work` to include them regardless of depth.
@@ -49,7 +76,7 @@ When the project has no build of its own, **Build Project** builds each discover
 | `go run ./cmd/<name>` | `cmd/<name>` is a `main` package    |
 | `go test ./...`       | Always                              |
 
-In the editor, gutter icons run or debug `func main` of a `main` package, `Test…`, `Benchmark…`, `Example…` and `Fuzz…` functions, and subtests declared with `t.Run` or `b.Run`. A `//go:generate` line gets its own icon. Test output (plain and `-v`) appears in the test tree, grouped by package; **Rerun Failed Tests** runs only the failures.
+In the editor, gutter icons run or debug `func main` of a `main` package, `Test…`, `Benchmark…`, `Example…` and `Fuzz…` functions, and subtests declared with `t.Run` or `b.Run`. In a table test each case has its own icon when its name is written in the table, also when the name is joined with `+` or made with `fmt.Sprintf` (`%s`, `%d`, `%v`). A `//go:generate` line gets its own icon. Test output (plain and `-v`) appears in the test tree, grouped by package; **Rerun Failed Tests** runs only the failures.
 
 The **Go Build** and **Go Test** configuration types in **Run › Edit Configurations…** let you set the **Run kind** (directory, file or package), the target, a test **Pattern**, **Go tool arguments**, **Program arguments**, and for builds an **Output directory** and **Run after build**. See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
@@ -59,13 +86,26 @@ The **Go Build** and **Go Test** configuration types in **Run › Edit Configura
 | Debug Context Configuration | `⌃⇧D` | none             |
 | Build Project               | `⌘F9` | `Ctrl+F9`        |
 
-**Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`; see [Coverage](/en/guide/coverage).
+**Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`, and on a program it builds with `-cover` (Go 1.20 or later); see [Coverage](/en/guide/coverage).
+
+**HTTP endpoints**: routes of `net/http`, Gin, Chi and Gorilla mux are listed in the **Endpoints** tool window and Search Everywhere, complete in `.http` files, and have an **Open in HTTP Client** gutter icon. See [HTTP Client](/en/guide/http-client#go).
+
+### Go Playground
+
+Select code in a `.go` file, right-click and choose **Open In › Go Playground** to share it on [go.dev/play](https://go.dev/play/); with nothing selected, or from an editor tab or the Project view, the whole file is shared. OpenIDEA asks before uploading: anyone with the link can read the code. The snippet then opens in the browser, and the notification copies its URL. The Playground runs a complete `package main` program, so select one, and it refuses code over 64 KB.
+
+## Struct layout
+
+Go pads struct fields to their alignment, so the order of the fields can make a struct larger than it has to be. With the caret on the first line of such a struct, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Update struct 'Name' layout** with the size before and after. It orders the fields from the largest alignment to the smallest, along with their comments and tags.
+
+Sizes are those of 64-bit platforms. The action is offered when all field types are built in, declared in the same file or common standard library types such as `time.Time` and `sync.Mutex`. If the struct is created somewhere without field names (`Point{1, 2}`), nothing changes and those places are listed. Leave structs alone whose field order is a data format, such as those read with `encoding/binary` or shared with C.
 
 ## Debugging
 
 Go debugging uses Delve (`dlv dap`). If it is missing when you start a debug session, OpenIDEA offers to install it with `go install github.com/go-delve/delve/cmd/dlv@latest` into its tools folder. The detected `go run` and `go test` configurations and the gutter icons can all be debugged.
 
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Go processes under **Go (Delve)**.
+- **Run › Open Core Dump…** shows a Go program that crashed from its executable and core file. See [Open a core dump](/en/guide/debugging#open-a-core-dump).
 - The **Go Remote** configuration attaches to a Delve server (`dlv --headless`, Delve 1.7.3 or later) on this or another machine, with local and remote root mapping. The form shows the command to start the remote side.
 - A `go run` or `go test` configuration whose **Run on** is an SSH host or a Docker or Compose target is debugged there: the program starts under `dlv debug` / `dlv test` with a headless server on a forwarded or published port, and the debugger attaches with the project folder mapped. `go test` needs one package (not `./...`). If the host or image has no `dlv`, it is installed there with `go install` first.
 

@@ -6,6 +6,9 @@
  * Text cut off with an ellipsis gets one too, showing it whole, while it is cut off and
  * has no tooltip or `title` of its own. An element with `data-tooltip-clipped` (a row whose
  * end the panel cuts off, say) shows that text while its content is clipped or ellipsised.
+ *
+ * A target with `data-tooltip-delay="full"` always waits the full delay and neither
+ * inherits nor contributes to the warm switching between recently shown tooltips.
  */
 import { useContext, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
@@ -108,12 +111,22 @@ export function TooltipHost() {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let lastHidden = 0;
+    let lastHidden = -Infinity;
     let visible = false;
 
-    const hide = () => {
+    const cancelTimer = () => {
+      if (timer === undefined) return;
       clearTimeout(timer);
-      if (visible) lastHidden = performance.now();
+      timer = undefined;
+    };
+
+    // A target marked full-delay always waits its own full delay and never inherits
+    // or contributes to the warm switching state.
+    const usesFullDelay = (el: HTMLElement) => el.dataset.tooltipDelay === "full";
+
+    const hide = () => {
+      cancelTimer();
+      if (visible && anchorRef.current && !usesFullDelay(anchorRef.current)) lastHidden = performance.now();
       visible = false;
       anchorRef.current = null;
       setShown(null);
@@ -147,14 +160,26 @@ export function TooltipHost() {
       const el = (row && isClipped(row) ? row : null) ?? owner ?? cut;
       if (!el) return;
       if (el === anchorRef.current) return;
-      clearTimeout(timer);
-      if (visible) {
+      cancelTimer();
+      const fullDelay = usesFullDelay(el);
+      if (fullDelay) {
+        // Drop a previous target's tooltip at once and restart the full delay for this one.
+        visible = false;
+        lastHidden = -Infinity;
+        setShown(null);
+      } else if (visible) {
         show(el, cut, owner);
         return;
       }
-      const warm = performance.now() - lastHidden < WARM_MS;
-      timer = setTimeout(() => show(el, cut, owner), warm ? 0 : TOOLTIP_DELAY);
+      const warm = !fullDelay && performance.now() - lastHidden < WARM_MS;
       anchorRef.current = el;
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          show(el, cut, owner);
+        },
+        warm ? 0 : TOOLTIP_DELAY,
+      );
     };
 
     const onOut = (e: PointerEvent) => {
@@ -173,7 +198,7 @@ export function TooltipHost() {
     document.addEventListener("wheel", hide, { capture: true, passive: true });
     window.addEventListener("blur", hide);
     return () => {
-      clearTimeout(timer);
+      cancelTimer();
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerout", onOut);
       document.removeEventListener("pointerdown", hide, true);

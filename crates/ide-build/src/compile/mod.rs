@@ -19,8 +19,8 @@ pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
-    has_gradle_file_target, javac_step, maven_system_classpath, module_classpath, module_classpath_without_build,
-    module_classpaths, single_file_classpath, single_file_target,
+    gradle_source_set, has_gradle_file_target, javac_step, maven_system_classpath, module_classpath,
+    module_classpath_without_build, module_classpaths, single_file_classpath, single_file_target,
 };
 pub use structure::{
     StructureBuildContext, StructureJdk, StructureRoots, artifact_file, artifact_output, language_release,
@@ -28,7 +28,7 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
-pub use up_to_date::{menu_up_to_date, record_menu_build};
+pub use up_to_date::{class_files_stamp, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};
 use crate::{BuildModel, maven};
@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
@@ -1054,17 +1054,37 @@ fn build_slot(root: &Path) -> Arc<Mutex<()>> {
     Arc::clone(map.lock().unwrap().entry(key).or_default())
 }
 
+/// The IDE's Java build and Maven write the same output folders. Builds of the former share
+/// them (locks of their own keep them apart); a Maven build has them for itself.
+static MAVEN_OUTPUTS: OnceLock<Mutex<HashMap<PathBuf, Arc<RwLock<()>>>>> = OnceLock::new();
+
+pub(crate) const WAITING: &str = "Waiting for the running build of this project";
+
+pub(crate) fn maven_outputs(root: &Path) -> Arc<RwLock<()>> {
+    let map = MAVEN_OUTPUTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
 /// Waits for the project root's build turn. A cancelled build gives the turn
 /// up without taking it; a poisoned slot (a build panicked mid-step) still
 /// hands out the lock so later builds are not wedged forever.
 fn acquire_build_turn<'a>(
     slot: &'a Mutex<()>,
-    cancel: &'a CancellationToken,
+    cancel: &CancellationToken,
     on_wait: impl FnOnce(),
 ) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    acquire_turn(|| slot.try_lock(), cancel, on_wait)
+}
+
+pub(crate) fn acquire_turn<G>(
+    try_lock: impl Fn() -> std::sync::TryLockResult<G>,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<G> {
     let mut on_wait = Some(on_wait);
     loop {
-        match slot.try_lock() {
+        match try_lock() {
             Ok(guard) => return Ok(guard),
             Err(std::sync::TryLockError::WouldBlock) => {
                 if cancel.is_cancelled() {
@@ -1101,12 +1121,32 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let outputs = maven_outputs(root);
+    // Taken before the build slot, as the IDE's Java build does.
+    let _outputs = (plan.system == BuildSystem::Maven)
+        .then(|| {
+            acquire_turn(
+                || outputs.try_write(),
+                cancel,
+                || {
+                    on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None });
+                },
+            )
+        })
+        .transpose()?;
+    run_sharing_outputs(root, plan, cancel, on_event)
+}
+
+/// [`run`] from inside the IDE's Java build, which holds the outputs already.
+pub(crate) fn run_sharing_outputs(
+    root: &Path,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+) -> IdeResult<BuildResult> {
     let slot = build_slot(root);
     let _turn = acquire_build_turn(&slot, cancel, || {
-        on_event(BuildEvent::Progress {
-            message: "Waiting for the running build of this project".into(),
-            fraction: None,
-        })
+        on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None })
     })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });

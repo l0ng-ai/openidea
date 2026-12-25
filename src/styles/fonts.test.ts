@@ -25,3 +25,15 @@ it.each(["Inter Variable", "JetBrains Mono Variable"])("covers Vietnamese text i
   });
   expect(missing).toEqual([]);
 });
+
+it("names a CJK font for code on Windows, after one with monospaced Latin letters", () => {
+  const tokens = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
+  const windows = /html\[data-os="windows"\]\s*\{([^}]+)\}/.exec(tokens)![1]!;
+  const families = /--font-mono:([^;]+);/
+    .exec(windows)![1]!
+    .split(",")
+    .map((name) => name.trim());
+  expect(families.indexOf("Consolas")).toBeGreaterThan(-1);
+  expect(families.indexOf('"Microsoft YaHei"')).toBeGreaterThan(families.indexOf("Consolas"));
+  expect(families.at(-1)).toBe("monospace");
+});

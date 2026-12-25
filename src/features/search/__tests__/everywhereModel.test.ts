@@ -73,6 +73,18 @@ describe("mergeSymbols", () => {
     expect(r.items[2]!.rel).toBe("C.kt");
   });
 
+  it("lists a symbol once when the language server adds its parameters", () => {
+    const lsp = [
+      ws("formatMoney()", "function", "/p/money.ts", 3),
+      ws("add(int, int)", "method", "/p/A.java", 5),
+      ws("add(int)", "method", "/p/A.java", 9),
+    ];
+    const money = [sym("formatMoney", "function", "/p/money.ts", 3)];
+    expect(mergeSymbols(money, lsp, "formatMoney", opts).items.map((i) => i.name)).toEqual(["formatMoney"]);
+    const add = [sym("add", "method", "/p/A.java", 5)];
+    expect(mergeSymbols(add, lsp, "add", opts).items.map((i) => i.line)).toEqual([5, 9]);
+  });
+
   it("matches qualified queries against the LSP symbol's container", () => {
     const lsp = [
       ws("getTypeList", "method", "/p/Category.php", 3, "App\\Models\\Category"),
@@ -406,6 +418,7 @@ describe("items and rows", () => {
     expect(sectionsFor("all", true)).toEqual(["recent", "recentActions"]);
     expect(sectionsFor("classes", true)).toEqual([]);
     expect(sectionsFor("all", false)).toEqual([
+      "calculator",
       "classes",
       "files",
       "symbols",

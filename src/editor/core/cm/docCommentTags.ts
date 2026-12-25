@@ -3,6 +3,7 @@
  * line and an inline `{@tag`, the value some tags take (a `@param` name, a KDoc subject or
  * `[link]`, a PHPDoc `$variable`) and HTML markup. Only comment nodes in the visible ranges are
  * scanned; the colours come from the highlight style (`--syn-doc-comment-tag*`, `--syn-doc-markup`).
+ * In Java the `///` lines of a Markdown doc comment (JEP 467) count too.
  */
 import { highlightingFor, syntaxTree } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -72,10 +73,67 @@ const BLOCK_TAG = /^@[A-Za-z][\w\\-]*/;
 const INLINE_TAG = /\{@[A-Za-z][\w-]*/g;
 const LINK = /\[[^[\]\n]+\](?![([])/g;
 // Known HTML elements only, so generics such as `List<String>` stay text.
-const MARKUP =
-  /<\/?(?:a|abbr|b|big|blockquote|br|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|hr|i|img|ins|kbd|li|ol|p|pre|q|s|samp|section|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|tt|u|ul|var)\b[^<>]*>/gi;
+export const DOC_PAIRED_ELEMENTS =
+  "a|abbr|b|big|blockquote|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|i|ins|kbd|li|ol|p|pre|q|s|samp|section|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|tt|u|ul|var";
+const MARKUP = new RegExp(`</?(?:${DOC_PAIRED_ELEMENTS}|br|hr|img)\\b[^<>]*>`, "gi");
 /** `/**` opens a doc comment; `/**\/` is an empty block comment. */
 const opensDoc = (head: string) => head.startsWith("/**") && !head.startsWith("/**/");
+
+/** A line of a Java Markdown doc comment: `///` with only indentation before it. */
+const MARKDOWN_DOC_LINE = /^\s*\/\/\/(?!\/)/;
+const CODE_FENCE = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
+const CODE_SPAN = /(`+)(?:[^`]|[^`].*?[^`])\1(?!`)/g;
+/** `[List]`, `[text][List]`, `[String#chars()]`; an escaped `\[` is matched to be skipped. */
+const JAVA_LINK = /\\.|\[[\w$.#/]+(?:\((?:\\.|[^()[\]\\])*\))?\](?![([])/g;
+
+function isMarkdownDocLine(state: EditorState, language: string, pos: number): boolean {
+  if (language !== "Java") return false;
+  const line = state.doc.lineAt(pos);
+  return MARKDOWN_DOC_LINE.exec(line.text)?.[0].length === pos - line.from + 3;
+}
+
+function isDocComment(state: EditorState, language: string, node: { name: string; from: number }): boolean {
+  if (language === "Kotlin") return node.name === "docComment";
+  return opensDoc(state.sliceDoc(node.from, node.from + 4)) || isMarkdownDocLine(state, language, node.from);
+}
+
+/** The code fence still open after a line's `text`, given the one open before it. */
+function fenceAfter(text: string, open: string): string {
+  const m = CODE_FENCE.exec(text);
+  if (!m) return open;
+  if (!open) return m[1]!;
+  return m[1]!.startsWith(open) && !m[2]!.trim() ? "" : open;
+}
+
+/** The code fence open where line `number` of a Markdown doc comment starts, or "". */
+function fenceBefore(state: EditorState, number: number): string {
+  let first = number;
+  while (first > 1 && MARKDOWN_DOC_LINE.test(state.doc.line(first - 1).text)) first--;
+  let open = "";
+  for (let n = first; n < number; n++) open = fenceAfter(state.doc.line(n).text.replace(MARKDOWN_DOC_LINE, ""), open);
+  return open;
+}
+
+const blank = (text: string) => " ".repeat(text.length);
+
+/** Scans one `///` line whose text is not in a code fence; tags and links in `code spans` are text. */
+function scanMarkdownLine(base: number, source: string, out: DocCommentTagRange[]) {
+  const text = source.replace(CODE_SPAN, blank);
+  const push = (at: number, length: number, kind: DocCommentTagKind) =>
+    out.push({ from: base + at, to: base + at + length, kind });
+  const lead = /^\s*/.exec(text)![0].length;
+  const tag = BLOCK_TAG.exec(text.slice(lead));
+  if (tag) {
+    const after = lead + tag[0].length;
+    push(lead, tag[0].length, "tag");
+    const value = JAVADOC.value!(tag[0], text.slice(after));
+    if (value) push(after + value[0], value[1] - value[0], "value");
+  }
+  for (const m of text.matchAll(INLINE_TAG)) push(m.index + 1, m[0].length - 1, "tag");
+  for (const m of text.replace(/\{@[^{}]*\}/g, blank).matchAll(JAVA_LINK))
+    if (m[0].startsWith("[")) push(m.index, m[0].length, "value");
+  for (const m of text.matchAll(MARKUP)) push(m.index, m[0].length, "markup");
+}
 
 function scanComment(
   state: EditorState,
@@ -124,14 +182,22 @@ export function docCommentTagRanges(
   const dialect = Object.hasOwn(DIALECTS, language) ? DIALECTS[language] : undefined;
   if (!dialect) return [];
   const found: DocCommentTagRange[] = [];
+  let fence = "";
+  let lastLine = -1;
   syntaxTree(state).iterate({
     from,
     to,
     enter: (node) => {
       if (!COMMENT.test(node.name)) return;
-      const doc =
-        language === "Kotlin" ? node.name === "docComment" : opensDoc(state.sliceDoc(node.from, node.from + 4));
-      if (doc) scanComment(state, dialect, node, { from, to }, found);
+      if (isMarkdownDocLine(state, language, node.from)) {
+        const { number } = state.doc.lineAt(node.from);
+        if (number !== lastLine + 1) fence = fenceBefore(state, number);
+        const text = state.sliceDoc(node.from + 3, node.to);
+        const next = fenceAfter(text, fence);
+        if (!fence && !next) scanMarkdownLine(node.from + 3, text, found);
+        fence = next;
+        lastLine = number;
+      } else if (isDocComment(state, language, node)) scanComment(state, dialect, node, { from, to }, found);
       return false;
     },
   });
@@ -159,10 +225,8 @@ export function docCommentBodies(
     to,
     enter: (node) => {
       if (!COMMENT.test(node.name)) return;
-      const doc =
-        language === "Kotlin" ? node.name === "docComment" : opensDoc(state.sliceDoc(node.from, node.from + 4));
       const body = { from: Math.max(node.from, from), to: Math.min(node.to, to) };
-      if (doc && body.from < body.to) out.push(body);
+      if (isDocComment(state, language, node) && body.from < body.to) out.push(body);
       return false;
     },
   });

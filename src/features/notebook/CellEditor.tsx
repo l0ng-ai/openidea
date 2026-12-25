@@ -19,6 +19,7 @@ import {
   embeddedEditorExtensions,
   externalHistory,
   focusedCellEditor,
+  mirroredChange,
 } from "@/editor/api";
 import { openideaTheme } from "@/editor/core/cm/theme";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
@@ -34,7 +35,7 @@ import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { setContext } from "@/platform/context";
-import type { CellReveal, NotebookSession } from "./session";
+import { editorLines, type CellReveal, type NotebookSession } from "./session";
 import styles from "./Notebook.module.css";
 
 const external = Annotation.define<boolean>();
@@ -56,6 +57,17 @@ const CELL_EDITOR_THEME = EditorView.theme({
   // `auto`: past either end of a long cell the wheel scrolls the notebook.
   "&.cm-editor .cm-scroller": { maxHeight: "640px", overflow: "auto", overscrollBehavior: "auto" },
 });
+
+/** The one change that turns `before` into `after`, so that breakpoints keep to their lines. */
+function changeBetween(before: string, after: string) {
+  // Splitting a cell or merging the one above changes only its start, also when lines repeat.
+  let from = 0;
+  if (!before.endsWith(after) && !after.endsWith(before)) while (before[from] === after[from]) from++;
+  let end = 0;
+  const max = Math.min(before.length, after.length) - from;
+  while (end < max && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  return { from, to: before.length - end, insert: after.slice(from, after.length - end) };
+}
 
 export function CellEditor({
   session,
@@ -159,6 +171,7 @@ export function CellEditor({
         if (update.focusChanged) {
           // The session puts the caret back here after a backend undo/redo (session.ts history).
           session.focusedCell = update.view.hasFocus ? id : null;
+          if (update.view.hasFocus) session.addView(id, update.view, true);
           // While the cell editor has focus the notebook publishes the editor context keys a
           // text tab does, and the cell's view is what editor actions resolve (@/editor/api,
           // re-read by editor/core's publishContext and the action resolvers).
@@ -178,6 +191,7 @@ export function CellEditor({
       : EditorState.create({ doc: initialSource.current, extensions: configuration });
     const editor = new EditorView({ state, parent: host.current });
     view.current = editor;
+    session.addView(id, editor, false);
     let alive = true;
     const description = findLanguageDescription(
       type === "code" ? "Python" : "Markdown",
@@ -190,6 +204,7 @@ export function CellEditor({
     return () => {
       alive = false;
       session.editors.set(id, editor.state);
+      session.removeView(id, editor);
       if (session.focusedCell === id) session.focusedCell = null;
       if (focusedCellEditor() === editor) _setFocusedCellEditor(null);
       view.current = null;
@@ -202,13 +217,16 @@ export function CellEditor({
   useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
-    if (editor.state.doc.toString() !== source)
+    const before = editor.state.doc.toString();
+    const after = editorLines(source);
+    if (before !== after)
       editor.dispatch({
-        changes: { from: 0, to: editor.state.doc.length, insert: source },
-        annotations: external.of(true),
+        changes: changeBetween(before, after),
+        // Breakpoints move with one of the cell's editors, not once per split pane.
+        annotations: [external.of(true), ...(session.viewOf(id) === editor ? [] : [mirroredChange.of(true)])],
       });
     editor.dispatch({ effects: readonly.current.reconfigure(EditorState.readOnly.of(frozen)) });
-  }, [source, frozen]);
+  }, [session, id, source, frozen]);
   const docId = doc?.doc;
   const docUri = doc?.uri;
   useLayoutEffect(() => {
@@ -227,7 +245,7 @@ export function CellEditor({
       const at = line.from + Math.min(reveal.selection.col, line.length);
       editor.dispatch({ selection: EditorSelection.cursor(at), scrollIntoView: true });
     }
-    editor.focus();
+    if (reveal.focus !== false) editor.focus();
   }, [reveal, id, session]);
   useLayoutEffect(() => {
     view.current?.dispatch({

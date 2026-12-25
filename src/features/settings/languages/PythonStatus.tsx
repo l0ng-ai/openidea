@@ -10,6 +10,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { BarButton, Menu, type MenuItem } from "@/ui";
 import { Icon } from "@/ui/icons";
 import { effectivePython, interpreterTarget, targetChoices, useSdks, type Sdk } from "./api";
+import { CREATE_VENV_ACTION, isCreateVenvArgs, runCreateVenvTask } from "./createVenvTask";
 import { tildify } from "./components";
 import { validateRunTargets } from "@/platform/remoteSettings";
 import { interpreterIcon, interpreterPathKey } from "./interpreters";
@@ -308,6 +309,15 @@ export function activatePythonStatus(): () => void {
           } catch (e) {
             notifications().notify({ level: "error", title: "Cannot select Python interpreter", body: String(e) });
           }
+        },
+      },
+      {
+        id: CREATE_VENV_ACTION,
+        title: "Create Python Environment",
+        category: "Settings",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (isCreateVenvArgs(arg)) await runCreateVenvTask(arg);
         },
       },
       {

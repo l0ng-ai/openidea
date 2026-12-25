@@ -71,6 +71,15 @@ export class ImeCommitGate {
     this.scheduler = scheduler;
   }
 
+  get isComposing(): boolean {
+    return this.composing;
+  }
+
+  /** Whether an IME key or composition still needs xterm to read the textarea. */
+  get hasPendingInput(): boolean {
+    return this.open || this.composing || this.ended !== null;
+  }
+
   /**
    * A commit starts: the IME's own keystroke (code 229) outside a composition.
    *

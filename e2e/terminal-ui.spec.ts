@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 test("terminal output menu groups session, clipboard and split actions and opens Find", async ({ workbench: page }) => {
   await page.evaluate(async () => {
@@ -39,6 +39,47 @@ test("terminal output menu groups session, clipboard and split actions and opens
   await expect(field).toBeFocused();
   await field.press("Escape");
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+});
+
+test("the terminal output menu's ⌘T opens a terminal tab", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const layoutPath = "/src/workbench/toolwindows/store.ts";
+    const { showToolWindow } = await import(/* @vite-ignore */ layoutPath);
+    showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const tabs = terminal.getByRole("tablist", { name: "Terminal sessions" }).getByRole("tab");
+  await expect(tabs).toHaveCount(1);
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const branch = { head: "main", upstream: "origin/main", behind: 1, ahead: 0, operation: null, headCommit: "c1" };
+    const h = window.__ipc.handlers;
+    h.vcs_roots = () => [{ root, ...branch }];
+    h.vcs_branch_info = () => branch;
+    h.vcs_project_update_plan = () => [{ root, parent: null, detachedSubmodule: false }];
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root, roots: [root], branch });
+    const contextPath = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextPath);
+    setContext("vcsAvailable", true);
+  });
+  await terminal
+    .getByRole("tabpanel")
+    .locator(".xterm")
+    .click({ button: "right", position: { x: 25, y: 50 } });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: /^New Terminal Tab.*⌘T$/ })).toBeVisible();
+
+  await page.keyboard.press("Meta+t");
+
+  await expect(menu).toBeHidden();
+  await expect(tabs).toHaveCount(2);
+  await expect(page.getByRole("dialog", { name: "Update Project", exact: true })).toHaveCount(0);
+  expect(await ipcCalls(page, "vcs_project_update_plan")).toEqual([]);
+  expect(await ipcCalls(page, "vcs_remote")).toEqual([]);
 });
 
 for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, { width: 520, split: true }]) {

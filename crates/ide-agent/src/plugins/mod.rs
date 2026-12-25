@@ -2,7 +2,7 @@
 //! source labels for projected Skills/MCP/Memory views, marketplace browsing, and pinned
 //! installation into each harness's own plugin store.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 use ide_core::settings::{AgentMcpServer, AgentPluginEntryPolicy, AgentPluginSettings};
@@ -1445,11 +1445,15 @@ pub fn preview_plugin(
             return Err(IdeError::invalid("Plugin subpath escapes its local root"));
         }
         let scanned = scan_local_subtree(&canon, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin")?;
-        let inspected =
-            inspect_fetched_subtree(&scanned, canon.file_name().and_then(|s| s.to_str()).unwrap_or("plugin"), None)?;
         let marketplace_source = marketplace
             .and_then(|name| local_marketplace_source(&local_dir, name))
             .map(|path| path.to_string_lossy().into_owned());
+        let inspected = inspect_fetched_subtree(
+            &scanned,
+            canon.file_name().and_then(|s| s.to_str()).unwrap_or("plugin"),
+            None,
+            &local_marketplace_entries(marketplace_source.as_deref())?,
+        )?;
         let targets = plugin_install_targets(
             &inspected.name,
             inspected.version.as_deref(),
@@ -1495,10 +1499,15 @@ pub fn preview_plugin(
     let scanned =
         fetch_and_scan_subtree(fetcher, target, &subpath, None, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin", cancel)?;
     let fallback_name = subpath.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&parsed.repo);
+    let entries = match marketplace {
+        Some(_) => remote_marketplace_entries(fetcher, &parsed.owner, &parsed.repo, cancel)?,
+        None => Vec::new(),
+    };
     let inspected = inspect_fetched_subtree(
         &scanned,
         fallback_name,
         Some((&parsed.owner, &parsed.repo, &commit_sha, scanned.normalized_subpath.as_str())),
+        &entries,
     )?;
     let targets = plugin_install_targets(
         &inspected.name,
@@ -1656,7 +1665,12 @@ pub fn install_plugin(
         ));
     }
 
-    let inspected = inspect_fetched_subtree(&scanned, &fallback_name, None)?;
+    let entries = match (prov.marketplace.as_deref(), prov.owner.as_deref(), prov.repo.as_deref()) {
+        (Some(_), Some(owner), Some(repo)) => remote_marketplace_entries(fetcher, owner, repo, cancel)?,
+        (Some(_), ..) => local_marketplace_entries(prov.marketplace_source.as_deref())?,
+        _ => Vec::new(),
+    };
+    let inspected = inspect_fetched_subtree(&scanned, &fallback_name, None, &entries)?;
     if let Some(reason) = plugin_install_blocker(
         source,
         &inspected.formats,
@@ -1678,7 +1692,7 @@ pub fn install_plugin(
             || req.approved_capability_hash.as_deref() != inspected.capabilities.capability_hash.as_deref())
     {
         return Err(IdeError::invalid(
-            "Approve the plugin's MCP server / lifecycle hook execution capabilities before installing",
+            "Approve the commands this plugin runs before installing it; if they changed since the preview, preview it again",
         ));
     }
 
@@ -1725,7 +1739,7 @@ pub fn install_plugin(
         )));
     };
     // The installed folder must run exactly what the preview showed and the user approved.
-    if plugin.capabilities.capability_hash != inspected.capabilities.capability_hash {
+    if plugin.capabilities.capability_hash != inspected.folder_capability_hash {
         if !copilot_live {
             let _ = std::fs::remove_dir_all(&final_dir);
         }
@@ -1797,13 +1811,17 @@ struct InspectedSubtreeMeta {
     icon_url: Option<String>,
     icon_dark_url: Option<String>,
     formats: Vec<AgentPluginFormat>,
+    /// Includes what the plugin's marketplace entry adds.
     capabilities: AgentPluginCapabilities,
+    /// The hash of what the plugin's folder alone runs, as [`inspect_plugin_dir`] computes it.
+    folder_capability_hash: Option<String>,
 }
 
 fn inspect_fetched_subtree(
     scanned: &FetchedSubtree,
     fallback_name: &str,
     remote_repo: Option<(&str, &str, &str, &str)>,
+    marketplace_entries: &[Value],
 ) -> IdeResult<InspectedSubtreeMeta> {
     let mut formats = Vec::new();
     let mut name: Option<String> = None;
@@ -1815,12 +1833,11 @@ fn inspect_fetched_subtree(
 
     let file_map: BTreeMap<String, &[u8]> =
         scanned.regular_files.iter().map(|(p, b, _)| (p.to_string_lossy().replace('\\', "/"), b.as_slice())).collect();
-    let executable = resolve_executable_capabilities(&ScannedPluginFiles(&file_map));
-    native_harnesses.extend(executable.hook_harnesses.iter().cloned());
+    let files = ScannedPluginFiles::new(&file_map, &scanned.in_root_symlinks);
 
     for (rel, fmt) in MANIFEST_CANDIDATES {
-        let Some(bytes) = file_map.get(*rel) else { continue };
-        let Ok(val) = parse_jsonc(&String::from_utf8_lossy(bytes)) else { continue };
+        let Some(bytes) = files.read(rel) else { continue };
+        let Ok(val) = parse_jsonc(&String::from_utf8_lossy(&bytes)) else { continue };
         let actual_fmt = classify_manifest_format(rel, *fmt, &val);
         if !formats.contains(&actual_fmt) {
             formats.push(actual_fmt);
@@ -1857,6 +1874,17 @@ fn inspect_fetched_subtree(
         }
     }
 
+    let plugin_name = name.clone().unwrap_or_else(|| sanitize_plugin_slug(fallback_name));
+    let entries: Vec<&Value> = marketplace_entries
+        .iter()
+        .filter(|entry| {
+            entry.get("name").and_then(Value::as_str).is_some_and(|name| sanitize_plugin_slug(name) == plugin_name)
+        })
+        .collect();
+    let folder_capability_hash = resolve_executable_capabilities(&files, &[]).capability_hash;
+    let executable = resolve_executable_capabilities(&files, &entries);
+    native_harnesses.extend(executable.hook_harnesses.iter().cloned());
+
     let mut skill_names = Vec::new();
     let mut rule_count = 0u32;
     let mut subagent_count = 0u32;
@@ -1887,8 +1915,15 @@ fn inspect_fetched_subtree(
     }
     skill_names.sort();
     skill_names.dedup();
-    let ExecutableCapabilities { mcp_names, stdio_commands, lsp_commands, hook_files, capability_hash, .. } =
-        executable;
+    let ExecutableCapabilities {
+        mcp_names,
+        stdio_commands,
+        lsp_commands,
+        monitor_commands,
+        hook_files,
+        capability_hash,
+        ..
+    } = executable;
 
     if formats.is_empty()
         && skill_names.is_empty()
@@ -1896,6 +1931,7 @@ fn inspect_fetched_subtree(
         && rule_count == 0
         && hook_files.is_empty()
         && lsp_commands.is_empty()
+        && monitor_commands.is_empty()
         && subagent_count == 0
         && command_count == 0
     {
@@ -1928,33 +1964,170 @@ fn inspect_fetched_subtree(
             hook_files,
             stdio_commands,
             lsp_commands,
+            monitor_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
             capability_hash,
             requires_consent,
         },
+        folder_capability_hash,
     })
 }
 
-/// A plugin's files as capability resolution reads them: the scanned preview, or the installed
-/// folder. Both expose regular files only, so preview and install resolve the same capabilities.
-trait PluginFiles {
-    fn read(&self, rel: &str) -> Option<Vec<u8>>;
-    /// Regular files below `dir` (plugin-relative, `/`-separated), sorted.
-    fn files_under(&self, dir: &str) -> Vec<String>;
+/// Every plugin entry of the marketplace manifests below `source`, a marketplace folder or file.
+fn local_marketplace_entries(source: Option<&str>) -> IdeResult<Vec<Value>> {
+    let Some(source) = source.map(Path::new) else { return Ok(Vec::new()) };
+    let files = if source.is_file() {
+        vec![source.to_path_buf()]
+    } else {
+        MARKETPLACE_MANIFEST_PATHS.iter().map(|rel| source.join(rel)).filter(|path| path.is_file()).collect()
+    };
+    let mut out = Vec::new();
+    for file in files {
+        out.extend(marketplace_entries(&std::fs::read(file)?));
+    }
+    Ok(out)
 }
 
-struct ScannedPluginFiles<'a>(&'a BTreeMap<String, &'a [u8]>);
+/// [`local_marketplace_entries`] of a GitHub marketplace, on the branch an agent reads it from.
+fn remote_marketplace_entries(
+    fetcher: &dyn SkillSourceFetcher,
+    owner: &str,
+    repo: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<Value>> {
+    let branch = fetcher.default_branch(owner, repo, cancel)?;
+    let target = RepoRef { owner, repo, git_ref: &branch };
+    let tree = fetcher.git_tree(target, cancel)?;
+    let mut out = Vec::new();
+    for entry in tree.tree.iter().filter(|e| e.kind == "blob" && MARKETPLACE_MANIFEST_PATHS.contains(&e.path.as_str()))
+    {
+        out.extend(marketplace_entries(&fetcher.read_blob(target, &entry.path, &entry.sha, 2 << 20, cancel)?));
+    }
+    Ok(out)
+}
+
+fn marketplace_entries(manifest: &[u8]) -> Vec<Value> {
+    parse_jsonc(&String::from_utf8_lossy(manifest))
+        .ok()
+        .and_then(|manifest| manifest.get("plugins").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+/// A plugin's files as capability resolution reads them: the scanned preview, or the installed
+/// folder. Both follow symlinks that stay inside the plugin, as the agents do, so preview and
+/// install resolve the same capabilities.
+trait PluginFiles {
+    /// The contents of `rel`, unless it is larger than [`MAX_CAPABILITY_FILE_BYTES`].
+    fn read(&self, rel: &str) -> Option<Vec<u8>>;
+    /// The digest of `rel`, whatever its size.
+    fn digest(&self, rel: &str) -> Option<blake3::Hash>;
+    /// Names in the folder `dir` (plugin-relative, `/`-separated), and whether each is a folder.
+    fn list(&self, dir: &str) -> Vec<(String, bool)>;
+    /// Where `rel` really is, as a key that is equal for two paths to the same place.
+    fn real(&self, rel: &str) -> Option<String>;
+
+    /// Files below `dir`, sorted.
+    fn files_under(&self, dir: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut visited = 0;
+        let mut queue = VecDeque::from([(dir.to_owned(), Vec::new())]);
+        while let Some((dir, mut parents)) = queue.pop_front() {
+            // A symlink may lead back to a folder this one is in.
+            let Some(real) = self.real(&dir).filter(|real| !parents.contains(real)) else { continue };
+            parents.push(real);
+            let mut entries = self.list(&dir);
+            entries.sort();
+            for (name, is_dir) in entries {
+                visited += 1;
+                if visited > MAX_CAPABILITY_WALK_FILES {
+                    out.sort();
+                    return out;
+                }
+                let rel = format!("{dir}/{name}");
+                if is_dir { queue.push_back((rel, parents.clone())) } else { out.push(rel) }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+struct ScannedPluginFiles<'a> {
+    files: &'a BTreeMap<String, &'a [u8]>,
+    /// In-root symlinks and their targets, relative to the link's folder.
+    links: BTreeMap<String, String>,
+}
+
+impl<'a> ScannedPluginFiles<'a> {
+    fn new(files: &'a BTreeMap<String, &'a [u8]>, symlinks: &[(PathBuf, PathBuf)]) -> Self {
+        let text = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        Self { files, links: symlinks.iter().map(|(link, target)| (text(link), text(target))).collect() }
+    }
+
+    /// `rel` with every symlink on the way replaced by its target.
+    fn resolve(&self, rel: &str) -> Option<String> {
+        let mut pending: Vec<String> = rel.split('/').rev().map(str::to_owned).collect();
+        let mut real: Vec<String> = Vec::new();
+        let mut hops = 0;
+        while let Some(part) = pending.pop() {
+            match part.as_str() {
+                "" | "." => continue,
+                ".." => {
+                    real.pop()?;
+                    continue;
+                }
+                _ => real.push(part),
+            }
+            if let Some(target) = self.links.get(&real.join("/")) {
+                hops += 1;
+                if hops > 40 {
+                    return None;
+                }
+                real.pop();
+                pending.extend(target.split('/').rev().map(str::to_owned));
+            }
+        }
+        Some(real.join("/"))
+    }
+
+    fn bytes(&self, rel: &str) -> Option<&'a [u8]> {
+        self.files.get(&self.resolve(rel)?).copied()
+    }
+}
 
 impl PluginFiles for ScannedPluginFiles<'_> {
     fn read(&self, rel: &str) -> Option<Vec<u8>> {
-        self.0.get(rel).map(|bytes| bytes.to_vec())
+        self.bytes(rel).filter(|bytes| bytes.len() as u64 <= MAX_CAPABILITY_FILE_BYTES).map(<[u8]>::to_vec)
     }
 
-    fn files_under(&self, dir: &str) -> Vec<String> {
-        let prefix = format!("{dir}/");
-        self.0.keys().filter(|rel| rel.starts_with(&prefix)).cloned().collect()
+    fn digest(&self, rel: &str) -> Option<blake3::Hash> {
+        self.bytes(rel).map(blake3::hash)
+    }
+
+    fn real(&self, rel: &str) -> Option<String> {
+        self.resolve(rel)
+    }
+
+    fn list(&self, dir: &str) -> Vec<(String, bool)> {
+        let Some(real) = self.resolve(dir) else { return Vec::new() };
+        let prefix = if real.is_empty() { real } else { format!("{real}/") };
+        let mut out = BTreeMap::new();
+        for rel in self.files.keys().chain(self.links.keys()) {
+            let Some(rest) = rel.strip_prefix(&prefix) else { continue };
+            if let Some((name, _)) = rest.split_once('/') {
+                out.insert(name.to_owned(), true);
+            } else if !self.links.contains_key(rel) || self.bytes(rel).is_some() {
+                out.insert(rest.to_owned(), false);
+            } else if let Some(target) = self.resolve(rel) {
+                let inside = format!("{target}/");
+                if target.is_empty() || self.files.keys().chain(self.links.keys()).any(|p| p.starts_with(&inside)) {
+                    out.insert(rest.to_owned(), true);
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 }
 
@@ -1964,23 +2137,19 @@ const MAX_CAPABILITY_FILE_BYTES: u64 = 1 << 20;
 const MAX_CAPABILITY_WALK_FILES: usize = 2_000;
 
 impl DiskPluginFiles<'_> {
-    /// `rel` as a regular file inside the plugin, reached without following any symlink.
-    fn regular_file(&self, rel: &str) -> Option<PathBuf> {
+    /// The real path of `rel` when it lies inside the plugin.
+    fn resolve(&self, rel: &str) -> Option<PathBuf> {
         let rel = Path::new(rel);
         if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
             return None;
         }
-        let mut path = self.0.to_path_buf();
-        let count = rel.components().count();
-        for (index, component) in rel.components().enumerate() {
-            path.push(component);
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            let last = index + 1 == count;
-            if meta.file_type().is_symlink() || (last && !meta.is_file()) || (!last && !meta.is_dir()) {
-                return None;
-            }
-        }
-        Some(path)
+        let root = ide_core::canonicalize(self.0).ok()?;
+        let real = ide_core::canonicalize(root.join(rel)).ok()?;
+        real.starts_with(&root).then_some(real)
+    }
+
+    fn regular_file(&self, rel: &str) -> Option<PathBuf> {
+        self.resolve(rel).filter(|path| path.is_file())
     }
 }
 
@@ -1991,33 +2160,65 @@ impl PluginFiles for DiskPluginFiles<'_> {
         (meta.len() <= MAX_CAPABILITY_FILE_BYTES).then(|| std::fs::read(path).ok()).flatten()
     }
 
-    fn files_under(&self, dir: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut stack = vec![dir.to_owned()];
-        while let Some(rel_dir) = stack.pop() {
-            let path = self.0.join(&rel_dir);
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if !meta.is_dir() {
-                continue;
-            }
-            let Ok(entries) = std::fs::read_dir(&path) else { continue };
-            for entry in entries.filter_map(Result::ok) {
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-                let Ok(file_type) = entry.file_type() else { continue };
-                let rel = format!("{rel_dir}/{name}");
-                if file_type.is_dir() {
-                    stack.push(rel);
-                } else if file_type.is_file() {
-                    out.push(rel);
-                }
-                if out.len() >= MAX_CAPABILITY_WALK_FILES {
-                    break;
-                }
-            }
-        }
-        out.sort();
-        out
+    fn digest(&self, rel: &str) -> Option<blake3::Hash> {
+        let mut file = std::fs::File::open(self.regular_file(rel)?).ok()?;
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(&mut file, &mut hasher).ok()?;
+        Some(hasher.finalize())
     }
+
+    fn real(&self, rel: &str) -> Option<String> {
+        self.resolve(rel).map(|path| path.to_string_lossy().into_owned())
+    }
+
+    fn list(&self, dir: &str) -> Vec<(String, bool)> {
+        let Some(entries) = self.resolve(dir).and_then(|path| std::fs::read_dir(path).ok()) else { return Vec::new() };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_owned();
+                let file_type = entry.file_type().ok()?;
+                if file_type.is_symlink() {
+                    let real = self.resolve(&format!("{dir}/{name}"))?;
+                    return (real.is_dir() || real.is_file()).then(|| (name, real.is_dir()));
+                }
+                (file_type.is_dir() || file_type.is_file()).then(|| (name, file_type.is_dir()))
+            })
+            .collect()
+    }
+}
+
+/// Component files that declare something to run but could not be read as JSON (a packaged MCP
+/// server, a URL, a broken or oversized file), with the digest of what is there.
+type OpaqueFiles = BTreeMap<String, Option<blake3::Hash>>;
+
+/// The JSON file a component declaration names. One that cannot be read is recorded in `opaque`;
+/// the caller lists its name, so it needs approval too.
+fn read_component(raw: &str, files: &dyn PluginFiles, opaque: &mut OpaqueFiles) -> Option<Value> {
+    let rel = hook_token_relative_path(raw.trim().trim_start_matches('/'));
+    let parsed = rel
+        .as_deref()
+        .and_then(|rel| files.read(rel))
+        .and_then(|bytes| parse_jsonc(&String::from_utf8_lossy(&bytes)).ok());
+    if parsed.is_none() {
+        opaque.insert(raw.trim().to_owned(), rel.and_then(|rel| files.digest(&rel)));
+    }
+    parsed
+}
+
+/// The component file agents read at the fixed place `rel`, if the plugin has one.
+fn read_default_component(
+    rel: &str,
+    files: &dyn PluginFiles,
+    opaque: &mut OpaqueFiles,
+    unreadable: &mut BTreeSet<String>,
+) -> Option<Value> {
+    files.digest(rel)?;
+    let value = read_component(rel, files, opaque);
+    if value.is_none() {
+        unreadable.insert(rel.to_owned());
+    }
+    value
 }
 
 /// What a plugin can execute, resolved identically for previews and installed folders.
@@ -2025,61 +2226,105 @@ struct ExecutableCapabilities {
     mcp_names: BTreeSet<String>,
     stdio_commands: Vec<String>,
     lsp_commands: Vec<String>,
+    monitor_commands: Vec<String>,
     hook_files: Vec<String>,
     hook_harnesses: BTreeSet<String>,
     capability_hash: Option<String>,
 }
 
-fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabilities {
+/// `entries` are the plugin's entries in its marketplace: an agent adds their components to the
+/// plugin's own.
+fn resolve_executable_capabilities(files: &dyn PluginFiles, entries: &[&Value]) -> ExecutableCapabilities {
     let mut mcp_names = BTreeSet::new();
     let mut stdio_commands = BTreeSet::new();
     let mut lsp_commands = BTreeSet::new();
+    let mut monitor_commands = BTreeSet::new();
     let mut hook_files = BTreeSet::new();
     let mut hook_harnesses = BTreeSet::new();
     let mut hook_contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut opaque = OpaqueFiles::new();
 
-    let mut add_hook_file = |rel: String, hook_contents: &mut BTreeMap<String, Vec<u8>>| {
-        if let Some(bytes) = files.read(&rel) {
+    let mut add_hook_file = |rel: String, hook_contents: &mut BTreeMap<String, Vec<u8>>| -> bool {
+        let bytes = files.read(&rel);
+        let digest = if bytes.is_none() { files.digest(&rel) } else { None };
+        let found = bytes.is_some() || digest.is_some();
+        if found {
             classify_hook_harness(&rel, &mut hook_harnesses);
             hook_files.insert(rel.clone());
-            hook_contents.insert(rel, bytes);
         }
+        if let Some(bytes) = bytes {
+            hook_contents.insert(rel, bytes);
+        } else if digest.is_some() {
+            opaque.insert(rel, digest);
+        }
+        found
     };
-    for rel in ["hooks.json", "com.github.copilot/hooks/hooks.json"] {
+    for rel in ["hooks.json", "hooks/hooks.json", "com.github.copilot/hooks/hooks.json"] {
         add_hook_file(rel.to_owned(), &mut hook_contents);
     }
     for rel in files.files_under("hooks").into_iter().filter(|rel| rel.ends_with(".json")) {
         add_hook_file(rel, &mut hook_contents);
     }
-    let mut inline_hooks = Vec::new();
+    let mut manifests = Vec::new();
+    let mut unreadable_manifests = Vec::new();
     for (rel, _) in MANIFEST_CANDIDATES {
-        let Some(bytes) = files.read(rel) else { continue };
-        let Ok(manifest) = parse_jsonc(&String::from_utf8_lossy(&bytes)) else { continue };
-        if let Some(mcp) = manifest.get("mcpServers") {
-            collect_in_memory_mcp_summary(mcp, files, &mut mcp_names, &mut stdio_commands);
+        let Some(digest) = files.digest(rel) else { continue };
+        match files.read(rel).and_then(|bytes| parse_jsonc(&String::from_utf8_lossy(&bytes)).ok()) {
+            Some(manifest) => manifests.push((*rel, manifest)),
+            None => unreadable_manifests.push(((*rel).to_owned(), digest)),
         }
-        if let Some(lsp) = manifest.get("lspServers") {
-            collect_lsp_commands(lsp, files, &mut lsp_commands, &mut HashSet::new());
-        }
-        let (paths, objects) = manifest_hook_declarations(rel, &manifest);
-        for path in paths {
-            add_hook_file(path, &mut hook_contents);
+    }
+    manifests.extend(entries.iter().map(|entry| ("marketplace.json", (*entry).clone())));
+    let mut inline_hooks = Vec::new();
+    let mut missing_hooks = Vec::new();
+    for (rel, manifest) in &manifests {
+        let (paths, objects) = manifest_hook_declarations(rel, manifest);
+        for raw in paths {
+            let found = hook_token_relative_path(&raw).is_some_and(|path| {
+                let under = files.files_under(&path).into_iter().filter(|rel| rel.ends_with(".json"));
+                let in_folder = under.map(|rel| add_hook_file(rel, &mut hook_contents)).filter(|found| *found).count();
+                in_folder > 0 || add_hook_file(path, &mut hook_contents)
+            });
+            if !found {
+                missing_hooks.push(raw);
+            }
         }
         inline_hooks.extend(objects);
     }
+    for raw in missing_hooks {
+        hook_files.insert(raw.clone());
+        opaque.insert(raw, None);
+    }
+    for (rel, digest) in unreadable_manifests {
+        hook_files.insert(rel.clone());
+        opaque.insert(rel, Some(digest));
+    }
+    for (_, manifest) in &manifests {
+        if let Some(mcp) = manifest.get("mcpServers") {
+            collect_in_memory_mcp_summary(mcp, files, &mut mcp_names, &mut stdio_commands, &mut opaque);
+        }
+        if let Some(lsp) = manifest.get("lspServers") {
+            collect_lsp_commands(lsp, files, &mut lsp_commands, &mut opaque, &mut HashSet::new());
+        }
+        for monitors in [manifest.pointer("/experimental/monitors"), manifest.get("monitors")].into_iter().flatten() {
+            collect_monitor_commands(monitors, files, &mut monitor_commands, &mut opaque, &mut HashSet::new());
+        }
+    }
     for rel in [".mcp.json", "mcp.json", ".github/mcp.json"] {
-        if let Some(bytes) = files.read(rel)
-            && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
-        {
-            collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands);
+        if let Some(value) = read_default_component(rel, files, &mut opaque, &mut stdio_commands) {
+            collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands, &mut opaque);
         }
     }
     for rel in [".lsp.json", "lsp.json"] {
-        if let Some(bytes) = files.read(rel)
-            && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
-        {
-            collect_lsp_commands(&value, files, &mut lsp_commands, &mut HashSet::new());
+        if let Some(value) = read_default_component(rel, files, &mut opaque, &mut lsp_commands) {
+            collect_lsp_commands(&value, files, &mut lsp_commands, &mut opaque, &mut HashSet::new());
         }
+    }
+    if let Some(value) = read_default_component("monitors/monitors.json", files, &mut opaque, &mut monitor_commands) {
+        collect_monitor_commands(&value, files, &mut monitor_commands, &mut opaque, &mut HashSet::new());
+    }
+    if !monitor_commands.is_empty() {
+        hook_harnesses.insert("claude".into());
     }
     for (label, bytes) in inline_hooks {
         hook_files.insert(label.clone());
@@ -2092,21 +2337,26 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
         }
     }
     for rel in referenced {
-        if !hook_contents.contains_key(&rel)
-            && let Some(bytes) = files.read(&rel)
-        {
+        if hook_contents.contains_key(&rel) {
+            continue;
+        }
+        if let Some(bytes) = files.read(&rel) {
             hook_contents.insert(rel, bytes);
+        } else if let Some(digest) = files.digest(&rel) {
+            opaque.insert(rel, Some(digest));
         }
     }
     let stdio_commands: Vec<String> = stdio_commands.into_iter().collect();
     let lsp_commands: Vec<String> = lsp_commands.into_iter().collect();
+    let monitor_commands: Vec<String> = monitor_commands.into_iter().collect();
     let digests: Vec<(&str, &[u8])> =
         hook_contents.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
-    let capability_hash = compute_capability_hash(&stdio_commands, &lsp_commands, &digests);
+    let capability_hash = compute_capability_hash(&stdio_commands, &lsp_commands, &monitor_commands, &digests, &opaque);
     ExecutableCapabilities {
         mcp_names,
         stdio_commands,
         lsp_commands,
+        monitor_commands,
         hook_files: hook_files.into_iter().collect(),
         hook_harnesses,
         capability_hash,
@@ -2118,8 +2368,9 @@ fn collect_in_memory_mcp_summary(
     files: &dyn PluginFiles,
     mcp_names: &mut BTreeSet<String>,
     stdio_commands: &mut BTreeSet<String>,
+    opaque: &mut OpaqueFiles,
 ) {
-    collect_in_memory_mcp_summary_inner(val, files, mcp_names, stdio_commands, &mut HashSet::new());
+    collect_in_memory_mcp_summary_inner(val, files, mcp_names, stdio_commands, opaque, &mut HashSet::new());
 }
 
 fn collect_in_memory_mcp_summary_inner(
@@ -2127,21 +2378,33 @@ fn collect_in_memory_mcp_summary_inner(
     files: &dyn PluginFiles,
     mcp_names: &mut BTreeSet<String>,
     stdio_commands: &mut BTreeSet<String>,
+    opaque: &mut OpaqueFiles,
     visited_files: &mut HashSet<String>,
 ) {
     match val {
         Value::String(rel) => {
-            let clean = rel.trim().trim_start_matches("./").trim_start_matches('/');
-            if visited_files.insert(clean.to_owned())
-                && let Some(bytes) = files.read(clean)
-                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(&bytes))
-            {
-                collect_in_memory_mcp_summary_inner(&parsed, files, mcp_names, stdio_commands, visited_files);
+            if !visited_files.insert(rel.trim().to_owned()) {
+                return;
+            }
+            match read_component(rel, files, opaque) {
+                Some(parsed) => {
+                    collect_in_memory_mcp_summary_inner(
+                        &parsed,
+                        files,
+                        mcp_names,
+                        stdio_commands,
+                        opaque,
+                        visited_files,
+                    );
+                }
+                None => {
+                    stdio_commands.insert(rel.trim().to_owned());
+                }
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_in_memory_mcp_summary_inner(item, files, mcp_names, stdio_commands, visited_files);
+                collect_in_memory_mcp_summary_inner(item, files, mcp_names, stdio_commands, opaque, visited_files);
             }
         }
         Value::Object(obj) => {
@@ -2153,6 +2416,10 @@ fn collect_in_memory_mcp_summary_inner(
                     continue;
                 }
                 mcp_names.insert(name.clone());
+                // Claude Code runs it in a shell to get the request headers of a remote server.
+                if let Some(helper) = srv_obj.get("headersHelper").filter(|helper| !helper.is_null()) {
+                    stdio_commands.insert(format!("{name}: headersHelper {}", scalar_capability_value(helper)));
+                }
                 if let Some(cmd) =
                     srv_obj.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
                 {
@@ -2185,26 +2452,31 @@ fn collect_lsp_commands(
     val: &Value,
     files: &dyn PluginFiles,
     out: &mut BTreeSet<String>,
+    opaque: &mut OpaqueFiles,
     visited_files: &mut HashSet<String>,
 ) {
     match val {
         Value::String(rel) => {
-            let clean = rel.trim().trim_start_matches("./").trim_start_matches('/');
-            if visited_files.insert(clean.to_owned())
-                && let Some(bytes) = files.read(clean)
-                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(&bytes))
-            {
-                collect_lsp_commands(&parsed, files, out, visited_files);
+            if !visited_files.insert(rel.trim().to_owned()) {
+                return;
+            }
+            match read_component(rel, files, opaque) {
+                Some(parsed) => {
+                    collect_lsp_commands(&parsed, files, out, opaque, visited_files);
+                }
+                None => {
+                    out.insert(rel.trim().to_owned());
+                }
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_lsp_commands(item, files, out, visited_files);
+                collect_lsp_commands(item, files, out, opaque, visited_files);
             }
         }
         Value::Object(obj) => {
             if let Some(nested) = obj.get("lspServers") {
-                collect_lsp_commands(nested, files, out, visited_files);
+                collect_lsp_commands(nested, files, out, opaque, visited_files);
                 return;
             }
             for (name, entry) in obj {
@@ -2226,6 +2498,41 @@ fn collect_lsp_commands(
                     parts.push(format!("env:{env}"));
                 }
                 out.insert(format!("{name}: {}", parts.join(" ")));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `name: command` for each background monitor in a `monitors` list, or in the file it names.
+fn collect_monitor_commands(
+    val: &Value,
+    files: &dyn PluginFiles,
+    out: &mut BTreeSet<String>,
+    opaque: &mut OpaqueFiles,
+    visited_files: &mut HashSet<String>,
+) {
+    match val {
+        Value::String(rel) => {
+            if !visited_files.insert(rel.trim().to_owned()) {
+                return;
+            }
+            match read_component(rel, files, opaque) {
+                Some(parsed) => collect_monitor_commands(&parsed, files, out, opaque, visited_files),
+                None => {
+                    out.insert(rel.trim().to_owned());
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_monitor_commands(item, files, out, opaque, visited_files);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(command) = obj.get("command") {
+                let name = obj.get("name").and_then(Value::as_str).unwrap_or("monitor");
+                out.insert(format!("{name}: {}", scalar_capability_value(command)));
             }
         }
         _ => {}
@@ -2457,7 +2764,7 @@ pub fn inspect_plugin_dir(
     }
     // Executable capabilities come from the same resolution a preview uses, so an approval given
     // at install time matches what the installed folder runs.
-    let executable = resolve_executable_capabilities(&DiskPluginFiles(dir));
+    let executable = resolve_executable_capabilities(&DiskPluginFiles(dir), &[]);
     native_harnesses.extend(executable.hook_harnesses.iter().cloned());
 
     // Rules, subagents, commands, hooks, LSP, apps:
@@ -2501,6 +2808,7 @@ pub fn inspect_plugin_dir(
                 && rule_files.is_empty()
                 && hook_rel_names.is_empty()
                 && executable.lsp_commands.is_empty()
+                && executable.monitor_commands.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2559,6 +2867,7 @@ pub fn inspect_plugin_dir(
             hook_files: hook_rel_names,
             stdio_commands: executable.stdio_commands,
             lsp_commands: executable.lsp_commands,
+            monitor_commands: executable.monitor_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2574,9 +2883,16 @@ pub fn inspect_plugin_dir(
 fn compute_capability_hash(
     stdio_commands: &[String],
     lsp_commands: &[String],
+    monitor_commands: &[String],
     hooks: &[(&str, &[u8])],
+    opaque: &OpaqueFiles,
 ) -> Option<String> {
-    if stdio_commands.is_empty() && lsp_commands.is_empty() && hooks.is_empty() {
+    if stdio_commands.is_empty()
+        && lsp_commands.is_empty()
+        && monitor_commands.is_empty()
+        && hooks.is_empty()
+        && opaque.is_empty()
+    {
         return None;
     }
     let mut hasher = blake3::Hasher::new();
@@ -2601,6 +2917,20 @@ fn compute_capability_hash(
         hasher.update(rel.as_bytes());
         hasher.update(b":");
         hasher.update(bytes);
+        hasher.update(b"\0");
+    }
+    for cmd in monitor_commands {
+        hasher.update(b"monitor:");
+        hasher.update(cmd.as_bytes());
+        hasher.update(b"\0");
+    }
+    for (rel, digest) in opaque {
+        hasher.update(b"file:");
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        if let Some(digest) = digest {
+            hasher.update(digest.as_bytes());
+        }
         hasher.update(b"\0");
     }
     Some(hasher.finalize().to_hex().to_string())
@@ -2758,7 +3088,7 @@ fn manifest_hook_declarations(manifest_rel: &str, manifest: &Value) -> (Vec<Stri
         };
         for (index, item) in items.into_iter().enumerate() {
             match item {
-                Value::String(raw) => paths.extend(hook_token_relative_path(raw)),
+                Value::String(raw) => paths.push(raw.trim().to_owned()),
                 Value::Object(_) => {
                     let label = if indexed {
                         format!("{manifest_rel}#{field}[{index}]")

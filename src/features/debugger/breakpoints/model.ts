@@ -1,10 +1,11 @@
 /** Pure breakpoint list operations (0-based lines). */
 import type { ChangeDesc, Text } from "@codemirror/state";
 import type { Breakpoint } from "@/platform/ipc";
+import type { LineMark } from "@/platform/lineMark";
 
-export interface BreakpointEntry {
+/** A `lost` one is kept apart (`BreakpointState.lost`). */
+export interface BreakpointEntry extends LineMark {
   id: string;
-  line: number;
   enabled: boolean;
   condition: string | null;
   /** A DAP log template (`text {expression}`): breakpoints from older versions and the MCP tool. */
@@ -20,6 +21,8 @@ export interface BreakpointEntry {
   suspendPolicy?: "thread";
   /** Log the IDEA-style "Breakpoint reached at file:line" message on every hit. */
   logHit?: boolean;
+  /** The user's note, shown in the Breakpoints dialog (IDEA's Edit Description). */
+  description?: string;
 }
 
 export interface BreakpointStatus {
@@ -51,7 +54,13 @@ export function makeBreakpoint(
     ...(props.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
     ...(props.logHit ? { logHit: true } : {}),
     ...(props.logExpression ? { logExpression: props.logExpression } : {}),
+    ...(props.description ? { description: props.description } : {}),
   };
+}
+
+/** A description is only shown: the debugger isn't sent the breakpoints again for it (hit counts could restart). */
+export function changesDebugger(patch: object): boolean {
+  return Object.keys(patch).some((key) => key !== "description");
 }
 
 export function suspends(b: BreakpointEntry): boolean {
@@ -182,7 +191,8 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       !!x.temporary === !!y.temporary &&
       suspends(x) === suspends(y) &&
       x.suspendPolicy === y.suspendPolicy &&
-      !!x.logHit === !!y.logHit
+      !!x.logHit === !!y.logHit &&
+      (x.description ?? "") === (y.description ?? "")
     );
   });
 }

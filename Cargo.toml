@@ -5,7 +5,7 @@ members = ["crates/*", "src-tauri", "mobile"]
 exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.62"
+version = "0.1.63"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -48,6 +48,7 @@ ide-clipboard = { path = "crates/ide-clipboard" }
 ide-drag-out = { path = "crates/ide-drag-out" }
 ide-fonts = { path = "crates/ide-fonts" }
 ide-ssh = { path = "crates/ide-ssh" }
+ide-account = { path = "crates/ide-account" }
 ide-remote = { path = "crates/ide-remote" }
 ide-host = { path = "crates/ide-host" }
 ide-command = { path = "crates/ide-command" }

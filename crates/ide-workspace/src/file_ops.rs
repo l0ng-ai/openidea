@@ -11,6 +11,12 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     project::copy(from, to).unwrap_or_else(|| ide_vfs::copy(from, to))
 }
 
+/// [`copy`] that calls `before` with every item inside a copied folder; see [`ide_vfs::copy_with`].
+/// A folder with project rules of its own is copied as one step.
+pub fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
+    project::copy(from, to).unwrap_or_else(|| ide_vfs::copy_with(from, to, before))
+}
+
 /// Moves to the Trash; fails with `ErrorData::TrashUnavailable` rather than deleting permanently.
 pub fn delete(path: &Path) -> IdeResult<()> {
     project::delete(path).unwrap_or_else(|| ide_vfs::delete(path))

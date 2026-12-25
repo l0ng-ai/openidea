@@ -174,11 +174,22 @@ for (const theme of ["dark", "light"] as const) {
           await card.getByRole("radio", { name: /^Table/ }).check();
           await expect(submit).toBeEnabled();
           await card.getByRole("radio", { name: /^Other/ }).check();
-          await card.getByPlaceholder("Type your answer").fill("Custom layout");
+          const field = card.getByPlaceholder("Type your answer");
+          const height = async () => (await field.boundingBox())!.height;
+          const oneLine = await height();
+          await field.fill("line\n".repeat(30));
+          expect(await height()).toBe(100);
+          await field.fill("");
+          expect(await height()).toBe(oneLine);
+          // Digits are text here, not option shortcuts.
+          await field.pressSequentially("1 Custom");
+          await page.keyboard.press("Shift+Enter");
+          await field.pressSequentially("layout");
+          expect(await height()).toBeGreaterThan(oneLine);
           await page.keyboard.press("Enter");
           await expect(page.locator("html")).toHaveAttribute(
             "data-question-answer",
-            JSON.stringify({ [questions[0]!.question]: ["Custom layout"] }),
+            JSON.stringify({ [questions[0]!.question]: ["1 Custom\nlayout"] }),
           );
           return;
         }
@@ -494,3 +505,42 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+test("hovering an option keeps the conversation scrolled to a multi-line answer", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.evaluate(
+    async ({ task, question }) => {
+      const storePath = "/src/features/agents/store.ts";
+      const store: typeof AgentStore = await import(storePath);
+      store.useAgents.setState({
+        loaded: true,
+        tasks: new Map([[task.id, task]]),
+        entries: new Map([
+          [
+            task.id,
+            [
+              { type: "agent", text: "An earlier reply.\n\n".repeat(20) },
+              { type: "permission", id: 1, title: "Plan the change", options: [], chosen: null, questions: [question] },
+            ],
+          ],
+        ]),
+      });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task, question: questions[0]! },
+  );
+  const card = page.getByRole("form", { name: "Plan the change" });
+  await card.getByRole("radio", { name: /^Other/ }).check();
+  const field = card.getByPlaceholder("Type your answer");
+  await field.fill("line\n".repeat(30));
+  const submit = card.getByRole("button", { name: "Submit", exact: true });
+  await submit.scrollIntoViewIfNeeded();
+  const before = (await submit.boundingBox())!.y;
+  // Move the real pointer: locator.hover() would scroll the option into view by itself.
+  for (const name of [/^Table/, /^Other/]) {
+    const box = (await card.getByRole("radio", { name }).boundingBox())!;
+    expect(box.y).toBeGreaterThan(0);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  }
+  expect((await submit.boundingBox())!.y).toBe(before);
+});

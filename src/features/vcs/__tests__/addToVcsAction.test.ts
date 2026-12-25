@@ -1,3 +1,5 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
 
@@ -31,9 +33,13 @@ vi.mock("../DiffWindow", () => ({ showDiffWindow: vi.fn() }));
 
 import { getAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
+import { installFocusTracking } from "@/workbench/focus";
 import { registerVcsActions } from "../actions";
 import { setCommitDialogSelection } from "../commitDialogSelection";
 import { useCommit } from "../commitStore";
+import { ChangesTree } from "../CommitView";
 import { useVcs } from "../store";
 
 const fs = (relPath: string, unstaged: FileStatus["unstaged"]): FileStatus => ({
@@ -65,6 +71,38 @@ beforeEach(() => {
 afterEach(() => unregister());
 
 const addToVcs = () => getAction("vcs.addToVcs")!;
+
+it("adds the Commit tree's selected group when its context menu has keyboard focus", async () => {
+  const previousKeymap = useKeymap.getState();
+  const previousCommit = useCommit.getState();
+  useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+  useCommit.setState({ showUnversionedSeparately: true });
+  setContext("vcsAvailable", true);
+  const stopFocus = installFocusTracking((id) => setContext("activeToolWindow", id ?? ""));
+  const stopKeys = installKeyboardDispatcher();
+  try {
+    render(createElement("section", { "data-toolwindow": "commit" }, createElement(ChangesTree, { mode: "commit" })));
+    render(createElement(ContextMenuHost));
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    const group = screen.getByRole("treeitem", { name: /Unversioned Files/ });
+    act(() => tree.focus());
+    fireEvent.mouseDown(group, { button: 2 });
+    fireEvent.contextMenu(group);
+    expect(document.activeElement?.closest('[role="menu"]')).toBe(screen.getByRole("menu", { name: "Context menu" }));
+
+    fireEvent.keyDown(document.activeElement!, { key: "a", code: "KeyA", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(stage).toHaveBeenCalledWith(["/repo/dir/new.ts", "/repo/dir/sub/n2.ts"]));
+  } finally {
+    act(() => hideContextMenu());
+    stopKeys();
+    stopFocus();
+    clearContext("activeToolWindow");
+    clearContext("editorAreaFocus");
+    clearContext("vcsAvailable");
+    useKeymap.setState(previousKeymap);
+    useCommit.setState(previousCommit);
+  }
+});
 
 describe("Add to VCS", () => {
   it("adds the unversioned files below the Project view's selected directory", async () => {

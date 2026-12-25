@@ -46,6 +46,7 @@ impl Plugin for MyPlugin {
 | `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)                                           |
 | `project-tree-expanded`                               | `events`       | Project view folders expanded, and those already open when the plugin subscribes (API 1.21)                             |
 | `editor-focused`                                      | `events`       | The focused editor changes                                                                                              |
+| `window-focused`                                      | `events`       | Another window takes the focus, opens or shows another project; also once when the plugin subscribes (API 1.26)         |
 | `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                                                 |
 | `settings-changed`                                    | `events`       | Some of this plugin's settings changed (API 1.4)                                                                        |
 | `action-performed`                                    | `events.input` | An IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                               |

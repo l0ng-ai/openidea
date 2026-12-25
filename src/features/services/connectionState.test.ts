@@ -258,3 +258,84 @@ describe("Docker connections", () => {
     });
   });
 });
+
+describe("Docker events stream", () => {
+  const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+  /** Watches on fake timers from the start, so the 10 s poll is under the test's control. */
+  async function watching(run: (reopen: () => void) => Promise<void>) {
+    vi.useFakeTimers();
+    let stop = watch();
+    try {
+      await tick();
+      await run(() => {
+        stop();
+        stop = watch();
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  }
+
+  it("reopens the stream when the tree is shown again", async () => {
+    await watching(async (reopen) => {
+      expect(backend.events).toHaveBeenCalledOnce();
+
+      reopen();
+      await tick();
+      expect(backend.events).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("reopens a stream that ended on its own with the next poll", async () => {
+    backend.events.mockResolvedValueOnce(ok(null));
+    await watching(async () => {
+      await tick(1_000);
+      expect(backend.events).toHaveBeenCalledOnce();
+
+      await tick(9_000);
+      expect(backend.events).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("reopens the stream on the new endpoint when the connection changes", async () => {
+    await watching(async () => {
+      expect(backend.events).toHaveBeenCalledOnce();
+
+      const endpoint = { kind: "tcp", host: "build:2376", tlsCertDir: null } as const;
+      await saveConnection({ id: "box", name: "Box", endpoint });
+      await tick();
+      expect(backend.events).toHaveBeenCalledTimes(2);
+      expect(backend.events.mock.calls[1]?.[1]).toEqual(endpoint);
+    });
+  });
+
+  it("reopens a stream that ended on its own at once when the tree is shown again", async () => {
+    backend.events.mockResolvedValueOnce(ok(null));
+    await watching(async (reopen) => {
+      await tick(1_000);
+      expect(backend.events).toHaveBeenCalledOnce();
+
+      reopen();
+      await tick();
+      expect(backend.events).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("asks a daemon that refuses events only once per poll", async () => {
+    backend.events.mockRejectedValue(new Error("events are not allowed"));
+    await watching(async () => {
+      await tick(60_000);
+      expect(backend.events).toHaveBeenCalledTimes(7);
+    });
+  });
+
+  it("leaves a disconnected connection without a stream", async () => {
+    backend.events.mockResolvedValueOnce(ok(null));
+    await watching(async () => {
+      await disconnectConnection("box");
+      await tick(20_000);
+      expect(backend.events).toHaveBeenCalledOnce();
+    });
+  });
+});

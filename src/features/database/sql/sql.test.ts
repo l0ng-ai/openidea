@@ -334,6 +334,32 @@ describe("lexer", () => {
     expect(inLiteral(lex("select 'abc"), 11)).toBe("string");
   });
 
+  it("reads DuckDB named parameters as one token beside dollar-quoted strings", () => {
+    // PostgreSQL has only `$1`-style parameters; `$x` is not valid SQL there and is not one token.
+    expect(lex("select $x from t", "postgres").tokens.map((t) => [t.kind, t.text])).toEqual([
+      ["word", "select"],
+      ["param", "$"],
+      ["word", "x"],
+      ["word", "from"],
+      ["word", "t"],
+    ]);
+    expect(lex("do $x$ begin; end $x$", "duckdb").tokens.map((t) => t.kind)).toEqual(["word", "string"]);
+    expect(lex("select * from t where id = $user_id and a = $1", "duckdb").tokens.map((t) => t.text)).toEqual([
+      "select",
+      "*",
+      "from",
+      "t",
+      "where",
+      "id",
+      "=",
+      "$user_id",
+      "and",
+      "a",
+      "=",
+      "$1",
+    ]);
+  });
+
   it.each([
     ["postgres", String.raw`E'it\'s; --'`, "string"],
     ["postgres", String.raw`e'a\\'`, "string"],
@@ -437,6 +463,28 @@ describe("analysis", () => {
     expect(at("select 'x|'").context.kind).toBe("none");
     expect(at("select a as |").context.kind).toBe("none");
     expect(at("create table |").context.kind).not.toBe("table");
+  });
+
+  it("does not take a function's FROM for the query's FROM", () => {
+    expect(at("select extract(year from created_at|) y from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select trim(leading 'x' from name|) t from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select * from (select id from orders|) x").context).toEqual({ kind: "table", join: false });
+    expect(at("select id from users where id is not distinct from |id", "postgres").context.kind).toBe("column");
+  });
+
+  it("keeps tables in parenthesized joins and data-modifying CTEs", () => {
+    expect(at("select * from (users u join |orders o on o.user_id = u.id)").context).toEqual({
+      kind: "table",
+      join: true,
+    });
+    for (const sql of ["delete from |", "insert into |", "update |"])
+      expect(at(`with x as (${sql}) select 1`, "postgres").context).toEqual({ kind: "table", join: false });
   });
 
   it("resolves aliases, CTEs, derived tables and enclosing queries", () => {
@@ -1028,6 +1076,55 @@ describe("resolve", () => {
     expect(problems("select nope from users;")).toEqual(["nope: Unable to resolve column 'nope'"]);
     expect(problems("insert into users (emial) values (1);")).toEqual(["emial: Unable to resolve column 'emial'"]);
     expect(problems("update users set nme = 1;")).toEqual(["nme: Unable to resolve column 'nme'"]);
+    expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
+  });
+
+  it("accepts output aliases defined after CASE…END", () => {
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by grp;")).toEqual([]);
+    const sql = "select id, case when id > 1 then 1 else 2 end grp from users order by grp;";
+    const r = new SqlResolver(sql, "sqlite", model);
+    expect(r.resolveAt(sql.indexOf("grp") + 2)).toBeNull(); // the alias being defined is not a name
+    const use = r.resolveAt(sql.lastIndexOf("grp") + 2)!;
+    expect(use.problem).toBeUndefined();
+    expect(use.symbol).toBeNull();
+    expect(
+      problems("select email, case when id > 1 then 1 else 2 end grp from users group by email having grp > 1;"),
+    ).toEqual([]);
+    expect(problems("select id, case id when 1 then 2 end grp from users order by grp;", "postgres")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 'a' else 'b' end grp from users order by grp;", "mysql")).toEqual(
+      [],
+    );
+    expect(
+      new SqlResolver(
+        "select id, case when id > 1 then 1 end grp from users order by grp;",
+        "duckdb",
+        model,
+      ).problems(),
+    ).toEqual([]);
+    // The AS form and genuinely unresolved names keep their behavior.
+    expect(problems("select id, case when id > 1 then 1 else 2 end as grp from users order by grp;")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by nope;")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
+  it("keeps a function's argument list out of table positions", () => {
+    expect(problems("select extract(year from created_at) y from users order by y;", "postgres")).toEqual([]);
+    expect(problems("select trim(leading 'x' from name) t from users;", "postgres")).toEqual([]);
+    expect(problems("select extract(month from created_at) from users;", "mysql")).toEqual([]);
+    expect(new SqlResolver("from users select extract(year from created_at);", "duckdb", model).problems()).toEqual([]);
+    // A real FROM keeps checking its table, inside and outside function calls.
+    expect(problems("select extract(year from created_at) y from nope;", "postgres")).toEqual([
+      "nope: Unable to resolve table 'nope'",
+    ]);
+    expect(problems("select (select count(*) from users) c from orders;")).toEqual([]);
+  });
+
+  it("accepts output aliases defined without AS", () => {
+    expect(problems("select id n from users order by n;")).toEqual([]);
+    expect(problems('select id "n" from users order by n;')).toEqual([]);
+    expect(problems('select "id" "n" from users order by n;')).toEqual([]);
+    expect(problems("select email, id n from users group by email having n > 1;")).toEqual([]);
   });
 
   it("leaves names alone when it cannot judge them", () => {
@@ -1207,5 +1304,32 @@ describe("params", () => {
       ),
     ).toEqual([]);
     expect(names("select * from t where a = ? and b=:name and c in (:x, ?)")).toEqual(["?1", ":name", ":x", "?2"]);
+  });
+
+  it("leaves T-SQL variables of SQL Server alone (#12560)", () => {
+    const names = (sql: string) => findParams(sql, "sqlServer").map((p) => p.name);
+    // Locals the script declares and the named arguments of an EXEC are variables,
+    // not parameters to fill in; the script runs as one unchanged batch.
+    const sql = "DECLARE @a int = 1;\nSELECT @a AS A;\nSELECT @a + 1 AS B;";
+    expect(names(sql)).toEqual([]);
+    expect(names("EXEC dbo.MyProc @planningId = @id;")).toEqual([]);
+    expect(names("select @@rowcount")).toEqual([]);
+    // A parameter the user wants to fill in keeps its `:name` form.
+    expect(names("select * from t where a = :id")).toEqual([":id"]);
+  });
+
+  it("leaves PostgreSQL's and Oracle's @ alone (#13107)", () => {
+    const names = (sql: string, driver: "postgres" | "oracle") => findParams(sql, driver).map((p) => p.name);
+    // PostgreSQL's only `@` is the absolute-value operator; Oracle's `@` names a database
+    // link. Neither dialect has `@name` parameters, so both must not open the dialog.
+    expect(names("select @amount from accounts where balance < 0", "postgres")).toEqual([]);
+    expect(names("select * from sales.orders@remote where id = 1", "oracle")).toEqual([]);
+    expect(names("insert into logs@replica values (1)", "oracle")).toEqual([]);
+    // A parameter keeps its own form: `$1` / `:name` for PostgreSQL, `:name` for Oracle.
+    expect(names("select * from t where a = $1 and b = :name", "postgres")).toEqual(["$1", ":name"]);
+    expect(names("select * from t where a = :id", "oracle")).toEqual([":id"]);
+    // The `@name` form stays a parameter where the dialect has it.
+    expect(findParams("select * from t where a = @id", "jdbc").map((p) => p.name)).toEqual(["@id"]);
+    expect(findParams("select * from t where a = @id", "sqlite").map((p) => p.name)).toEqual(["@id"]);
   });
 });

@@ -11,6 +11,7 @@ import {
   StateEffect,
   StateField,
   type Extension,
+  type Line,
   type SelectionRange,
   type Transaction,
   type TransactionSpec,
@@ -26,6 +27,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import {
   getIndentUnit,
@@ -40,28 +42,26 @@ import {
   cursorLineStart,
   deleteCharBackwardStrict,
   insertNewlineKeepIndent,
+  selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
+import { templateStringOnBrace } from "./templateString";
 import { markdownImages } from "./markdownImages";
+import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
-import {
-  cursorHumpLeft,
-  cursorHumpRight,
-  deleteHumpBackward,
-  deleteHumpForward,
-  deleteWordBackward,
-  selectHumpLeft,
-  selectHumpRight,
-} from "./editing";
+import { syntaxHighlightField } from "./syntaxHighlight";
+import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
+  cursorLineEnd,
+  replaceQuotes,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -74,10 +74,23 @@ import {
   tabOut,
   templateBrace,
 } from "./smartKeys";
+import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
+import { emptyTag } from "./emptyTag";
+import { splitTag } from "./splitTag";
+import { attributeTag } from "./attributeTag";
+import { cdata } from "./cdata";
+import { injectLanguage } from "./injectLanguage";
+import { rubyInterpolation } from "./rubyInterpolation";
+import { attributeQuotes } from "./attributeQuotes";
+import { pythonSelf } from "./pythonSelf";
+import { enterInPythonStatement } from "./pythonEnter";
+import { tagAttributes } from "./tagAttributes";
+import { backspaceYamlMarker, enterInYamlSequence } from "./yamlSequence";
 import { textDrag } from "./textDrag";
-import { stringClipboard } from "./stringClipboard";
+import { indentedPaste, stringClipboard } from "./stringClipboard";
+import { yamlKeySequencePaste, yamlListPaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
@@ -353,6 +366,50 @@ const explicitZeroIndentLine = StateField.define<number | null>({
   },
 });
 
+/** A YAML line's `- ` markers, its key, and what the key opens: a block scalar's header, or nothing beside it. */
+const YAML_KEY =
+  /^(?<markers>(?:- +)*)(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?!#)(?:(?!:\s|\s#).)+?)\s*:(?:(?<opens>(?:\s+[&!]\S*)*(?:\s+(?<scalar>[|>][-+\d]{0,2}))?)(?:\s+#.*|\s*)$|\s)/;
+
+/**
+ * The column a YAML block was copied from when its first line `first` came without its indentation and
+ * holds a script (`run: |`) or starts a list item with more keys. `null` leaves other blocks to the common rule.
+ */
+function yamlBlockColumn(first: string, rest: string[], tabSize: number, unitCols: number): number | null {
+  const { markers = "", opens, scalar } = YAML_KEY.exec(first)?.groups ?? {};
+  const columns = rest.map((l) => leadingColumns(l, tabSize));
+  const base = Math.min(...columns);
+  if (scalar) {
+    if (columns[0] === base) return Math.max(0, base - unitCols - markers.length);
+    // Below the script: the next item, the next key of the same item, or a key at the dash's column.
+    const next = rest[columns.indexOf(base)]!;
+    const sibling = !/^\s*(?:-\s|#)/.test(next) && columns[0]! - base <= markers.length;
+    return sibling ? Math.max(0, base - markers.length) : base;
+  }
+  // The next item, below what the first key of this one holds.
+  if (markers && opens !== undefined && columns[0]! > base && !/^\s*#/.test(rest[0]!))
+    if (/^\s*-(?:\s|$)/.test(rest[columns.indexOf(base)]!)) return base;
+  if (!markers || columns[0] !== base || /^\s*(?:-(?:\s|$)|#)/.test(rest[0]!) || /[[{][^\]}]*$/.test(first))
+    return null;
+  // Under `- key:` a 4-space file counts its step from the dash.
+  if (opens !== undefined) return Math.max(0, base - unitCols - (unitCols > markers.length ? 0 : markers.length));
+  return Math.max(0, base - markers.length);
+}
+
+/** Whether a paste at `pos`, with `above` the nearest line with text, goes into the YAML block scalar there or after it. */
+function yamlScalarAt(state: EditorState, pos: number, above: Line): "in" | "after" | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(Math.min(pos, above.to), -1);
+  while (node && node.name !== "BlockLiteral") node = node.parent;
+  if (!node) return null;
+  // More of its text follows.
+  if (state.sliceDoc(above.to, node.to).trim()) return "in";
+  const line = state.doc.lineAt(pos);
+  const column = leadingColumns(state.sliceDoc(line.from, pos), state.tabSize);
+  const header = state.doc.lineAt(node.from).text;
+  // The text of `- |` is deeper than the dash, that of `- key: |` deeper than the key.
+  const markers = YAML_KEY.exec(header.trimStart())?.groups?.markers?.length ?? 0;
+  return column && column <= leadingColumns(header, state.tabSize) + markers ? "after" : "in";
+}
+
 /** Reformat on paste › Indent Block: re-indents a pasted block to the caret's indentation. */
 export function indentPastedText(
   text: string,
@@ -360,6 +417,7 @@ export function indentPastedText(
   unit: string,
   tabSize: number,
   unitCols = tabSize,
+  yaml = false,
 ): string {
   const lines = text.split("\n");
   if (lines.length < 2) return text;
@@ -370,7 +428,9 @@ export function indentPastedText(
   const firstIndented = /^[ \t]/.test(lines[0]!);
   let base = Math.min(...(firstIndented ? [lines[0]!, ...rest] : rest).map((l) => leadingColumns(l, tabSize)));
   // A block opener copied from mid-line ("if x:", "fn f() {") sat one level above its body.
-  if (!firstIndented && base > 0 && /[:{([]\s*$/.test(lines[0]!)) base = Math.max(0, base - unitCols);
+  const column = yaml && !firstIndented ? yamlBlockColumn(lines[0]!, rest, tabSize, unitCols) : null;
+  if (column !== null) base = column;
+  else if (!firstIndented && base > 0 && /[:{([]\s*$/.test(lines[0]!)) base = Math.max(0, base - unitCols);
   const delta = targetCol - base;
   const pad = (n: number) =>
     unit === "\t" ? "\t".repeat(Math.floor(n / tabSize)) + " ".repeat(n % tabSize) : " ".repeat(n);
@@ -388,12 +448,14 @@ export function indentPastedText(
  * column; `indentEachLine` (IDEA's default) then gives each pasted line the
  * language's indentation, where the language can compute one. A paste
  * after nothing but whitespace starts at the line's proper indentation.
+ * In YAML a paste inside an empty key stays inside it, one after a script
+ * (`run: |`) stays out of it, and a pasted script keeps its own layout.
  */
 export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
-      if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged || tr.annotation(indentedPaste)) return tr;
       const start = tr.startState;
       const changes: Array<{ from: number; to: number; text: string }> = [];
       tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
@@ -407,26 +469,34 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       const tabSize = start.tabSize;
       const unitCols = getIndentUnit(start) || tabSize;
       const useTabs = start.facet(indentUnit)[0] === "\t";
+      let above = line;
+      while (above.number > 1 && !above.text.trim()) above = start.doc.line(above.number - 1);
+      const isYaml = start.facet(language)?.name === "yaml";
+      const scalar = isYaml ? yamlScalarAt(start, from, above) : null;
+      const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
       if (atIndent) {
         let proper = getIndentation(start, line.from);
+        // With a comment after the key the language can't tell its children's column.
+        const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
+        const parentCol = parent ? leadingColumns(above.text, tabSize) + (parent.groups?.markers?.length ?? 0) : null;
+        // Items may stand at the key's own column.
+        const inside =
+          parentCol !== null && targetCol > parentCol && (proper ?? 0) <= parentCol && !/^\s*-\s/.test(text);
+        if (inside || scalar === "after") proper = targetCol;
         const clearedZero = start.field(explicitZeroIndentLine, false) === line.number;
         if (!targetCol && !proper && !clearedZero) {
           const above = previousLineIndent(start, line.number);
           if (above) proper = above;
         }
-        if (
-          proper !== null &&
-          proper !== targetCol &&
-          !(targetCol > 0 && proper === 0 && start.facet(language)?.name === "yaml")
-        ) {
+        if (proper !== null && proper !== targetCol && !(targetCol > 0 && proper === 0 && isYaml)) {
           targetCol = proper;
           prefix = indentString(start, proper);
           from = line.from;
         }
       }
-      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols);
+      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
       const out = prefix + (prefix ? block.trimStart() : block);
       const formatted = start.changes({ from, to, insert: out });
       const first: TransactionSpec = {
@@ -436,7 +506,9 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
         userEvent: "input.paste",
         scrollIntoView: true,
       };
-      if (mode !== "indentEachLine") return out === text && from === changes[0]!.from ? tr : first;
+      // The language would pull a script's lines out of it.
+      const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
+      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
@@ -462,8 +534,16 @@ const clipboardHtmlText = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/\r\n?|\n/g, "<br>");
 
-/** HTML of `[from, to)` with the editor's syntax colours inlined (Copy as rich text). */
-export function richTextHtml(view: EditorView, from: number, to: number): string {
+/**
+ * Calls `emit` with each piece of `[from, to)` and the inline style of its syntax colour ("" when it
+ * has the editor's own), in order. Returns the inline style of the element around the pieces.
+ */
+export function eachColoredText(
+  view: EditorView,
+  from: number,
+  to: number,
+  emit: (text: string, style: string) => void,
+): string {
   const state = view.state;
   const styleOf = new Map<string, string>();
   const probe = document.createElement("span");
@@ -480,30 +560,56 @@ export function richTextHtml(view: EditorView, from: number, to: number): string
     }
     return s;
   };
-  let html = "";
-  let pos = from;
-  try {
+  let bg = "";
+  const emitTree = (a: number, b: number) => {
+    let pos = a;
     highlightTree(
       syntaxTree(state),
       openideaHighlightStyle,
-      (a, b, cls) => {
-        const s = Math.max(a, from);
-        const e = Math.min(b, to);
+      (start, end, cls) => {
+        const s = Math.max(start, pos);
+        const e = Math.min(end, b);
         if (e <= s) return;
-        if (s > pos) html += clipboardHtmlText(state.sliceDoc(pos, s));
-        html += `<span style="${resolve(cls)}">${clipboardHtmlText(state.sliceDoc(s, e))}</span>`;
+        if (s > pos) emit(state.sliceDoc(pos, s), "");
+        emit(state.sliceDoc(s, e), resolve(cls));
         pos = e;
       },
-      from,
-      to,
+      a,
+      b,
     );
+    if (pos < b) emit(state.sliceDoc(pos, b), "");
+  };
+  try {
+    // As in the editor, the backend's highlights (Elixir, Kotlin…) win over the tree's.
+    let at = from;
+    state.field(syntaxHighlightField, false)?.between(from, to, (start, end, mark) => {
+      const s = Math.max(start, at);
+      const e = Math.min(end, to);
+      if (e <= s) return;
+      if (s > at) emitTree(at, s);
+      emit(state.sliceDoc(s, e), resolve(mark.spec.class as string));
+      at = e;
+    });
+    if (at < to) emitTree(at, to);
+    // Appearance › Glass makes the editor itself transparent.
+    probe.className = "";
+    probe.style.backgroundColor = "var(--bg-editor, var(--bg-island, var(--bg-app)))";
+    bg = getComputedStyle(probe).backgroundColor;
   } finally {
     probe.remove();
   }
-  if (pos < to) html += clipboardHtmlText(state.sliceDoc(pos, to));
   const cs = getComputedStyle(view.contentDOM);
-  const bg = getComputedStyle(view.dom).backgroundColor;
-  return `<pre style="font-family:${cs.fontFamily.replace(/"/g, "'")};font-size:${cs.fontSize};color:${cs.color};background:${bg}">${html}</pre>`;
+  return `font-family:${cs.fontFamily.replace(/"/g, "'")};font-size:${cs.fontSize};color:${cs.color};background:${bg}`;
+}
+
+/** HTML of `[from, to)` with the editor's syntax colours inlined (Copy as rich text). */
+export function richTextHtml(view: EditorView, from: number, to: number): string {
+  let html = "";
+  const style = eachColoredText(view, from, to, (text, color) => {
+    const escaped = clipboardHtmlText(text);
+    html += color ? `<span style="${color}">${escaped}</span>` : escaped;
+  });
+  return `<pre style="${style}">${html}</pre>`;
 }
 
 /** The format Copy as Plain Text / Copy as Rich Text forces on the copy in progress. */
@@ -550,11 +656,15 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
 
 // --- caret / scrolling / mouse ----------------------------------------------
 
+const SHARED_FONT_ZOOM_KEY = "openidea.editorFontZoom";
+const clampFontZoom = (zoom: number) => Math.max(-6, Math.min(36, zoom));
+
 /**
- * Font zoom new editors start from. ⌘/Ctrl+wheel keeps every open editor on the
- * same value (#2480), so editors opened afterwards match the others.
+ * Font zoom new editors start from, also after a restart. ⌘/Ctrl+wheel keeps every open editor
+ * on the same value (#2480), so editors opened afterwards match the others.
  */
-let sharedFontZoom = 0;
+let sharedFontZoom = clampFontZoom(Number(localStorage.getItem(SHARED_FONT_ZOOM_KEY)) || 0);
+let sharedFontZoomVersion = 0;
 const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
 
 export function getSharedFontZoom(): number {
@@ -566,11 +676,27 @@ export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean)
   return () => void sharedFontZoomListeners.delete(listener);
 }
 
+function storeSharedFontZoom(zoom: number): void {
+  sharedFontZoom = zoom;
+  sharedFontZoomVersion++;
+  if (zoom) localStorage.setItem(SHARED_FONT_ZOOM_KEY, String(zoom));
+  else localStorage.removeItem(SHARED_FONT_ZOOM_KEY);
+}
+
+/** Changes whenever all editors are zoomed: a tab hidden meanwhile takes the zoom when it is shown (`showSharedFontZoom`). */
+export const fontZoomVersion = (): number => sharedFontZoomVersion;
+
+/** Gives `view`, hidden since `version`, the zoom all editors were set to meanwhile. */
+export function showSharedFontZoom(view: EditorView, version: number): void {
+  if (version === sharedFontZoomVersion || view.state.field(fontZoom, false) === undefined) return;
+  if (view.state.field(fontZoom) !== sharedFontZoom) view.dispatch({ effects: setFontZoom.of(sharedFontZoom) });
+}
+
 /** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
 export function setSharedFontZoom(value: number): void {
-  const next = Math.max(-6, Math.min(36, value));
+  const next = clampFontZoom(value);
   const changed = next !== sharedFontZoom;
-  sharedFontZoom = next;
+  storeSharedFontZoom(next);
   for (const ed of useEditorRegistry.getState().editors) {
     if (ed.view.state.field(fontZoom, false) === undefined) continue;
     if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
@@ -601,7 +727,7 @@ export const fontZoom = StateField.define<number>({
         const z = s.field(f);
         const attrs: Record<string, string> = {};
         if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-editor-base-size, var(--fs-code)) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-editor-base-line, var(--lh-code)) + ${Math.round(z * 1.6)}px)`;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
         return attrs;
       }),
     ),
@@ -611,7 +737,7 @@ export const fontZoom = StateField.define<number>({
 export function stepFontZoom(view: EditorView, delta: number): void {
   const z = view.state.field(fontZoom, false);
   if (z === undefined) return;
-  const next = Math.max(-6, Math.min(36, z + delta));
+  const next = clampFontZoom(z + delta);
   if (next !== z) view.dispatch({ effects: setFontZoom.of(next) });
 }
 
@@ -622,7 +748,7 @@ export function stepFontZoom(view: EditorView, delta: number): void {
 export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void {
   const current = origin.state.field(fontZoom, false);
   if (current === undefined) return;
-  const next = Math.max(-6, Math.min(36, current + delta));
+  const next = clampFontZoom(current + delta);
   if (next === current) return;
   setSharedFontZoom(next);
 }
@@ -644,7 +770,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 
 /** Resets every open editor's font zoom, and the value new editors start from. */
 export function resetAllEditorsFontZoom(): void {
-  sharedFontZoom = 0;
+  storeSharedFontZoom(0);
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
   for (const listener of sharedFontZoomListeners) listener(0, true);
 }
@@ -680,7 +806,7 @@ export function stepConfiguredEditorsFontZoom(
  */
 export function stepEveryEditorFontZoom(origin: EditorView | null, delta: number): void {
   const before = origin?.state.field(fontZoom, false);
-  const next = Math.max(-6, Math.min(36, (before ?? sharedFontZoom) + delta));
+  const next = clampFontZoom((before ?? sharedFontZoom) + delta);
   // A notebook cell is not in the registry.
   if (before !== undefined && before !== next) origin!.dispatch({ effects: setFontZoom.of(next) });
   setEveryEditorFontZoom(next);
@@ -774,22 +900,36 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 });
 
 /**
- * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
- * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
- * templates carry the `html` backend id (the Angular mode is picked per
- * project), `erb` is a token-based mode without a syntax tree and stays out.
+ * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
+ * tag trees, where simultaneous `<tag></tag>` editing, splitting or joining a
+ * tag's attributes and collapsing or expanding an empty tag work from the syntax
+ * tree without a language server.
+ * Angular and Thymeleaf templates carry the `html` backend id; token-based
+ * modes (`erb`, `blade`) have no syntax tree and stay out.
  */
-const LINKED_TAG_LANGUAGES = new Set([
+const MARKUP_LANGUAGES = new Set([
   "html",
+  "xml",
+  "axaml",
+  "uxml",
   "vue",
+  "svelte",
   "jsp",
+  "gsp",
   "django-html",
   "jinja-html",
+  "gohtml",
+  "twig",
+  "freemarker",
+  "php",
   "astro",
   "razor",
   "typescriptreact",
   "javascriptreact",
 ]);
+
+/** Languages that are XML documents; HTML has no CDATA sections. */
+const XML_LANGUAGES = new Set(["xml", "axaml", "uxml"]);
 
 /** Editor settings values after applying this editor's optional local overrides. */
 export function effectiveAppearance(
@@ -889,11 +1029,17 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
+      if (u.docChanged || u.geometryChanged) {
+        this.measureId++;
+        this.set(false);
+        return;
+      }
+      if (!u.selectionSet) return;
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
         this.pointerDown && this.pointerDragged && u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
-      if (!u.selectionSet || u.docChanged || u.geometryChanged || from.ranges.length !== to.ranges.length || dragging) {
+      if (from.ranges.length !== to.ranges.length || dragging) {
         // A drag can start before the click's measure runs; its write must not turn the
         // transition back on after the caret has moved (#5928).
         this.measureId++;
@@ -928,7 +1074,19 @@ const caretGlide = ViewPlugin.fromClass(
       if (on === this.on) return;
       this.on = on;
       if (!on) this.cancelMoves();
-      this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer")?.classList.toggle("cm-openidea-caretGlide", on);
+      const layer = this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer");
+      if (!layer) return;
+      layer.classList.toggle("cm-openidea-caretGlide", on);
+      if (on) {
+        // Commit the transition rule at each caret's current position before drawSelection writes
+        // the new coordinates in the same measure pass, so engines like WebKit animate the first
+        // click or jump after typing, scrolling, or dragging.
+        for (const caret of layer.querySelectorAll(".cm-cursor")) {
+          const style = this.win.getComputedStyle(caret);
+          void style.left;
+          void style.top;
+        }
+      }
     }
   },
 );
@@ -998,6 +1156,7 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
+  if (language === "r") return { quotes: ["'", '"'], prefixes: ["r", "R"] };
   const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
   // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
   const editing = language ? languageInfo(language)?.editing : undefined;
@@ -1041,6 +1200,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
+  if (g.verticalScrollOffset) out.push(verticalScrollOffset(g.verticalScrollOffset));
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
   out.push(richTextCopyExtension(g.richTextCopy));
@@ -1052,6 +1212,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
       }),
     );
   if (k.escapeOnPaste) out.push(stringClipboard(o.language));
+  if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
+  if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste));
 
@@ -1062,21 +1224,41 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
   // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
-  // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode whose outer
-  // parser is `@lezer/html` — plain HTML plus the HTML-based modes (Vue SFCs, Angular
-  // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
-  // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
-  if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  // After the input handlers that only watch typing: a macro being recorded must see the `>`.
+  if (!o.readOnly && k.closeJavadocTags && o.language === "java") out.push(Prec.low(closeJavadocTag));
+  const json = !o.readOnly && JSON_LANGUAGES.has(o.language ?? "");
+  if (json && k.jsonQuoteNames) out.push(jsonNameQuotes);
+  // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
+  // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
+  // Thymeleaf, JSP, GSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
+  // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
+  if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language) out.push(splitTag(o.language));
+  if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
+  if (!o.readOnly) out.push(injectLanguage);
+  // XAML writes a property as `<Button.Content>`: a tag with the attribute's name is another element.
+  if (!o.readOnly && o.language === "xml" && !/\.xaml$/i.test(o.path)) out.push(attributeTag);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(
@@ -1096,12 +1278,19 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];
-  if (k.camelHumps)
-    keys.push(
-      { key: "Alt-ArrowLeft", run: cursorHumpLeft, shift: selectHumpLeft, preventDefault: true },
-      { key: "Alt-ArrowRight", run: cursorHumpRight, shift: selectHumpRight, preventDefault: true },
-      { key: "Alt-Delete", run: deleteHumpForward },
-    );
+  const wordMoves = wordMoveMode(prefs);
+  if (wordMoves.camelHumps || wordMoves.stops !== "current")
+    for (const side of ["left", "right"] as const) {
+      const arrow = side === "left" ? "ArrowLeft" : "ArrowRight";
+      keys.push({
+        key: `Mod-${arrow}`,
+        mac: `Alt-${arrow}`,
+        run: moveByWord(side, false, wordMoves),
+        shift: moveByWord(side, true, wordMoves),
+        preventDefault: true,
+      });
+    }
+  if (k.camelHumps) keys.push({ key: "Mod-Delete", mac: "Alt-Delete", run: deleteHumpForward });
   // Delete to Word Start: the whitespace before the caret and the word before it.
   keys.push({
     key: "Mod-Backspace",
@@ -1113,17 +1302,29 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { key: "Home", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
       { mac: "Mod-ArrowLeft", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
     );
+  if (!o.readOnly && k.endOnBlankLine)
+    keys.push(
+      { key: "End", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+      { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+    );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
     keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      // Before the plain line comment, which would continue a split C# `///` line as `//`.
+      // Before the plain line comment, which would continue a split C# or Java `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
       { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
+  if (json && k.jsonCommaOnEnter) keys.push({ key: "Enter", run: enterAfterJsonProperty(k.smartIndent) });
+  if (!o.readOnly && o.language === "yaml") {
+    if (k.smartIndent) keys.push({ key: "Enter", run: enterInYamlSequence });
+    keys.push({ key: "Backspace", run: backspaceYamlMarker });
+  }
+  if (!o.readOnly && o.language === "python")
+    keys.push({ key: "Enter", run: enterInPythonStatement(k.parenthesizePythonOnEnter, k.smartIndent) });
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });

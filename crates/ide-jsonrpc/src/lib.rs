@@ -175,7 +175,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
@@ -259,6 +259,9 @@ pub trait Handler: Send + Sync + 'static {
     /// Called once the response to a `method` request is queued: what it sends follows the response.
     fn after_response(&self, _method: &str) {}
 
+    /// Called once the connection has closed, after its last notification.
+    fn on_closed(&self) {}
+
     /// Adjusts every message from the peer (responses included) before it is dispatched, e.g.
     /// to repair values the peer spells more loosely than the types that read them accept.
     fn normalize_incoming(&self, _message: &mut Value) {}
@@ -277,7 +280,9 @@ impl Handler for NoopHandler {
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
 
 enum Outgoing {
+    /// A request or a notification.
     Message(Vec<u8>),
+    Reply(Vec<u8>),
     Flush(oneshot::Sender<()>),
 }
 
@@ -286,8 +291,44 @@ enum Outgoing {
 const SLOT_BYTES: usize = 64 * 1024;
 const WRITE_SLOTS: usize = framing::MAX_MESSAGE_LEN / SLOT_BYTES;
 
+/// Largest reply a bounded peer writes ahead of larger ones.
+const SMALL_REPLY: usize = SLOT_BYTES;
+/// How many bytes of small replies may pass a waiting large one before it is written.
+const MAX_OVERTAKEN: usize = 1024 * 1024;
+
+type Queued = (Outgoing, Option<tokio::sync::OwnedSemaphorePermit>);
+
+/// Frames of a bounded peer that wait for the writer. Replies answer concurrent requests, so
+/// they have no order among themselves and a small one may pass large ones. Nothing passes a
+/// notification, a request or a flush, and those pass nothing.
+#[derive(Default)]
+struct WriteQueue {
+    frames: VecDeque<Queued>,
+    /// Bytes that passed the large reply at the front.
+    overtaken: usize,
+}
+
+impl WriteQueue {
+    fn pop(&mut self) -> Option<Queued> {
+        if self.overtaken < MAX_OVERTAKEN {
+            let replies = self.frames.iter().map_while(|(frame, _)| match frame {
+                Outgoing::Reply(body) => Some(body.len()),
+                _ => None,
+            });
+            if let Some((at, len)) = replies.enumerate().find(|&(_, len)| len <= SMALL_REPLY)
+                && at > 0
+            {
+                self.overtaken += len;
+                return self.frames.remove(at);
+            }
+        }
+        self.overtaken = 0;
+        self.frames.pop_front()
+    }
+}
+
 struct Inner {
-    out: mpsc::UnboundedSender<(Outgoing, Option<tokio::sync::OwnedSemaphorePermit>)>,
+    out: mpsc::UnboundedSender<Queued>,
     write_slots: Option<Arc<tokio::sync::Semaphore>>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
@@ -317,17 +358,21 @@ impl Inner {
     }
 
     fn send_body(&self, body: Vec<u8>) -> Result<(), RpcError> {
+        self.send(body, Outgoing::Message)
+    }
+
+    fn send(&self, body: Vec<u8>, frame: fn(Vec<u8>) -> Outgoing) -> Result<(), RpcError> {
         if self.transport_closed.load(Ordering::Acquire) {
             return Err(RpcError::Closed);
         }
         self.trace_message("-->", &body);
-        self.enqueue(Outgoing::Message(body))
+        self.enqueue(frame(body))
     }
 
     fn enqueue(&self, frame: Outgoing) -> Result<(), RpcError> {
         let permit = if let Some(slots) = &self.write_slots {
             let count = match &frame {
-                Outgoing::Message(body) => body.len().div_ceil(SLOT_BYTES),
+                Outgoing::Message(body) | Outgoing::Reply(body) => body.len().div_ceil(SLOT_BYTES),
                 Outgoing::Flush(_) => 1,
             };
             // Called from synchronous event sinks. Never wait for a slow client or
@@ -675,7 +720,8 @@ impl Peer {
     }
 
     /// Persistent server connection. Disconnect if its outbound queue fills or
-    /// a write or flush makes no progress for `write_timeout`.
+    /// a write or flush makes no progress for `write_timeout`. A small reply doesn't wait
+    /// for large replies queued before it; everything else is written in order.
     pub fn connect_bounded<R, W>(
         reader: R,
         writer: W,
@@ -734,19 +780,33 @@ impl Peer {
             inner.exited.cancel();
         }
 
-        // Writer: a single task drains the queue so messages never interleave.
+        // Writer: a single task drains the queue so messages never interleave. A frame can't be
+        // interrupted, so a reply still waits for the one being written.
         {
             let kill = inner.kill.clone();
             let weak = Arc::downgrade(&inner);
             tokio::spawn(async move {
+                let mut queue = WriteQueue::default();
                 loop {
-                    let body = tokio::select! {
-                        body = out_rx.recv() => body,
-                        _ = kill.cancelled() => None,
-                    };
-                    let Some((frame, _permit)) = body else { break };
+                    if queue.frames.is_empty() {
+                        let frame = tokio::select! {
+                            frame = out_rx.recv() => frame,
+                            _ = kill.cancelled() => None,
+                        };
+                        let Some(frame) = frame else { break };
+                        queue.frames.push_back(frame);
+                    } else if kill.is_cancelled() {
+                        break;
+                    }
+                    // Other peers never have more than one frame here: they write in queue order.
+                    if write_timeout.is_some() {
+                        while let Ok(frame) = out_rx.try_recv() {
+                            queue.frames.push_back(frame);
+                        }
+                    }
+                    let Some((frame, _permit)) = queue.pop() else { break };
                     let body = match frame {
-                        Outgoing::Message(body) => body,
+                        Outgoing::Message(body) | Outgoing::Reply(body) => body,
                         Outgoing::Flush(done) => {
                             let _ = done.send(());
                             continue;
@@ -808,6 +868,7 @@ impl Peer {
                             }
                         }
                     }
+                    handler.on_closed();
                 })
                 .expect("spawn jsonrpc notification thread");
         }
@@ -943,6 +1004,15 @@ impl Peer {
         }
     }
 
+    /// Whether a sender that can wait should send now: `false` while the bounded outbound queue
+    /// is half used, which leaves the other half to what cannot wait. A closed connection has
+    /// room, so that what waits for it is dropped instead of kept.
+    pub fn has_write_room(&self) -> bool {
+        self.inner.transport_closed.load(Ordering::Acquire)
+            || self.inner.kill.is_cancelled()
+            || self.inner.write_slots.as_ref().is_none_or(|slots| slots.available_permits() > WRITE_SLOTS / 2)
+    }
+
     /// Whether the transport is gone (requests fail with [`RpcError::Closed`]).
     pub fn is_closed(&self) -> bool {
         self.inner.transport_closed.load(Ordering::Acquire)
@@ -1071,7 +1141,7 @@ async fn handle_request(
             &json!({ "code": codes::INTERNAL_ERROR, "message": format!("handler for {method} panicked") }),
         ),
     };
-    if reply.and_then(|body| inner.send_body(body)).is_ok() {
+    if reply.and_then(|body| inner.send(body, Outgoing::Reply)).is_ok() {
         handler.after_response(&method);
     }
 }

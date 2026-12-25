@@ -204,3 +204,96 @@ describe("plugin streaming log tabs", () => {
     }
   });
 });
+
+describe("plugin output tabs", () => {
+  beforeEach(() => usePluginOutput.setState({ channels: new Map() }));
+
+  const tabData = (channel: string, title = `Output: ${channel}`): PluginLogEditorData => ({
+    pluginId: "probe",
+    view: "",
+    key: channel,
+    title,
+    program: "",
+    args: [],
+    toggles: [],
+    origin: "output",
+  });
+  const element = (data: PluginLogEditorData) => (
+    <PluginLogEditor input={{ kind: "pluginLog", key: `output:${data.key}`, data }} />
+  );
+  const write = (channel: string, text: string) => act(() => setPluginOutput("probe", channel, text));
+
+  function open(channel: string) {
+    const rendered = render(element(tabData(channel)));
+    const view = () => EditorView.findFromDOM(rendered.container.querySelector(".cm-content") as HTMLElement)!;
+    const select = (from: number, to: number) => act(() => view().dispatch({ selection: { anchor: from, head: to } }));
+    const selection = () => {
+      const { anchor, head } = view().state.selection.main;
+      return { anchor, head };
+    };
+    const text = () => view().state.doc.toString();
+    return { rendered, view, select, selection, text };
+  }
+
+  it("keeps the selection while the channel grows", () => {
+    write("a", "first\n");
+    const tab = open("a");
+    tab.select(0, 5);
+    write("a", "first\nsecond\n");
+    expect(tab.text()).toBe("first\nsecond\n");
+    expect(tab.selection()).toEqual({ anchor: 0, head: 5 });
+  });
+
+  it("leaves a tab alone when another channel is written", () => {
+    write("a", "alpha");
+    write("b", "beta");
+    const a = open("a");
+    const b = open("b");
+    a.select(0, 5);
+    const before = a.view().state;
+    write("b", "beta gamma");
+    expect(b.text()).toBe("beta gamma");
+    expect(a.view().state).toBe(before);
+  });
+
+  it("keeps the selection when the open channel is revealed again", () => {
+    write("a", "first");
+    const tab = open("a");
+    tab.select(1, 4);
+    tab.rendered.rerender(element(tabData("a")));
+    expect(tab.selection()).toEqual({ anchor: 1, head: 4 });
+  });
+
+  it("shows only the current text after the channel is cleared", () => {
+    write("a", "first run");
+    const tab = open("a");
+    write("a", "");
+    expect(tab.text()).toBe("");
+    write("a", "second run");
+    expect(tab.text()).toBe("second run");
+  });
+
+  it("shows only the new channel when the tab is given another one", () => {
+    write("a", "alpha");
+    write("b", "alpha and beta");
+    const tab = open("a");
+    tab.rendered.rerender(element(tabData("b")));
+    expect(tab.text()).toBe("alpha and beta");
+  });
+
+  it("shows the whole channel on the next write after Clear", () => {
+    write("a", "one\n");
+    const tab = open("a");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    write("a", "one\ntwo\n");
+    expect(tab.text()).toBe("one\ntwo\n");
+  });
+
+  it("stays cleared while another channel is written", () => {
+    write("a", "one\n");
+    const tab = open("a");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    write("b", "elsewhere");
+    expect(tab.text()).toBe("");
+  });
+});

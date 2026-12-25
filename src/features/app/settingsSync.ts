@@ -13,7 +13,7 @@ import { pickItems } from "@/workbench/inputDialogs";
 import { exportedStorage, isExported } from "./projectActions";
 
 /** localStorage keys by sync category; everything else exported with the settings is `ui`. */
-const TEMPLATES = ["openidea.liveTemplates.", "openidea.fileTemplates.", "openidea.postfix."];
+const TEMPLATES = ["openidea.emmet.", "openidea.liveTemplates.", "openidea.fileTemplates.", "openidea.postfix."];
 const MACROS = "openidea.macros.";
 
 function storageCategory(key: string): "templates" | "macros" | "ui" {

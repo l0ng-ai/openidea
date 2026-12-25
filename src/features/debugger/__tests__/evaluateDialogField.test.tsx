@@ -1,10 +1,12 @@
 /** The Evaluate dialog's expression field is an editor field: Vim works in it (#11691). */
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
-import { undo } from "@codemirror/commands";
+import { deleteGroupBackward, undo } from "@codemirror/commands";
 import { useEditorRegistry } from "@/editor/api";
+import { activate as activateEditor } from "@/editor/core";
+import { editorController } from "@/editor/core/controller";
 
 const { evaluateIn, completions } = vi.hoisted(() => ({ evaluateIn: vi.fn(), completions: vi.fn() }));
 
@@ -50,8 +52,8 @@ const ok = (value: string) => ({
   data: { name: "r", value, typeName: "int", variablesReference: 0, evaluateName: null },
 });
 
-const open = (expression = "", status: DebugSession["status"] = "paused") => {
-  useDebug.setState({ sessions: { 1: { ...session, status } }, active: 1 });
+const open = (expression = "", over: Partial<DebugSession> = {}) => {
+  useDebug.setState({ sessions: { 1: { ...session, ...over } }, active: 1 });
   // The app renders in StrictMode (windowBoot), which builds the editor twice.
   render(
     <StrictMode>
@@ -72,6 +74,164 @@ afterEach(() => {
   evaluateIn.mockReset();
   completions.mockReset();
   vi.useRealTimers();
+});
+
+const FRAGMENT = 'int a = 1;\nif (a > 0) return "x";';
+const coloured = (field: HTMLElement) => [...field.querySelectorAll<HTMLElement>(".cm-line span[class]")];
+/** The words coloured like `return`, a keyword in Java and Python; `int` is one only in Java. */
+const keywords = (field: HTMLElement) => {
+  const spans = coloured(field);
+  const keyword = spans.find((s) => s.textContent === "return")?.className;
+  return spans.filter((s) => s.className === keyword).map((s) => s.textContent);
+};
+const frame = (id: number, path: string | null) => ({ ...session.frames[0]!, id, path });
+const FRAMES = [frame(1, "/p/App.java"), frame(2, "/p/app.py"), frame(3, null)];
+const openAtFrame = (selectedFrame: number, expression: string) => open(expression, { frames: FRAMES, selectedFrame });
+const patchSession = (over: Partial<DebugSession>) =>
+  act(() => useDebug.setState((s) => ({ sessions: { ...s.sessions, 1: { ...s.sessions[1]!, ...over } } })));
+const selectFrame = (selectedFrame: number) => patchSession({ selectedFrame });
+
+describe("Evaluate dialog syntax colours", () => {
+  const JAVA = ["int", "if", "return"];
+  const PYTHON = ["if", "return"];
+  let stopEditor: ReturnType<typeof activateEditor>;
+  beforeAll(() => {
+    stopEditor = activateEditor();
+  });
+  afterAll(() => stopEditor?.());
+
+  it("follows the selected frame; one without a file leaves the text plain", async () => {
+    const field = openAtFrame(1, FRAGMENT);
+    await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+    selectFrame(2);
+    await vi.waitFor(() => expect(keywords(field)).toEqual(PYTHON));
+    // A Color Scheme's colours for one language go by this attribute.
+    expect(viewOf(field).dom.dataset.language).toBe("Python");
+    selectFrame(3);
+    expect(coloured(field)).toEqual([]);
+    expect(viewOf(field).dom.dataset.language).toBeUndefined();
+  });
+
+  it("keeps the colours while a step runs", async () => {
+    const field = openAtFrame(1, FRAGMENT);
+    await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+    patchSession({ status: "running", frames: [], selectedFrame: null });
+    expect(keywords(field)).toEqual(JAVA);
+    patchSession({ status: "paused" });
+    expect(keywords(field)).toEqual(JAVA);
+    patchSession({ frames: FRAMES, selectedFrame: 1 });
+    expect(keywords(field)).toEqual(JAVA);
+  });
+
+  it("drops the colours when a step stops in a frame without a file", async () => {
+    const field = openAtFrame(1, FRAGMENT);
+    await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+    patchSession({ status: "running", frames: [], selectedFrame: null });
+    patchSession({ status: "paused", frames: FRAMES, selectedFrame: 3 });
+    expect(coloured(field)).toEqual([]);
+    patchSession({ status: "running", frames: [], selectedFrame: null });
+    expect(coloured(field)).toEqual([]);
+  });
+
+  it("keeps no colours for another session or after the session ends", async () => {
+    const field = openAtFrame(1, FRAGMENT);
+    await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+    const running: Partial<DebugSession> = { status: "running", frames: [], selectedFrame: null };
+    patchSession(running);
+    act(() =>
+      useDebug.setState((s) => ({ sessions: { ...s.sessions, 2: { ...session, ...running, id: 2 } }, active: 2 })),
+    );
+    expect(coloured(field)).toEqual([]);
+    act(() => useDebug.setState({ active: 1 }));
+    patchSession({ status: "paused", frames: FRAMES, selectedFrame: 1 });
+    await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+    patchSession({ ...running, status: "terminated" });
+    expect(coloured(field)).toEqual([]);
+  });
+
+  it("colours PHP without an opening tag", async () => {
+    const field = open('$x ?? "default"', { frames: [frame(1, "/p/app.php")], selectedFrame: 1 });
+    await vi.waitFor(() => expect(coloured(field).map((s) => s.textContent)).toContain('"default"'));
+  });
+
+  it("leaves a long text plain", async () => {
+    const long = `return "${"x".repeat(3000)}";`;
+    const field = openAtFrame(1, "return a;");
+    await vi.waitFor(() => expect(keywords(field)).toEqual(["return"]));
+    setFieldText(field, long);
+    expect(coloured(field)).toEqual([]);
+    setFieldText(field, "return a;");
+    expect(keywords(field)).toEqual(["return"]);
+  });
+
+  it("shows neither the previous language nor one that loads late", async () => {
+    const { backend } = editorController().manager;
+    const languageOf = backend.languageOf;
+    const loads = new Map<string, () => void>();
+    backend.languageOf = (path) =>
+      new Promise((resolve) =>
+        loads.set(path, () =>
+          resolve(
+            path.endsWith(".py") ? { language: "python", uiMode: "Python" } : { language: "java", uiMode: "Java" },
+          ),
+        ),
+      );
+    try {
+      const field = openAtFrame(1, FRAGMENT);
+      loads.get("/p/App.java")?.();
+      await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+      selectFrame(2);
+      expect(coloured(field)).toEqual([]);
+      const python = loads.get("/p/app.py")!;
+      selectFrame(1);
+      loads.get("/p/App.java")!();
+      await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+      python();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(keywords(field)).toEqual(JAVA);
+    } finally {
+      backend.languageOf = languageOf;
+    }
+  });
+
+  it("keeps the colours while another file of the same type loads", async () => {
+    const { backend } = editorController().manager;
+    const languageOf = backend.languageOf;
+    const loads = new Map<string, () => void>();
+    backend.languageOf = (path) =>
+      new Promise((resolve) => loads.set(path, () => resolve({ language: "java", uiMode: "Java" })));
+    try {
+      const field = open(FRAGMENT, {
+        frames: [...FRAMES, frame(4, "/p/OrderBook.java"), frame(5, "/p/run"), frame(6, "/p/build")],
+        selectedFrame: 1,
+      });
+      loads.get("/p/App.java")!();
+      await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+      selectFrame(4);
+      expect(keywords(field)).toEqual(JAVA);
+      loads.get("/p/OrderBook.java")!();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(keywords(field)).toEqual(JAVA);
+      // Without an extension the type is not known yet.
+      selectFrame(5);
+      expect(coloured(field)).toEqual([]);
+      loads.get("/p/run")!();
+      await vi.waitFor(() => expect(keywords(field)).toEqual(JAVA));
+      selectFrame(6);
+      expect(coloured(field)).toEqual([]);
+    } finally {
+      backend.languageOf = languageOf;
+    }
+  });
+
+  it("deletes the same word as a plain field", async () => {
+    // `$` is a word character in JavaScript only.
+    const field = open("return $client", { frames: [frame(1, "/p/app.js")], selectedFrame: 1 });
+    await vi.waitFor(() => expect(coloured(field)).not.toEqual([]));
+    act(() => viewOf(field).dispatch({ selection: { anchor: 14 } }));
+    act(() => void deleteGroupBackward(viewOf(field)));
+    expect(fieldValue(field)).toBe("return $");
+  });
 });
 
 describe("Evaluate dialog field", () => {
@@ -249,7 +409,7 @@ describe("Evaluate dialog field", () => {
   );
 
   it("updates its placeholder when the program pauses", () => {
-    open("", "running");
+    open("", { status: "running" });
     expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Pause the program to evaluate");
     act(() => useDebug.setState({ sessions: { 1: session } }));
     expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Expression to evaluate in the selected frame");

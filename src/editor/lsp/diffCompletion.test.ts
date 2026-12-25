@@ -11,6 +11,11 @@ import { completionExtension } from "./completion";
 import { lspDoc } from "./lsp";
 import { registerLspActions } from "./actions";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
+
 const DOC = { doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false };
 
 const item = (over: Partial<CompletionItem> = {}): CompletionItem => ({

@@ -84,13 +84,21 @@ interface OutdatedJson {
     }>;
   }>;
 }
-/** The newest `latestVersion` per package across the project's target frameworks. */
+/**
+ * The newest `latestVersion` per package across the project's target frameworks. For a package missing
+ * from the sources the CLI puts a translated message there, not a version.
+ */
 export function parseOutdated(data: OutdatedJson): Record<string, string> {
   const latest = byId<string>();
   for (const p of data.projects ?? [])
     for (const f of p.frameworks ?? [])
       for (const pkg of [...(f.topLevelPackages ?? []), ...(f.transitivePackages ?? [])])
-        if (pkg.latestVersion && pkg.resolvedVersion && compareVersions(pkg.latestVersion, pkg.resolvedVersion) > 0) {
+        if (
+          pkg.latestVersion &&
+          /^\d/.test(pkg.latestVersion) &&
+          pkg.resolvedVersion &&
+          compareVersions(pkg.latestVersion, pkg.resolvedVersion) > 0
+        ) {
           const key = pkg.id.toLowerCase();
           if (!latest[key] || compareVersions(pkg.latestVersion, latest[key]) > 0) latest[key] = pkg.latestVersion;
         }

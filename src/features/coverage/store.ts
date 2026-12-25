@@ -1,13 +1,13 @@
 /**
  * Coverage suites of this project window: the last few runs stay selectable,
- * one is shown (editor gutter, project tree, Coverage tool window) until hidden.
+ * one, or several merged, are shown (editor gutter, project tree, Coverage tool window) until hidden.
  */
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import type { CoverageSuite, FileCoverage } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
-import { coverageBadges, coverageTree } from "./model";
+import { coverageBadges, coverageTree, mergeSuites } from "./model";
 
 /** Suites kept (IDEA keeps a list of recent suites to choose from). */
 export const MAX_SUITES = 5;
@@ -26,8 +26,9 @@ export interface Suite {
 interface CoverageState {
   /** Newest first. */
   suites: Suite[];
-  activeId: string | null;
-  /** Whether the active suite is shown in editors and the project tree. */
+  /** The chosen suites; several are shown merged. */
+  activeIds: readonly string[];
+  /** Whether the active suites are shown in editors and the project tree. */
   visible: boolean;
   /** Coverage tool window filter: hide fully covered files. */
   hideFullyCovered: boolean;
@@ -37,7 +38,7 @@ interface CoverageState {
 
 export const useCoverage = create<CoverageState>(() => ({
   suites: [],
-  activeId: null,
+  activeIds: [],
   visible: false,
   hideFullyCovered: false,
   showOnlyModified: false,
@@ -58,8 +59,27 @@ export function captureCoverageProject() {
 
 let seq = 0;
 
+/** Id of the suite `activeSuite` merges from several active ones. */
+export const MERGED_ID = "merged";
+
+let merged: { parts: readonly Suite[]; suite: Suite } | null = null;
+
+/** The active suite, or the active suites merged; the same object until the selection changes. */
 export function activeSuite(s: CoverageState = useCoverage.getState()): Suite | null {
-  return s.suites.find((x) => x.id === s.activeId) ?? null;
+  const parts = s.suites.filter((x) => s.activeIds.includes(x.id));
+  if (parts.length < 2) {
+    merged = null;
+    return parts[0] ?? null;
+  }
+  if (merged?.parts.length !== parts.length || merged.parts.some((p, i) => p !== parts[i])) {
+    const name = parts.map((p) => p.name).join(" + ");
+    merged = { parts, suite: toSuite(MERGED_ID, name, mergeSuites(parts.map((p) => p.data))) };
+  }
+  return merged.suite;
+}
+
+function toSuite(id: string, name: string, data: CoverageSuite, file?: string): Suite {
+  return { id, name, createdAt: Date.now(), file, data, byPath: new Map(data.files.map((f) => [f.path, f])) };
 }
 
 /** The shown coverage of `path`, if any. */
@@ -68,38 +88,52 @@ export function shownFileCoverage(path: string, s: CoverageState = useCoverage.g
   return activeSuite(s)?.byPath.get(path) ?? null;
 }
 
-export function addSuite(name: string, data: CoverageSuite, file?: string): Suite {
-  const suite: Suite = {
-    id: `suite${++seq}`,
-    name,
-    createdAt: Date.now(),
-    file,
-    data,
-    byPath: new Map(data.files.map((f) => [f.path, f])),
-  };
+/** Adds a suite and shows it alone; `keep` are suites the limit of recent ones must not drop. */
+export function addSuite(name: string, data: CoverageSuite, file?: string, keep: readonly string[] = []): Suite {
+  const suite = toSuite(`suite${++seq}`, name, data, file);
   useCoverage.setState((s) => ({
     // A re-imported file replaces its earlier suite.
-    suites: [suite, ...s.suites.filter((x) => !file || x.file !== file)].slice(0, MAX_SUITES),
-    activeId: suite.id,
+    suites: [suite, ...s.suites.filter((x) => !file || x.file !== file)].filter(
+      (x, i) => i < MAX_SUITES || keep.includes(x.id),
+    ),
+    activeIds: [suite.id],
     visible: true,
   }));
   return suite;
 }
 
 export function selectSuite(id: string) {
-  useCoverage.setState({ activeId: id, visible: true });
+  if (id === MERGED_ID) setCoverageVisible(true);
+  else showSuites([id]);
+}
+
+/** Shows the suites `ids`, merged when there are several. */
+export function showSuites(ids: readonly string[]) {
+  useCoverage.setState((s) => {
+    const activeIds = ids.filter((id) => s.suites.some((x) => x.id === id));
+    return activeIds.length ? { activeIds, visible: true } : {};
+  });
 }
 
 export function closeSuite(id: string) {
   useCoverage.setState((s) => {
+    // Closing the merged results leaves their suites, with the newest one shown.
+    if (id === MERGED_ID)
+      return {
+        activeIds: s.suites
+          .filter((x) => s.activeIds.includes(x.id))
+          .slice(0, 1)
+          .map((x) => x.id),
+      };
     const suites = s.suites.filter((x) => x.id !== id);
-    const activeId = s.activeId === id ? (suites[0]?.id ?? null) : s.activeId;
-    return { suites, activeId, visible: s.visible && !!activeId };
+    const rest = s.activeIds.filter((x) => x !== id);
+    const activeIds = rest.length ? rest : suites.slice(0, 1).map((x) => x.id);
+    return { suites, activeIds, visible: s.visible && activeIds.length > 0 };
   });
 }
 
 export function setCoverageVisible(visible: boolean) {
-  useCoverage.setState((s) => ({ visible: visible && !!s.activeId }));
+  useCoverage.setState((s) => ({ visible: visible && s.activeIds.length > 0 }));
 }
 
 export function setHideFullyCovered(hideFullyCovered: boolean) {
@@ -111,7 +145,7 @@ export function setShowOnlyModified(showOnlyModified: boolean) {
 }
 
 export function resetCoverage() {
-  useCoverage.setState({ suites: [], activeId: null, visible: false });
+  useCoverage.setState({ suites: [], activeIds: [], visible: false });
 }
 
 /** Keeps the `coverageVisible` context key and the project tree badges in sync. */
@@ -130,7 +164,7 @@ export function syncCoverageViews(): () => void {
   };
   apply(useCoverage.getState());
   const unsub = useCoverage.subscribe((s, prev) => {
-    if (s.visible !== prev.visible || s.activeId !== prev.activeId || s.suites !== prev.suites) apply(s);
+    if (s.visible !== prev.visible || s.activeIds !== prev.activeIds || s.suites !== prev.suites) apply(s);
   });
   return () => {
     unsub();

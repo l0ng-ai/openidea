@@ -35,10 +35,10 @@ afterEach(() => {
 });
 
 describe("Rust workload contract", () => {
-  it("owns 56 unique IDs and exactly twenty-two observe-only metrics", () => {
+  it("owns 67 unique IDs and exactly thirty-three observe-only metrics", () => {
     const ids = Object.values(RUST_BENCHMARKS).flat();
-    expect(ids).toHaveLength(56);
-    expect(new Set(ids).size).toBe(56);
+    expect(ids).toHaveLength(67);
+    expect(new Set(ids).size).toBe(67);
     const budgets = JSON.parse(readFileSync(resolve(import.meta.dirname, "../budgets.json"), "utf8")).rust;
     const selected = rustBudgets(selectRustPackages(), budgets);
     expect(Object.keys(selected)).toHaveLength(34);
@@ -48,8 +48,19 @@ describe("Rust workload contract", () => {
       "syntax_2mb/folding_uncached",
       "index_100k/find_files/zzzz",
       "index_100k/find_symbols/renderView",
+      "index_100k/symbols_named_any/50_root",
+      "index_100k/symbols_named_any/50_subdir",
+      "index_100k/symbols_named_within/1_root",
       "index_100k/hydrate_snapshot",
+      "index_100k/save_snapshot",
+      "index_100k/compact_symbols",
+      "class_symbols_100k/insert",
+      "class_symbols_100k/save_snapshot",
+      "class_symbols_100k/compact_symbols",
+      "class_symbols_100k/reinsert",
+      "class_symbols_100k/inheritance",
       "startup_20k/reopen_wait_idle",
+      "startup_20k/open_cold_wait_idle",
       "search_excluded_subtrees/5k_dependencies",
       "search_long_line/1mb",
       "search_long_line/5mb",
@@ -111,7 +122,7 @@ describe("Rust workload contract", () => {
   it("accepts a complete full workload and converts nanoseconds to microseconds", () => {
     const root = fixture();
     complete(root, selectRustPackages());
-    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(56);
+    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(67);
     expect(collectRustMetrics(root, ["ide-text"])["text/open_1mb"]).toBe(1);
   });
 
@@ -130,8 +141,19 @@ describe("Rust workload contract", () => {
     ["ide-lsp", "lsp/did_change_incremental_1mb"],
     ["ide-index", "index_100k/find_files/zzzz"],
     ["ide-index", "index_100k/find_symbols/renderView"],
+    ["ide-index", "index_100k/symbols_named_any/50_root"],
+    ["ide-index", "index_100k/symbols_named_any/50_subdir"],
+    ["ide-index", "index_100k/symbols_named_within/1_root"],
     ["ide-index", "index_100k/hydrate_snapshot"],
+    ["ide-index", "index_100k/save_snapshot"],
+    ["ide-index", "index_100k/compact_symbols"],
+    ["ide-index", "class_symbols_100k/insert"],
+    ["ide-index", "class_symbols_100k/save_snapshot"],
+    ["ide-index", "class_symbols_100k/compact_symbols"],
+    ["ide-index", "class_symbols_100k/reinsert"],
+    ["ide-index", "class_symbols_100k/inheritance"],
     ["ide-index", "startup_20k/reopen_wait_idle"],
+    ["ide-index", "startup_20k/open_cold_wait_idle"],
     ["ide-search", "search_excluded_subtrees/5k_dependencies"],
     ["ide-search", "search_long_line/20mb"],
   ])("requires observe-only metric %s / %s", (p, id) => {

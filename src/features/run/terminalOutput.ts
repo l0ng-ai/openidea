@@ -14,6 +14,24 @@ const DIM = "\x1b[2m";
 const RED = "\x1b[31m";
 const RESET = "\x1b[0m";
 
+/** How long a program or ConPTY waits for the answer to a query it wrote at start-up. */
+const QUERY_WINDOW_MS = 1000;
+
+/**
+ * What xterm answers: status and attribute reports, mode and colour queries, settings requests.
+ * They have no effect on the screen.
+ */
+const QUERIES =
+  // eslint-disable-next-line no-control-regex
+  /\x1b\[[0-?]*(?:[cn]|\$p)|\x1b\](?:4;\d+|1[0-2]);\?(?:\x07|\x1b\\)|\x1bP\$q[^\x1b]*\x1b\\/g;
+
+interface BufferedChunk {
+  data: string;
+  at: number;
+  /** A terminal got it, and answered the queries in it. */
+  answered: boolean;
+}
+
 /** What the terminal shows for a chunk: IDE messages dimmed, on their own lines. */
 export function terminalText(chunk: OutputChunk): string {
   if (chunk.kind === "stdout") return chunk.text;
@@ -28,7 +46,7 @@ function cleanLine(raw: string): string {
 }
 
 export class TerminalOutput {
-  private chunks: string[] = [];
+  private chunks: BufferedChunk[] = [];
   private size = 0;
   private sink: ((data: string) => void) | null = null;
   private onClear: (() => void) | null = null;
@@ -43,9 +61,9 @@ export class TerminalOutput {
   append(chunk: OutputChunk) {
     const data = terminalText(chunk);
     if (!data) return;
-    this.chunks.push(data);
+    this.chunks.push({ data, at: performance.now(), answered: this.sink !== null });
     this.size += data.length;
-    while (this.size > MAX_CHARS && this.chunks.length > 1) this.size -= this.chunks.shift()!.length;
+    while (this.size > MAX_CHARS && this.chunks.length > 1) this.size -= this.chunks.shift()!.data.length;
     this.sink?.(data);
     this.feedLines(chunk);
   }
@@ -69,9 +87,23 @@ export class TerminalOutput {
     if (text) this.onLine(text, kind);
   }
 
-  /** Attaches a terminal: it gets the output so far, then everything new. Returns the detach function. */
+  /**
+   * Attaches a terminal: it gets the output so far, then everything new. Returns the detach function.
+   * Old queries are left out: nobody waits for the answer any more, and the program would get it
+   * as typed text (`^[[?1;2c`).
+   */
   attach(write: (data: string) => void, clear: () => void): () => void {
-    for (const c of this.chunks) write(c);
+    const oldest = performance.now() - QUERY_WINDOW_MS;
+    const awaited = this.chunks.findIndex((c) => !c.answered && c.at >= oldest);
+    const old = awaited < 0 ? this.chunks : this.chunks.slice(0, awaited);
+    // Joined, since a query can be split over two chunks.
+    const seen = old
+      .map((c) => c.data)
+      .join("")
+      .replace(QUERIES, "");
+    if (seen) write(seen);
+    if (awaited >= 0) for (const c of this.chunks.slice(awaited)) write(c.data);
+    for (const c of this.chunks) c.answered = true;
     this.sink = write;
     this.onClear = clear;
     return () => {
@@ -90,6 +122,6 @@ export class TerminalOutput {
   }
 
   get text(): string {
-    return this.chunks.join("");
+    return this.chunks.map((c) => c.data).join("");
   }
 }

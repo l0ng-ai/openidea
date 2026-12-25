@@ -390,7 +390,7 @@ export function testConfigFor(
       // unittest's dotted name of the module, which also runs a module of a namespace package.
       return derived(base, relPath, unittestSelection(base, { module: djangoLabel(file) }));
     case "phpunit":
-      return derived(base, relPath, { args: phpunitArgs(base.args, { target: file }) });
+      return derived(base, relPath, { args: phpunitArgs(base.command, base.args, { target: file }) });
     case "rake": {
       // `rake test` (minitest) takes the file as TEST=; `rake spec` as SPEC=.
       const task = base.args.at(-1) ?? "";
@@ -588,7 +588,15 @@ function scriptConfigFor(
         cwd: module.cwd || null,
         debugAdapter: "debugpy",
       };
-    return { ...base, kind: "python", command: py.command, args: [...py.prefix, relPath], debugAdapter: "debugpy" };
+    const dir = dirOf(relPath);
+    return {
+      ...base,
+      kind: "python",
+      command: fromSubfolder(py.command, dir),
+      args: [...py.prefix, base.name],
+      cwd: dir || null,
+      debugAdapter: "debugpy",
+    };
   }
   if (/\.[cm]?js$/.test(relPath)) return { ...base, command: "node", args: [relPath], debugAdapter: "js-debug" };
   if (/\.ts$/.test(relPath)) return { ...base, command: "npx", args: ["tsx", relPath], debugAdapter: "js-debug" };

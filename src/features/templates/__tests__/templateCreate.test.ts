@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createFromTemplate } from "../files/create";
+import { createFromTemplate, packageFor } from "../files/create";
 import { renderFileTemplate, type FileTemplate } from "../files/model";
 import { BUILTIN_FILE_TEMPLATES } from "../files/builtins";
 import { activate as activateTemplates } from "../index";
@@ -43,7 +43,14 @@ vi.mock("@/platform/ipc", async (original) => ({
       files.set(path, "");
       return Promise.resolve(null);
     },
-    fsReadDir: () => Promise.resolve([]),
+    fsReadDir: async (dir: string) =>
+      [...files.keys()]
+        .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
+        .map((path) => ({ kind: "file", name: path.slice(dir.length + 1), path })),
+    fsReadText: async (path: string) => {
+      if (files.get(path) === "unreadable") throw new Error(path);
+      return files.get(path);
+    },
     fsEntryKind: async (path: string) => {
       if (files.has(path)) return "file";
       throw Object.assign(new Error(path), { kind: "notFound" });
@@ -181,6 +188,112 @@ describe("createFromTemplate", () => {
       nbformat: 4,
       cells: [{ cell_type: "markdown", source: ["# report"] }],
     });
+  });
+});
+
+describe("Go package of a new file", () => {
+  const go = BUILTIN_FILE_TEMPLATES.find((t) => t.id === "go")!;
+  const gen = "//go:build ignore\n\npackage main\n";
+
+  it.each<[string, Record<string, string>, string]>([
+    ["skips a generator the build ignores", { "gen.go": gen, "store.go": "package storage\n" }, "storage"],
+    [
+      "skips a generator with the old constraint form",
+      { "gen.go": "// +build ignore\n\npackage main\n", "store.go": "package storage\n" },
+      "storage",
+    ],
+    [
+      "skips a tools file of a main package",
+      { "deps.go": "//go:build tools\n\npackage tools\n", "main.go": "package main\n" },
+      "main",
+    ],
+    [
+      "uses a platform file next to a generator",
+      { "gen.go": gen, "store_unix.go": "//go:build unix\n\npackage storage\n" },
+      "storage",
+    ],
+    [
+      "uses the platform files of a command next to a tools file",
+      {
+        "main_linux.go": "//go:build linux\n\npackage main\n",
+        "tools.go": "//go:build tools\n\npackage tools\n",
+      },
+      "main",
+    ],
+    [
+      "skips a magefile of a library",
+      { "magefile.go": "//go:build mage\n\npackage main\n", "store.go": "package storage\n" },
+      "storage",
+    ],
+    [
+      "keeps a file built without the tools tag",
+      {
+        "store.go": "//go:build !tools\n\npackage storage\n",
+        "zz_mage.go": "//go:build mage\n\npackage main\n",
+      },
+      "storage",
+    ],
+    ["uses a test file next to a generator", { "gen.go": gen, "store_test.go": "package storage_test\n" }, "storage"],
+    ["keeps the package of a folder of scripts", { "a.go": gen, "b.go": gen }, "main"],
+    ["passes over an empty file", { "a.go": "", "store.go": "package storage\n" }, "storage"],
+    ["passes over an unreadable file", { "a.go": "unreadable", "store.go": "package storage\n" }, "storage"],
+    [
+      "ignores a constraint quoted after the package clause",
+      { "a.go": "package storage\n\n//go:build ignore\n", "b.go": "package other\n" },
+      "storage",
+    ],
+    ["prefers a regular file to a test", { "a_test.go": "package x_test\n", "b.go": "package storage\n" }, "storage"],
+    [
+      "passes over a package line in a block comment",
+      { "doc.go": "/*\nStore implements the\npackage used by servers.\n*/\npackage storage\n" },
+      "storage",
+    ],
+    [
+      "reads the clause after a one-line block comment",
+      { "a.go": "// Copyright\r\n/* a **/ /* b */ package storage\r\n" },
+      "storage",
+    ],
+    [
+      "passes over a file without a clause",
+      { "a.go": "/* open\npackage broken\n", "b.go": "package storage\n" },
+      "storage",
+    ],
+    ["falls back to the folder name", { "README.md": "package docs\n" }, "store"],
+  ])("%s", async (_, siblings, expected) => {
+    useProject.setState({ project: { root: "/p", name: "p" } as never });
+    for (const [name, text] of Object.entries(siblings)) files.set(`/p/store/${name}`, text);
+    expect(await packageFor(go, "/p/store")).toBe(expected);
+  });
+
+  it("names a folder inside a command after itself", async () => {
+    useProject.setState({ project: { root: "/p", name: "p" } as never });
+    files.set("/p/cmd/app/main.go", "package main\n");
+    files.set("/p/cmd/root.go", "package cmd\n");
+    expect(await packageFor(go, "/p/cmd/app/config")).toBe("config");
+    expect(await packageFor(go, "/p/cmd/app/config/yaml")).toBe("yaml");
+    expect(await packageFor(go, "/p/cmd/app")).toBe("main");
+    expect(await packageFor(go, "/p/cmd/server")).toBe("main");
+    // A script the build ignores doesn't make `tools` a command.
+    files.set("/p/cmd/tools/gen.go", gen);
+    expect(await packageFor(go, "/p/cmd/tools/lint")).toBe("main");
+    files.set("/p/cmd/app/plugins/a/a.go", "package main\n");
+    expect(await packageFor(go, "/p/cmd/app/plugins/a")).toBe("main");
+  });
+
+  it("infers a Go package in a project opened at the file system root", async () => {
+    useProject.setState({ project: { root: "/", name: "/" } as never });
+    files.set("/cmd/app/main.go", "package main\n");
+    expect(await packageFor(go, "/srv/store")).toBe("store");
+    expect(await packageFor(go, "/cmd/app/config")).toBe("config");
+    expect(await packageFor(go, "/cmd/app")).toBe("main");
+  });
+
+  it("reads the module of a major version folder", async () => {
+    files.set("/p/store/v3/go.mod", "module example.com/store/v3\n");
+    expect(await packageFor(go, "/p/store/v3")).toBe("store");
+    files.set("/p/store/v3/db.go", "package storage\n");
+    expect(await packageFor(go, "/p/store/v3")).toBe("storage");
+    expect(await packageFor(go, "/p/api/v3")).toBe("v3");
   });
 });
 

@@ -1,7 +1,9 @@
 import type { AgentEntry, AgentQuestion } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
 import { useTx } from "@/platform/i18n";
-import { Button, Checkbox, Icon, Input, Radio, T, Tabs } from "@/ui";
+import { useAgentSettings } from "@/platform/agentSettings";
+import { isImeKey } from "@/platform/ime";
+import { Button, Checkbox, Icon, Radio, T, Tabs } from "@/ui";
 import clsx from "clsx";
 import {
   useEffect,
@@ -26,6 +28,7 @@ import {
   type PermissionEntry,
 } from "../permission";
 import { answerQuestion, openTask, respond } from "../store";
+import { sendKeyAction } from "../Composer";
 import { Fold } from "./Folds";
 import { providerName, type RowTask, shortTitle } from "./shared";
 
@@ -483,6 +486,8 @@ export function QuestionForm({
 }) {
   const cacheKey = `${entry.type}:${entry.id}`;
   const phone = useActiveWorkspace((s) => !!s.current);
+  const tx = useTx();
+  const { sendWith } = useAgentSettings();
   const [answers, setAnswers] = useState<QuestionAnswer[]>(
     () =>
       drafts.current.get(cacheKey) ??
@@ -579,7 +584,9 @@ export function QuestionForm({
         if (complete) submit();
       }}
       onKeyDown={(event) => {
-        const typing = event.target instanceof HTMLInputElement && event.target.type === "text";
+        const typing =
+          event.target instanceof HTMLTextAreaElement ||
+          (event.target instanceof HTMLInputElement && event.target.type === "text");
         if (event.key === "Escape" && !onReply) send("reject");
         else if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
           event.preventDefault();
@@ -717,19 +724,36 @@ export function QuestionForm({
                       );
                     })}
                     {item.other !== null && (
-                      <Input
-                        autoFocus={(!onReply && entry.type === "permission") || item.question.options.length > 0}
-                        className={clsx(item.question.options.length > 0 && styles.questionOther)}
-                        value={item.other}
-                        placeholder="Type your answer"
-                        onChange={(event) => update(item, { ...item, other: event.target.value })}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape" && item.other) {
-                            event.stopPropagation();
-                            update(item, { ...item, other: "" });
-                          }
-                        }}
-                      />
+                      <div
+                        // A hidden copy of the text sizes the field: measuring it in JS collapses it and moves the scroll.
+                        className={clsx(
+                          styles.questionAnswer,
+                          item.question.options.length > 0 && styles.questionOther,
+                        )}
+                        data-value={item.other}
+                      >
+                        <textarea
+                          rows={1}
+                          spellCheck={false}
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          autoFocus={(!onReply && entry.type === "permission") || item.question.options.length > 0}
+                          value={item.other}
+                          placeholder={tx("Type your answer")}
+                          onChange={(event) => update(item, { ...item, other: event.target.value })}
+                          onKeyDown={(event) => {
+                            // The chat's send key submits; any other Enter is a new line.
+                            if (!isImeKey(event.nativeEvent) && sendKeyAction(event, sendWith, "queue")) {
+                              event.preventDefault();
+                              event.currentTarget.form?.requestSubmit();
+                            } else if (event.key === "Escape" && item.other) {
+                              event.stopPropagation();
+                              update(item, { ...item, other: "" });
+                            }
+                          }}
+                        />
+                      </div>
                     )}
                   </div>
                   {hasPreviews && (

@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -17,6 +18,9 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: [] }),
   },
 }));
@@ -523,5 +527,43 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
     fireEvent.scroll(el);
     view.unmount();
     expect(useAgents.getState().scrollPositions.get("A")).toEqual({ top: 350, stick: false });
+  });
+
+  it("restores only the painted tail slice instead of the whole history when remounting a scrolled-up long session", async () => {
+    const longEntries = history(200);
+    useAgents.setState({ entries: new Map([["A", longEntries]]) });
+    const view = render(session(true));
+    await screen.findByText("Reply 199");
+    const el = stream();
+    layOut(el);
+    fireEvent.wheel(el, { deltaY: -200 });
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+
+    const firstBefore = Number(el.querySelector("[data-entry-index]")?.getAttribute("data-entry-index"));
+    expect(firstBefore).toBeGreaterThan(0);
+    view.unmount();
+
+    const remounted = render(session(true));
+    await screen.findByText("Reply 199");
+    const elAfter = stream();
+    const firstAfter = Number(elAfter.querySelector("[data-entry-index]")?.getAttribute("data-entry-index"));
+    expect(firstAfter).toBe(firstBefore);
+    expect(screen.queryByText("Request 0")).toBeNull();
+    remounted.unmount();
+  });
+
+  it("caps remounting a scrolled-up long session with no recorded window to the background tail budget", async () => {
+    const longEntries = history(200);
+    useAgents.setState({
+      entries: new Map([["A", longEntries]]),
+      scrollPositions: new Map([["A", { top: 400, stick: false }]]),
+    });
+    const view = render(session(true));
+    await screen.findByText("Reply 199");
+    const firstMounted = Number(stream().querySelector("[data-entry-index]")?.getAttribute("data-entry-index"));
+    expect(firstMounted).toBeGreaterThan(0);
+    expect(screen.queryByText("Request 0")).toBeNull();
+    view.unmount();
   });
 });

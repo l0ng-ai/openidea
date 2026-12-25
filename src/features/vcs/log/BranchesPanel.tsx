@@ -22,7 +22,7 @@ import {
   favoritesInAny,
   isFavoriteBranch,
   isTagLine,
-  mergedRefTooltip,
+  branchRefTooltip,
   resolveRefName,
   shortRefName,
   type BranchTreeNode,
@@ -41,7 +41,7 @@ import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneA
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches, repoColorOf } from "../repoBranches";
-import { currentRepo, loadBranches, repoName, sameBranches, tagLines, useVcs, useVcsKind } from "../store";
+import { currentRepo, loadBranches, repoName, sameBranches, tagLines, useVcs, useVcsKind, vcsKindOf } from "../store";
 import { useBranchWorktrees } from "../worktrees";
 import { RepoSwatch } from "../RepoColor";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
@@ -737,7 +737,11 @@ export function BranchesPanel() {
                 : undefined;
             return branchDetail(n, availableRepositories.length, sync);
           }}
-          getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
+          getTooltip={(n) => {
+            const repo = n.repo ?? n.repos?.[0] ?? scopedRepo ?? currentRepository;
+            if ((!n.repos || n.repos.length < 2) && vcsKindOf(repo) !== "git") return undefined;
+            return branchRefTooltip(n, (r) => repoName(branchRoots[r] ?? r));
+          }}
           selected={selected}
           onSelectionChange={(sel, _lead, reason) => {
             setManual({ branches: filterBranches, key: filterKey, rows: sel });
@@ -830,7 +834,10 @@ export function BranchesPanel() {
                 ? menu.flatMap((item) =>
                     n?.branch &&
                     "label" in item &&
-                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Compare Branches")
+                    (item.label === "Delete" ||
+                      item.label === "Update Selected" ||
+                      item.label === "Compare Branches" ||
+                      item.label === "Show File Differences")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

@@ -22,6 +22,8 @@ import { translatorOf, usePluginCatalogs } from "./pluginText";
 export const SETTINGS_PAGE_ID = "plugins";
 /** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
 export const PERMISSIONS_FOCUS = "permissions:";
+/** `plugins#reviews:<id>`: that plugin's Reviews tab in the marketplace. */
+export const REVIEWS_FOCUS = "reviews:";
 
 interface PluginsState {
   plugins: PluginInfo[];

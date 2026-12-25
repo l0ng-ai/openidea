@@ -51,6 +51,7 @@ import {
   updateDraft,
   useAgentCommands,
   useAgents,
+  useVisibleProviders,
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "@/platform/agentSettings";
@@ -130,7 +131,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const draft = useAgents((s) => s.draft);
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders();
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
   const group = useAgents((s) => s.organize.groups.find((g) => g.id === s.homeGroup?.id));
@@ -430,7 +431,6 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           mentions={mentions}
           className={docked ? styles.dockedComposer : styles.composer}
           autoFocus={shown && !phone}
-          showDraft={!!phone && canSend(composer)}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
           root={root}
           projectRoot={root}

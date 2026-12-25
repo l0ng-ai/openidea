@@ -102,6 +102,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.similar {
+  flex: none;
+  color: var(--fg-subtle);
+}
 .deadlockMark {
   flex: none;
   width: 6px;
