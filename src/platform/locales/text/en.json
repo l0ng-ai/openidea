@@ -9376,5 +9376,6 @@
   "Use nullish coalescing": "Use nullish coalescing",
   "Expand nullish coalescing": "Expand nullish coalescing",
   "Convert relative import to absolute": "Convert relative import to absolute",
-  "Convert absolute import to relative": "Convert absolute import to relative"
+  "Convert absolute import to relative": "Convert absolute import to relative",
+  "Split into multiple declarations": "Split into multiple declarations"
 }
