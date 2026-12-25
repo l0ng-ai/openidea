@@ -343,6 +343,8 @@ export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
 export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -713,6 +715,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
+    suppressId: "PySingleQuotedDocstring",
+    producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
+    name: "Single quoted docstring",
+    group: "Python",
+    description:
+      "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.",
     defaultLevel: "weakWarning",
   },
 ];

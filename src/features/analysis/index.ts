@@ -25,6 +25,7 @@ import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
+import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -166,6 +167,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-loop-target-inspection",
       extensions: pythonLoopTargetInspectionExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-single-quoted-docstring",
+      extensions: pythonSingleQuotedDocstringExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
