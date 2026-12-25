@@ -1472,7 +1472,7 @@ pub fn sync_sbt(
     Ok(error)
 }
 
-/// An exclusive OS lock on a file in the temp folder named after the canonical build
+/// An exclusive OS lock on a file in this user's temp folder named after the canonical build
 /// folder, released when the returned file is dropped (or its process dies).
 fn lock_sync(
     build_root: &Path,
@@ -1485,7 +1485,8 @@ fn lock_sync(
         .to_string_lossy()
         .bytes()
         .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    let path = std::env::temp_dir().join(format!("openidea-{}-{key:016x}.lock", what.to_lowercase().replace(' ', "-")));
+    let path =
+        ide_core::private_temp::dir("sync")?.join(format!("{}-{key:016x}.lock", what.to_lowercase().replace(' ', "-")));
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     let mut told = false;
     loop {
