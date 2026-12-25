@@ -9,6 +9,7 @@ license.workspace = true
 blake3.workspace = true
 ide-core.workspace = true
 ide-language.workspace = true
+ide-vfs.workspace = true
 ide-workspace.workspace = true
 dunce.workspace = true
 encoding_rs.workspace = true

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefO
 import { create } from "zustand";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily, uiFontFamily } from "@/platform/fonts";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { registerFontZoomSurface, useEditorTabId, usePaneShown } from "@/workbench/contributions";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -10,6 +11,8 @@ import { useAgentSettings } from "@/platform/agentSettings";
 const MIN_FONT_ZOOM = -6;
 const MAX_FONT_ZOOM = 36;
 const DEFAULT_UI_FONT_SIZE = 13;
+/** Matches `--fs-input-large` in `tokens.css`, the phone conversation body floor. */
+const PHONE_CHAT_MIN_FONT_SIZE = 15;
 
 export const useAgentFontZoom = create<{ bySurface: Record<string, number> }>(() => ({ bySurface: {} }));
 
@@ -97,10 +100,19 @@ export function useAgentFontZoomSurface(
   const tabId = useEditorTabId();
   const surfaceKey = agentSurfaceZoomKey(fallbackKey, docked, tabId);
   const active = enabled && shown;
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const fontZoom = useAgentFontZoom((s) => s.bySurface[surfaceKey] ?? 0);
   const uiBaseSize = useProject((s) => uiFontSizeOf(s.settings));
   const agents = useAgentSettings();
-  const baseSize = agents.chatUseUiFont ? uiBaseSize : agents.chatFontSize;
+  // Desktop Agents › Chat font overrides are sized for desktop monitors; phones keep
+  // their mobile type scale and scale per-device via Appearance › Zoom.
+  const customChat = !phone && !agents.chatUseUiFont;
+  const customCode = !phone && !agents.codeUseDefaultFont;
+  const baseSize = phone
+    ? Math.max(uiBaseSize, PHONE_CHAT_MIN_FONT_SIZE)
+    : customChat
+      ? agents.chatFontSize
+      : uiBaseSize;
 
   const [indicatorShown, setIndicatorShown] = useState(false);
   const indicatorKey = useRef({});
@@ -157,8 +169,6 @@ export function useAgentFontZoomSurface(
   }, [ref]);
 
   const zoomScale = Number((Math.max(4, baseSize + fontZoom) / baseSize).toFixed(4));
-  const customChat = !agents.chatUseUiFont;
-  const customCode = !agents.codeUseDefaultFont;
   const zoomStyle = {
     "--agent-font-zoom": `${fontZoom}px`,
     "--markdown-zoom-scale": String(zoomScale),
