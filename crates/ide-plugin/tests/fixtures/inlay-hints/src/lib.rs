@@ -5,8 +5,11 @@ use openidea_plugin::{Error, Invocation, Plugin, Range, register_plugin, text};
 struct Fixture;
 
 impl Plugin for Fixture {
-    fn run_command(&mut self, id: &str, _: &Invocation, _: Option<&str>) -> Result<Option<String>, Error> {
-        Err(Error::NotFound(id.into()))
+    fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+        match id {
+            "refresh" => ctx.project().ok_or("no project")?.refresh_inlay_hints(arg).map(|()| None),
+            _ => Err(Error::NotFound(id.into())),
+        }
     }
 }
 

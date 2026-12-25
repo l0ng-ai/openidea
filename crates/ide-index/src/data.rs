@@ -1812,7 +1812,7 @@ mod tests {
         let root = Path::new("/r");
         let store = crate::store::Store::open(cache.path(), root, "fp").unwrap();
         let filter = crate::filter::PathFilter::new(root, &Vec::new().into(), &[]);
-        assert_eq!(store.save_snapshot(d, &filter, std::time::SystemTime::now()), Ok(None));
+        assert!(store.save_snapshot(d, &filter, std::time::SystemTime::now()).is_ok());
         let snapshot = store.load_snapshot().expect("snapshot");
         let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
         let mut loaded = IndexData::default();

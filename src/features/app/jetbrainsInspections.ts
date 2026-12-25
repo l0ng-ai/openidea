@@ -9,6 +9,9 @@ import {
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   GRADLE_CATALOG_REFERENCE_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  JS_ARROW_FUNCTION_BRACES_INSPECTION,
+  JS_OPERATOR_ASSIGNMENT_INSPECTION,
+  JS_STRING_CONCATENATION_INSPECTION,
   MARKDOWN_HEADER_SPACE_INSPECTION,
   MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
   MARKDOWN_OUTDATED_TOC_INSPECTION,
@@ -16,7 +19,6 @@ import {
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
-  SPELLING_OPTIONS,
   newProfileKey,
   validateInspections,
   type CustomProfiles,
@@ -29,6 +31,9 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["SpellCheckingInspection", SPELLING_INSPECTION],
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
+  ["JSArrowFunctionBracesCanBeRemoved", JS_ARROW_FUNCTION_BRACES_INSPECTION],
+  ["ReplaceAssignmentWithOperatorAssignmentJS", JS_OPERATOR_ASSIGNMENT_INSPECTION],
+  ["JSStringConcatenationToES6Template", JS_STRING_CONCATENATION_INSPECTION],
   ["TomlUnresolvedReference", GRADLE_CATALOG_REFERENCE_INSPECTION],
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
   ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
@@ -55,7 +60,12 @@ const LEVELS: Record<string, InspectionLevel> = {
   "TEXT ATTRIBUTES": "none",
 };
 
-const SPELLING_KEYS = new Set<string>(Object.values(SPELLING_OPTIONS));
+/** The options each built-in inspection declares, so their `<option>` values are carried over. */
+const OPTION_KEYS = new Map(
+  BUILTIN_INSPECTIONS.filter((b) => b.options?.length).map(
+    (b) => [b.id, new Set(b.options!.map((o) => o.key))] as const,
+  ),
+);
 
 export interface JetBrainsInspectionsImport {
   /** Writes to the global layer: `inspections.default` and/or `inspections.ideProfiles`. */
@@ -111,8 +121,9 @@ function parseTool(tool: Element, out: Record<string, InspectionOverride>, unmap
   const entry: InspectionOverride = {};
   if (enabled !== undefined) entry.enabled = enabled;
   if (severity) entry.severity = severity;
-  if (id === SPELLING_INSPECTION) {
-    const flags = options.filter((o) => SPELLING_KEYS.has(attr(o, "name") ?? "") && attr(o, "value") !== undefined);
+  const optionKeys = OPTION_KEYS.get(id);
+  if (optionKeys) {
+    const flags = options.filter((o) => optionKeys.has(attr(o, "name") ?? "") && attr(o, "value") !== undefined);
     if (flags.length)
       entry.options = Object.fromEntries(flags.map((o) => [attr(o, "name"), attr(o, "value") === "true"]));
   }

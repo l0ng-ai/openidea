@@ -23,16 +23,53 @@ type Option = string[];
 
 const nameOf = (option: Option) => option[0]!.replace(/^(--[^=]+)=.*$/, "$1");
 
-/** The options among `args`; positional arguments (test name filters) are left out. */
-function optionsOf(args: string[], values: ReadonlySet<string>): Option[] {
+/** Group options with their values, leaving out positional test filters unless requested. */
+function optionsOf(args: string[], values: ReadonlySet<string>, keepFilters = false): Option[] {
   const out: Option[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (!a.startsWith("-")) continue;
+    if (!keepFilters && !a.startsWith("-")) continue;
     const value = values.has(a) ? args[i + 1] : undefined;
     out.push(value === undefined || value.startsWith("-") ? [a] : [a, args[++i]!]);
   }
   return out;
+}
+
+/** Cargo unions target selectors. An explicit gutter target replaces the base selection. */
+export function withoutCargoTargets(args: string[]): string[] {
+  return optionsOf(args, CARGO_VALUES, true)
+    .filter((option) => !TARGETS.test(nameOf(option)))
+    .flat();
+}
+
+/** Keep each libtest option with its value. The gutter supplies its own filters and matching mode. */
+export function libtestOptions(args: string[], keepFilters = false): Option[] {
+  return optionsOf(args, LIBTEST_VALUES, keepFilters).filter(
+    ([key, value]) =>
+      key !== "--" && (keepFilters || key !== "--exact") && (!LIBTEST_VALUES.has(key!) || value !== undefined),
+  );
+}
+
+/** Narrow a test configuration without mistaking package names or --skip values for filters. */
+export function cargoTargetArgs(args: string[], filter: string[]): string[] {
+  const split = args.indexOf("--");
+  const before = split < 0 ? args : args.slice(0, split);
+  const after = split < 0 ? [] : args.slice(split + 1);
+  const start = before[0]?.startsWith("+") ? 2 : 1;
+  const head = before.slice(0, start);
+  const test = ["test", "t"].includes(head.at(-1)!);
+  const selection = [...filter];
+  const options = optionsOf(before.slice(start), CARGO_VALUES, true);
+  for (const option of options) {
+    if (option[0] === selection[0]) selection.shift();
+    else if (test && !option[0]!.startsWith("-")) continue;
+    head.push(...option);
+  }
+  const tests = libtestOptions(after, true).filter(
+    ([key]) => key!.startsWith("-") && (key !== "--exact" || filter.includes(key)),
+  );
+  if (tests.some(([key]) => key === "--exact")) selection.pop();
+  return [...head, "--", ...selection, ...tests.flat()];
 }
 
 /** Cargo names crates with `_` where its target may have `-`; its selectors take globs. */

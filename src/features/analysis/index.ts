@@ -7,6 +7,7 @@ import { registerEditorContribution } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { provideRulePrompt } from "@/platform/inspectionControls";
 import { useProject } from "@/platform/project";
+import { isSwitchingTransport, projectLocation } from "@/platform/remote";
 import { promptInput } from "@/workbench/inputDialogs";
 import { registerOverlay, registerToolWindow } from "@/workbench/contributions";
 import {
@@ -21,17 +22,32 @@ import { AnalysisDialogHost } from "./dialogs";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
-import { installInspectionProfileSync, resetInspection, runInspection } from "./inspect";
+import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
+import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
+import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
+import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
+import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
+import { pythonShadowingExtension } from "./pythonShadowing";
+import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
+import { pythonListCreationExtension } from "./pythonListCreation";
+import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
+import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
 export function activate(): () => void {
+  let location = projectLocation(useProject.getState().project?.root);
   const disposers = [
     registerEditorContribution({ id: "analysis.python-inheritance", extensions: pythonInheritanceExtension }),
     installInspectionProfileSync(),
+    installInspectionReports(),
     provideRulePrompt(promptInput),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root === prev.project?.root) return;
+      const from = location;
+      location = projectLocation(s.project?.root);
+      // Another host can have a project at the same path.
+      if (s.project?.root === prev.project?.root && (location === from || isSwitchingTransport())) return;
       resetInspection();
       resetDuplicates();
     }),
@@ -151,6 +167,43 @@ export function activate(): () => void {
         run: () => void showStructuralDialog(true),
       },
     ]),
+    registerEditorContribution({
+      id: "analysis.python-simplify-boolean",
+      extensions: pythonSimplifyBooleanCheckExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-loop-target-inspection",
+      extensions: pythonLoopTargetInspectionExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-single-quoted-docstring",
+      extensions: pythonSingleQuotedDocstringExtension,
+    }),
+    registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
+    registerEditorContribution({
+      id: "analysis.python-unnecessary-backslash",
+      extensions: pythonUnnecessaryBackslashExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-method-first-arg-assignment",
+      extensions: pythonMethodFirstArgAssignmentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-chained-comparisons",
+      extensions: pythonChainedComparisonsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-redundant-parentheses",
+      extensions: pythonRedundantParenthesesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-comparison-with-none",
+      extensions: pythonComparisonWithNoneExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-list-creation",
+      extensions: pythonListCreationExtension,
+    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

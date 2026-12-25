@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import type { RemoteSession } from "@/bindings";
+import { useRemote } from "@/platform/remote";
 import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
 import { provideEditorService } from "@/workbench/contributions";
 import { detailsKey, disconnect, openDdl, prefetchDdl, reloadDdl, useDatabase } from "./store";
@@ -91,6 +93,55 @@ describe("DDL prefetch cache", () => {
     } finally {
       setMachineRoute(null);
       useDatabase.setState({ dialog: null });
+    }
+  });
+
+  it("writes the generated file on the project host in a remote window", async () => {
+    const onHost: [string, string][] = [];
+    setInvokeRoute((cmd, args) => {
+      const a = args as Record<string, string>;
+      if (cmd === "db_ddl") return Promise.resolve("CREATE TABLE goods (id INTEGER, note TEXT);");
+      if (cmd === "db_console_path") return Promise.resolve("/data/consoles/db/s1/console.sql");
+      if (cmd === "db_export_file") {
+        written.push([a.path!, a.text!]);
+        return Promise.resolve(null);
+      }
+      if (cmd === "vcs_write_patch") {
+        onHost.push([a.path!, a.patch!]);
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(null);
+    });
+    useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
+    try {
+      await openDdl("s1", "main", "goods");
+      expect(onHost).toEqual([[file, expect.stringContaining("CREATE TABLE goods")]]);
+      expect(written).toEqual([]);
+      expect(opened).toEqual([file]);
+    } finally {
+      useRemote.setState({ session: null });
+      useDatabase.setState({ dialog: null });
+    }
+  });
+
+  it("keeps the generated file on the project host when replacing it fails", async () => {
+    const host = new Map([[file, "OLD DDL"]]);
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "db_ddl") return Promise.resolve("CREATE TABLE goods (id INTEGER, note TEXT);");
+      if (cmd === "db_console_path") return Promise.resolve("/data/consoles/db/s1/console.sql");
+      if (cmd === "fs_delete") host.delete((args as { path: string }).path);
+      // The connection drops before the new text is written.
+      if (cmd === "fs_create_file_bytes" || cmd === "vcs_write_patch")
+        return Promise.reject({ kind: "unavailable", message: "disconnected" });
+      return Promise.resolve(null);
+    });
+    useRemote.setState({ session: { id: "r1" } as unknown as RemoteSession });
+    try {
+      await openDdl("s1", "main", "goods");
+      expect(host.get(file)).toBe("OLD DDL");
+      expect(opened).toEqual([]);
+    } finally {
+      useRemote.setState({ session: null });
     }
   });
 

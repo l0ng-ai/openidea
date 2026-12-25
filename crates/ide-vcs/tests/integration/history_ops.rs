@@ -994,6 +994,47 @@ fn staging_patch_handles_unborn_head_and_an_index_with_intent_to_add() {
 }
 
 #[test]
+fn binary_patch_paths_containing_the_destination_prefix_stay_distinct() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    let base = fx.commit_all("base");
+    fx.write("assets b/icon.bin", "\0one");
+    fx.write("images b/icon.bin", "\0two");
+    let commit = fx.commit_all("add icons");
+    let repo = fx.repo();
+    let patch = repo.create_commits_patch(&[commit], false).unwrap();
+    fx.git(&["checkout", "-q", "--detach", &base]);
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(
+        files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        ["assets b/icon.bin", "images b/icon.bin"]
+    );
+    repo.apply_selected_patch(&patch, &["images b/icon.bin".into()]).unwrap();
+    assert_eq!(fx.read("images b/icon.bin"), "\0two");
+    assert!(!fx.path("assets b/icon.bin").exists());
+}
+
+#[test]
+fn reverse_patches_keep_paths_without_text_hunks() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("empty file", "");
+    fx.write("image.bin", "\0data");
+    let repo = fx.repo();
+    let working = repo.create_patch(&[fx.path("empty file"), fx.path("image.bin")], true).unwrap();
+    let commit = fx.commit_all("add files");
+    let committed = repo.create_commits_patch(&[commit], true).unwrap();
+    for patch in [&working, &committed] {
+        let files = repo.patch_preview(patch).unwrap();
+        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["empty file", "image.bin"]);
+    }
+    repo.apply_selected_patch(&committed, &["image.bin".into()]).unwrap();
+    assert!(!fx.path("image.bin").exists());
+    assert!(fx.path("empty file").exists());
+}
+
+#[test]
 fn patch_from_commits_applies_elsewhere() {
     let fx = Fixture::new();
     fx.write("a.txt", "1\n");

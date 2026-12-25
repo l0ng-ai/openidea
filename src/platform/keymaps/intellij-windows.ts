@@ -85,6 +85,7 @@ export const intellijWindows: Record<string, string[]> = {
   "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Ctrl+Alt+Shift+F7"],
   "find.highlightUsages": ["Ctrl+Shift+F7"],
 
   // Code
@@ -634,6 +635,8 @@ export const intellijWindows: Record<string, string[]> = {
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Ctrl+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

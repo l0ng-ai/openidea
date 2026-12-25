@@ -40,6 +40,11 @@ export function textCursorFor(os: string): Extension {
   return os === "windows" ? windowsTextCursor : [];
 }
 
+/** The empty lines below the last one in a file's editor; Show virtual space at the bottom has its own. */
+export const bottomSpace = EditorView.theme({
+  ".cm-content": { paddingBottom: "calc(5 * var(--openidea-editor-line-height, var(--lh-code)))" },
+});
+
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
   "--editor-search": "var(--bg-search-match, color-mix(in srgb, var(--warning) 30%, transparent))",
@@ -250,6 +255,9 @@ export const openideaTheme = EditorView.theme({
   // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
   // No horizontal bounce: it pulls the gutter away from the edge.
   ".cm-scroller": { overscrollBehavior: "none contain", backgroundColor: "inherit" },
+  // Only macOS bounces at the top and bottom. WebView2 can leave the text drawn at the bounced
+  // offset, below where clicks land (#13794).
+  ":root:not([data-os='macos']) & .cm-scroller": { overscrollBehavior: "none" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",

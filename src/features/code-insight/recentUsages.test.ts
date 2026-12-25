@@ -47,6 +47,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 }));
 
 const { executeAction, getAction } = await import("@/platform/actions");
+const { IDEA_ACTIONS } = await import("@/platform/ideaActions");
 const { setContext } = await import("@/platform/context");
 const { useContextMenuStore } = await import("@/ui/Menu");
 const { activate } = await import("./index");
@@ -118,6 +119,12 @@ describe("Recent Find Usages", () => {
       setContext("projectOpen", true);
       dispose = activate();
       return () => dispose();
+    });
+
+    it("registers Find Usages Settings under IDEA's ShowSettingsAndFindUsages", async () => {
+      const action = getAction("find.usagesSettings")!;
+      expect(action).toMatchObject({ title: "Find Usages Settings…", category: "Find" });
+      expect(IDEA_ACTIONS.ShowSettingsAndFindUsages).toBe("find.usagesSettings");
     });
 
     it("is disabled until something was searched", async () => {

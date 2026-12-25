@@ -198,6 +198,22 @@ pub async fn agent_test_model(
     resolved.test_model(&model).await
 }
 
+/// Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session.
+#[command(trust = trusted)]
+pub async fn agent_complete_prompt(
+    host: &Host,
+    window: &str,
+    service: String,
+    model: String,
+    protocol: ide_ai::AiProtocol,
+    prompt: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
+    service.complete(&model, &prompt).await
+}
+
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
 #[command(trust = trusted)]
 pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::hermes::HermesProfile>> {
@@ -767,6 +783,62 @@ pub async fn agent_entries_mobile(
     blocking(move || page.encode()).await
 }
 
+/// Uncompressed text budget for one paged history response (before gzip/base64), keeping even
+/// explicit `from` range reads far below the JSON-RPC outbound queue and per-call write timeout.
+const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+
+fn diffs_wire_bytes(diffs: &[ide_agent::AgentToolDiff]) -> usize {
+    diffs.iter().map(|d| 64 + d.path.0.as_os_str().len() + d.preview.as_ref().map_or(0, |p| p.patch.len())).sum()
+}
+
+/// Fast estimate of one entry's serialized wire bytes (excluding image data detached by `encode`).
+fn entry_wire_bytes(entry: &AgentEntry) -> usize {
+    const BASE: usize = 128;
+    match entry {
+        AgentEntry::User { text, attachments, turn_diffs, .. } => {
+            BASE + text.len() + attachments.iter().map(String::len).sum::<usize>() + diffs_wire_bytes(turn_diffs)
+        }
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } | AgentEntry::Message { text, .. } => {
+            BASE + text.len()
+        }
+        AgentEntry::Tool { title, kind, locations, output, diffs, command, raw_command, description, .. } => {
+            BASE + title.len()
+                + kind.len()
+                + locations.iter().map(|p| p.0.as_os_str().len()).sum::<usize>()
+                + output.as_ref().map_or(0, String::len)
+                + diffs_wire_bytes(diffs)
+                + command.as_ref().map_or(0, String::len)
+                + raw_command.as_ref().map_or(0, |s| s.len())
+                + description.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Subagent { title, description, error, prompt, reply, activity, .. } => {
+            BASE + title.as_ref().map_or(0, String::len)
+                + description.as_ref().map_or(0, String::len)
+                + error.as_ref().map_or(0, String::len)
+                + prompt.as_ref().map_or(0, String::len)
+                + reply.as_ref().map_or(0, String::len)
+                + activity.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Plan { items, explanation } => {
+            BASE + explanation.as_ref().map_or(0, String::len)
+                + items.iter().map(|item| 32 + item.content.len()).sum::<usize>()
+        }
+        AgentEntry::Question { title, questions, chosen, .. } => {
+            BASE + title.len()
+                + chosen.as_ref().map_or(0, String::len)
+                + questions.iter().map(|q| 64 + q.question.len()).sum::<usize>()
+        }
+        AgentEntry::Permission { title, command, reason, chosen, .. } => {
+            BASE + title.len()
+                + command.as_ref().map_or(0, String::len)
+                + reason.as_ref().map_or(0, String::len)
+                + chosen.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Notice { title, description, .. } => BASE + title.len() + description.len(),
+        AgentEntry::Error { message, .. } => BASE + message.len(),
+    }
+}
+
 struct HistoryPage {
     start: usize,
     entries: Vec<AgentEntry>,
@@ -775,6 +847,15 @@ struct HistoryPage {
 
 impl HistoryPage {
     fn select(entries: &[AgentEntry], before: Option<u32>, from: Option<u32>) -> IdeResult<Self> {
+        Self::select_with_budget(entries, before, from, MAX_PAGE_BYTES)
+    }
+
+    fn select_with_budget(
+        entries: &[AgentEntry],
+        before: Option<u32>,
+        from: Option<u32>,
+        max_bytes: usize,
+    ) -> IdeResult<Self> {
         let end = before.map_or(entries.len(), |i| i as usize);
         let Some(history) = entries.get(..end) else {
             return Err(IdeError::invalid("Conversation changed"));
@@ -789,24 +870,39 @@ impl HistoryPage {
                 start = i;
             }
         }
+        if before.is_none() {
+            // A pending interaction must still reach the composer when it fits within the page budget.
+            if let Some(i) = history[..start].iter().position(|entry| {
+                matches!(
+                    entry,
+                    AgentEntry::Permission { chosen: None, .. }
+                        | AgentEntry::Question { chosen: None, .. }
+                        | AgentEntry::Subagent {
+                            status: ide_agent::AgentSubagentStatus::Running
+                                | ide_agent::AgentSubagentStatus::NeedsInput,
+                            ..
+                        }
+                )
+            }) {
+                start = i;
+            }
+        }
+        // Always include at least the last entry in `start..end` so oversized entries still make progress.
+        if start < end {
+            let mut bytes = 0usize;
+            for i in (start..end).rev() {
+                bytes = bytes.saturating_add(entry_wire_bytes(&history[i]));
+                if i < end - 1 && bytes > max_bytes {
+                    start = i + 1;
+                    break;
+                }
+            }
+        }
         let mut earlier = Vec::new();
         if before.is_none() {
             for (i, entry) in history[..start].iter().enumerate() {
-                match entry {
-                    AgentEntry::User { steered: false, text, .. } => {
-                        earlier.push((i as u32, text.chars().take(80).collect()))
-                    }
-                    // A pending interaction must still reach the composer.
-                    AgentEntry::Permission { chosen: None, .. }
-                    | AgentEntry::Question { chosen: None, .. }
-                    | AgentEntry::Subagent {
-                        status: ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput,
-                        ..
-                    } => {
-                        start = i;
-                        break;
-                    }
-                    _ => {}
+                if let AgentEntry::User { steered: false, text, .. } = entry {
+                    earlier.push((i as u32, text.chars().take(80).collect()));
                 }
             }
         }
@@ -3418,6 +3514,61 @@ mod tests {
     }
 
     #[test]
+    fn mobile_pages_bound_explicit_ranges_by_byte_budget() {
+        let big = "x".repeat(4_000);
+        let entries: Vec<_> =
+            (0..10).map(|i| AgentEntry::Agent { text: format!("{i}:{big}"), sent_ms: None }).collect();
+        let mut before = Some(entries.len() as u32);
+        let mut chunks = 0;
+        let mut full = Vec::new();
+        while let Some(end) = before {
+            let page = HistoryPage::select_with_budget(&entries, Some(end), Some(0), 10_000).unwrap();
+            assert!(!page.entries.is_empty());
+            assert_eq!(page.start + page.entries.len(), end as usize);
+            chunks += 1;
+            let mut rows = page.entries;
+            rows.append(&mut full);
+            full = rows;
+            before = (page.start > 0).then_some(page.start as u32);
+        }
+        assert!(chunks > 1, "expected large explicit range to split across multiple bounded pages");
+        assert_eq!(full, entries);
+
+        // A single entry larger than the budget still makes forward progress.
+        let single = HistoryPage::select_with_budget(&entries, Some(1), Some(0), 100).unwrap();
+        assert_eq!((single.start, single.entries.len()), (0, 1));
+    }
+
+    #[test]
+    fn mobile_pages_preserve_earlier_turn_markers_when_budget_trims_initial_page() {
+        let big = "y".repeat(4_000);
+        let mut entries: Vec<_> = (0..8)
+            .map(|i| AgentEntry::User {
+                text: format!("prompt {i} {big}"),
+                attachments: vec![],
+                images: vec![],
+                sent_ms: None,
+                done_ms: None,
+                steered: false,
+                recovery: None,
+                retry_attempt: None,
+                turn_tokens: None,
+                turn_diffs: vec![],
+                turn_summary: None,
+            })
+            .collect();
+        entries[1] = AgentEntry::Question { id: "q".into(), title: "ask".into(), questions: vec![], chosen: None };
+        let page = HistoryPage::select_with_budget(&entries, None, None, 10_000).unwrap();
+        assert_eq!(page.start, 6);
+        assert_eq!(page.entries.len(), 2);
+        let expected_earlier: Vec<_> = [0usize, 2, 3, 4, 5]
+            .into_iter()
+            .map(|i| (i as u32, format!("prompt {i} {big}").chars().take(80).collect::<String>()))
+            .collect();
+        assert_eq!(page.earlier, expected_earlier);
+    }
+
+    #[test]
     fn mobile_attachments_keep_absolute_indices_and_leave_originals_on_the_host() {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use flate2::read::GzDecoder;
@@ -4307,6 +4458,7 @@ ide_command::domain!(
     agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
+    agent_complete_prompt,
     agent_copilot_auth_status,
     agent_create,
     agent_create_batch,

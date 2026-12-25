@@ -45,12 +45,12 @@ import {
   type LocalAppearanceKey,
 } from "../cm/prefs";
 import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
-import { openideaHighlightStyle } from "../cm/highlight";
-import { syntaxHighlighting } from "@codemirror/language";
+import { boundedSyntaxHighlighting } from "../cm/boundedHighlighting";
 import { markdownImageFolds } from "../cm/folding";
 import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
+import { isRemote } from "../cm/lineMarks";
 import { restoresVcsText, type DocModel } from "./document";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
@@ -245,7 +245,7 @@ export class EditorSlot {
   setHighlightingLevel(level: HighlightingLevel): void {
     this.reconfigure([
       setHighlightingLevel.of(level),
-      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+      compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
     ]);
   }
 
@@ -440,7 +440,7 @@ export class EditorSlot {
         }
       }
       if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange)) {
-        this.model.onLocal(tr.changes, this, restoresVcsText(tr));
+        this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
         if (
           tr.isUserEvent("input") ||
           tr.isUserEvent("delete") ||
@@ -465,7 +465,7 @@ export class EditorSlot {
     }
     const tr = "startState" in spec ? spec : this.stored.update(spec);
     this.stored = tr.state;
-    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr));
+    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
   }
 

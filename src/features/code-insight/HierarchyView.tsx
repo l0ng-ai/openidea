@@ -22,6 +22,7 @@ import {
   T,
 } from "@/ui";
 import { isUnplaced } from "@/editor/navigation/structureNav";
+import { AtResult, currentRange, resultAt } from "@/editor/resultPositions";
 import {
   closeHierarchyTab,
   collapseAllHierarchy,
@@ -37,6 +38,7 @@ import {
   placedItem,
   prefetchLevel,
   refreshHierarchy,
+  rootPlace,
   noneFoundLabel,
   openedPath,
   setDirection,
@@ -326,7 +328,9 @@ export function HierarchyView() {
   const tree = useRef<TreeHandle>(null);
   const targetOf = (n: Node) => {
     if (n.kind === "item") return hierarchyTarget(mode, direction, n.node.item);
-    return root ? { path: root.path, line: root.line, col: root.col } : null;
+    if (!root) return null;
+    const { line, col } = currentRange(rootPlace(root));
+    return { path: root.path, line, col };
   };
   /**
    * A row the server gave no place takes a request to open: the last one asked for wins, unless
@@ -367,64 +371,69 @@ export function HierarchyView() {
   const renderNode = (n: Node, _state: TreeRowState) => {
     if (n.kind === "root") {
       return (
-        <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${root.line + 1}`}>
-          <SymbolBadge kind={mode === "call" ? "function" : "class"} />
-          <span className={styles.name}>{root.name}</span>
-          {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
-          {loading && <Spinner size={12} />}
-          {failed.has(ROOT_ID) && (
-            <span className={styles.error}>
-              <T>failed to load</T>
+        <AtResult path={root.path} result={rootPlace(root)}>
+          {({ line }) => (
+            <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${line + 1}`}>
+              <SymbolBadge kind={mode === "call" ? "function" : "class"} />
+              <span className={styles.name}>{root.name}</span>
+              {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
+              {loading && <Spinner size={12} />}
+              {failed.has(ROOT_ID) && (
+                <span className={styles.error}>
+                  <T>failed to load</T>
+                </span>
+              )}
+              {!loading && !failed.has(ROOT_ID) && visibleRootChildren?.length === 0 && (
+                <span className={styles.muted}>
+                  {rawRootChildren && rawRootChildren.length > 0
+                    ? t`— none in ${scopeLabel}`
+                    : noneFoundLabel(mode, direction)}
+                </span>
+              )}
+              {root.detail && <span className={styles.muted}>{root.detail}</span>}
+              <span className={styles.muted}>
+                {basename(root.path)}:{line + 1}
+              </span>
             </span>
           )}
-          {!loading && !failed.has(ROOT_ID) && visibleRootChildren?.length === 0 && (
-            <span className={styles.muted}>
-              {rawRootChildren && rawRootChildren.length > 0
-                ? t`— none in ${scopeLabel}`
-                : noneFoundLabel(mode, direction)}
-            </span>
-          )}
-          {root.detail && <span className={styles.muted}>{root.detail}</span>}
-          <span className={styles.muted}>
-            {basename(root.path)}:{root.line + 1}
-          </span>
-        </span>
+        </AtResult>
       );
     }
     const { item } = n.node;
     const calls = item.fromRanges.length;
     return (
-      <span
-        className={styles.row}
-        title={`${item.name}\n${relativePath(projectRoot, item.path)}:${item.selectionRange.start.line + 1}`}
-      >
-        <PrefetchLevel node={n.node} />
-        <SymbolBadge kind={badgeKind(item.kind, item.path)} />
-        <span className={styles.name}>{item.name}</span>
-        {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
-        {mode === "method" && root.method && presence.has(n.id) && (
-          <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
-        )}
-        {n.node.recursion && (
-          <span className={styles.muted}>
-            <T>recursive</T>
+      <AtResult path={item.path} result={resultAt(item.selectionRange)}>
+        {({ line }) => (
+          <span className={styles.row} title={`${item.name}\n${relativePath(projectRoot, item.path)}:${line + 1}`}>
+            <PrefetchLevel node={n.node} />
+            <SymbolBadge kind={badgeKind(item.kind, item.path)} />
+            <span className={styles.name}>{item.name}</span>
+            {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
+            {mode === "method" && root.method && presence.has(n.id) && (
+              <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
+            )}
+            {n.node.recursion && (
+              <span className={styles.muted}>
+                <T>recursive</T>
+              </span>
+            )}
+            {failed.has(n.id) && (
+              <span className={styles.error}>
+                <T>failed to load</T>
+              </span>
+            )}
+            {item.detail && <span className={styles.muted}>{item.detail}</span>}
+            <span className={styles.muted}>
+              {basename(item.path)}:{line + 1}
+            </span>
+            {notes.has(n.id) && (
+              <span className={styles.muted} title={notes.get(n.id)}>
+                {notes.get(n.id)}
+              </span>
+            )}
           </span>
         )}
-        {failed.has(n.id) && (
-          <span className={styles.error}>
-            <T>failed to load</T>
-          </span>
-        )}
-        {item.detail && <span className={styles.muted}>{item.detail}</span>}
-        <span className={styles.muted}>
-          {basename(item.path)}:{item.selectionRange.start.line + 1}
-        </span>
-        {notes.has(n.id) && (
-          <span className={styles.muted} title={notes.get(n.id)}>
-            {notes.get(n.id)}
-          </span>
-        )}
-      </span>
+      </AtResult>
     );
   };
 

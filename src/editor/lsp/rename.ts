@@ -75,6 +75,17 @@ async function hasSyntaxErrors(doc: number): Promise<boolean> {
   }
 }
 
+// Older remote hosts do not expose rename policy. A current host enforces
+// the same check in prepare-rename and before computing any workspace edit.
+async function renamePolicy(doc: EditorDocContext, pos: Pos, name: string | null, wanted: () => boolean) {
+  try {
+    return await lspRequest(() => commands.lspRenamePolicy(doc.doc, pos, name), wanted);
+  } catch (error) {
+    if (isUnavailable(error) && name === null) return { applies: false, reason: null };
+    throw error;
+  }
+}
+
 const renamePreparations = new WeakMap<EditorView, object>();
 
 export async function startRename(view: EditorView) {
@@ -116,6 +127,15 @@ export async function startRename(view: EditorView) {
     return;
   }
   if (!(await prepareIndexes(view, doc.path)) || !current()) return;
+  let policy: { applies: boolean; reason: string | null } = { applies: false, reason: null };
+  try {
+    policy = await renamePolicy(doc, pos, null, current);
+    if (!current()) return;
+    if (policy.reason) return showHint(view, policy.reason);
+  } catch (e) {
+    if (current()) reportLspError(view, e, true);
+    return;
+  }
   let range;
   try {
     range = await lspRequest(() => commands.lspPrepareRename(doc.doc, pos));
@@ -127,15 +147,20 @@ export async function startRename(view: EditorView) {
       reportLspError(view, e, true);
       return;
     }
-    if (await startSyntaxRename(view, doc, pos, e, current)) return;
+    if (!policy.applies && (await startSyntaxRename(view, doc, pos, e, current))) return;
     // No server covers this file (a plain text file): Shift+F6 renames the file, like IDEA.
-    if (isNoServer(e) && (await executeAction("project.rename"))) return;
+    if (!policy.applies && isNoServer(e) && (await executeAction("project.rename"))) return;
     reportLspError(view, e, true);
     return;
   }
   if (!range) {
     // A normal "can't rename" is respected; over broken code the server may just have given up.
-    if ((await hasSyntaxErrors(doc.doc)) && current() && (await startSyntaxRename(view, doc, pos, undefined, current)))
+    if (
+      !policy.applies &&
+      (await hasSyntaxErrors(doc.doc)) &&
+      current() &&
+      (await startSyntaxRename(view, doc, pos, undefined, current))
+    )
       return;
     if (!current()) return;
     showHint(view, "This element can't be renamed");
@@ -150,9 +175,20 @@ export async function startRename(view: EditorView) {
       initial,
       themeClasses: view.themeClasses,
       commentsOption: searchInCommentsAvailable(doc.path),
-      onSubmit: (newName) => void finishRename(view, doc, pos, oldName, newName),
+      validate: policy.applies
+        ? async (newName) => {
+            if (!current()) return tx("The file changed; rename cancelled");
+            const result = await renamePolicy(doc, pos, newName, current);
+            return current() ? result.reason : tx("The file changed; rename cancelled");
+          }
+        : undefined,
+      onSubmit: (newName) => {
+        if (policy.applies && !current())
+          return showHint(view, "The file changed; rename cancelled", { tone: "warning" });
+        void finishRename(view, doc, pos, oldName, newName);
+      },
     });
-  if (from === to) {
+  if (policy.applies || from === to) {
     dialog(oldName);
     return;
   }
@@ -195,6 +231,19 @@ export async function renameNamePart(view: EditorView, part: Span, replacement: 
   const refuse = (why: string) =>
     showHint(view, `Cannot rename safely: ${why}. '${word}' was left unchanged`, { tone: "warning" });
   const viaSyntax = async (): Promise<boolean> => {
+    const before = view.state.doc;
+    const current = () => view.state.doc === before && docOf(view) === doc;
+    try {
+      const policy = await renamePolicy(doc, pos, null, current);
+      if (!current()) return true;
+      if (policy.applies) {
+        refuse(policy.reason ?? tx("the plugin rename target cannot be resolved"));
+        return true;
+      }
+    } catch (error) {
+      if (current()) reportLspError(view, error, true);
+      return true;
+    }
     const plan = await syntaxPlan(view, doc, pos);
     if (!plan) return false;
     const at = plan.occurrences

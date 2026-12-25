@@ -53,6 +53,7 @@ import { ContextMenuHost } from "@/ui";
 import { registerVcsActions } from "../actions";
 import { registerHistoryActions } from "../historyActions";
 import { getAction, isActionKeyEnabled } from "@/platform/actions";
+import { actionForShortcut, primaryKeyBinding } from "@/platform/keymap";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { useProject } from "@/platform/project";
@@ -332,7 +333,7 @@ describe("shelf scope and diffs", () => {
   it("routes the configured Show Diff shortcut to the focused shelf selection", async () => {
     const off = registerVcsActions();
     try {
-      const action = getAction("vcs.showDiff")!;
+      const action = actionForShortcut("vcs.showDiff", primaryKeyBinding("vcs.showDiff"))!;
       expect(intellijWindows[action.id]).toEqual(["Ctrl+D"]);
       expect(intellijMacos[action.id]).toEqual(["Meta+D"]);
       expect(isActionKeyEnabled(action, { vcsAvailable: true, shelfFocus: true })).toBe(true);

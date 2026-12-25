@@ -7,7 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { HighlightedText, Icon, Popup, SearchField, T, wordMatch } from "@/ui";
+import { HighlightedText, Icon, pointerRests, Popup, SearchField, T, wordMatch } from "@/ui";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { hasPrimaryModifier, isMacHost } from "@/platform/keymap";
@@ -297,8 +297,9 @@ export function PathsFilterPopup({
         tabIndex={isActive || (activeIndex < 0 && idx === 0) ? 0 : -1}
         className={clsx(styles.pathsFilterItem, isActive && styles.pathsFilterItemActive)}
         title={title}
-        onPointerEnter={() => setActive(idx)}
-        onMouseEnter={() => setActive(idx)}
+        onPointerEnter={(e) => !pointerRests(e) && setActive(idx)}
+        onMouseEnter={(e) => !pointerRests(e) && setActive(idx)}
+        onMouseMove={(e) => !pointerRests(e) && setActive(idx)}
         onClick={(e) => {
           setActive(idx);
           activate(idx, e);

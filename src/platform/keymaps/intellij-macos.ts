@@ -84,6 +84,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Meta+Alt+Shift+F7"],
   "find.highlightUsages": ["Meta+Shift+F7"],
 
   // Code
@@ -636,6 +637,8 @@ export const intellijMacos: Record<string, string[]> = {
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Meta+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

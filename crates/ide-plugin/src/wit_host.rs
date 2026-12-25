@@ -298,6 +298,46 @@ pub(crate) mod rename_bindings {
     });
 }
 
+/// The optional `rename-policy-provider` export (API 1.27), bound on its own when present.
+pub(crate) mod rename_policy_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-rename-policy",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
 /// The optional `providers` export.
 pub(crate) mod providers_bindings {
     wasmtime::component::bindgen!({
@@ -1534,6 +1574,20 @@ impl workspace::HostProject for StoreData {
     }
 }
 
+/// The absolute path a refresh signal names, without looking at the file system.
+fn refresh_path(root: &Path, path: Option<String>) -> Result<Option<PathBuf>, wit::Error> {
+    let Some(path) = path else { return Ok(None) };
+    let relative = Path::new(&path);
+    if path.is_empty()
+        || path.len() > 4096
+        || path.contains('\0')
+        || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(wit::Error::Invalid("expected a project-relative file path".into()));
+    }
+    Ok(Some(root.join(relative.components().collect::<PathBuf>())))
+}
+
 impl editor::Host for StoreData {
     fn refresh_line_markers(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
         if let Err(e) = self.host.require_api("editor.refresh-line-markers", 24) {
@@ -1541,19 +1595,9 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // This signal needs no read grant. Don't probe the filesystem, even for missing files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
     }
@@ -1564,19 +1608,9 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // Like refresh-line-markers: the signal needs no read grant and probes no files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_tab_titles(root, path.as_deref()).map_err(to_wit))
     }
@@ -1587,21 +1621,24 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // Like refresh-line-markers: the signal needs no read grant and probes no files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_inlay_hints(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-inlay-hints", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.refresh_inlay_hints(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -2582,7 +2619,12 @@ fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> ca
 #[test]
 fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
     let queued = Instant::now();
-    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let caller = CallerDeadline::Soft {
+        call: Some("code-actions"),
+        queued_at: queued,
+        budget: Duration::from_millis(50),
+        deadline: queued + Duration::from_millis(50),
+    };
     let started = queued + Duration::from_millis(40);
     let deadline = started + Duration::from_millis(500);
     let entry = call_budget_at(caller, deadline, started);

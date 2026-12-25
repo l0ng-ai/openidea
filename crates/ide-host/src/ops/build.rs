@@ -326,6 +326,13 @@ pub(super) fn apply_cmake_toolchain_env(
     ide_sdk::env_script::apply_toolchain(env, toolchain)?;
     if name.is_some() && toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
         ide_sdk::msvc::apply_toolchain(env, toolchain)?;
+        if !env.contains_key("CMAKE_GENERATOR")
+            && std::env::var_os("CMAKE_GENERATOR").is_none()
+            && let Some(generator) =
+                env.get("VisualStudioVersion").and_then(|v| ide_run::cmake_toolchain::visual_studio_generator(v))
+        {
+            env.insert("CMAKE_GENERATOR".into(), generator.into());
+        }
     }
     Ok(())
 }
@@ -623,7 +630,8 @@ fn apply_source_encodings(project: &Project, model: &BuildModel) {
     project.documents.set_pom_encodings(source_encoding::pom_encodings(&project.root, model));
 }
 
-/// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+/// Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+/// project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 /// the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 /// `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 /// `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -645,8 +653,8 @@ pub async fn maven_local_repository(
             .filter(|s| !s.is_empty())
             .map(maven_installation_root)
             .map(|h| h.join("conf").join("settings.xml"));
-        let repository = user
-            .and_then(|settings| local_repository_of(&settings))
+        let repository = ide_sdk::apply::project_maven_repository(&root)
+            .or_else(|| user.and_then(|settings| local_repository_of(&settings)))
             .or_else(|| global.and_then(|settings| local_repository_of(&settings)))
             .or_else(default_local_repo);
         Ok(repository.map(|p| ide_core::ipc_path::to_ipc(&p)))
@@ -1158,8 +1166,6 @@ pub async fn build_sync(
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
-        let mut profiles_changed = false;
-        let mut offline_changed = false;
         for scope in selected {
             if token.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1174,11 +1180,9 @@ pub async fn build_sync(
                 if changed {
                     p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
                 }
-                profiles_changed |= changed;
-                offline_changed |= ide_build::save_maven_offline(cache, offline).unwrap_or_else(|e| {
+                if let Err(e) = ide_build::save_maven_offline(cache, offline) {
                     tracing::warn!("Maven offline mode not saved: {e}");
-                    false
-                });
+                }
             }
             let options = SyncOptions { changed_only, ..sync_options(root, settings, &current, offline, &profiles) };
             let progress = |p: SyncProgress| {
@@ -1229,11 +1233,11 @@ pub async fn build_sync(
         } else {
             Vec::new()
         };
-        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, reimports, snapshots))
+        Ok::<_, IdeError>((model, updates, reimports, snapshots))
     })
     .await;
     let result = async {
-        let (mut model, reconfigure, updates, reimports, snapshots) = result?;
+        let (mut model, updates, reimports, snapshots) = result?;
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1257,8 +1261,10 @@ pub async fn build_sync(
             let (lsp, root) = (project.lsp.clone(), project.root.clone());
             tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
-        // groovy-language-server takes the libraries' classpath from its settings.
-        let reconfigure = reconfigure || project.lsp.servers().iter().any(|s| s.name == "groovy-language-server");
+        // The Java servers take the profiles, offline mode and local repository of Maven from their
+        // configuration, groovy-language-server the libraries' classpath. Unchanged ones keep running.
+        let reconfigure =
+            tool == BuildTool::Maven || project.lsp.servers().iter().any(|s| s.name == "groovy-language-server");
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {
@@ -1387,7 +1393,6 @@ async fn update_java_projects(
     wait: Option<&CancellationToken>,
 ) {
     if reconfigure {
-        // jdtls takes the profiles and offline mode from its Maven settings.
         lsp.reconfigure().await;
     }
     // java-analyzer re-imports everything it serves when one of its build files changes, so only

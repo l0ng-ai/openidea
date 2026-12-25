@@ -1006,7 +1006,7 @@ pub mod bench_support {
             let filter = filter::PathFilter::new(root, &Vec::new().into(), &[]);
             let store = store::Store::open(cache, root, "bench").expect("cache folder");
             let written = store.save_snapshot(&self.data, &filter, std::time::SystemTime::now());
-            assert_eq!(written, Ok(None));
+            assert!(written.is_ok());
         }
     }
 

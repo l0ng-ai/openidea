@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { shortcutLabel } from "@/platform/keymap";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
@@ -152,6 +153,12 @@ function paneMenu(e: MouseEvent, key: string) {
       label: "Paste",
       shortcut: mac ? "⌘V" : "Ctrl+Shift+V",
       run: () => void session.pasteClipboard(),
+    },
+    {
+      label: "Paste from History…",
+      shortcut: shortcutLabel("tool.pasteFromHistory"),
+      disabled: exited,
+      run: () => session.pasteFromHistory(),
     },
     { label: "Select All", run: () => session.term.selectAll() },
     { kind: "separator" },
@@ -483,7 +490,7 @@ function GroupTabs({ group }: { group: string }) {
     // by its own progress report (OSC 9;4), else by whether it keeps drawing.
     const busy = !!session?.working || status === "starting";
     const mark = busy ? (
-      <Spinner size={10} variant="spokes" label="Running" />
+      <Spinner size={10} variant="spokes" label={tx("Running")} />
     ) : dead ? (
       <Badge dot tone={status === "error" ? "danger" : "neutral"}>
         {status === "error" ? "Failed" : "Exited"}

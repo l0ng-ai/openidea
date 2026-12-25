@@ -14,7 +14,7 @@ import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { call, commands } from "@/platform/ipc";
 import { registerKeyClaim } from "@/platform/keymap";
-import { badgeKind, Popup, SymbolBadge } from "@/ui";
+import { badgeKind, pointerRests, Popup, SymbolBadge } from "@/ui";
 import { isLive, type DebugSession } from "../state";
 import { importingCompletion, qualifyIn } from "../classImports";
 import { JAVA_ADAPTER } from "../java";
@@ -240,7 +240,7 @@ export function useExpressionCompletion(
                 aria-selected={i === index}
                 className={clsx(styles.item, i === Math.min(index, shown.length - 1) && styles.active)}
                 onMouseDown={(e) => e.preventDefault()}
-                onMouseMove={() => i !== index && setIndex(i)}
+                onMouseMove={(e) => i !== index && !pointerRests(e) && setIndex(i)}
                 onClick={() => accept(item)}
               >
                 <SymbolBadge kind={badgeKind(item.kind ?? "variable")} />

@@ -148,15 +148,27 @@ const containerFields: RunConfigTypeContribution["fields"] = [
   { key: "runOptions", label: "Run options", mono: true, placeholder: "e.g. --rm --network host" },
 ];
 
+/** Whether the run starts on another host, over SSH. */
+const runsOverSsh = (config: RunConfig) =>
+  !!config.target && runTargets().some((t) => t.id === config.target && t.kind === "ssh");
+
+/**
+ * Whether an SSH run uses the Docker of its host: a socket and a CLI context exist only on the
+ * machine they were set up on. A TCP or SSH server is reachable from the host as well.
+ */
+const usesTargetDocker = (config: RunConfig) =>
+  runsOverSsh(config) && !["tcp", "ssh"].includes(endpointOf(config.params?.connection || "default").kind);
+
 /** The connection's environment (daemon selection, docker on `PATH`) for the launched command line. */
 async function withConnection(config: RunConfig): Promise<RunConfig> {
   await loadSettings();
   if (config.params && "serverName" in config.params && !servers().some((c) => c.id === config.params?.connection)) {
     throw new Error(tx`Select a Docker server for '${config.name}' before running it`);
   }
+  if (usesTargetDocker(config)) return config;
   const env = { ...(await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")))) };
   // dockerRunEnv adds the local CLI directory. An SSH run uses the target's PATH.
-  if (config.target && runTargets().some((t) => t.id === config.target && t.kind === "ssh")) delete env.PATH;
+  if (runsOverSsh(config)) delete env.PATH;
   return { ...config, env: { ...env, ...config.env } };
 }
 
@@ -253,6 +265,8 @@ async function revealContainer(conn: string, name: string): Promise<void> {
 function showStartedContainer(config: RunConfig, code: number | null): void {
   // The name may be that of another container: the console says why the run failed.
   if (code !== 0 && on(config.params?.keepExisting)) return;
+  // The connection's daemon doesn't have it: a container of the same name there is another one.
+  if (usesTargetDocker(config)) return;
   const started = startedContainer(config);
   if (started) void revealContainer(started.conn, started.name);
 }

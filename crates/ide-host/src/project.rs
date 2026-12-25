@@ -85,6 +85,7 @@ pub struct Project {
     pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
     /// Entries of the External Libraries archives, for Files with non-project items.
     pub(crate) library_files: crate::ops::library_files::Cache,
+    pub(crate) library_classes: crate::ops::library_classes::Cache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -376,6 +377,12 @@ impl Host {
         {
             let settings = settings.clone();
             lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
+        }
+        {
+            let settings = settings.clone();
+            lsp.set_requests_blocked_hook(Box::new(move || {
+                settings.read_effective(|s| s.general.block_background_requests)
+            }));
         }
         {
             let settings = settings.clone();
@@ -1417,7 +1424,7 @@ impl Host {
             sink.clone(),
         );
         notebooks.set_observer(Arc::new(NotebookLspObserver(lsp.clone())));
-        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self));
+        ide_agent::registry::maintain(crate::ops::agent::registry_paths(self), !self.background_requests_blocked());
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &root);
         documents.add_observer(plugin_diagnostics.clone());
@@ -1448,6 +1455,7 @@ impl Host {
             history,
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
+            library_classes: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2001,6 +2009,7 @@ impl Host {
             history,
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
+            library_classes: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,

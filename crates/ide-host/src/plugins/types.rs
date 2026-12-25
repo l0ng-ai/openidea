@@ -276,6 +276,16 @@ pub struct PluginUpdate {
     pub version: String,
 }
 
+/// A plugin update downloaded ahead, installed from `dir` (its checked package).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedPluginUpdate {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub dir: std::path::PathBuf,
+}
+
 /// Backend → UI notifications (Tauri event `ide://plugin`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -354,6 +364,14 @@ pub enum PluginEvent {
     /// The plugin's line markers may have changed in one file or throughout the project.
     #[serde(rename_all = "camelCase")]
     LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
+    /// The plugin's inlay hints may have changed in one file or throughout the project (API 1.27).
+    #[serde(rename_all = "camelCase")]
+    InlayHintsChanged {
         plugin_id: String,
         root: ide_core::IpcPath,
         path: Option<ide_core::IpcPath>,
@@ -529,6 +547,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::InlayHintsChanged { plugin_id, .. }
             | Self::TabTitlesChanged { plugin_id, .. }
             | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }

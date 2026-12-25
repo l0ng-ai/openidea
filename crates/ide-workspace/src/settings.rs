@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 /// The UI languages the frontend ships (`LOCALES` in `src/platform/i18n.ts`).
-pub const UI_LOCALES: &[&str] = &["en", "zh", "zh-TW", "ko", "fr", "pl", "pt", "es", "tr", "ru"];
+pub const UI_LOCALES: &[&str] = &["en", "zh", "zh-TW", "ko", "fr", "pl", "pt", "es", "tr", "ru", "it"];
 
 /// Maps an OS language tag (`tr-TR`, `fr_CA.UTF-8`, `zh-Hant-HK`) to one of [`UI_LOCALES`], English otherwise.
 pub fn ui_locale_for(language: &str) -> &'static str {
@@ -80,6 +80,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["remoteDevelopment"],
     &["settingsSync"],
     &["editor", "customSchemes"],
+    // A project must not let the IDE connect again.
+    &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
@@ -112,6 +114,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["keymap"],
     &["keymapOverrides"],
     &["customKeymaps"],
+    // Abbreviations go with the shortcuts.
+    &["actionAbbreviations"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1960,6 +1964,32 @@ mod tests {
     }
 
     #[test]
+    fn action_abbreviations_round_trip_globally_and_reject_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().action_abbreviations.is_empty());
+
+        store
+            .set(SettingsScope::Global, "actionAbbreviations", json!({"file.save": ["sv"], "vcs.commit": ["cm", "ci"]}))
+            .unwrap();
+
+        let reloaded = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(reloaded.effective().action_abbreviations["file.save"], vec!["sv"]);
+        assert_eq!(reloaded.effective().action_abbreviations["vcs.commit"], vec!["cm", "ci"]);
+
+        assert!(reloaded.set(SettingsScope::Project, "actionAbbreviations", json!({"file.save": ["evil"]})).is_err());
+
+        // Even if hand-edited into a project settings file, project abbreviations must not override global ones.
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(proj.join(".openidea/settings.toml"), "[actionAbbreviations]\n\"file.save\" = [\"evil\"]\n")
+            .unwrap();
+        let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(loaded_with_proj.effective().action_abbreviations["file.save"], vec!["sv"]);
+    }
+
+    #[test]
     fn map_entry_named_by_a_path_is_written_under_its_table() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2140,6 +2170,24 @@ mod tests {
             assert_eq!(limit(settings), json!(5));
         }
         assert_eq!(limit(SettingsStore::load(cfg.path(), Some(project.path())).effective()), json!(5));
+    }
+
+    #[test]
+    fn code_vision_inheritors_can_be_disabled_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = "editor.inlay.codeVisionInheritors";
+        let store = SettingsStore::load(temp.path(), None);
+        assert!(store.effective().editor.inlay.code_vision_inheritors);
+        store.set(SettingsScope::Global, key, json!(false)).unwrap();
+
+        let reloaded = SettingsStore::load(temp.path(), None);
+        let hints = reloaded.effective().editor.inlay;
+        assert!(!hints.code_vision_inheritors);
+        assert!(hints.code_vision && hints.code_vision_usages && hints.code_vision_author);
+        assert_eq!(serde_json::to_value(&hints).unwrap()["codeVisionInheritors"], json!(false));
+
+        reloaded.set(SettingsScope::Global, key, Json::Null).unwrap();
+        assert!(reloaded.reload().editor.inlay.code_vision_inheritors);
     }
 
     #[test]

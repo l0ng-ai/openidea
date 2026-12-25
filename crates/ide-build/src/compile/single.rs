@@ -68,6 +68,7 @@ pub(super) fn build_javac_step(
     encoding: &str,
     sources: &[PathBuf],
     release: Vec<String>,
+    proc_full: bool,
     file: &Path,
     env: BTreeMap<String, String>,
 ) -> IdeResult<BuildStep> {
@@ -90,6 +91,11 @@ pub(super) fn build_javac_step(
         step.args.push("-implicit:none".into());
     }
     step.args.extend(release);
+    if proc_full {
+        // JDK 23+ disables implicit annotation processing; `-proc:full` re-enables it
+        // (Lombok on the classpath, #13939).
+        step.args.push("-proc:full".into());
+    }
     step.args.push(file.to_string_lossy().into_owned());
     step.env = env;
     step.mkdirs = vec![out_dir.to_path_buf()];
@@ -434,7 +440,7 @@ fn classpaths(
     include_provided: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<String>> {
-    let probe = run_probe(root, targets, scope, compile_first, cancel)?;
+    let probe = run_probe(root, model, targets, scope, compile_first, cancel)?;
     let provided = include_provided && scope == "runtime";
     let mut classpaths: Vec<String> = targets
         .iter()
@@ -445,7 +451,7 @@ fn classpaths(
     // A failed compile probe must not cost the launch the classpath the runtime probe already
     // resolved (#11244): the run still starts, only without the `provided` additions.
     if provided {
-        let probe = run_probe(root, targets, "compile", compile_first, cancel);
+        let probe = run_probe(root, model, targets, "compile", compile_first, cancel);
         if let Ok(probe) = probe {
             for (target, classpath) in targets.iter().zip(&mut classpaths) {
                 let mut entries: Vec<String> =
@@ -481,7 +487,7 @@ fn classpaths(
         let (indices, system): (Vec<usize>, Vec<&SingleFileTarget>) =
             targets.iter().copied().enumerate().filter(|(_, target)| needs_maven(target)).unzip();
         if !system.is_empty() {
-            let probe = run_probe(root, &system, "system", compile_first, cancel)?;
+            let probe = run_probe(root, model, &system, "system", compile_first, cancel)?;
             for (i, target) in indices.into_iter().zip(system) {
                 let entries = probe_entries(target, &probe)?;
                 classpaths[i] = join_classpath(
@@ -497,6 +503,7 @@ fn classpaths(
 /// module, it wrote that module's dependencies of `scope` to.
 fn run_probe(
     root: &Path,
+    model: &BuildModel,
     targets: &[&SingleFileTarget],
     scope: &str,
     compile_first: bool,
@@ -522,9 +529,7 @@ fn run_probe(
     }
     let output_arg = format!("-Dmdep.outputFile={probe}");
     let scope_arg = format!("-DincludeScope={scope}");
-    // A launch build may only have reached `compile`. Running `compile` in this
-    // same Maven session lets the dependency plugin resolve Reactor siblings from
-    // their target/classes without paying for package-phase plugins.
+    // The dependency plugin needs the reactor outputs in this Maven session too.
     if compile_first {
         args.push("compile");
     }
@@ -535,7 +540,10 @@ fn run_probe(
     );
     args.extend([build_classpath.as_str(), output_arg.as_str(), scope_arg.as_str(), "-q"]);
     let top_dir = subdir(root, &top.dir);
-    let owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+    let mut owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+    if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
+        add_test_jar_extension(&mut owned_args)?;
+    }
     let out = process::run_bounded(&top.command, &owned_args, &top_dir, &top.env, cancel, |_, _| {}).map_err(|e| {
         if e.kind == ide_core::error::ErrorKind::Cancelled {
             e
@@ -620,6 +628,7 @@ pub fn javac_step(target: &SingleFileTarget, file: &Path, classpath: &str, javac
         target.source_encoding.as_deref().unwrap_or("UTF-8"),
         &sources,
         release,
+        java_home_major(&target.top.env).is_some_and(|m| m >= 23),
         file,
         target.top.env.clone(),
     )
@@ -864,6 +873,7 @@ pub fn gradle_compile_file_plan(
         cp.encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(encoding),
         &sources,
         release,
+        java_home_major(&gradle.env).is_some_and(|m| m >= 23),
         file,
         gradle.env.clone(),
     )?;
@@ -1022,6 +1032,26 @@ done
         module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel).unwrap();
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "compile"), "{args}");
+
+        // The dependency plugin resolves test artifacts even when it only prints the runtime scope.
+        let pom = fs::read_to_string(root.join("lib/pom.xml")).unwrap();
+        write(
+            &root,
+            "lib/pom.xml",
+            &pom.replace("</dependency>", "<type>test-jar</type><scope>test</scope></dependency>"),
+        );
+        let model = crate::load(&root, &root.join("cache"), None);
+        module_classpath_without_build(&root, &model, &root.join("app"), false, false, &root.join("fresh"), &cancel)
+            .unwrap();
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(!args.lines().any(|a| a == LAUNCH_TEST_JARS), "{args}");
+        let cp = module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel)
+            .unwrap();
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.lines().any(|a| a == LAUNCH_TEST_JARS), "{args}");
+        assert!(args.lines().any(|a| a == "compile"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
+        assert!(!cp.contains("shared/target"));
     }
 
     #[cfg(unix)]

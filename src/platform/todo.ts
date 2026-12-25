@@ -74,7 +74,7 @@ const keywords = (s: TodoSettings) =>
 // What the backend's Unicode `\b` counts as a word character.
 const WORD = "[\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\p{Join_Control}]";
 const WORD_START = new RegExp(`^${WORD}`, "u");
-const WORD_END = new RegExp(`${WORD}$`, "u");
+const WORD_END = new RegExp(`${WORD}(?=$)`, "u");
 // A mark at the end of a keyword belongs to what it follows: a letter, or an emoji (`⚠️` ends in U+FE0F).
 const KEYWORD_WORD_END = /[\p{Alphabetic}\p{Nd}\p{Pc}][\p{M}\p{Join_Control}]*$/u;
 
