@@ -73,21 +73,20 @@ impl SkillSourceFetcher for FakeGitHub {
         }
         // Real GitHub: `GET /git/trees/{ref}` echoes the requested ref in `sha`,
         // even when the ref is a commit SHA (whose object is a commit, not a tree).
-        if let Some(commit_sha) = self.commit_shas.get(target.git_ref) {
-            if let Some(tree_sha) = self
+        if let Some(commit_sha) = self.commit_shas.get(target.git_ref)
+            && let Some(tree_sha) = self
                 .commit_trees
                 .get(commit_sha)
                 .cloned()
                 .or_else(|| self.trees.get(commit_sha).map(|tree| tree.sha.clone()))
-            {
-                let mut tree = self
-                    .trees
-                    .get(&tree_sha)
-                    .cloned()
-                    .ok_or_else(|| IdeError::not_found(format!("missing tree {tree_sha}")))?;
-                tree.sha = target.git_ref.to_owned();
-                return Ok(tree);
-            }
+        {
+            let mut tree = self
+                .trees
+                .get(&tree_sha)
+                .cloned()
+                .ok_or_else(|| IdeError::not_found(format!("missing tree {tree_sha}")))?;
+            tree.sha = target.git_ref.to_owned();
+            return Ok(tree);
         }
         Err(IdeError::not_found(format!("missing tree {}", target.git_ref)))
     }
