@@ -509,12 +509,13 @@ fn reactor_inputs(
     {
         return Err("the options in .mvn choose the local repository or the settings");
     }
+    let real = |path: &Path| ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Whichever settings.xml wins, Maven uses this repository when they name the same one.
     if !named
         && installed
             .iter()
             .filter_map(|file| maven::local_repository_of(file))
-            .any(|other| Some(other.as_path()) != repo)
+            .any(|other| repo.is_none_or(|repo| real(&other) != real(repo)))
     {
         return Err("the settings.xml of the Maven installation names another local repository");
     }
@@ -593,9 +594,10 @@ fn check_run(
 ) -> Result<(), String> {
     let expected: HashSet<String> = reactor.projects.iter().map(MavenProject::key).collect();
     let lines: HashSet<&str> = text.lines().map(str::trim_end).collect();
-    // Two versions of a module can't be told apart by their keys.
-    if expected.len() != reactor.projects.len()
-        || expected != trees.iter().map(|(key, _)| key.clone()).collect()
+    if expected.len() != reactor.projects.len() {
+        return Err("two modules have the same group and artifact".into());
+    }
+    if expected != trees.iter().map(|(key, _)| key.clone()).collect()
         || !reactor
             .projects
             .iter()
@@ -1238,7 +1240,9 @@ pub fn sync_maven_skipping(
         } else {
             let kept = checked.and_then(|inputs| match effective {
                 None => Err("Maven wrote no effective POM".to_owned()),
-                Some(_) if floating => Err("a version is a range, LATEST or RELEASE".into()),
+                Some(_) if floating => {
+                    Err("a version is a range, LATEST or RELEASE, or the effective POM can't be read".into())
+                }
                 // A change while Maven ran, even one undone since, can be in the results.
                 Some(_) if state() != before => Err("a POM or setting changed while Maven ran".into()),
                 Some(effective_pom) => Ok((inputs, effective_pom)),
@@ -3214,6 +3218,11 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             );
             side.write(installed, &repository(&repo));
             assert!(side.sync().is_empty(), "{installed}: the same one again");
+            let link = side.tmp.path().join("link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            side.write(installed, &repository(&link));
+            side.sync();
+            assert!(side.sync().is_empty(), "{installed}: the same one by another path");
         }
     }
 
@@ -3279,7 +3288,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         type Setup = fn(&mut SideBySide);
         let cases: [(&str, Setup); 14] = [
             ("x:lib:1-SNAPSHOT can change without a change in the project", |s| s.depend("a", "lib", "1-SNAPSHOT")),
-            ("a version is a range, LATEST or RELEASE", |s| {
+            ("a version is a range, LATEST or RELEASE, or the effective POM can't be read", |s| {
                 s.pom("a", "<dependencies><dependency><groupId>x</groupId><artifactId>l</artifactId><version>[1,2)</version></dependency></dependencies>");
             }),
             ("a parent or BOM is a SNAPSHOT from a repository", |s| {
@@ -3441,6 +3450,10 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         std::fs::write(&mvnw, std::fs::read_to_string(&mvnw).unwrap().replace("):jar:1\"", "):pom:1\"")).unwrap();
         side.sync();
         assert_eq!(side.sync(), ["a"]);
+        assert_eq!(
+            side.notes("a"),
+            ["a: the next automatic reload runs Maven again, because two modules have the same group and artifact."]
+        );
     }
 
     #[cfg(unix)]
