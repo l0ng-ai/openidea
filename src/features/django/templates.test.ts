@@ -325,6 +325,10 @@ describe("resolveDjangoTemplate", () => {
     expect(resolveDjangoTemplate("base.html", "/p/shop/views.py", files, "/p")).toEqual([
       "/p/blog/templates/base.html",
     ]);
+    expect(resolveDjangoTemplate("shop/base.html#card", "/p/shop/views.py", files, "/p")).toEqual([
+      "/p/templates/shop/base.html",
+    ]);
+    expect(resolveDjangoTemplate("#card", "/p/shop/views.py", files, "/p")).toEqual([]);
   });
 
   it("uses the templates folder nearest to the file when the project has no match", () => {
