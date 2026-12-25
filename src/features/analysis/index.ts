@@ -26,6 +26,7 @@ import { installInspectionProfileSync, installInspectionReports, resetInspection
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
+import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
@@ -194,6 +195,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-redundant-parentheses",
       extensions: pythonRedundantParenthesesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-comparison-with-none",
+      extensions: pythonComparisonWithNoneExtension,
     }),
     registerEditorContribution({
       id: "analysis.python-list-creation",
