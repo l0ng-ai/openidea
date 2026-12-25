@@ -153,6 +153,7 @@ import {
   useAgents,
   type StashedPrompt,
 } from "./store";
+import { firstEntry } from "./historyPage";
 import { age, branchLabel } from "./model";
 import { withoutBrokenTail } from "./reveal";
 import { ImagePreview } from "./ImagePreview";
@@ -1065,7 +1066,9 @@ export function Composer(props: ComposerProps) {
       const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
-        cached !== undefined ? Promise.resolve(cached) : readEntries(item.task.id, null).catch(() => []);
+        cached !== undefined && !firstEntry(cached)
+          ? Promise.resolve(cached)
+          : readEntries(item.task.id, null).catch(() => []);
       void loadEntries.then((entries) => {
         if (!view.dom.isConnected || view.state.readOnly) return;
         const doc = view.state.doc;
