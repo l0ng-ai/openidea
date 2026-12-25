@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod remote_url;
+pub(crate) use remote_url::known_address;
 pub use remote_url::{resolve_ssh_remote_url, resolve_ssh_remote_url_with};
 
 const MATCH_EXEC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -686,8 +687,8 @@ fn config_hop(
     (hop, proxy_jump)
 }
 
-/// `[user@]host[:port]` of a `ProxyJump` entry.
-fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
+/// `[user@]host[:port]`, as in a `ProxyJump` entry.
+pub(crate) fn split_address(spec: &str) -> (Option<&str>, &str, Option<u16>) {
     let (user, rest) = match spec.rsplit_once('@') {
         Some((u, r)) => (Some(u), r),
         None => (None, spec),
@@ -696,6 +697,11 @@ fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse().ok()),
         _ => (rest, None),
     };
+    (user, host, port)
+}
+
+fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
+    let (user, host, port) = split_address(spec);
     let (hop, _) = config_hop(config, host, port, user);
     Hop { forwards: Vec::new(), ..hop }
 }

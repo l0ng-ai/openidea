@@ -11,6 +11,7 @@
  */
 import { create } from "zustand";
 import { useVcs, type VcsState } from "@/features/vcs/store";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
@@ -63,7 +64,7 @@ function connectedBranch(
 async function findPullRequestForCurrentBranch(): Promise<{ number: number; branch: string } | null> {
   const connection = useGhRepository.getState().connection;
   const head = connectedBranch(useVcs.getState())?.head;
-  if (!connection || !head) return null;
+  if (!connection || !head || backgroundRequestsBlocked()) return null;
   const repo = reviewRoot();
   const [remote, merge, remotes] = await Promise.all([
     call(commands.vcsConfigGet(repo, `branch.${head}.remote`)),
@@ -199,6 +200,7 @@ export function trackCurrentBranchPullRequest(): () => void {
     useGhRepository.subscribe((s, prev) => {
       if (s.connection !== prev.connection) void refreshCurrentBranchPullRequest();
     }),
+    onBackgroundRequestsChange(() => void refreshCurrentBranchPullRequest()),
     useReviewBranch.subscribe((s, prev) => {
       if (s.number !== prev.number) followData(s.number);
     }),

@@ -333,6 +333,25 @@ function useContentWidth<T>(
   return width;
 }
 
+// Glass panels establish a containing block for fixed descendants and clip them at the panel edge.
+// The top layer keeps the same interactive row in viewport coordinates without moving it out of the tree.
+function showPoppedRow(el: HTMLDivElement | null) {
+  if (!el || !el.ownerDocument.documentElement.hasAttribute("data-glass")) return;
+  if (typeof el.showPopover === "function") {
+    el.popover = "manual";
+    el.showPopover();
+    return () => el.removeAttribute("popover");
+  }
+  // Older WebKit cannot escape the clip. Compensate for the panel origin so the row stays under the pointer.
+  const rect = el.getBoundingClientRect();
+  const dx = parseFloat(el.style.left) - rect.left;
+  const dy = parseFloat(el.style.top) - rect.top;
+  el.style.translate = `${dx}px ${dy}px`;
+  return () => {
+    el.style.removeProperty("translate");
+  };
+}
+
 interface Row<T> {
   node: T;
   key: string;
@@ -1213,6 +1232,7 @@ export function Tree<T>(props: TreeProps<T>) {
           onContextMenu
             ? (e) => {
                 e.preventDefault();
+                if (activePopout) setPopout(null);
                 const rowEl = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
                 const i = rowEl ? Number(rowEl.dataset.row) : -1;
                 const row = rows[i];
@@ -1296,6 +1316,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 id={`${baseId}-${v.index}`}
                 data-row={v.index}
                 data-tree-key={row.key}
+                ref={popped ? showPoppedRow : undefined}
                 data-tree-popout={popped ? "" : undefined}
                 role="treeitem"
                 aria-label={props.getAriaLabel?.(row.node)}

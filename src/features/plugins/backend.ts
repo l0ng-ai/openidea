@@ -18,6 +18,7 @@ import type {
   CommandAnswer,
   CommitSelection,
   Consent,
+  DownloadedPluginUpdate,
   EventKind,
   InstalledIntellijTheme,
   InstallPreview,
@@ -161,6 +162,10 @@ export interface PluginsBackend {
   setMarketUrl(url: string | null): Promise<void>;
   /** Downloads and checks a marketplace plugin; the folder to install from. */
   marketDownload(id: string): Promise<string>;
+  /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
+  downloadUpdate(id: string): Promise<DownloadedPluginUpdate | null>;
+  /** The updates downloaded ahead, for the first window of this run to install; later calls get none. */
+  takeDownloadedUpdates(): Promise<DownloadedPluginUpdate[]>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
   releasePackagePreview(path: string): Promise<void>;
@@ -387,6 +392,8 @@ export const tauriPluginsBackend: PluginsBackend = {
     await commands.pluginSetMarketUrl(url);
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
+  downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
+  takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
   releasePackagePreview: async (path) => {
     await call(commands.pluginReleasePackagePreview(path));
@@ -853,6 +860,8 @@ export function createMemoryPluginsBackend(
     marketDownload: async (id) => {
       throw new IpcError({ kind: "unavailable", message: `installing ${id} requires the desktop app` });
     },
+    downloadUpdate: async () => null,
+    takeDownloadedUpdates: async () => [],
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },

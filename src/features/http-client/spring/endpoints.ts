@@ -253,10 +253,12 @@ function annotation(p: Param, name: string): Annotation | undefined {
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
-/** `name=value` of a `params`/`headers` condition. Only the first "=" divides it: `Accept=text/plain;charset=UTF-8`. */
-function condition(cond: string): [name: string, value: string | undefined] {
+/** Skip `!name` and `name!=value`. Any "!" or "=" after the first "=" belongs to the value. */
+function condition(cond: string): [] | [name: string, value?: string] {
   const at = cond.indexOf("=");
-  return at < 0 ? [cond.trim(), undefined] : [cond.slice(0, at).trim(), cond.slice(at + 1).trim()];
+  if (at < 0) return cond.trimStart().startsWith("!") ? [] : [cond.trim()];
+  const name = cond.slice(0, at).trim();
+  return name.endsWith("!") ? [] : [name, cond.slice(at + 1).trim()];
 }
 
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
@@ -290,14 +292,14 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   // Spring checks mapping conditions before it binds arguments or applies their defaults.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
     const [name, value] = condition(cond);
-    if (!name || cond.includes("!")) continue;
+    if (!name) continue;
     const param = query.find((q) => q.name === name);
     if (!param) query.push({ name, value: value ?? null });
     else if (value !== undefined) param.value = value;
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
     const [name, value] = condition(cond);
-    if (!name || cond.includes("!")) continue;
+    if (!name) continue;
     const key = name.toLowerCase();
     // Spring handles media types separately and ignores their name-only conditions.
     if (value === undefined && (key === "accept" || key === "content-type")) continue;
