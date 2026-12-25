@@ -2859,12 +2859,12 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     }
     #[cfg(not(target_os = "linux"))]
     track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
-    if aux.kind == AuxKind::Settings {
-        if let Err(e) = crate::settings_pin::pin(&window, Some(true)) {
-            // Still open the independent Settings window on native failure. The
-            // frontend reads actual ownership, never assumes the pin succeeded.
-            tracing::warn!("cannot initially pin settings window: {e}");
-        }
+    if aux.kind == AuxKind::Settings
+        && let Err(e) = crate::settings_pin::pin(&window, Some(true))
+    {
+        // Still open the independent Settings window on native failure. The
+        // frontend reads actual ownership, never assumes the pin succeeded.
+        tracing::warn!("cannot initially pin settings window: {e}");
     }
     focus(&window);
     Ok(())
