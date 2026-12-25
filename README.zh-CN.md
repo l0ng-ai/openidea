@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-OpenIDEA 是一款开源 IDE，既沿用 IntelliJ IDEA 的快捷键和操作方式，也提供并行运行编程智能体的工作区。后端用 Rust 编写，支持 macOS、Windows 和 Linux。
+OpenIDEA 是一款开源 IDE，内置可并行运行多个编程智能体的工作区。后端使用 Rust 编写，支持 macOS、Windows 和 Linux。
 
 [下载](https://github.com/l0ng-ai/openidea/releases/latest) | [文档](https://openidea.sh/zh/introduction) | [插件](https://openidea.sh/plugins) | [路线图](https://openidea.sh/zh/roadmap) | [社区](#社区)
 
@@ -16,7 +16,7 @@ OpenIDEA 是一款开源 IDE，既沿用 IntelliJ IDEA 的快捷键和操作方�
 - **智能体并行。** 同时运行 Claude Code、Codex、Antigravity 等智能体，每个任务使用独立的 Git worktree。
 - **使用自己的账号。** OpenIDEA 调用你已安装并登录的智能体命令行工具，不转售模型。
 - **本地或远程。** 支持 SSH、WSL 和开发容器；断开连接后，远程主机上的智能体会继续运行。
-- **资源占用低。** 打开一个 770 个文件的 Python 项目占用 169 MB 内存，IntelliJ IDEA 为 2011 MB（[测试说明](#性能)）。
+- **资源占用低。** 打开一个 770 个文件的 Python 项目占用 169 MB 内存（[测试说明](#性能)）。
 
 ## 安装
 

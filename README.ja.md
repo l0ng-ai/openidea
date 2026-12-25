@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-OpenIDEA は、IntelliJ IDEA のキーマップとワークフローに、コーディングエージェントを並行して実行できるワークスペースを組み合わせたオープンソースの IDE です。バックエンドは Rust 製で、macOS、Windows、Linux で動作します。
+OpenIDEA は、コーディングエージェントを並行して実行できるワークスペースを備えたオープンソースの IDE です。バックエンドは Rust 製で、macOS、Windows、Linux で動作します。
 
 [ダウンロード](https://github.com/l0ng-ai/openidea/releases/latest) | [ドキュメント](https://openidea.sh/en/introduction) | [プラグイン](https://openidea.sh/plugins) | [ロードマップ](https://openidea.sh/en/roadmap) | [Discord](https://discord.gg/AsZqMgxZm)
 
@@ -16,7 +16,7 @@ OpenIDEA は、IntelliJ IDEA のキーマップとワークフローに、コー
 - **エージェントの並行実行。** Claude Code、Codex、Antigravity などを、それぞれ専用の Git worktree で同時に実行できます。
 - **自分のアカウントを使用。** インストールとサインインが済んだエージェント CLI を OpenIDEA が動かします。モデルの再販は行いません。
 - **ローカルでもリモートでも。** SSH、WSL、Dev Container で作業できます。切断後も、リモートホスト上のエージェントは動作を続けます。
-- **少ないリソース消費。** 770 ファイルの Python プロジェクトを開いた状態でメモリ使用量は 169 MB、IntelliJ IDEA は 2011 MB です（[詳細](#パフォーマンス)）。
+- **少ないリソース消費。** 770 ファイルの Python プロジェクトを開いた状態でメモリ使用量は 169 MB です（[詳細](#パフォーマンス)）。
 
 ## インストール
 

@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-OpenIDEA is an open-source IDE that combines IntelliJ IDEA's keymap and workflow with a workspace for running coding agents in parallel. It has a Rust backend and runs on macOS, Windows and Linux.
+OpenIDEA is an open-source IDE with a workspace for running coding agents in parallel. It has a Rust backend and runs on macOS, Windows and Linux.
 
 [Download](https://github.com/l0ng-ai/openidea/releases/latest) | [Documentation](https://openidea.sh/en/introduction) | [Plugins](https://openidea.sh/plugins) | [Roadmap](https://openidea.sh/en/roadmap) | [Discord](https://discord.gg/AsZqMgxZm)
 
@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Рус�
 - **Parallel agents.** Run Claude Code, Codex, Antigravity and others side by side, each in its own Git worktree.
 - **Your own accounts.** OpenIDEA drives the agent CLIs you have installed and signed in to. It does not resell models.
 - **Local or remote.** Work over SSH, in WSL or in a dev container. Agents keep running on a remote host after you disconnect.
-- **Low resource use.** 169 MB of memory with a 770-file Python project open, against 2011 MB for IntelliJ IDEA ([details](#performance)).
+- **Low resource use.** 169 MB of memory with a 770-file Python project open ([details](#performance)).
 
 ## Install
 

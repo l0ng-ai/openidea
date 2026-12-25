@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-OpenIDEA, IntelliJ IDEA'nın kısayol tuşlarını ve çalışma biçimini, kodlama ajanlarını paralel çalıştırmaya yönelik bir çalışma alanıyla birleştiren açık kaynaklı bir IDE'dir. Arka ucu Rust ile yazılmıştır; macOS, Windows ve Linux'ta çalışır.
+OpenIDEA, kodlama ajanlarını paralel çalıştırmaya yönelik bir çalışma alanı sunan açık kaynaklı bir IDE'dir. Arka ucu Rust ile yazılmıştır; macOS, Windows ve Linux'ta çalışır.
 
 [İndir](https://github.com/l0ng-ai/openidea/releases/latest) | [Belgeler](https://openidea.sh/en/introduction) | [Eklentiler](https://openidea.sh/plugins) | [Yol haritası](https://openidea.sh/en/roadmap) | [Discord](https://discord.gg/AsZqMgxZm)
 
@@ -16,7 +16,7 @@ OpenIDEA, IntelliJ IDEA'nın kısayol tuşlarını ve çalışma biçimini, kodl
 - **Paralel ajanlar.** Claude Code, Codex, Antigravity ve diğerlerini, her biri kendi Git worktree'sinde olacak şekilde yan yana çalıştırın.
 - **Kendi hesaplarınız.** OpenIDEA, kurup oturum açtığınız ajan CLI'larını çalıştırır. Model satmaz.
 - **Yerel veya uzak.** SSH üzerinden, WSL'de veya bir dev container'da çalışın. Bağlantıyı kestikten sonra ajanlar uzak makinede çalışmaya devam eder.
-- **Düşük kaynak kullanımı.** 770 dosyalık bir Python projesi açıkken 169 MB bellek; IntelliJ IDEA'da 2011 MB ([ayrıntılar](#performans)).
+- **Düşük kaynak kullanımı.** 770 dosyalık bir Python projesi açıkken 169 MB bellek ([ayrıntılar](#performans)).
 
 ## Kurulum
 

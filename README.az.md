@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-OpenIDEA IntelliJ IDEA-nın klaviatura qısayollarını və iş tərzini kodlaşdırma agentlərini paralel işlətmək üçün iş sahəsi ilə birləşdirən açıq mənbəli IDE-dir. Backend hissəsi Rust ilə yazılıb; macOS, Windows və Linux-da işləyir.
+OpenIDEA kodlaşdırma agentlərini paralel işlətmək üçün iş sahəsi olan açıq mənbəli IDE-dir. Backend hissəsi Rust ilə yazılıb; macOS, Windows və Linux-da işləyir.
 
 [Yüklə](https://github.com/l0ng-ai/openidea/releases/latest) | [Sənədlər](https://openidea.sh/en/introduction) | [Plaginlər](https://openidea.sh/plugins) | [Yol xəritəsi](https://openidea.sh/en/roadmap) | [Discord](https://discord.gg/AsZqMgxZm)
 
@@ -16,7 +16,7 @@ OpenIDEA IntelliJ IDEA-nın klaviatura qısayollarını və iş tərzini kodlaş
 - **Paralel agentlər.** Claude Code, Codex, Antigravity və digərlərini hər biri öz Git worktree-sində olmaqla yanaşı işlədin.
 - **Öz hesablarınız.** OpenIDEA quraşdırdığınız və daxil olduğunuz agent CLI-lərini işlədir. Model satmır.
 - **Lokal və ya uzaqdan.** SSH ilə, WSL-də və ya dev container-də işləyin. Bağlantını kəsdikdən sonra agentlər uzaq hostda işləməyə davam edir.
-- **Az resurs istifadəsi.** 770 fayllıq Python layihəsi açıq olanda 169 MB yaddaş, IntelliJ IDEA-da isə 2011 MB ([ətraflı](#performans)).
+- **Az resurs istifadəsi.** 770 fayllıq Python layihəsi açıq olanda 169 MB yaddaş ([ətraflı](#performans)).
 
 ## Quraşdırma
 
