@@ -395,6 +395,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    // The Python import styles (from <module> import <name> / import <module>.<name>), syntax kept as written.
+    "from <module> import <name>",
+    "import <module>.<name>",
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",

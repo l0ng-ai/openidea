@@ -9331,5 +9331,13 @@
   "Custom contexts": "Custom contexts",
   "plugin or feature ids": "plugin or feature ids",
   "For plugin and feature contexts, comma-separated.": "For plugin and feature contexts, comma-separated.",
+  "{0}? (multiple choices…)": "{0}? (multiple choices…)",
+  "Show import popup": "Show import popup",
+  "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "Automatically display an import popup dialog when typing the name of a class that lacks an import statement",
+  "Preferred import style": "Preferred import style",
+  "from <module> import <name>": "from <module> import <name>",
+  "import <module>.<name>": "import <module>.<name>",
+  "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.",
+  "Import": "Import",
   "Download plugin updates automatically": "Download plugin updates automatically"
 }

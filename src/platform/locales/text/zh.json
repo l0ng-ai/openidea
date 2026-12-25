@@ -16083,5 +16083,12 @@
   "Custom contexts": "自定义上下文",
   "plugin or feature ids": "插件或功能 ID",
   "For plugin and feature contexts, comma-separated.": "插件和功能上下文，用逗号分隔。",
+  "{0}? (multiple choices…)": "{0}？（有多个选项…）",
+  "Show import popup": "显示导入弹窗",
+  "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "在输入缺少导入语句的类名时自动显示导入弹窗对话框",
+  "Preferred import style": "首选导入样式",
+  "from <module> import <name>": "from <module> import <name>",
+  "import <module>.<name>": "import <module>.<name>",
+  "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "当语言服务器同时提供两种样式时生效。basedpyright 和 pyright 目前只提供 from <module> import <name>。",
   "Download plugin updates automatically": "自动下载插件更新"
 }
