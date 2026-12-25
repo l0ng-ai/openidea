@@ -12,6 +12,18 @@ use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) fn weak_debug_source<T: Send + Sync + 'static>(
+    debugger: &Arc<T>,
+    read: fn(&T, DebugSessionId) -> IdeResult<Option<u32>>,
+) -> impl Fn(DebugSessionId) -> IdeResult<Option<u32>> + Send + Sync + 'static {
+    let weak = Arc::downgrade(debugger);
+    move |session| {
+        let debugger = weak.upgrade().ok_or_else(ide_core::IdeError::cancelled)?;
+        read(&debugger, session)
+    }
+}
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
@@ -87,6 +99,8 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         && project.require_trust().is_ok()
     {
         window_sink = plugins.wrap_debug_output_sink(label, None, window_sink);
+        let source = weak_debug_source(&host.debugger, DebugManager::local_debuggee_pid);
+        window_sink = plugins.wrap_debug_metrics_sink(label, source, window_sink);
     }
     let (sink, flush_output) = output::coalescing_sink(window_sink);
     let owner = SessionOwner::new(host.owner_window(label), sink);

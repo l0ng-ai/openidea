@@ -1195,6 +1195,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
     pub sink: Arc<dyn PluginEventSink>,
+    pub run_metrics: super::run_metrics::RunMetricsHub,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
@@ -1330,6 +1331,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            run_metrics: Default::default(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
@@ -1612,6 +1614,7 @@ impl Shared {
     /// Withdraws a plugin's run-time state (it stopped or failed). Its
     /// subscriptions go only with `subscriptions`, as they survive restarts.
     pub fn clear_plugin(&self, plugin: &str, subscriptions: bool) {
+        self.run_metrics.forget_plugin(plugin);
         self.withdraw_run_targets(Some(plugin), None);
         self.run_configurations.write().retain(|(p, _), _| p != plugin);
         self.run_config_refresh_at.lock().retain(|(p, _), _| p != plugin);
@@ -2774,7 +2777,7 @@ impl HostApi for PluginApi {
                 .find(|r| {
                     r.plugin == self.id()
                         && r.client == client
-                        && (format!("run-{}", r.run_id.0) == id || r.run_id.0.to_string() == id)
+                        && (super::execution::plugin_run_id(r.run_id) == id || r.run_id.0.to_string() == id)
                 })
                 .map(|r| {
                     r.killed = true;

@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.27.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -430,6 +430,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
+| `run.metrics`            | low    | API 1.27: resident memory, CPU use and thread count for Run and Debug programs in trusted projects                                                                                                                                     |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -487,10 +488,17 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.27
+
+API 1.27.0 is in development on `main`. Use `engines.openidea = "^1.27"` and the
+matching SDK. Plugins for 1.26 and earlier keep working.
+
+With the `run.metrics` grant, a plugin can [follow resource use](#run-metrics)
+in the Run and Debug tool windows.
+
 ### API 1.26
 
-API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
-matching SDK. Plugins for 1.25 and earlier keep working.
+API 1.26.0 shipped with OpenIDEA 0.1.63. New in 1.26:
 
 **Gated status bar items.** `when` on a `[[contributes.statusBar]]` entry hides the
 declared item while the clause is false (same expressions as `views.when`, including
@@ -1824,6 +1832,77 @@ output category (`stdout`, `stderr`, `console`, …). Each chunk is
 cut to 16 KiB. Runs started before any plugin subscribed are not followed, and a
 run whose plugin never subscribes costs nothing.
 
+### Run metrics
+
+Request `run.metrics` and subscribe with
+`host::subscribe(EventKind::RunMetrics)?` or
+`activation = ["on-event:run-metrics"]`. The host samples programs started in
+a trusted project while at least one plugin subscribes. The program can
+belong to the IDE or another plugin. No process access is required.
+
+Decode the `data` of each `Event::Other` with kind `"run-metrics"` as a
+`RunMetricsEvent`. For example, a sample can look like this.
+
+```json
+{
+  "event": "sample",
+  "id": "run-7",
+  "kind": "run",
+  "atMs": 1766331000000,
+  "residentBytes": 6291456,
+  "cpuPercent": null,
+  "threads": 5
+}
+```
+
+Group events by their opaque `id`. Concurrent runs have different ids and a
+restart gets a new one. Each event carries `kind` (`run` or `debug`) and
+`atMs` (milliseconds since the Unix epoch). Even a late subscriber gets
+`started` before its first `sample`. Only samples include the three counters.
+The host sends `ended` when the program exits or stops. Revoking the grant
+stops delivery immediately.
+
+The host samples at most once per second and follows up to 32 series per window.
+`residentBytes` is resident memory in bytes. `cpuPercent` measures CPU time
+between readings as a percentage of one core, so it can exceed 100.
+`threads` counts OS threads. An unavailable reading is `null`, including
+CPU use before the host has two readings. Zero is a measured value.
+
+The program must run on the project host, which is the server in a remote
+project. The host skips runs on a separate Docker, WSL or SSH target.
+
+**Run.** The host follows a directly launched program. A command written as
+one shell line runs through `sh -c` or `cmd /C` and is measured only when its
+first word names a supported launcher. For Cargo, `go run`, `dotnet run`
+and a JVM forked by Maven, the host looks for one program in the launcher's
+process tree. Gradle daemons start programs outside that tree.
+
+To find Cargo build outputs, the host uses the run's environment, including
+env files and, when enabled, inherited variables. It checks `--target-dir`,
+`CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that order. It does not
+read `build.target-dir` from `.cargo/config.toml`.
+
+For `go run`, the host recognizes the program by the end of its path,
+`go-build<N>/b<N>/exe/<name>`, wherever Go puts its temporary files.
+
+For npm, pnpm and Yarn, the host follows a script shell to its only child
+immediately. Otherwise it waits for the same process to be the package
+manager's only direct child on two consecutive ticks. This can pick up a
+detached update notifier on npm 6 (end of life), or Yarn itself when Yarn 1
+hands off to Yarn 2 or later through `yarnPath`. Both are in the run's
+process tree. For `bun run`, the host measures the bun process itself,
+even when the script starts another program. Events contain no process IDs.
+
+**Debug.** The adapter must report a local process ID. Children of a local
+launch qualify too, unless an ancestor is remote. For a child that specifies
+`processId` or a direct attach, the reported ID must match the requested
+one. If the root session is an attach, its children report nothing.
+
+The host samples eligible child sessions that report their own process,
+and whether Node child sessions report one depends on the adapter.
+
+See the [sample plugin](../crates/ide-plugin/tests/fixtures/run-metrics).
+
 ### Forking agent sessions (API 1.18)
 
 `host::fork_agent_session(agent, session_id, cwd)` (`agents.fork-session`) continues a
@@ -2132,6 +2211,7 @@ log/blame return empty lists and diff returns `None`.
 | `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
 | `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
 | `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
+| `run-metrics`            | `run.metrics`  | API 1.27: `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
 | `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue

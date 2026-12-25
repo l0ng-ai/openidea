@@ -30,6 +30,12 @@ pub(crate) struct PendingRestore {
     pub data: bool,
 }
 
+pub(crate) enum MetricsTarget {
+    Launched,
+    Requested(u32),
+    Unavailable,
+}
+
 pub(crate) struct Session {
     pub id: DebugSessionId,
     /// Who started the session (inherited by child sessions); all its events go to the owner's sink.
@@ -73,6 +79,12 @@ pub(crate) struct Session {
     pub stop_signal: AtomicI32,
     /// `systemProcessId` from the adapter's `process` event: the program being debugged.
     pub debuggee_pid: AtomicI64,
+    pub local_adapter: bool,
+    pub launch_rooted: bool,
+    pub metrics_target: MetricsTarget,
+    /// Positive for a local target, zero while unknown, negative when the adapter
+    /// reports a non-local process and its descendants must also be excluded.
+    pub metrics_pid: AtomicI64,
     /// The JVM an app-launched (Kotlin) session started, or the local JVM an attach session
     /// found by its JDWP port. Separate from `debuggee_pid`, which decides how Stop signals the
     /// program and is 0 for Kotlin.
@@ -369,6 +381,10 @@ impl Session {
             stop_exit_code: AtomicI32::new(0),
             stop_signal: AtomicI32::new(0),
             debuggee_pid: AtomicI64::new(0),
+            local_adapter: false,
+            launch_rooted: false,
+            metrics_target: MetricsTarget::Unavailable,
+            metrics_pid: AtomicI64::new(0),
             jvm_pid: AtomicI64::new(0),
             jdwp_port: std::sync::OnceLock::new(),
             listen_relay: AtomicBool::new(false),
@@ -430,6 +446,29 @@ impl Session {
         match self.kotlin_lsp_quirks() {
             Some(quirks) => quirks.check_thread(self.suspended.ticket(), self.suspended.get(), id),
             None => Ok(()),
+        }
+    }
+
+    pub fn record_process(&self, body: &Value) {
+        let int = |key: &str| body.get(key).and_then(Value::as_i64);
+        let pid = int("systemProcessId").or_else(|| int("processId")).filter(|p| *p > 0);
+        let local = matches!(body.get("isLocalProcess"), None | Some(Value::Bool(true)));
+        self.record_debuggee_pid(pid, local);
+    }
+
+    pub fn record_debuggee_pid(&self, pid: Option<i64>, local: bool) {
+        let metrics = if !local || !self.local_adapter {
+            -1
+        } else {
+            match self.metrics_target {
+                MetricsTarget::Launched => pid.unwrap_or(0),
+                MetricsTarget::Requested(expected) => pid.filter(|&p| p == i64::from(expected)).unwrap_or(0),
+                MetricsTarget::Unavailable => 0,
+            }
+        };
+        self.metrics_pid.store(metrics, Ordering::Release);
+        if let Some(pid) = pid {
+            self.debuggee_pid.store(pid, Ordering::Release);
         }
     }
 
@@ -1010,11 +1049,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         // The program the adapter started: Stop must wait for it, not for the adapter's reply.
         // `process` is the DAP event; java-debug announces the same thing as `processid`.
         // A core dump's pid is the crashed program's: here it may be any other process.
-        "process" | "processid" if !s.core_dump => {
-            if let Some(pid) = int("systemProcessId").or_else(|| int("processId")).filter(|p| *p > 0) {
-                s.debuggee_pid.store(pid, Ordering::Release);
-            }
-        }
+        "process" | "processid" if !s.core_dump => s.record_process(&body),
         "module" if s.adapter == crate::dotnet_symbols::ADAPTER => crate::dotnet_symbols::on_module_event(s, &body),
         "thread" => s.emit(DebugEvent::Thread {
             thread_id: int("threadId").unwrap_or(0),

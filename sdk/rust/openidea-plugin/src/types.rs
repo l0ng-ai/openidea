@@ -447,6 +447,8 @@ pub enum EventKind {
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
+    /// Run and Debug resource usage (`Event::Other` `"run-metrics"`, requires `run.metrics`, API 1.27).
+    RunMetrics,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -505,6 +507,7 @@ impl EventKind {
             Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
+            Self::RunMetrics => "run-metrics",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -552,6 +555,33 @@ pub struct ProblemsChangedPaths {
     pub paths: Vec<String>,
     #[serde(default)]
     pub full: bool,
+}
+
+/// Resource usage of one local Run or Debug program (API 1.27).
+/// `at_ms` counts milliseconds since the Unix epoch. A sample reports resident
+/// bytes, CPU as a percentage of one core and the number of OS threads.
+/// An unavailable counter is `None`. CPU needs two readings of the same process.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RunMetricsEvent {
+    Started {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
+    Sample {
+        id: String,
+        kind: String,
+        at_ms: u64,
+        resident_bytes: Option<u64>,
+        cpu_percent: Option<f32>,
+        threads: Option<u32>,
+    },
+    Ended {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

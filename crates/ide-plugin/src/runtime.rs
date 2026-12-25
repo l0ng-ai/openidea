@@ -76,7 +76,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.26";
+pub const API_VERSION: &str = "1.27";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -1493,6 +1493,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         }),
         WorkbenchEvent::RunOutput(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "run-output".into(),
+            data: serde_json::to_string(&value).unwrap(),
+        }),
+        WorkbenchEvent::RunMetrics(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-metrics".into(),
             data: serde_json::to_string(&value).unwrap(),
         }),
         WorkbenchEvent::RunExited(value) => wit_events::Event::Other(wit_types::Extension {
@@ -4134,13 +4138,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.26.0" (instance $types
+            (import "openidea:plugin/types@1.27.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.26.0" (instance
+            (import "openidea:plugin/views@1.27.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

@@ -66,6 +66,7 @@ mod providers;
 pub mod remote;
 pub mod remote_host;
 mod run_detectors;
+mod run_metrics;
 pub mod run_targets;
 mod screenshots;
 pub mod search;
@@ -248,6 +249,56 @@ struct EventQueue {
     last_event: Instant,
     events: Vec<WorkbenchEvent>,
     files_source: Option<files_changed::Source>,
+}
+
+impl EventQueue {
+    fn limit(&mut self) {
+        let mut remaining = self.events.len().saturating_sub(MAX_QUEUED_EVENTS);
+        if remaining == 0 {
+            return;
+        }
+        // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
+        let mut modes = self.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+        let mut methods = self.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
+        self.events.retain(|event| {
+            match event {
+                WorkbenchEvent::InputModeChanged(_) => {
+                    modes -= 1;
+                    if modes == 0 {
+                        return true;
+                    }
+                }
+                WorkbenchEvent::InputMethodChanged(_) => {
+                    methods -= 1;
+                    if methods == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            if remaining > 0
+                && !matches!(
+                    event,
+                    WorkbenchEvent::FilesChanged(_)
+                        | WorkbenchEvent::WatchedFilesChanged(_)
+                        | WorkbenchEvent::ProblemsChanged
+                        | WorkbenchEvent::ProblemsChangedPaths(_)
+                        | WorkbenchEvent::RunStarted(_)
+                        | WorkbenchEvent::RunExited(_)
+                        | WorkbenchEvent::TerminalExited(_)
+                        | WorkbenchEvent::ContentTabAction(_)
+                        | WorkbenchEvent::DiffReviewAction(_)
+                        | WorkbenchEvent::AgentLimitsChanged(_)
+                        | WorkbenchEvent::Timer(_)
+                )
+            {
+                remaining -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 /// Most events queued per plugin and window; older ones are dropped.
@@ -2628,6 +2679,7 @@ impl PluginHost {
     /// Window `label` closed: cancels its prompts, drops its context keys and queued
     /// events, and ignores context writes of commands still running for it.
     pub fn forget_client(&self, label: &str) {
+        self.shared.run_metrics.forget_client(label);
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
         // A new window under this label is focused anew.
         for plugin in self.plugins.read().values() {
@@ -2644,6 +2696,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.shared.run_metrics.forget_client(window);
         self.close_reviews(window);
         self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
@@ -2895,6 +2948,7 @@ impl PluginHost {
                         e,
                         WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunOutput(_)
+                            | WorkbenchEvent::RunMetrics(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
@@ -3080,52 +3134,7 @@ impl PluginHost {
                 queue.files_source = Some(source.clone());
             }
             files_changed::append(&mut queue.events, wanted);
-            let mut remaining = queue.events.len().saturating_sub(MAX_QUEUED_EVENTS);
-            if remaining == 0 {
-                continue;
-            }
-            // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
-            let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
-            let mut methods =
-                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
-            queue.events.retain(|event| {
-                match event {
-                    WorkbenchEvent::InputModeChanged(_) => {
-                        modes -= 1;
-                        if modes == 0 {
-                            return true;
-                        }
-                    }
-                    WorkbenchEvent::InputMethodChanged(_) => {
-                        methods -= 1;
-                        if methods == 0 {
-                            return true;
-                        }
-                    }
-                    _ => {}
-                }
-                if remaining > 0
-                    && !matches!(
-                        event,
-                        WorkbenchEvent::FilesChanged(_)
-                            | WorkbenchEvent::WatchedFilesChanged(_)
-                            | WorkbenchEvent::ProblemsChanged
-                            | WorkbenchEvent::ProblemsChangedPaths(_)
-                            | WorkbenchEvent::RunStarted(_)
-                            | WorkbenchEvent::RunExited(_)
-                            | WorkbenchEvent::TerminalExited(_)
-                            | WorkbenchEvent::ContentTabAction(_)
-                            | WorkbenchEvent::DiffReviewAction(_)
-                            | WorkbenchEvent::AgentLimitsChanged(_)
-                            | WorkbenchEvent::Timer(_)
-                    )
-                {
-                    remaining -= 1;
-                    false
-                } else {
-                    true
-                }
-            });
+            queue.limit();
         }
         drop(queues);
         if wake {
@@ -3157,6 +3166,7 @@ impl PluginHost {
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
+        self.sample_run_metrics_at(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -3288,9 +3298,8 @@ impl PluginHost {
                     | WorkbenchEvent::FileSaved(_)
                     | WorkbenchEvent::FilesChanged(_)
                     | WorkbenchEvent::ProblemsChanged
-                    | WorkbenchEvent::ProblemsChangedPaths(_) => {
-                        Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id()))
-                    }
+                    | WorkbenchEvent::ProblemsChangedPaths(_)
+                    | WorkbenchEvent::RunMetrics(_) => Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id())),
                     _ => true,
                 }
             })
@@ -3313,6 +3322,7 @@ impl PluginHost {
                     k,
                     EventKind::RunStarted
                         | EventKind::RunOutput
+                        | EventKind::RunMetrics
                         | EventKind::RunExited
                         | EventKind::TerminalExited
                         | EventKind::ContentTabAction
@@ -4212,6 +4222,7 @@ impl PluginHost {
         self.clear_plugin_navigation(plugin.id());
         self.clear_plugin_endpoints(plugin.id());
         if error.starts_with(CANCELLED) {
+            self.end_run_metrics(plugin.id());
             // Cancelled on request: restart on next use, no backoff.
             let mut meta = plugin.meta.lock();
             if meta.status == PluginStatus::Active {
@@ -4227,6 +4238,7 @@ impl PluginHost {
     /// A trap dropped the plugin's instance: restart it on next use after a
     /// backoff, or stop it for the session after too many crashes in a row.
     fn crashed(&self, plugin: &LoadedPlugin, error: &str, client: Option<&str>) {
+        self.end_run_metrics(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
         let failures = {
             let mut meta = plugin.meta.lock();
@@ -4289,6 +4301,7 @@ impl PluginHost {
             *runtime = None;
         }
         // Its handles go with its instance; an idle reclaim is one.
+        self.end_run_metrics(plugin.id());
         self.shared.kill_processes(plugin.id());
         let mut meta = plugin.meta.lock();
         if meta.status == PluginStatus::Active {

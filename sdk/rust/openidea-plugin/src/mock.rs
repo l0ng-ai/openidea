@@ -396,6 +396,7 @@ const ALL: &[&str] = &[
     "agents",
     "agents.limits",
     "run.output",
+    "run.metrics",
     "code.semantics",
 ];
 
@@ -3174,6 +3175,7 @@ pub mod current {
                     Some("events.input")
                 }
                 EventKind::RunOutput => Some("run.output"),
+                EventKind::RunMetrics => Some("run.metrics"),
                 EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
                 | EventKind::RunStarted

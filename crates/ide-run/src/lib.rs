@@ -13,6 +13,7 @@ pub mod java_agent;
 pub mod java_cmdline;
 pub mod java_hotswap;
 pub mod junit;
+pub mod launchers;
 pub mod plots;
 mod process;
 pub mod python_path;
@@ -44,6 +45,12 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Package managers a run configuration may name.
+pub(crate) const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+/// The package managers that are Node scripts, which the run-metrics walk follows.
+/// Bun is left out because it is a native runtime that can run a script in its own process.
+pub(crate) const NODE_PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

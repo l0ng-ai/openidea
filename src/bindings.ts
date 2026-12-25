@@ -12540,7 +12540,7 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  The OS keyboard layout or IME open state changed (API 1.25):
  *  JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
  */
-"input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+"input-method-changed" | "run-started" | "run-output" | "run-metrics" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**
@@ -21426,6 +21426,9 @@ export type RunInfo = {
 	pty: boolean,
 };
 
+/**  Resource usage of one local Run or Debug program (API 1.27). */
+export type RunMetricsEvent = { event: "started"; id: string; kind: string; atMs: number } | { event: "sample"; id: string; kind: string; atMs: number; residentBytes: number | null; cpuPercent: number | null; threads: number | null } | { event: "ended"; id: string; kind: string; atMs: number };
+
 /**  Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21). */
 export type RunOutputEvent = {
 	runId: string,
@@ -25419,7 +25422,7 @@ export type WindowTab_Serialize = {
 };
 
 /**  A workbench event delivered to plugins. */
-export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runMetrics"; value: RunMetricsEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
 { kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | 
 /**  The OS keyboard layout or IME open state changed (API 1.25). */

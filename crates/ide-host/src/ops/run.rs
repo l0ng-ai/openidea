@@ -503,6 +503,8 @@ pub async fn run_start(
         }
         None => on_output,
     };
+    config.extras.target = effective_run_target(&config, &project.settings.effective());
+    let local = local_run_target(config.extras.target.as_deref());
     let result = start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
@@ -517,6 +519,11 @@ pub async fn run_start(
         host.end_request(id);
     }
     if let (Ok(info), Some(plugins)) = (&result, host.plugin_host()) {
+        if local && project.require_trust().is_ok() {
+            let weak = host.this.clone();
+            let id = info.id;
+            plugins.track_run_metrics(window, id, Arc::new(move || weak.upgrade()?.processes.measured(id)));
+        }
         if let Some(operation) = operation {
             plugins.run_operation_started(window, &operation, info.id);
         } else if let (Some(owner), Some(snap)) = (&user_owner, &user_config_snap) {
@@ -524,6 +531,18 @@ pub async fn run_start(
         }
     }
     result
+}
+
+fn effective_run_target(config: &RunConfig, settings: &ide_core::settings::Settings) -> Option<String> {
+    config.extras.target.clone().or_else(|| ide_sdk::apply::run_target(config, settings).map(str::to_owned))
+}
+
+fn remote_run_target(target: Option<&str>) -> Option<&str> {
+    target.filter(|t| !t.is_empty())
+}
+
+fn local_run_target(target: Option<&str>) -> bool {
+    remote_run_target(target).is_none()
 }
 
 async fn start_inner(
@@ -540,9 +559,6 @@ async fn start_inner(
     }
     host.require_trust(window)?;
     let project = host.project(window)?;
-    if config.extras.target.is_none() {
-        config.extras.target = ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
-    }
     let mut sink = client.shared_sink();
     let mut direct_stop = None;
     let mut plugin_authorized = false;
@@ -569,15 +585,15 @@ async fn start_inner(
         return Err(IdeError::invalid("run configuration has no command"));
     }
     // A JVM on a run target gets no plugin agents; a local one gets them once its JDK is resolved.
-    if config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+    if !local_run_target(config.extras.target.as_deref()) {
         add_java_agents(&mut config, &on_output, None);
     }
     // Settings › Run Targets: over SSH, or in a container.
-    if config.kind == "tomcat" && config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+    if config.kind == "tomcat" && !local_run_target(config.extras.target.as_deref()) {
         return Err(IdeError::invalid("Tomcat Local requires the local machine"));
     }
     android::require_local(&config)?;
-    if let Some(id) = config.extras.target.as_deref().filter(|t| !t.is_empty()) {
+    if let Some(id) = remote_run_target(config.extras.target.as_deref()) {
         let settings = project.settings.effective();
         if id.starts_with("plugin-target:") {
             let plugins =
@@ -1229,6 +1245,34 @@ pub use commands::*;
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn run_metrics_only_track_local_targets() {
+        let mut config = RunConfig {
+            id: "node".into(),
+            name: "test".into(),
+            kind: "node".into(),
+            command: "node".into(),
+            args: vec![],
+            env: Default::default(),
+            cwd: None,
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let mut settings = ide_core::settings::Settings::default();
+        assert!(effective_run_target(&config, &settings).is_none());
+        settings.run.default_target = "docker".into();
+        settings.languages.node.run_target = "local".into();
+        assert_eq!(effective_run_target(&config, &settings).as_deref(), Some(""));
+        assert!(local_run_target(effective_run_target(&config, &settings).as_deref()));
+        for target in ["docker", "wsl", "ssh", "plugin-target:remote"] {
+            config.extras.target = Some(target.into());
+            assert!(!local_run_target(effective_run_target(&config, &settings).as_deref()));
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

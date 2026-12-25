@@ -1,7 +1,7 @@
 //! Window-owned plugin operations. Instance reclamation does not end them.
 use super::api::{PluginApi, PromptEntry, Waiter};
 use super::{CommandAnswer, EventQueue, PluginEvent, PluginHost, WindowRequest};
-use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_core::{CancellationToken, DebugSessionId, IdeError, IdeResult, RunId};
 use ide_plugin::{ContentTab, ContentTabReply, HostError, WorkbenchEvent, validate_diff, validate_label};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,6 +33,14 @@ pub(super) enum OperationKind {
 
 const MAX_RUN_OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
 const MAX_PENDING_RUN_OUTPUT_CHUNKS: usize = 64;
+
+pub(super) fn plugin_run_id(id: RunId) -> String {
+    format!("run-{}", id.0)
+}
+
+pub(super) fn plugin_debug_id(id: DebugSessionId) -> String {
+    format!("debug-{}", id.0)
+}
 
 #[derive(Default)]
 struct RunOutputBuffer {
@@ -95,7 +103,7 @@ impl PluginRunOutputHandle {
             let mut state = self.state.lock();
             match result {
                 Ok(info) => {
-                    let run_id = format!("run-{}", info.id.0);
+                    let run_id = plugin_run_id(info.id);
                     state.run_id = Some(run_id.clone());
                     let pending = std::mem::take(&mut state.pending);
                     (Some(run_id), pending)
@@ -313,10 +321,13 @@ impl PluginHost {
         Ok(())
     }
     pub(super) fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
+        self.post_owned_event_at(plugin, client, event, Instant::now());
+    }
+
+    pub(super) fn post_owned_event_at(&self, plugin: &str, client: &str, event: WorkbenchEvent, now: Instant) {
         if self.shared.client_closed(client) {
             return;
         }
-        let now = Instant::now();
         let mut queues = self.queues.lock();
         let queue = queues.entry((plugin.into(), Some(client.into()))).or_insert_with(|| EventQueue {
             since: now,
@@ -325,7 +336,11 @@ impl PluginHost {
             files_source: None,
         });
         queue.last_event = now;
+        let metrics = matches!(event, WorkbenchEvent::RunMetrics(_));
         queue.events.push(event);
+        if metrics {
+            queue.limit();
+        }
     }
 }
 
@@ -1378,7 +1393,7 @@ impl PluginHost {
                 let clipped = PluginRunOutputHandle::clip_chunk(output.clone());
                 host.run_output_started_event(
                     &client,
-                    format!("debug-{}", session.0),
+                    plugin_debug_id(*session),
                     config_id.clone(),
                     category.clone(),
                     clipped,
@@ -1447,7 +1462,7 @@ impl PluginHost {
                             &plugin_id,
                             &client,
                             WorkbenchEvent::RunExited(ide_plugin::RunExited {
-                                id: format!("run-{}", run.0),
+                                id: plugin_run_id(*run),
                                 config: cfg,
                                 status: *code,
                                 killed,
@@ -1480,7 +1495,7 @@ impl PluginHost {
                 killed: false,
             },
         );
-        self.emit_run_started_if_wanted(&plugin, client, format!("run-{}", run_id.0), cfg, debug);
+        self.emit_run_started_if_wanted(&plugin, client, plugin_run_id(run_id), cfg, debug);
     }
 
     /// Authorizes reading a log file for `plugin_id` in `project_root` via either

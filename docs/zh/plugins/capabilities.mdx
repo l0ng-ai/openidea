@@ -62,6 +62,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `storage`                | 低   | `host::storage`，每个插件 64 MiB                                                                                                                                                                                        | 1.0                        |
 | `events`                 | 低   | 文件打开、关闭、保存，文件变化，编辑器焦点变化，仓库变化，设置变化                                                                                                                                                      | 1.0                        |
 | `events.input`           | 中   | `action-performed`、`input-mode-changed` 和 `input-method-changed` 事件（按键、编辑器输入以及 Windows 下的 OS 输入法；API 1.25）                                                                                        | 1.0                        |
+| `run.metrics`            | 低   | `run-metrics` 事件报告受信任项目的主机上运行或调试的程序的常驻内存（字节）、CPU 使用率（以单个核心为 100%）和线程数。无法获取的指标为 `null`。                                                                          | 1.27                       |
 | `clipboard`              | 中   | `host::copy_to_clipboard`，以及插件 Web 视图中的剪贴板 API                                                                                                                                                              | 1.0                        |
 | `clipboard.read`         | 中   | `host::read_clipboard`：读取剪贴板的文本和图片，仅限用户运行的命令和视图操作（事件处理器等无人值守的调用会被拒绝）                                                                                                      | 1.11                       |
 | `agents`                 | 中   | `host::fork_agent_session`：把录制的原生 agent 会话（`claude`、`codex` 或 `copilot`）派生为当前窗口项目中的新任务；`host::start_agent_task`（1.21）：创建未发送的新任务，提示词已预填，由用户审阅后发送；仅限受信任项目 | 1.18（start-task：1.21）   |
@@ -88,6 +89,24 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 输入源 ID 是不透明标识符；语言和输入法开启状态在平台无法报告时为空。
 
 **API** 一列是声明该能力时清单最低可以兼容的插件 API。例如声明了 `net.http:` 的清单必须要求 `engines.openidea = "^1.4"` 或更高，否则安装和 `openidea-plugin check` 都会拒绝。
+
+## 运行指标
+
+申请 `run.metrics` 授权，并将 `on-event:run-metrics` 添加到清单的 `activation` 列表中。主机在每个窗口中最多跟踪 32 个会话（运行和调试合计），每秒最多采样一次。
+
+程序必须在项目主机上运行。对于远程项目，主机就是服务器。主机会跳过以其他 Docker、WSL 或 SSH 环境为目标的运行配置。
+
+**运行。** 直接启动程序时，主机跟踪程序本身。写成一行的 shell 命令通过 `sh -c` 或 `cmd /C` 执行，只有第一个词是受支持的启动器时才会采样。对于 Cargo、`go run`、`dotnet run` 和 Maven 派生的 JVM，主机会在启动器的进程树中查找唯一匹配的程序。Gradle 守护进程在这棵树之外启动程序。
+
+为了找到 Cargo 的构建产物，主机使用程序运行时的环境，包括环境文件中的变量，以及启用继承时从系统继承的变量。主机依次检查 `--target-dir`、`CARGO_TARGET_DIR` 和 `CARGO_BUILD_TARGET_DIR`，不会读取 `.cargo/config.toml` 中的 `build.target-dir`。
+
+对于 `go run`，无论 Go 使用哪个临时目录，主机都会根据路径末尾的 `go-build<N>/b<N>/exe/<name>` 识别构建出的程序。
+
+对于 npm、pnpm 和 Yarn，主机会立即跟踪执行脚本的 shell 的唯一子进程。否则，主机需要连续两次采样都看到同一个进程是包管理器唯一的直接子进程，才会跟踪该进程。因此，对于已停止维护的 npm 6，主机可能会采集其独立运行的更新通知进程的指标。Yarn 1 通过 `yarnPath` 将任务交给 Yarn 2 或更高版本时，主机也可能采集到 Yarn 自身的指标。这两种进程都在本次运行的进程树内。对于 `bun run`，即使脚本启动了其他程序，主机采集的也是 bun 进程本身的指标。事件中不包含进程 ID。
+
+**调试。** 调试适配器必须报告本地进程 ID。本地启动的调试会话的子会话也可以采样，但任一祖先会话为远程会话时除外。子会话指定了 `processId` 或直接附加到进程时，报告的 ID 必须与请求的 ID 一致。若根会话以附加模式启动，其子会话不报告指标。
+
+主机会对符合上述条件且报告自身进程的子会话进行采样，Node 子会话是否报告自身进程取决于调试适配器。
 
 ## 进程
 

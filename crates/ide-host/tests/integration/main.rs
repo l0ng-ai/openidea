@@ -79,6 +79,7 @@ mod plugin_remote_events;
 mod plugin_remote_fonts;
 mod plugin_rename;
 mod plugin_run_anything;
+mod plugin_run_metrics;
 mod plugin_run_output;
 mod plugin_run_refresh;
 mod plugin_script_libraries;
