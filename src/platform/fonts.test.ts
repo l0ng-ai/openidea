@@ -482,6 +482,18 @@ describe("wholePixelLetterSpacing", () => {
     expect(wholePixelLetterSpacing("Cascadia Code", "", 0, 1.25)).toBeNull();
   });
 
+  it("matches IDEA's whole-pixel widths for Cascadia Code at 125% (13, 14, 16, 20px)", () => {
+    // Cascadia Code's advance is 1200/2048 em; IDEA's integer metrics on Windows give 7.2, 8, 8.8, 11.2 CSS px.
+    const ratio = 1200 / 2048;
+    // Re-mock per size: the mock advance depends on the font size passed to canvas.font.
+    const measured = (size: number) => {
+      mockAdvance((text) => text.length * ratio * size);
+      const spacing = wholePixelLetterSpacing("Cascadia Code", "", size, 1.25)!;
+      return Number((ratio * size + spacing).toFixed(4));
+    };
+    expect([measured(13), measured(14), measured(16), measured(20)]).toEqual([7.2, 8, 8.8, 11.2]);
+  });
+
   it("leaves proportional stacks alone and gives no extra spacing to exact widths", () => {
     mockAdvance((text) => text.length * (text.includes("W") ? 10 : 6));
     expect(wholePixelLetterSpacing("Inter", "", 13, 1.25)).toBeNull();
