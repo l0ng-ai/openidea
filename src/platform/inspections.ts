@@ -342,6 +342,17 @@ export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
 export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
 export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
 
+/** Django template `{% block %}` tags whose name an earlier block already used (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER = "django-duplicated-block-names";
+export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicated-block-names";
+
+/** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
+export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -362,6 +373,12 @@ export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-pro
 /** WebStorm's operator assignment inspection (`editor/lsp/semantic/javascript/operatorAssignment.ts`). */
 export const JS_OPERATOR_ASSIGNMENT_PRODUCER = "js-operator-assignment";
 export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment";
+/** WebStorm's arrow function braces inspection (`editor/lsp/semantic/javascript/arrowFunctionBraces.ts`). */
+export const JS_ARROW_FUNCTION_BRACES_PRODUCER = "js-arrow-function-braces";
+export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-braces";
+/** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
+export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
+export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -853,6 +870,27 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultEnabled: false,
   },
   {
+    id: JS_ARROW_FUNCTION_BRACES_INSPECTION,
+    suppressId: "JSArrowFunctionBracesCanBeRemoved",
+    producer: JS_ARROW_FUNCTION_BRACES_PRODUCER,
+    name: "Redundant braces around arrow function body",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.",
+    defaultLevel: "none",
+  },
+  {
+    id: JS_STRING_CONCATENATION_INSPECTION,
+    suppressId: "JSStringConcatenationToES6Template",
+    producer: JS_STRING_CONCATENATION_PRODUCER,
+    name: "String concatenation is used instead of template literal",
+    group: "JavaScript and TypeScript",
+    description:
+      'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
+    // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
+    defaultLevel: "none",
+  },
+  {
     id: DJANGO_CLOSE_TAG_INSPECTION,
     suppressId: "DjangoCloseTag",
     producer: DJANGO_CLOSE_TAG_PRODUCER,
@@ -870,6 +908,34 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION,
+    suppressId: "DuplicatedBlockNames",
+    producer: DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
+    name: "Duplicated block names",
+    group: "Django",
+    description: "Reports duplicated block names in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_END_BLOCK_NAMES_INSPECTION,
+    suppressId: "EndBlockNames",
+    producer: DJANGO_END_BLOCK_NAMES_PRODUCER,
+    name: "Django endblock name doesn't match the block name",
+    group: "Django",
+    description:
+      "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION,
+    suppressId: "DjangoUnresolvedStaticReference",
+    producer: DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER,
+    name: "Unresolved static reference",
+    group: "Django",
+    description: "Reports unresolved references to static resources.",
     defaultLevel: "warning",
   },
   {

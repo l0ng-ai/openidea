@@ -41,6 +41,7 @@ import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFile
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { moveResults } from "@/editor/resultPositions";
+import { markedFileChanged, markedFileClosed, markedFileOpened } from "../markedFiles";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
 import {
@@ -473,6 +474,8 @@ export class DocModel {
   addPath(path: string) {
     if (this.paths.has(path)) return;
     this.paths.add(path);
+    // These have no text, or not the file's.
+    if (this.meta.banner !== "binary" && this.meta.banner !== "tooLarge") markedFileOpened(path, this.sync.localText);
     useDocMeta.setState({ [path]: this.meta });
     if (path === this.path) return;
     const outline = useOutline.getState()[this.path];
@@ -632,8 +635,11 @@ export class DocModel {
     return this.slots.values().next().value ?? null;
   }
 
-  /** `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). */
-  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false) {
+  /**
+   * `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). `ofReload`: they undo or redo a
+   * reload from disk.
+   */
+  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false, ofReload = false) {
     // Dirty first: whatever fails below (stale touched-range coordinates, a reused model whose
     // transport disagrees), the edit must still be saveable — a false `dirty` turns save(),
     // Save All, the autosave on close and the close prompt into silent no-ops.
@@ -651,6 +657,7 @@ export class DocModel {
     for (const a of this.attachments)
       if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
     this.moveResults(changes);
+    markedFileChanged(this.paths, changes, this.resultsText, ofReload);
     this.syncSizeLimits(prevOverLimit);
     try {
       if (restored) this.modified.restore(changes);
@@ -690,6 +697,7 @@ export class DocModel {
       first = false;
     }
     this.moveResults(cs, true);
+    markedFileChanged(this.paths, cs, this.resultsText, true);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }
@@ -1165,6 +1173,8 @@ export class DocModel {
     this.path = info.path;
     this.paths.clear();
     this.paths.add(info.path);
+    for (const path of old) markedFileClosed(path);
+    markedFileOpened(info.path, this.sync.localText);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
     this.meta = {
@@ -1584,7 +1594,11 @@ export class DocumentManager {
 
   /** Unregisters `paths` of `model`, with their per-path state. */
   private dropPaths(model: DocModel, paths: string[]) {
-    for (const path of paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    for (const path of paths) {
+      if (this.byPath.get(path) !== model) continue;
+      this.byPath.delete(path);
+      markedFileClosed(path);
+    }
     const without = <T>(s: Record<string, T>) => {
       const next = { ...s };
       for (const path of paths) delete next[path];

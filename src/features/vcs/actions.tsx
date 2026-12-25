@@ -907,7 +907,9 @@ export function registerVcsActions(): () => void {
         // an empty selection is final and does not fall back to the checked changes.
         const dialog = commitDialogTreeSelection();
         if (dialog && !explicit?.length) {
-          if (dialog.paths.length) {
+          if (dialog.unstagedPaths.length) {
+            void executeAction(ROLLBACK_UNSTAGED, dialog.unstagedPaths);
+          } else if (dialog.paths.length) {
             const files = rollbackCandidates(dialog.paths);
             if (files.length) showRollbackDialog(files);
           }
