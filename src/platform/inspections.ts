@@ -326,6 +326,8 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
+export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -638,6 +640,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: PYTHON_SHADOWING_NAMES_INSPECTION,
+    suppressId: "PyShadowingNames",
+    producer: PYTHON_SHADOWING_NAMES_PRODUCER,
+    name: "Shadowing names from outer scopes",
+    group: "Python",
+    description:
+      "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
+    defaultLevel: "weakWarning",
   },
 ];
 

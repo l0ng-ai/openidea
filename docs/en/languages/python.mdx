@@ -180,6 +180,10 @@ With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Ent
 
 With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
 
+### Shadowing names
+
+A function or class definition, a named parameter or an assignment target in an inner scope that uses the name of a binding from an enclosing scope gets the weak warning **Shadows name 'x' from outer scope**. Enclosing bindings include function and class definitions, parameters, assignments, loop targets, `with … as` and `except … as` names, imports and `:=` targets in the module, surrounding functions and lambdas. `self`, `_`, underscore-prefixed parameters, class-body definitions and assignments, comprehension variables and names declared `global` or `nonlocal` are left alone. Inside a method, the class's attributes count as outer names, but its methods and nested classes do not. The warning is computed by the IDE from the syntax tree and does not depend on basedpyright or Ruff. With the caret on the underlined name, `⌥⏎` / `Alt+Enter` offers **Rename element**. Disable **Shadowing names from outer scopes** in **Settings › Editor › Inspections**, or use `# noinspection PyShadowingNames`, to turn it off.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -286,6 +290,6 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 ## Limitations
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
-- Code intelligence and diagnostics come from the language server; the IDE has no Python analysis of its own.
+- Code intelligence and diagnostics come from the language server, except the shadowing-names inspection, which the IDE computes from the syntax tree.
 - Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.
