@@ -641,6 +641,33 @@ describe("custom JDBC data sources", () => {
     expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://dmhost:5236/app");
   });
 
+  it("replaces previous profile defaults when switching profiles but keeps manually edited fields", async () => {
+    const first = { ...driver, urlTemplate: "jdbc:example://{host::dmhost}:{port::5236}/{database::app}" };
+    const second = {
+      ...driver,
+      id: "second",
+      name: "Second",
+      urlTemplate: "jdbc:second://{host::pghost}:{port::5432}/{database::warehouse}",
+    };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [first, second] : "OK"));
+    render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
+    select("JDBC driver profile", first.name);
+    expect(screen.getByLabelText("Host:")).toHaveValue("dmhost");
+    expect(screen.getByLabelText("Port:")).toHaveValue("5236");
+    select("JDBC driver profile", second.name);
+    expect(screen.getByLabelText("Host:")).toHaveValue("pghost");
+    expect(screen.getByLabelText("Port:")).toHaveValue("5432");
+    expect(screen.getByLabelText("Database:")).toHaveValue("warehouse");
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:second://pghost:5432/warehouse");
+
+    fireEvent.change(screen.getByLabelText("Host:"), { target: { value: "custom.example" } });
+    select("JDBC driver profile", first.name);
+    expect(screen.getByLabelText("Host:")).toHaveValue("custom.example");
+    expect(screen.getByLabelText("Port:")).toHaveValue("5236");
+    expect(screen.getByLabelText("Database:")).toHaveValue("app");
+  });
+
   it("prefers connection fields to URL template defaults and restores defaults when cleared", async () => {
     const profile = {
       ...driver,

@@ -577,6 +577,7 @@ export function SourceDialog({
   const lake: DuckLake = s.duckLake ?? { kind: "file", value: "", dataPath: null };
   const savedJdbcWithPreset = initial?.driver === "jdbc" && (!genericJdbc || vendorOf(initial).driver !== "jdbc");
   const jdbcProfiles = useJdbcDrivers();
+  const appliedTemplateDefaults = useRef<Partial<DataSource>>({});
   const availableProfiles = jdbcProfiles.drivers?.filter((d) => genericJdbc || d.vendor === vendor.id);
   const selectedProfileId = s.jdbcDriver || (duckdb && availableProfiles?.length === 1 ? availableProfiles[0]!.id : "");
   const jdbcProfile = availableProfiles?.find((d) => d.id === selectedProfileId);
@@ -758,14 +759,22 @@ export function SourceDialog({
         const counts = new Map<string, number>();
         for (const { key } of matches) counts.set(key, (counts.get(key) ?? 0) + 1);
         // A field can only hold one value; repeated placeholders stay URL-only.
+        const previous = appliedTemplateDefaults.current;
+        const next: Partial<DataSource> = {};
         for (const { key, fallback } of matches) {
           if (counts.get(key) !== 1) continue;
           const current = s[key];
-          if (current && current !== "localhost") continue;
-          if (key === "port") defaults.port = parsePort(fallback);
-          else if (key === "file") defaults.file = fallback as DataSource["file"];
-          else defaults[key] = fallback;
+          const isBlank = !current || current === "localhost";
+          const isPreviousDefault = previous[key] !== undefined && current === previous[key];
+          if (current && !isBlank && !isPreviousDefault) continue;
+          if (key === "port") next.port = parsePort(fallback);
+          else if (key === "file") next.file = fallback as DataSource["file"];
+          else next[key] = fallback;
         }
+        Object.assign(defaults, next);
+        appliedTemplateDefaults.current = next;
+      } else {
+        appliedTemplateDefaults.current = {};
       }
       set({ ...defaults, jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
       return;
