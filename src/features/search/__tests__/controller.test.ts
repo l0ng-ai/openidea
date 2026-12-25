@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetKeyboardLayout } from "@/platform/keyboardLayout";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
@@ -864,6 +865,61 @@ describe("Endpoints in the All tab", () => {
     // The All tab mixes its sections into one list; an endpoint has to be in it.
     const rows = buildRows(last().sections, { headers: false, mix: "/tg-tenant/deeplink/menu/search" });
     expect(rows.map((r) => (r.kind === "symbol" ? r.container : r.kind))).toContain("DeepLinkController.searchMenus");
+  });
+});
+
+describe("keyboard layout search", () => {
+  const symbol = (name: string) => ({
+    name,
+    kind: "class" as const,
+    container: null,
+    path: `/p/${name}.java`,
+    relPath: `${name}.java`,
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    definition: true,
+    score: 1,
+    indices: [],
+  });
+
+  it("searches files and symbols through the layout after the query as typed", async () => {
+    resetKeyboardLayout();
+    try {
+      for (const [key, code] of [
+        ["з", "KeyP"],
+        ["к", "KeyR"],
+        ["щ", "KeyO"],
+        ["в", "KeyD"],
+      ] as const)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      const findFiles = vi.fn(async (query: string) =>
+        query === "зкщв" ? [fm("typed.ts")] : query === "prod" ? [fm("prod/app.ts")] : [],
+      );
+      const findSymbols = vi.fn(async (query: string) =>
+        query === "зкщв" ? [symbol("Typed")] : query === "prod" ? [symbol("Prod")] : [],
+      );
+      const { c, last } = setup({ findFiles, findSymbols });
+      c.run({ query: "зкщв", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findFiles.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("files")!
+          .items.map((item) => item.key),
+      ).toEqual(["f:/p/typed.ts", "f:/p/prod/app.ts"]);
+
+      c.run({ query: "зкщв", tab: "symbols", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findSymbols.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("symbols")!
+          .items.map((item) => (item.kind === "symbol" ? item.name : "")),
+      ).toEqual(["Typed", "Prod"]);
+    } finally {
+      resetKeyboardLayout();
+    }
   });
 });
 
