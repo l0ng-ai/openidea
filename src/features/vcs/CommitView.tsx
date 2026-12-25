@@ -745,12 +745,7 @@ export function nodeMenu(
     { kind: "action", action: "vcs.shelve", arg: paths },
     ...(staging ? [] : [stash]),
     { kind: "separator" },
-    {
-      label: "Show History",
-      icon: "history",
-      disabled: !first?.path,
-      run: () => void executeAction("vcs.showLog", { path: first?.path }),
-    },
+    { kind: "action", action: "vcs.showHistory", arg: paths.map(stripSlash), disabled: !first?.path },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     { kind: "separator" },

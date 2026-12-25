@@ -111,6 +111,29 @@ After the project opens you are asked whether to trust it, as for a local folder
   enter the password or passphrase.
 </Tip>
 
+### Open from a link or a terminal
+
+A web page, a document or another app can link to a project folder on an SSH host:
+
+```text
+openidea://open?ssh=devbox&project=/home/me/app
+```
+
+- `ssh` names one of your SSH configurations: its **Name**, or its address as `host`, `user@host` or `user@host:port`.
+  For a `Host` alias from `~/.ssh/config` the `HostName` works too, so one link suits everyone who uses the machine,
+  whatever they call it.
+- `project` is the absolute path of the folder on the host. Percent-encode spaces and the characters `%`, `&`, `+` and
+  `#`.
+
+In a terminal, the [`openidea` command](/en/reference/cli) opens the same folder with
+`openidea ssh://devbox/home/me/app`.
+
+A window that already has the folder open comes to the front. Otherwise the folder opens in an empty window or a new
+one, and you are asked whether to trust it as usual. OpenIDEA never connects to a host that isn't among your SSH
+configurations: a link to one, or to a host that several configurations match, shows an error.
+
+The Windows installer, the macOS app bundle and the Linux packages register the `openidea://` scheme.
+
 ## Working in a remote window
 
 - The window title ends with the host, and the status bar shows **SSH: `<host>`**. Clicking it opens the

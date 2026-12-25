@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { forceParsing } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
 import type { EditorSettings } from "@/platform/ipc";
 import { commentBlock, commentLine } from "./comments";
@@ -33,7 +33,7 @@ function editor(text: string) {
     parent: document.body,
   });
   views.push(v);
-  ensureSyntaxTree(v.state, v.state.doc.length, 5000);
+  forceParsing(v, v.state.doc.length, 5000);
   return v;
 }
 
@@ -44,6 +44,7 @@ function toggled(text: string, command: typeof commentLine) {
   const { anchor, head } = v.state.selection.main;
   expect(command(v)).toBe(true);
   const commented = v.state.doc.toString();
+  forceParsing(v, commented.length, 5000);
   if (command === commentLine) v.dispatch({ selection: { anchor, head: Math.max(head, anchor) } });
   command(v);
   expect(v.state.doc.toString()).toBe(original);
@@ -69,6 +70,81 @@ describe("comments inside a JSX tag", () => {
 
   it("takes a /* … */ around an attribute, not braces, with ⌘⇧/", () => {
     expect(toggled("const a = <Foo «a={1}» b />;", commentBlock)).toBe("const a = <Foo /* a={1} */ b />;");
+  });
+
+  it.each([
+    ["an expression", "const a = <p>«{value}»</p>;", "const a = <p>{/* {value} */}</p>;"],
+    ["an expression before an element", "const a = <p>«{x} <b/>»</p>;", "const a = <p>{/* {x} <b/> */}</p>;"],
+    ["an expression before text", "const a = <p>«{x} text»</p>;", "const a = <p>{/* {x} text */}</p>;"],
+    ["an expression after an element", "const a = <p><b/>«{x}»</p>;", "const a = <p><b/>{/* {x} */}</p>;"],
+    ["an element in an expression", "const a = <p>«{c && <b/>}»</p>;", "const a = <p>{/* {c && <b/>} */}</p>;"],
+    ["a spread child", "const a = <p>«{...xs}»</p>;", "const a = <p>{/* {...xs} */}</p>;"],
+    ["a child of a fragment", "const a = <>«{x}»</>;", "const a = <>{/* {x} */}</>;"],
+    [
+      "an expression over several lines",
+      "const a = <p>\n  «{xs.map((x) => (\n    <b>{x}</b>\n  ))}\n  <i/>»\n</p>;",
+      "const a = <p>\n  {/* {xs.map((x) => (\n    <b>{x}</b>\n  ))}\n  <i/> */}\n</p>;",
+    ],
+  ])("puts {/* … */} around children that start with a brace, with ⌘⇧/: %s", (_, text, expected) => {
+    expect(toggled(text, commentBlock)).toBe(expected);
+  });
+
+  // The parser reads what follows a child without code as part of that child.
+  it.each([
+    ["an expression after a comment", "const a = <p>{/* a */}«{y}»</p>;", "const a = <p>{/* a */}{/* {y} */}</p>;"],
+    [
+      "an expression on the line after a comment",
+      "const a = <p>\n  {/* a */}\n  «{y}»\n  <b/>\n</p>;",
+      "const a = <p>\n  {/* a */}\n  {/* {y} */}\n  <b/>\n</p>;",
+    ],
+    ["text after a comment", "const a = <p>{/* a */}«text»</p>;", "const a = <p>{/* a */}{/* text */}</p>;"],
+    [
+      "an expression in parentheses after a comment",
+      "const a = <p>{/* a */}(«{y}» items)</p>;",
+      "const a = <p>{/* a */}({/* {y} */} items)</p>;",
+    ],
+    ["an expression after empty braces", "const a = <p>{}{}«{y}»</p>;", "const a = <p>{}{}{/* {y} */}</p>;"],
+  ])("puts {/* … */} around a child and takes it back out, with ⌘⇧/: %s", (_, text, expected) => {
+    expect(toggled(text, commentBlock)).toBe(expected);
+  });
+
+  it.each([
+    ["an object", "{f({«x»})}", "{f({/* x */})}"],
+    ["a function body", "{() => {«x»}}", "{() => {/* x */}}"],
+    ["a spread attribute", "<Foo a={1} «{...r}» />", "<Foo a={1} /* {...r} */ />"],
+  ])("keeps /* … */ in %s after comment children, with ⌘⇧/", (_, code, expected) => {
+    const children = (child: string) => `const a = <p>{/* a */}{/* b */}${child}</p>;`;
+    expect(toggled(children(code), commentBlock)).toBe(children(expected));
+  });
+
+  it("puts {/* … */} around each selected child with ⌘⇧/", () => {
+    const v = editor("const a = <p>|{x}{y}<b/></p>;");
+    const original = v.state.doc.toString();
+    const ranges = ["{x}", "{y}", "<b/>"].map((child) => {
+      const from = original.indexOf(child);
+      return EditorSelection.range(from, from + child.length);
+    });
+    v.dispatch({ selection: EditorSelection.create(ranges) });
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe("const a = <p>{/* {x} */}{/* {y} */}{/* <b/> */}</p>;");
+    forceParsing(v, v.state.doc.length, 5000);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(original);
+  });
+
+  it("starts an empty {/* */} at a caret before an expression child with ⌘⇧/", () => {
+    const v = editor("const a = <p>|{x}</p>;");
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe("const a = <p>{/*  */}{x}</p>;");
+    expect(v.state.selection.main.head).toBe("const a = <p>{/* ".length);
+  });
+
+  it.each([
+    ["a spread attribute", "const a = <Foo «{...rest}» b />;", "const a = <Foo /* {...rest} */ b />;"],
+    ["code in an expression child", "const a = <p>{f(«x»)}</p>;", "const a = <p>{f(/* x */)}</p>;"],
+    ["an object", "const a = <p>{f(«{ x }»)}</p>;", "const a = <p>{f(/* { x } */)}</p>;"],
+  ])("keeps /* … */ with ⌘⇧/ for %s", (_, text, expected) => {
+    expect(toggled(text, commentBlock)).toBe(expected);
   });
 
   it("comments a line of an expression child", () => {

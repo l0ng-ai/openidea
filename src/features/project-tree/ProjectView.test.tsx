@@ -7,6 +7,8 @@ import { getContext, setContext } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
+  projectViewFolders,
+  projectViewSelection,
   provideEditorService,
   registerDocumentLabel,
   registerFileEditorProvider,
@@ -179,6 +181,15 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("tells which of the selected paths are folders", async () => {
+    const { rows, row } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("src"));
+    fireEvent.mouseDown(row("README.md"), { metaKey: true });
+    expect(projectViewSelection()).toEqual([ROOT + "/src", ROOT + "/README.md"]);
+    expect(projectViewFolders()).toEqual([ROOT + "/src"]);
+  });
+
   it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
     const path = ROOT + "/Plan.md.packed";
     fs = new MemoryFs({ [path]: "archive" }, ROOT);
@@ -2078,6 +2089,36 @@ describe("Show Members", () => {
     const [path, opts] = openFile.mock.calls.at(-1)!;
     expect(path).toBe(APP);
     expect(opts).toMatchObject({ focus: true, selection: { line: 10, col: 0 } });
+  });
+
+  it("opens a file or a class with members on double click and Enter without expanding it", async () => {
+    ipc.docOpen.mockResolvedValue(ok({ id: 7 }));
+    ipc.docClose.mockResolvedValue(ok(null));
+    ipc.docOutline.mockResolvedValue(
+      ok([item("App", "class", 3, [item("render", "method", 4)]), item("main", "function", 10)]),
+    );
+    const { tree, row, rows } = setup();
+    act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/src"]) }));
+    await waitFor(() => expect(rows()).toContain("App.kt"));
+    act(() => setViewOption("showMembers", true));
+    fireEvent.doubleClick(row("App.kt"));
+    await waitFor(() => expect(openFile.mock.calls.at(-1)).toEqual([APP, expect.objectContaining({ focus: true })]));
+    expect(rows()).not.toContain("App");
+
+    openFile.mockClear();
+    fireEvent.mouseDown(row("App.kt"));
+    fireEvent.keyDown(tree, { key: "Enter" });
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith(APP, expect.objectContaining({ focus: true })));
+    expect(rows()).not.toContain("App");
+
+    expand(tree, "App.kt", row);
+    await waitFor(() => expect(rows()).toContain("App"));
+    const member = within(tree)
+      .getAllByRole("treeitem")
+      .find((r) => r.textContent === "App")!;
+    fireEvent.doubleClick(member);
+    await waitFor(() => expect(openFile.mock.calls.at(-1)![1]).toMatchObject({ selection: { line: 3 } }));
+    expect(rows()).not.toContain("render");
   });
 
   it.each([true, false])(

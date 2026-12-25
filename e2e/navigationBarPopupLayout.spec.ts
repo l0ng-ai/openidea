@@ -308,7 +308,13 @@ for (const position of ["top", "statusBar"] as const) {
     await archive.click();
     await expect(nested.getByRole("option", { name: "Previous.ts" })).toBeVisible();
     await page.keyboard.press("ArrowLeft");
-    await archive.dblclick();
+    // The first click browses at once: its children are there before a double-click could end.
+    await archive.click();
+    await expect(nested).toBeVisible({ timeout: 300 });
+    await page.keyboard.press("ArrowLeft");
+    // Past the time in which the next press would be this click's second one.
+    await page.waitForTimeout(600);
+    await archive.dblclick({ delay: 60 });
     await expect(list).toBeHidden();
     await expect(nested).toBeHidden();
     const tree = page.getByRole("tree", { name: "Project" });

@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Editor and project-tree decorations (API 1.4). Requires project.read. An editor set
 /// follows its file: the file's own project, or the nearest one when it is outside them all.
@@ -46,7 +46,9 @@ interface decorations {
         after: option<string>,
         markdown-hover: option<string>,
         colors: option<decoration-colors>,
-        /// At most 4 actions; each command must be one this plugin declares.
+        /// At most 4 actions, or 8 from API 1.26; each command must be one this plugin
+        /// declares. The card shows up to 4 as buttons; with more, the first 3 and a
+        /// More Actions menu with the rest, in this order.
         actions: list<card-action>,
     }
     /// A short label drawn at a position over the text (API 1.25), for jump labels such as
@@ -56,6 +58,57 @@ interface decorations {
         position: position,
         text: string,
         colors: option<decoration-colors>,
+    }
+    /// Font family of a decoration (API 1.26).
+    enum decoration-font-family {
+        /// The editor's configured font family.
+        editor,
+        /// The monospace font family.
+        monospace,
+        /// The UI font family.
+        ui,
+    }
+    /// Font weight of a decoration (API 1.26).
+    enum decoration-font-weight {
+        normal,
+        medium,
+        semibold,
+        bold,
+    }
+    /// Font style of a decoration (API 1.26).
+    enum decoration-font-style {
+        normal,
+        italic,
+    }
+    /// Typography override of an editor decoration (API 1.26). Every field is
+    /// optional: unset dimensions keep the decoration's normal styling.
+    record decoration-font {
+        family: option<decoration-font-family>,
+        /// Font size as a percentage of the editor font size, 50-200.
+        size-percent: option<u16>,
+        weight: option<decoration-font-weight>,
+        style: option<decoration-font-style>,
+    }
+    /// An editor annotation with typography overrides (API 1.26). Like
+    /// `actionable-decoration`, with a `font` applied to the range and after label;
+    /// an empty `style` is allowed when `colors` or `font` is set.
+    record font-decoration {
+        range: range,
+        style: string,
+        hover: option<string>,
+        after: option<string>,
+        markdown-hover: option<string>,
+        colors: option<decoration-colors>,
+        actions: list<card-action>,
+        font: option<decoration-font>,
+    }
+    /// An inline label with typography overrides (API 1.26). The label text uses
+    /// `font`; the characters under it are unchanged.
+    record font-inline-label {
+        position: position,
+        text: string,
+        colors: option<decoration-colors>,
+        font: option<decoration-font>,
     }
     /// A project-tree annotation; badge is at most two Unicode characters.
     record file-decoration { badge: option<string>, style: string, tooltip: option<string> }
@@ -78,6 +131,13 @@ interface decorations {
     /// label's accent; an invalid color or text fails the call. Same limits and set-id rules
     /// as `set`, and `clear` removes it.
     set-labels: func(path: string, set-id: string, items: list<inline-label>) -> result<_, error>;
+    /// Like `set-actionable`, with each item's typography overrides (API 1.26).
+    /// An invalid `size-percent` (outside 50-200) fails the call; an empty `font`
+    /// is ignored. Same limits and set-id rules as `set`.
+    set-fonts: func(path: string, set-id: string, items: list<font-decoration>) -> result<_, error>;
+    /// Like `set-labels`, with each label's typography overrides (API 1.26).
+    /// Same limits and set-id rules as `set`.
+    set-label-fonts: func(path: string, set-id: string, items: list<font-inline-label>) -> result<_, error>;
     /// Remove this editor set from every file/project.
     clear: func(set-id: string) -> result<_, error>;
     /// Replace this set's tree annotation for a file; at most 50 tree sets/plugin.

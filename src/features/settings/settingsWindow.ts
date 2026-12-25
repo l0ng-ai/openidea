@@ -17,12 +17,13 @@ import {
   normalizeBinding,
   strokeOf,
 } from "@/platform/keymap";
-import { useProject } from "@/platform/project";
+import { loadSettings, useProject } from "@/platform/project";
 import { enableRemote } from "@/platform/remote";
 import { isPopupOpen } from "@/ui";
 import { NEW_PROJECTS_PAGE, settingsActions } from "./actions";
 import { loadBuiltinPages, preloadBuiltinRegistry, unloadBuiltinPages } from "./dialog/LazySettingsDialog";
 import { trackIconThemePages } from "./iconThemePages";
+import { applyCreatedInterpreterToSettingsDialog } from "./languages/createVenvTask";
 import { validateSettings } from "./model/schema";
 import {
   closeSettings,
@@ -41,7 +42,9 @@ import {
   installActionProxies,
   installEditorProxy,
   installNotificationForwarder,
+  installPythonVenvListener,
   installTaskForwarder,
+  type CreatedPythonVenvPayload,
 } from "./window/bridge";
 
 /** Same event as `windows::LAUNCH_EVENT`: a pending launch (page) is waiting. */
@@ -150,7 +153,24 @@ function installHistoryShortcuts(): () => void {
  * the parent's project; Cancel / OK / Esc close the window.
  */
 export function activateSettingsWindow(parent: string): () => void {
+  let disposed = false;
+  let bootstrapReady = false;
+  const pendingVenvs: CreatedPythonVenvPayload[] = [];
+  const applyVenv = (payload: CreatedPythonVenvPayload) => {
+    if (disposed) return;
+    applyCreatedInterpreterToSettingsDialog(payload.sdk, payload.root, {
+      savedGlobalList: payload.savedGlobalList,
+      savedInterpreterScope: payload.savedInterpreterScope,
+      updatedProjectInterpreter: payload.updatedProjectInterpreter,
+    });
+    void loadSettings().catch(() => {});
+  };
+  const flushPendingVenvs = () => {
+    bootstrapReady = true;
+    for (const payload of pendingVenvs.splice(0)) applyVenv(payload);
+  };
   const bootstrap = (async () => {
+    let waitForRemote = false;
     useSettingsDialog.setState({ pagesLoading: true });
     openSettings(undefined, { globalBase: useSettingsDialog.getState().globalBase });
     try {
@@ -174,6 +194,7 @@ export function activateSettingsWindow(parent: string): () => void {
       relaunchSettings(launch);
       rebaseSettings(globalBase);
       if (init.remote) {
+        waitForRemote = true;
         // Reconcile remote-host settings asynchronously without blocking first paint on SSH.
         // `rebaseSettings` updates only `base` / `globalBase` and leaves any staged edits intact.
         const remoteGlobalPromise = init.remote.commands.includes("settings_get_global")
@@ -190,14 +211,22 @@ export function activateSettingsWindow(parent: string): () => void {
               rebaseSettings(nextGlobal);
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(flushPendingVenvs);
+      } else {
+        flushPendingVenvs();
       }
     } finally {
+      if (!waitForRemote) flushPendingVenvs();
       useSettingsDialog.setState({ pagesLoading: false });
     }
   })();
   bootstrap.catch((e) => logError("settings window startup failed", e));
   const disposers = [
+    () => {
+      disposed = true;
+      pendingVenvs.length = 0;
+    },
     trackRuntimeSettings({ registerQuickLists: false }),
     syncDocumentationSettingsFromStorage(),
     trackIconThemePages(),
@@ -215,6 +244,10 @@ export function activateSettingsWindow(parent: string): () => void {
     installEditorProxy(parent),
     installNotificationForwarder(parent),
     installTaskForwarder(parent),
+    installPythonVenvListener((payload) => {
+      if (bootstrapReady) applyVenv(payload);
+      else pendingVenvs.push(payload);
+    }),
     listenLaunch(bootstrap),
     installWindowKeys(),
     useSettingsDialog.subscribe((s, prev) => {

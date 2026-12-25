@@ -131,7 +131,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   pagesLoading: false,
 }));
 
-const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
+export const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
 /** Legacy settings page ids redirected into their consolidated targets. */
 const PAGE_ALIASES: Record<string, string> = {

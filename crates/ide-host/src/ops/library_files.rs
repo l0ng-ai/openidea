@@ -244,14 +244,16 @@ mod tests {
         let mut shown: Vec<_> = found.iter().map(|m| m.rel_path.as_str()).collect();
         shown.sort_unstable();
         assert_eq!(shown, ["python3.13/asyncio/tasks.py", "site-packages/celery/tasks.py"]);
-        let expected: String = site.join("celery").join("tasks.py").to_string_lossy().replace('\\', "/");
-        assert!(entries(&found).iter().any(|entry| entry.replace('\\', "/") == expected));
+        assert!(found.iter().any(|m| m.path == site.join("celery").join("tasks.py")));
 
         // An installed package is found.
         std::fs::create_dir(site.join("redis")).unwrap();
         std::fs::write(site.join("redis").join("client.py"), "").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::open(&site).unwrap().set_modified(later).ok();
+        // Windows doesn't open a folder as a file; there the new entry alone changes its time.
+        if let Ok(folder) = std::fs::File::open(&site) {
+            folder.set_modified(later).ok();
+        }
         assert_eq!(find(&cache, &roots, "redis/client", 10).len(), 1);
     }
 

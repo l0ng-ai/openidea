@@ -102,12 +102,26 @@ impl LogIndex {
         }
         let cg = repo.commit_graph_if_enabled().ok().flatten();
         let db = self.db.clone();
-        let txn = db.as_ref().and_then(|db| db.begin_read().ok());
-        let table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        let mut txn = db.as_ref().and_then(|db| db.begin_read().ok());
+        let mut table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        if table.is_none() {
+            // A fresh database has no table yet: the read transaction can't serve the walk,
+            // and holding it across `flush()` keeps redb from reusing pages.
+            txn = None;
+        }
         let mut stack: Vec<(ObjectId, Option<NodeEntry>)> =
             tips.iter().copied().filter(|id| !self.nodes.contains_key(id)).map(|id| (id, None)).collect();
         let mut visiting: HashSet<ObjectId> = HashSet::new();
         while let Some((id, state)) = stack.pop() {
+            if self.dirty.len() >= MAX_DIRTY_BATCH {
+                // Without a commit-graph the walk stores a record for every commit; a read
+                // transaction held across those writes keeps redb from reusing old pages.
+                drop(table.take());
+                drop(txn);
+                self.flush();
+                txn = db.as_ref().and_then(|db| db.begin_read().ok());
+                table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+            }
             if cancel.is_cancelled() {
                 return Err(ide_core::IdeError::cancelled());
             }

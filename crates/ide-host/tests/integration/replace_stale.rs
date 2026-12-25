@@ -123,6 +123,20 @@ async fn replace_after(text: &str, now: &str, q: &SearchQuery, at: &[usize]) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_in_an_open_document_name_the_version_they_were_found_in() {
+    let p = Project::new(&[("closed.txt", b"price\n"), ("open.txt", b"price\n")]);
+    let docs = &p.host.project("main").unwrap().documents;
+    let id = docs.open(&p.root.join("open.txt")).unwrap().id;
+    docs.replace_all(id, "// 1\nprice\n").unwrap();
+    let mut found = p.search(&query("price")).await;
+    found.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let version = docs.text_snapshot(id).unwrap().version;
+    assert_eq!(found[0].doc, None);
+    assert_eq!(found[1].doc, Some(ide_search::SearchedDoc { id, version }));
+    assert_eq!(found[1].matches[0].line, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_match_that_is_no_longer_there_is_skipped() {
     let q = query("price");
     let line = |n: u32| format!("log(price({n}));\n");
