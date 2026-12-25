@@ -327,6 +327,10 @@ export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-ov
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
 
+/** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
+export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
+export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -638,6 +642,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: JS_SHORTHAND_PROPERTY_INSPECTION,
+    suppressId: "ES6ShorthandObjectProperty",
+    producer: JS_SHORTHAND_PROPERTY_PRODUCER,
+    name: "Property can be replaced with shorthand",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports object literal and destructuring properties whose key and value are the same name, such as {foo: foo}, and offers to replace them with the shorthand form {foo}. A destructuring default such as {foo: foo = 1} becomes {foo = 1}. The reverse action expands a shorthand property: {foo} becomes {foo: foo} and {foo = 1} becomes {foo: foo = 1}. Computed and string keys, methods, getters and setters, rest properties and properties with comments inside are left alone, as is a property named __proto__ in an object literal, where the longhand form sets the prototype.",
+    // WebStorm reports this at INFORMATION, which OpenIDEA has no level of its own for; weak warnings show as info.
+    defaultLevel: "weakWarning",
   },
 ];
 
