@@ -14,6 +14,36 @@ const DIM = "\x1b[2m";
 const RED = "\x1b[31m";
 const RESET = "\x1b[0m";
 
+// Terminal queries (ConPTY's start-up DSR/DA1) have no screen effect, but a freshly attached
+// xterm answers them. Replaying them from buffered history would send stale replies to a PTY
+// whose query window has closed; the console then echoes them as `^[[?1;2c`.
+const CSI_QUERY_RE = /\x1b\[[0-?]*[ -/]*[cn]/g; // eslint-disable-line no-control-regex
+const INCOMPLETE_CSI_RE = /\x1b(?:\[[0-?]*[ -/]*)?$/; // eslint-disable-line no-control-regex
+const MAX_CARRY = 32;
+
+/** Drops terminal query sequences from the replay stream, including those split across chunks. */
+class ReplaySanitizer {
+  private carry = "";
+
+  push(chunk: string): string {
+    const data = this.carry + chunk;
+    const cut = INCOMPLETE_CSI_RE.exec(data);
+    let ready = data;
+    this.carry = "";
+    if (cut) {
+      ready = data.slice(0, cut.index);
+      this.carry = cut[0].length <= MAX_CARRY ? cut[0] : "";
+    }
+    return ready.replace(CSI_QUERY_RE, "");
+  }
+
+  flush(): string {
+    const tail = this.carry;
+    this.carry = "";
+    return tail.replace(CSI_QUERY_RE, "");
+  }
+}
+
 /** What the terminal shows for a chunk: IDE messages dimmed, on their own lines. */
 export function terminalText(chunk: OutputChunk): string {
   if (chunk.kind === "stdout") return chunk.text;
@@ -30,6 +60,7 @@ function cleanLine(raw: string): string {
 export class TerminalOutput {
   private chunks: string[] = [];
   private size = 0;
+  private replay = new ReplaySanitizer();
   private sink: ((data: string) => void) | null = null;
   private onClear: (() => void) | null = null;
   private readonly onLine?: (text: string, kind: OutputChunk["kind"]) => void;
@@ -43,11 +74,16 @@ export class TerminalOutput {
   append(chunk: OutputChunk) {
     const data = terminalText(chunk);
     if (!data) return;
+    this.pushReplay(this.replay.push(data));
+    this.sink?.(data);
+    this.feedLines(chunk);
+  }
+
+  private pushReplay(data: string) {
+    if (!data) return;
     this.chunks.push(data);
     this.size += data.length;
     while (this.size > MAX_CHARS && this.chunks.length > 1) this.size -= this.chunks.shift()!.length;
-    this.sink?.(data);
-    this.feedLines(chunk);
   }
 
   private feedLines(chunk: OutputChunk) {
@@ -71,6 +107,7 @@ export class TerminalOutput {
 
   /** Attaches a terminal: it gets the output so far, then everything new. Returns the detach function. */
   attach(write: (data: string) => void, clear: () => void): () => void {
+    this.pushReplay(this.replay.flush());
     for (const c of this.chunks) write(c);
     this.sink = write;
     this.onClear = clear;
@@ -85,6 +122,7 @@ export class TerminalOutput {
   clear() {
     this.chunks = [];
     this.size = 0;
+    this.replay = new ReplaySanitizer();
     this.partial = "";
     this.onClear?.();
   }
