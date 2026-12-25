@@ -178,6 +178,11 @@ function sizeText(bytes: number, format: Intl.NumberFormat): string {
   return `${format.format(bytes)} ${SIZE_UNITS[unit]}`;
 }
 
+/** Keeps inline column comments short; the row tooltip carries the full text. */
+function clipComment(comment: string, max: number): string {
+  return comment.length <= max ? comment : `${comment.slice(0, max - 1).trimEnd()}…`;
+}
+
 export function DatabaseView() {
   const t = useTx();
   const locale = useI18n((s) => s.locale);
@@ -630,11 +635,16 @@ export function DatabaseView() {
     return sizes?.status === "ok" ? sizes.value.get(n.table.name) : undefined;
   };
 
+  const columnType = (n: Extract<Node, { kind: "column" }>) =>
+    n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
+  const columnComment = (n: Extract<Node, { kind: "column" }>) =>
+    st.showTableComments ? n.column.comment?.replace(/\s+/g, " ").trim() || undefined : undefined;
+
   const tooltip = (n: Node): string | undefined => {
     if (n.kind === "source") return n.source.comment || undefined;
     if (n.kind === "column") {
-      const comment = st.showTableComments ? n.column.comment?.trim() : undefined;
-      return comment || undefined;
+      const comment = columnComment(n);
+      return comment ? `${columnType(n)} · ${comment}` : undefined;
     }
     if (n.kind !== "table") return undefined;
     const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
@@ -722,8 +732,10 @@ export function DatabaseView() {
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
         return d ? String(groupSize(d, n.group)) : undefined;
       }
-      case "column":
-        return n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
+      case "column": {
+        const comment = columnComment(n);
+        return comment ? `${columnType(n)} · ${clipComment(comment, 40)}` : columnType(n);
+      }
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":

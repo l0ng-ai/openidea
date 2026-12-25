@@ -5,6 +5,7 @@
  * back to the default (mirrors `ide-core::settings` defaults).
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import { validateActionAbbreviations, type ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
@@ -172,6 +173,8 @@ export interface ValidSettings extends WorkflowSettings {
   };
   keymapOverrides: Record<string, string[]>;
   customKeymaps: Record<string, CustomKeymapSettings>;
+  /** Keymap › action abbreviations (global). */
+  actionAbbreviations: ActionAbbreviations;
   notifications: NotificationsValid;
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
@@ -343,6 +346,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   },
   keymapOverrides: {},
   customKeymaps: {},
+  actionAbbreviations: {},
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
@@ -667,6 +671,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     keymapOverrides: overrides,
     customKeymaps,
+    actionAbbreviations: validateActionAbbreviations(root.actionAbbreviations),
     notifications: validateNotifications(root.notifications),
     proxy: validateProxy(root.proxy),
     remoteDevelopment: {
