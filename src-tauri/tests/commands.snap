@@ -293,6 +293,7 @@ db_set_console_manual_commit                 trusted            project_host bin
 db_set_manual_commit                         trusted            project_host bindings async
 db_set_password                              trusted            project_host bindings async
 db_set_ssh_secret                            trusted            project_host bindings async
+db_skipped_sources                           trusted            project_host bindings sync
 db_source_folders                            trusted            project_host bindings sync
 db_sources                                   trusted            project_host bindings sync
 db_statements                                trusted            project_host bindings async
@@ -1089,6 +1090,7 @@ term_write                                   always             project_host bin
 text_highlights                              always             project_host bindings async
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
+tools_catalog                                outside_project    project_host bindings sync
 tools_download_update                        outside_restricted project_host bindings async
 tools_install                                outside_project    project_host bindings async
 tools_install_downloaded_updates             outside_restricted project_host bindings async
