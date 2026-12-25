@@ -1278,13 +1278,26 @@ fn remote_marketplace_entries_reject_unsafe_paths_refs_and_repos() {
         {"name":"gh-ok","source":{"source":"github","repo":"acme/tools","ref":"v1.2"}},
         {"name":"gh-bad-repo","source":{"source":"github","repo":"acme/tools/../../x"}},
         {"name":"gh-bad-ref","source":{"source":"github","repo":"acme/tools","ref":"main#x"}},
+        {"name":"url-ok","source":{"source":"url","url":"https://github.com/acme/external.git","sha":"22f0b463e7a5e579904dd6211a520321035526f7"}},
+        {"name":"url-path","source":{"source":"url","url":"https://github.com/acme/external","path":"plugins/sub"}},
+        {"name":"url-bad","source":{"source":"url","url":"https://example.com/acme/tools","path":"x"}},
+        {"name":"url-bad-ref","source":{"source":"url","url":"https://github.com/acme/external","ref":"main#x"}},
         {"name":"sub-bad","source":{"source":"git-subdir","url":"https://github.com/acme/tools.git","path":"../x"}}
     ]}"##;
     let empty_tree = HashSet::new();
     let target = RepoRef { owner: "acme", repo: "repo", git_ref: "main" };
     let (_, candidates) = parse_marketplace_json_remote(manifest, target, None, &empty_tree, None, None).unwrap();
     let specs: Vec<_> = candidates.iter().map(|c| (c.name.as_str(), c.source_spec.as_str())).collect();
-    assert_eq!(specs, [("ok", "acme/repo/plugins/ok#main"), ("gh-ok", "acme/tools#v1.2")]);
+    assert_eq!(
+        specs,
+        [
+            ("ok", "acme/repo/plugins/ok#main"),
+            ("gh-ok", "acme/tools#v1.2"),
+            ("url-ok", "acme/external#22f0b463e7a5e579904dd6211a520321035526f7"),
+            ("url-path", "acme/external"),
+        ]
+    );
+    assert_eq!(candidates.iter().find(|c| c.name == "url-path").unwrap().subpath, "plugins/sub");
     assert!(
         parse_marketplace_json_remote(
             r#"{"metadata":{"pluginRoot":"../up"},"plugins":[]}"#,
