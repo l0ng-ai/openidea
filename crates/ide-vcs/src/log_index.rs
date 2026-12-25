@@ -730,22 +730,25 @@ mod tests {
         let second = commit(&dir, "a.txt", "second");
         let repo = crate::Repo::discover(&dir).unwrap().unwrap();
         repo.enable_log_index(&tmp.path().join("cache"));
-        let list = crate::LogQuery {
+        let range = crate::LogQuery {
             range: Some(format!("{first}..HEAD")),
             list_only: true,
             limit: 1000,
             ..Default::default()
         };
-        let index = repo.log_index.lock().unwrap();
-        std::thread::scope(|scope| {
-            let (done, listed) = std::sync::mpsc::channel();
-            let (repo, list) = (&repo, &list);
-            scope.spawn(move || done.send(repo.log(list).unwrap()));
-            let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
-            // Before the assertions: a list that waits for the index must fail, not hang.
-            drop(index);
-            assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
-        });
+        let one = crate::LogQuery { list_only: true, limit: 1, ..Default::default() };
+        for list in [range, one] {
+            let index = repo.log_index.lock().unwrap();
+            std::thread::scope(|scope| {
+                let (done, listed) = std::sync::mpsc::channel();
+                let (repo, list) = (&repo, &list);
+                scope.spawn(move || done.send(repo.log(list).unwrap()));
+                let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
+                // Before the assertions: a list that waits for the index must fail, not hang.
+                drop(index);
+                assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
+            });
+        }
         assert!(
             repo.mailmap_dirty.load(std::sync::atomic::Ordering::Acquire),
             "the list took the mailmap change meant for the Log"

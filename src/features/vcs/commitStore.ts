@@ -20,7 +20,7 @@ import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
 import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
-import { useVcs, vcsKindOf } from "./store";
+import { logOf, useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -505,17 +505,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     const sources = previewRoot ? [previewRoot] : amendedRepositories();
     const heads = await Promise.all(
       sources.map((repo) =>
-        call(
-          commands.vcsLog(repo, {
-            branch: "HEAD",
-            path: null,
-            author: null,
-            text: null,
-            range: null,
-            skip: 0,
-            limit: 1,
-          }),
-        ).then(
+        logOf("HEAD", 1, null, repo).then(
           ([commit]) => commit,
           // No commits yet.
           () => undefined,

@@ -2,7 +2,7 @@ import type { ProjectInfo } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { runGitOperationWith } from "./ops";
-import { conflictedFiles, refreshNow, repoOf, useVcs, type VcsState } from "./store";
+import { conflictedFiles, logOf, refreshNow, repoOf, useVcs, type VcsState } from "./store";
 
 export interface MergeConflictSession {
   roots: readonly string[];
@@ -76,9 +76,7 @@ export async function trackMergeCompletion(
       merges.map(async ({ root, before, target }) => {
         const commit = finished.get(root);
         if (!commit) return false;
-        const [entry] = await call(
-          commands.vcsLog(root, { branch: commit, path: null, author: null, text: null, skip: 0, limit: 1 }),
-        ).catch(() => []);
+        const [entry] = await logOf(commit, 1, null, root).catch(() => []);
         return entry?.id === commit && entry.parents[0] === before && entry.parents.slice(1).includes(target);
       }),
     );
