@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
+import { contributedIntentions, contributedQuickFixes, setLibraryRoots, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor } from "@/editor/lsp/diagnostics";
 import { forgetTemplates } from "@/editor/templateResolution";
 import { commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
@@ -18,6 +18,8 @@ const BASE = "/p/app/templates/shop/base.html";
 const ITEM = "/p/templates/shop/item.html";
 
 const findFiles = vi.spyOn(commands, "findFiles");
+const findFilesNamed = vi.spyOn(commands, "findFilesNamed");
+const findLibraryFiles = vi.spyOn(commands, "findLibraryFiles");
 const fsCreateDir = vi.spyOn(commands, "fsCreateDir");
 const fsCreateFile = vi.spyOn(commands, "fsCreateFile");
 const openFile = vi.fn(async (_path: string, _options?: unknown) => undefined);
@@ -27,11 +29,16 @@ const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const templates = (paths: readonly string[]) =>
   findFiles.mockImplementation(() => ok(paths.map((path) => ({ path, relPath: path, score: 0, indices: [] }))));
 
+const PACKAGES = "/venv/lib/python3.13/site-packages";
+let forgetPackages = () => {};
 const views: EditorView[] = [];
 
 beforeEach(() => {
   forgetTemplates();
   findFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  findFilesNamed.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  findLibraryFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  forgetPackages = setLibraryRoots("test", [PACKAGES]);
   fsCreateDir.mockReset().mockResolvedValue({ status: "ok", data: null });
   fsCreateFile.mockReset().mockResolvedValue({ status: "ok", data: null });
   openFile.mockReset().mockResolvedValue(undefined);
@@ -43,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
+  forgetPackages();
   forgetTemplates();
   provideEditorService(undefined as never);
   provideNotificationService(undefined as never);
@@ -239,6 +247,32 @@ describe("the inspection in the editor", () => {
     paths.push(BASE);
     emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1, symbols: 0 });
     await reported();
+  });
+
+  it("accepts a template of an installed package or of another folder", async () => {
+    templates([BASE]);
+    findLibraryFiles.mockImplementation((_roots, query) =>
+      ok(
+        query === "templates/admin/master.html"
+          ? [{ path: `${PACKAGES}/flask_admin/templates/bootstrap4/templates/admin/master.html` } as never]
+          : [],
+      ),
+    );
+    findFilesNamed.mockImplementation((name) => ok(name === "page.html" ? ["/p/frontend/html/site/page.html"] : []));
+    mount(`{% extends "admin/master.html" %}\n{% include "site/page.html" %}\n{% include "shop/item.html" %}`);
+    await vi.waitFor(() =>
+      expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Template 'shop/item.html' not found" }]),
+    );
+  });
+
+  it("reports nothing until the project's packages are known", async () => {
+    forgetPackages();
+    templates([BASE]);
+    mount(`{% include "shop/item.html" %}`);
+    await wait(450);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    forgetPackages = setLibraryRoots("test", [PACKAGES]);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1));
   });
 
   it("rechecks when a template file is created and ignores files outside templates folders", async () => {

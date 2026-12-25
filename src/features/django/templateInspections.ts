@@ -7,7 +7,6 @@ import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   intentionProviders,
-  libraryRootPaths,
   offsetsToRange,
   onLibraryRootsChanged,
   quickFixProviders,
@@ -21,6 +20,7 @@ import {
   forgetTemplates,
   isTemplateName,
   templateFiles,
+  templatesElsewhere,
 } from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { onIndexListChanged } from "@/platform/indexState";
@@ -30,19 +30,16 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
-import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { ipcPath } from "@/platform/paths";
+import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } from "./templates";
 
-export { createTemplate as createDjangoTemplate, createTemplatePath, isTemplateName };
+export { createTemplate as createDjangoTemplate, createTemplatePath, isTemplateName, templatesElsewhere };
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
 const DELAY_MS = 300;
-/** How many files of installed packages are read for one template name. */
-const PACKAGE_MATCHES = 50;
 
 const projectRoot = () => useProject.getState().project?.root ?? null;
 
@@ -75,35 +72,6 @@ export function missingTemplates(
     out.push({ name: ref.name, from: ref.from, to: ref.to });
   }
   return out;
-}
-
-const INSTALLED = /[\\/](?:site|dist)-packages[\\/]?$/;
-
-/**
- * The names among `names` that a file outside the project's `templates` folders may answer: an
- * installed package's template (`admin/base_site.html`), or a file of the project in a folder that
- * `TEMPLATES` names. All of them while the project's packages are not known.
- */
-export async function templatesElsewhere(names: ReadonlySet<string>): Promise<Set<string>> {
-  const packages = libraryRootPaths().filter((path) => INSTALLED.test(path));
-  if (!packages.length) return new Set(names);
-  const found = new Set<string>();
-  await Promise.all(
-    [...names].map(async (name) => {
-      const [own, installed] = await Promise.all([
-        call(commands.findFilesNamed(name.slice(name.lastIndexOf("/") + 1))),
-        call(commands.findLibraryFiles(packages, `templates/${name}`, PACKAGE_MATCHES)),
-      ]).catch(() => [null, null]);
-      if (
-        !own ||
-        !installed ||
-        own.some((path) => ipcPath(String(path)).endsWith(`/${name}`)) ||
-        installed.some((match) => ipcPath(String(match.path)).endsWith(`/templates/${name}`))
-      )
-        found.add(name);
-    }),
-  );
-  return found;
 }
 
 async function createMissingTemplate(root: string, name: string): Promise<void> {

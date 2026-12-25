@@ -7,7 +7,12 @@
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { invalidateNavigationProviders, type EditorDocContext, type NavigationMatch } from "@/editor/api";
+import {
+  invalidateNavigationProviders,
+  libraryRootPaths,
+  type EditorDocContext,
+  type NavigationMatch,
+} from "@/editor/api";
 import { call, commands, emitLocalIdeEvent, IpcError } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -78,6 +83,37 @@ export async function createTemplate(root: string, name: string): Promise<string
   emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
   await editorService().openFile(path, { focus: true });
   return path;
+}
+
+/** How many files of installed packages are read for one template name. */
+const PACKAGE_MATCHES = 50;
+const INSTALLED = /[\\/](?:site|dist)-packages[\\/]?$/;
+
+/**
+ * The names among `names` that a file outside the project's `templates` folders may answer: an
+ * installed package's template (`admin/base_site.html`), or a file of the project in a folder that
+ * `TEMPLATES` names. All of them while the project's packages are not known.
+ */
+export async function templatesElsewhere(names: ReadonlySet<string>): Promise<Set<string>> {
+  const packages = libraryRootPaths().filter((path) => INSTALLED.test(path));
+  if (!packages.length) return new Set(names);
+  const found = new Set<string>();
+  await Promise.all(
+    [...names].map(async (name) => {
+      const [own, installed] = await Promise.all([
+        call(commands.findFilesNamed(name.slice(name.lastIndexOf("/") + 1))),
+        call(commands.findLibraryFiles(packages, `templates/${name}`, PACKAGE_MATCHES)),
+      ]).catch(() => [null, null]);
+      if (
+        !own ||
+        !installed ||
+        own.some((path) => ipcPath(String(path)).endsWith(`/${name}`)) ||
+        installed.some((match) => ipcPath(String(match.path)).endsWith(`/templates/${name}`))
+      )
+        found.add(name);
+    }),
+  );
+  return found;
 }
 
 /** Whether a string opening right after `before` names a template. */
