@@ -255,7 +255,8 @@ pub fn gradle_source_roots(
     settings: &ide_core::settings::GradleSettings,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+    let builds = reported_gradle_builds(root, cache_dir, settings);
+    gradle::reported_source_roots(builds.iter().flat_map(|b| b.projects.iter()), variants)
 }
 
 /// The projects every linked Gradle build reported at its last sync.
