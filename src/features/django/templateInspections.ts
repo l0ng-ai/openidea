@@ -28,7 +28,9 @@ import { call, commands, emitLocalIdeEvent, IpcError, onIdeEvent } from "@/platf
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
-import { parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } from "./templates";
+import { isTemplateName, parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } from "./templates";
+
+export { isTemplateName };
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
@@ -51,13 +53,6 @@ export function djangoTemplateReferences(text: string): TemplateReference[] {
   return [...(info.extends ? [info.extends] : []), ...info.includes]
     .filter((ref) => isTemplateName(ref.name))
     .sort((a, b) => a.from - b.from);
-}
-
-/** Whether `name` is a relative template name that may be created under `templates/`. */
-export function isTemplateName(name: string): boolean {
-  if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0")) return false;
-  if (/^[A-Za-z]:/.test(name)) return false;
-  return !name.split("/").includes("..");
 }
 
 /** References in `text` that `files` does not resolve, in source order. */

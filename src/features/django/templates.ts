@@ -1,8 +1,9 @@
 /**
  * Django templates: reading `extends`, `include`, `block` and `url` tags, Python view template
- * references, views that render a template, URL name completion and navigation in `{% url %}`,
- * and block navigation between a template and the templates it extends or overrides. Templates
- * resolve in the project's and apps' `templates` folders through the shared `templateFiles` cache.
+ * references, views that render a template, template name completion in `{% extends %}` and
+ * `{% include %}`, URL name completion and navigation in `{% url %}`, and block navigation between
+ * a template and the templates it extends or overrides. Templates resolve in the project's and
+ * apps' `templates` folders through the shared `templateFiles` cache.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
@@ -773,6 +774,81 @@ export async function djangoTemplateUrlCompletion(ctx: CompletionContext): Promi
 export function djangoTemplateUrlCompletionExtension(doc: EditorDocContext): Extension {
   return doc.language === "django-html" && !doc.virtual && !doc.readOnly
     ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateUrlCompletion }])
+    : [];
+}
+
+/** Whether `name` is a relative template name that may be created under `templates/`. */
+export function isTemplateName(name: string): boolean {
+  if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0")) return false;
+  if (/^[A-Za-z]:/.test(name)) return false;
+  return !name.split("/").includes("..");
+}
+
+/** Whether text before `offset` has an `extends` tag, outside comments and raw blocks. */
+function hasExtendsTagBefore(text: string, offset: number): boolean {
+  let found = false;
+  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+    if (found || node.name !== "Tag" || node.from >= offset) return;
+    const tagName = node.getChild("TagName");
+    if (tagName && nodeText(tagName, text) === "extends") found = true;
+  });
+  return found;
+}
+
+/** A quoted `{% extends %}` or `{% include %}` name still being typed, before the tag or its quote closes. */
+function inProgressTemplateRef(text: string, offset: number): TemplateReference | null {
+  const start = text.lastIndexOf("{%", offset - 1);
+  if (start < 0) return null;
+  const head = text.slice(start, offset);
+  if (head.includes("%}")) return null;
+  const match = /^\{%\s*(extends|include)(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
+  if (!match || rawTemplateRegion(text, offset)) return null;
+  if (match[1] === "extends" && hasExtendsTagBefore(text, start)) return null;
+  const name = match[3]!;
+  const from = offset - name.length;
+  const at = position(text, from);
+  return { name, from, to: offset, line: at.line, col: at.col };
+}
+
+/** The `extends` or `include` template name under `offset`, including one still being typed. */
+export function templateNameRefAt(text: string, offset: number): TemplateReference | null {
+  if (!text.includes("extends") && !text.includes("include")) return null;
+  const info = parseDjangoTemplate(text);
+  const parsed = [info.extends, ...info.includes].find((ref) => ref !== null && within(ref, offset)) ?? null;
+  const ref =
+    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name) ? parsed : inProgressTemplateRef(text, offset);
+  if (!ref) return null;
+  if (ref.name && !isTemplateName(ref.name)) return null;
+  return ref;
+}
+
+/** Template names in the first quoted argument of `{% extends %}` and `{% include %}`. */
+export function djangoTemplateNameCompletion(path: string) {
+  return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+    const ref = templateNameRefAt(ctx.state.doc.toString(), ctx.pos);
+    if (!ref) return null;
+    const files = await templateFiles();
+    if (ctx.aborted) return null;
+    const self = ipcPath(path);
+    const names = new Set(
+      files
+        .filter((file) => file !== self)
+        .map((file) => templateName(file))
+        .filter((name): name is string => typeof name === "string" && name !== "" && isTemplateName(name)),
+    );
+    if (!names.size) return null;
+    return {
+      from: ref.from,
+      to: ref.to,
+      validFor: /^[^"'\n]*$/,
+      options: [...names].sort().map((label) => ({ label, type: "file", boost: 50 })),
+    };
+  };
+}
+
+export function djangoTemplateNameCompletionExtension(doc: EditorDocContext): Extension {
+  return doc.language === "django-html" && !doc.virtual && !doc.readOnly
+    ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateNameCompletion(doc.path) }])
     : [];
 }
 
