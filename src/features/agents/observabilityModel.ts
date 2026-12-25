@@ -403,7 +403,8 @@ export function deriveLocalSessionReport(
         if (category === "mcp") turn.mcpCalls += 1;
         if (skillName) turn.skillUses += 1;
         if (memLoc || attr?.memoryEntryId) turn.memoryOps += 1;
-        for (const d of entry.diffs) {
+        // The same edits as `changes`: a failed one changed nothing.
+        for (const d of entry.status === "completed" ? entry.diffs : []) {
           turn.addedLines += d.added;
           turn.removedLines += d.removed;
         }

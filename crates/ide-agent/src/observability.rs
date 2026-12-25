@@ -1190,8 +1190,8 @@ pub fn build_session_report(
                         memory_ops: 0,
                         failures: 0,
                         subagent_count: 0,
-                        added_lines: turn_diffs.iter().map(|d| d.added).sum(),
-                        removed_lines: turn_diffs.iter().map(|d| d.removed).sum(),
+                        added_lines: 0,
+                        removed_lines: 0,
                     });
                     if !turn_diffs.is_empty() {
                         raw_changes.push(RawFileChange {
@@ -1249,12 +1249,6 @@ pub fn build_session_report(
                 ..
             } => {
                 let turn_no = current_turn.max(1);
-                if let Some(turn) = turns_meta.get_mut(turn_no.saturating_sub(1) as usize) {
-                    for d in diffs {
-                        turn.added_lines += d.added;
-                        turn.removed_lines += d.removed;
-                    }
-                }
                 if *status == AgentToolStatus::Completed && !diffs.is_empty() {
                     raw_changes.push(RawFileChange {
                         turn_index: turn_no,
@@ -1408,6 +1402,16 @@ pub fn build_session_report(
         if let Some(card) = subagent_cards.iter_mut().find(|c| &c.id == sub_id) {
             card.tool_calls = card.tool_calls.max(sub_calls);
             card.failures = sub_fails;
+        }
+    }
+
+    // A turn's line totals count the same changes as its files.
+    for change in &raw_changes {
+        if let Some(turn) = turns_meta.get_mut(change.turn_index.saturating_sub(1) as usize) {
+            for d in change.diffs {
+                turn.added_lines += d.added;
+                turn.removed_lines += d.removed;
+            }
         }
     }
 
@@ -4294,7 +4298,12 @@ pub(crate) mod tests {
         assert_eq!(turn_one.changes[0].providers, ["claude"]);
         assert_eq!(turn_one.changes[0].last_entry_index, Some(1));
 
-        assert_eq!(session.turns[1].added_lines, 1 + 12, "turn totals include working-copy changes");
+        let totals: Vec<(u32, u32)> = session.turns.iter().map(|t| (t.added_lines, t.removed_lines)).collect();
+        assert_eq!(
+            totals,
+            [(5 + 2, 1), (1 + 12 + 3 + 1, 1)],
+            "turn totals count what the file list does: no failed edits, but working-copy and subagent changes"
+        );
 
         let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_1".into() });
         assert_eq!(sub.changes.len(), 2);

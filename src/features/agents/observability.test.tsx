@@ -404,7 +404,11 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
         lastEntryIndex: 4,
       },
     ]);
-    expect(report.turns[1]?.addedLines).toBe(12 + 2);
+    // The totals count what the file list does: no failed edits, but working-copy changes.
+    expect(report.turns.map((t) => [t.addedLines, t.removedLines])).toEqual([
+      [4, 1],
+      [12 + 2, 0],
+    ]);
     expect(deriveLocalSessionReport(task, entries, { kind: "turn", turn: 1 }).changes).toMatchObject([
       { displayPath: "src/lib.rs", providers: ["claude"] },
     ]);
