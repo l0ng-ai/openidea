@@ -1298,6 +1298,11 @@ export const commands = {
 	 *  View Undo.
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
+	/**
+	 *  What changed in each file on disk since it had `text`, as an open document gets it when it is
+	 *  reloaded.
+	 */
+	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
@@ -1379,6 +1384,8 @@ export const commands = {
 	 *  wait for a login.
 	 */
 	fsSetWritable: (path: string, writable: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_set_writable", { path, writable })),
+	/**  Changes when a file does: its modification time and size. `None` for one that is missing. */
+	fsStamps: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_stamps", { paths })),
 	/**
 	 *  Runs Compare Directories' synchronisation operations in order. A failed operation is
 	 *  reported and the rest still run; cancellation stops before the next one.
@@ -16108,6 +16115,12 @@ export type KernelSpec = {
 	displayName: string,
 };
 
+/**  A file and the text it had when last read. */
+export type KnownText = {
+	path: string,
+	text: string,
+};
+
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
 export type LanguageCodeStyle = LanguageCodeStyle_Serialize | LanguageCodeStyle_Deserialize;
 
@@ -24236,6 +24249,13 @@ export type TextChange = {
 	to: number,
 	insert: string,
 };
+
+/**  What [`fs_diff_texts`] says of a file. */
+export type TextDiff = { kind: "changes"; changes: TextChange[] } | 
+/**  Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`]. */
+{ kind: "noText" } | 
+/**  Missing, or it can't be read now. */
+{ kind: "unread" };
 
 /**  An edit expressed in line/column coordinates (LSP `TextEdit`). */
 export type TextEdit = {

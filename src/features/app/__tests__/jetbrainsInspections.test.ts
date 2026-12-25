@@ -219,6 +219,28 @@ it("carries the operator assignment inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the arrow function braces inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="JSArrowFunctionBracesCanBeRemoved" enabled="true" level="INFORMATION" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:js-arrow-function-braces": { enabled: true, severity: "none" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the string concatenation template inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="JSStringConcatenationToES6Template" enabled="true" level="INFORMATION" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:js-string-concatenation-template": { enabled: true, severity: "none" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the Django close tag and broken line comment inspections over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -229,6 +251,55 @@ it("carries the Django close tag and broken line comment inspections over", () =
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:django-close-tag": { enabled: false, severity: "warning" },
     "builtin:django-broken-line-comment": { enabled: true, severity: "error" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the Django block name inspections over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DuplicatedBlockNamesInspection" enabled="true" level="WARNING" enabled_by_default="true" />' +
+    '<inspection_tool class="EndBlockNamesInspection" enabled="false" level="WARNING" enabled_by_default="false" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-duplicated-block-names": { enabled: true, severity: "warning" },
+    "builtin:django-end-block-names": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the unresolved static reference inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoUnresolvedStaticReferenceInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-unresolved-static-reference": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the comparison with None inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyComparisonWithNoneInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-comparison-with-none": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the list creation inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyListCreationInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-list-creation": { enabled: true, severity: "weakWarning" },
   });
   expect(result.unmapped).toEqual([]);
 });
