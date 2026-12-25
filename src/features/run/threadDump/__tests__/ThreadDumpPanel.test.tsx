@@ -530,12 +530,24 @@ describe("Merge identical stack traces", () => {
 
 describe("Save As…", () => {
   const ok = { status: "ok", data: null } as const;
+  let onDisk: Record<string, "file" | "dir">;
   let written: { path: string; text: string }[];
 
   beforeEach(() => {
+    onDisk = {};
     written = [];
     dialog.save.mockResolvedValue("/out/dump.txt");
-    vi.spyOn(commands, "fsReplaceFileBytes").mockImplementation(async (path, data) => {
+    vi.spyOn(commands, "fsEntryKind").mockImplementation(async (path) =>
+      onDisk[path]
+        ? { status: "ok", data: onDisk[path] }
+        : { status: "error", error: { kind: "NotFound", message: path } as never },
+    );
+    vi.spyOn(commands, "fsDelete").mockImplementation(async (path) => {
+      delete onDisk[path];
+      return ok;
+    });
+    vi.spyOn(commands, "fsCreateFileBytes").mockImplementation(async (path, data) => {
+      if (onDisk[path]) return { status: "error", error: { kind: "AlreadyExists", message: path } as never };
       written.push({ path, text: new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))) });
       return ok;
     });
@@ -550,11 +562,32 @@ describe("Save As…", () => {
     await waitFor(() => expect(written).toHaveLength(1));
     expect(dialog.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "Threads- App.txt" }));
     expect(written[0]).toEqual({ path: "/out/dump.txt", text: threadsTab(id).text });
+    expect(commands.fsDelete).not.toHaveBeenCalled();
   });
 
-  it("reports a failed write and deletes nothing", async () => {
-    const deleted = vi.spyOn(commands, "fsDelete");
-    vi.mocked(commands.fsReplaceFileBytes).mockResolvedValue({
+  it("replaces an existing file", async () => {
+    onDisk["/out/dump.txt"] = "file";
+    open(jdk25Sync);
+    save();
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(commands.fsDelete).toHaveBeenCalledWith("/out/dump.txt", true);
+  });
+
+  it("refuses to replace a directory", async () => {
+    onDisk["/out/dump.txt"] = "dir";
+    open(jdk25Sync);
+    save();
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Cannot save the thread dump", body: "/out/dump.txt is a directory" }),
+      ),
+    );
+    expect(commands.fsDelete).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+  });
+
+  it("reports a failed write", async () => {
+    vi.mocked(commands.fsCreateFileBytes).mockResolvedValue({
       status: "error",
       error: { kind: "PermissionDenied", message: "read-only volume" } as never,
     });
@@ -563,7 +596,6 @@ describe("Save As…", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot save the thread dump" })),
     );
-    expect(deleted).not.toHaveBeenCalled();
   });
 
   it("is not offered in a remote window", () => {

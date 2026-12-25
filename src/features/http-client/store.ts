@@ -630,7 +630,7 @@ export async function copyAsCurl(path: string | null, text: string, index: numbe
     if (generation !== projectGeneration) return;
     await writeClipboardText(curl);
     if (generation !== projectGeneration) return;
-    showStatusInfo(tx("The request was copied as a cURL command"));
+    showStatusInfo("The request was copied as a cURL command");
   } catch (e) {
     if (generation !== projectGeneration) return;
     notifications().notify({

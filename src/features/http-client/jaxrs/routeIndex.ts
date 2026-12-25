@@ -489,9 +489,9 @@ async function settle(root: string): Promise<{ entry: Index; snapshot: Snapshot 
     const configCache = entry.quarkusPaths;
     const quarkusPaths = await ensureQuarkusPaths(sources.values(), configCache);
     const pool = constantPool();
-    await pool.loadAll([...sources.values()].map((s) => s.file));
+    await pool.load([...sources.values()].map((s) => s.file));
     const extras = await loadMissingSubresources(sources, root, project, quarkusPaths);
-    if (extras.size) await pool.loadAll([...extras.values()].map((s) => s.file));
+    if (extras.size) await pool.load([...extras.values()].map((s) => s.file));
     const folders = foldersOf([...sources.keys(), ...extras.keys()]);
     const dotted = new Set([...folders].filter((dir) => dir.lastIndexOf(".") > dir.lastIndexOf("/")));
     entry.folders = { plain: new Set([...folders].filter((dir) => !dotted.has(dir))), dotted };

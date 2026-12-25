@@ -6,7 +6,6 @@ import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { macroCompletionExtension, macroNavigation } from "./macros";
 import { forgetTemplates, isTemplateSource, templateCompletionExtension, templateNavigation } from "./templates";
-import { jinjaTemplateInspectionExtension } from "./templateInspections";
 
 export function activate(): () => void {
   const disposers = [
@@ -27,7 +26,6 @@ export function activate(): () => void {
     }),
     registerEditorContribution({ id: "jinja.templateNames", extensions: templateCompletionExtension }),
     registerEditorContribution({ id: "jinja.macros", extensions: macroCompletionExtension }),
-    registerEditorContribution({ id: "jinja.templateInspections", extensions: jinjaTemplateInspectionExtension }),
     onIdeEvent("fsChanged", (e) => {
       if ([...e.created, ...e.removed].some((p) => /[\\/]templates([\\/]|$)/.test(String(p)))) forgetTemplates();
     }),

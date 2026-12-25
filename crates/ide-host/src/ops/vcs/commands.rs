@@ -2425,24 +2425,15 @@ pub async fn vcs_stage_hunks(host: &Host, window: &str, path: PathBuf, hunks: Ve
 }
 
 /// Clones a repository (Get from VCS). Works without an open project.
-#[allow(clippy::too_many_arguments)]
 #[command(trust = always)]
 pub async fn vcs_clone(
     host: &Host,
-    window: &str,
     request: RequestId,
     url: String,
     dest: PathBuf,
     depth: Option<u32>,
-    github_login: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
-    if let Some(login) = &github_login {
-        host.require_trust_if_project(window)?;
-        if !crate::github_auth::is_valid_github_login(login) {
-            return Err(ide_core::IdeError::invalid("Invalid GitHub login"));
-        }
-    }
     let settings = host.global_settings.effective();
     if !settings.vcs.git.enabled {
         return Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"));
@@ -2458,9 +2449,7 @@ pub async fn vcs_clone(
         "git",
         dest,
         on_output,
-        move |cancel, report| {
-            ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, github_login.as_deref(), &cancel, report)
-        },
+        move |cancel, report| ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, &cancel, report),
     )
     .await
 }

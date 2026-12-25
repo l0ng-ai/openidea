@@ -705,7 +705,7 @@ function BreakpointsDialog() {
           }}
         >
           <div className={styles.bpListHeader}>
-            <Toggle checked={muted} onChange={setMuted} label={tx("Mute breakpoints")} />
+            <Toggle checked={muted} onChange={setMuted} label="Mute breakpoints" />
             <div className={styles.bpListActions}>
               <IconButton
                 icon="plus"
@@ -748,7 +748,7 @@ function BreakpointsDialog() {
             onActivate={(r, _i, e) => {
               if (e.type === "keydown" || e.detail > 1) goTo(r);
             }}
-            aria-label={tx("All breakpoints")}
+            aria-label="All breakpoints"
             className={styles.bpList}
             empty={
               <div className={styles.empty}>

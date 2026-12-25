@@ -51,7 +51,7 @@ function templateFields(state: EditorState, node: SyntaxNode): "plain" | "quoted
  * Whether `node` may start in the middle of a string: before it on its logical line is a template string cut
  * at a nested quote, or a quote the parser skipped while it recovered from earlier template strings.
  */
-export function afterCutTemplate(state: EditorState, node: SyntaxNode): boolean {
+function afterCutTemplate(state: EditorState, node: SyntaxNode): boolean {
   let line = state.doc.lineAt(node.from);
   while (line.number > 1 && state.doc.line(line.number - 1).text.endsWith("\\")) line = state.doc.line(line.number - 1);
   let cut = false;

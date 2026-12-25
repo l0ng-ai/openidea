@@ -76,7 +76,6 @@ describe("planJetBrainsImport", () => {
       "editor.fontSize": 17,
       // (18 + 6) × the default spacing 1.2, rounded up, as WebStorm draws it.
       "editor.lineHeight": 29,
-      "editor.lineSpacing": 1.2,
       "editor.ligatures": true,
       "files.trimTrailingWhitespace": true,
       "editor.general.stripTrailingScope": "all",
@@ -122,7 +121,6 @@ describe("planJetBrainsImport", () => {
     expect(plan.writes).toEqual([
       // (14 + 4) × 1.5
       ["editor.lineHeight", 27],
-      ["editor.lineSpacing", 1.5],
       ["files.trimTrailingWhitespace", false],
       ["editor.softWrap", true],
       ["console.softWrap", true],
@@ -161,7 +159,6 @@ describe("planJetBrainsImport", () => {
     expect(plan.writes).toEqual([
       ["editor.fontSize", 20],
       ["editor.lineHeight", 29],
-      ["editor.lineSpacing", 1.2],
     ]);
   });
 

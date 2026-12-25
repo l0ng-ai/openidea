@@ -1642,31 +1642,6 @@ async fn php() {
     smoke("php", PHP).await;
 }
 
-/// fish has no imports to complete, so this runs the checks that apply instead of a `Checks` list.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "language smoke: needs fish and fish-lsp"]
-async fn fish() {
-    const NOTE: &str = "functions/note.fish";
-    const NOTES_PATH: &str = "functions/notes_path.fish";
-    const CALL: &str = "set -l file (notes_path";
-    let call = at(NOTE, CALL, "notes_path");
-    let declaration = at(NOTES_PATH, "function notes_path", "notes_path");
-    let number = at(NOTE, "set -l number 1", "number");
-    let smoke = Smoke::open("fish", "fish-app", &[], Duration::from_secs(60)).await;
-    smoke.definition(call, declaration).await;
-    // fish-lsp 1.1.5 finds the usages of a function only in its own file.
-    smoke.references(number, &[NOTE]).await;
-    smoke.hover(call, "Print the file of a notebook").await;
-    smoke.completion(typed(NOTE, CALL, "    cont"), "contains").await;
-    smoke
-        .quick_fix(QuickFix { typed: typed(NOTE, CALL, "    if true"), diagnostic: "missing closing token", fix: None })
-        .await;
-    smoke.format(typed(NOTE, CALL, "    set   -l  pair a   b"), Indent::Spaces(4), "    set -l pair a b").await;
-    smoke.outline(NOTE, &["note"]).await;
-    smoke.rename(number, "index", &[NOTE]).await;
-    smoke.shutdown().await;
-}
-
 // ---- Restart, external changes and multi-module projects (the required `Real servers` legs) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

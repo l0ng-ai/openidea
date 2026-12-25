@@ -34,7 +34,6 @@ import { startPluginDecorations } from "./decorations";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
 import { startPluginTabTitles } from "./tabTitles";
-import { startPluginInlayHints } from "./inlayHints";
 import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
@@ -152,7 +151,6 @@ export function activate(): () => void {
     startPluginDecorations(),
     startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
-    startPluginInlayHints(),
     startPluginRenderedDocs(),
     startPluginTabTitles(),
     // Plugin custom editors (tab kind) and context menu entries.

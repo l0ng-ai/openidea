@@ -6,6 +6,7 @@
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -29,6 +30,8 @@ import {
 import { commands, isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
 import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
 
+/** Larger documents are not scanned after each edit. */
+const MAX_LENGTH = 200_000;
 const DEBOUNCE_MS = 400;
 const SOURCE = "Python";
 
@@ -48,8 +51,7 @@ interface Span {
 }
 
 /** Ranges of string literals, f-strings and comments, whose backslashes never continue a line. */
-function excludedSpans(state: EditorState): Span[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+function excludedSpans(tree: Tree): Span[] {
   const spans: Span[] = [];
   tree.iterate({
     enter: (ref) => {
@@ -81,8 +83,11 @@ function needsSpace(before: string | undefined, after: string | undefined): bool
  * lines inside any `()`, `[]` or `{}` already, so the backslash is redundant there.
  */
 export function unnecessaryBackslashFindings(state: EditorState): UnnecessaryBackslashFinding[] {
-  const text = state.doc.toString();
-  const excluded = excludedSpans(state);
+  if (state.doc.length > MAX_LENGTH) return [];
+  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  // Past the parsed part, strings and comments are not known yet.
+  const text = state.doc.sliceString(0, tree.length);
+  const excluded = excludedSpans(tree);
   const findings: UnnecessaryBackslashFinding[] = [];
   let excludedIndex = 0;
   let depth = 0;

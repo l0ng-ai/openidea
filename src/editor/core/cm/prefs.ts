@@ -52,7 +52,6 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
-import { useProject } from "@/platform/project";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -741,15 +740,8 @@ export const fontZoom = StateField.define<number>({
       EditorView.editorAttributes.compute([f], (s) => {
         const z = s.field(f);
         const attrs: Record<string, string> = {};
-        if (z) {
-          const prefs = editorPrefs();
-          const editor = useProject.getState().settings?.editor;
-          const baseSize = editor?.fontSize || 13;
-          const baseLine = editor?.lineHeight || 22;
-          // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
-          const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / baseSize) * 100) / 100 : 1.6;
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)`;
-        }
+        if (z)
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
         return attrs;
       }),
     ),

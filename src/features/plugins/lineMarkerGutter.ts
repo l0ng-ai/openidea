@@ -190,15 +190,6 @@ function rootOf(path: string): string | null {
   return folder && isSameOrInside(path, folder.root) ? folder.root : null;
 }
 
-/** Whether a plugin's refresh of `languages` in the project folder `root` covers the document. */
-export function refreshCovers(root: string, languages: readonly string[], doc: { path: string; language: string }) {
-  const folder = rootOf(doc.path);
-  const project = useProject.getState().project;
-  const group = project?.root === root && !project.workspace?.projects.includes(root);
-  if (!folder || (folder !== root && !group)) return false;
-  return languages.includes("*") || languages.includes(doc.language);
-}
-
 /**
  * Providers read other files too (a MyBatis statement's Java method, #8145): a saved file asks again
  * in the editors of its project root whose language a plugin declares along with the saved one's.
@@ -257,7 +248,11 @@ class MarkersPlugin {
   }
 
   refreshFor(root: string, languages: readonly string[]) {
-    if (!refreshCovers(root, languages, this.ctx)) return;
+    const folder = rootOf(this.ctx.path);
+    const project = useProject.getState().project;
+    const group = project?.root === root && !project.workspace?.projects.includes(root);
+    if (!folder || (folder !== root && !group)) return;
+    if (!languages.includes("*") && !languages.includes(this.ctx.language)) return;
     // A hidden tab asks once shown again.
     if (this.view.dom.isConnected) this.refresh.schedule();
     else this.skipped = true;

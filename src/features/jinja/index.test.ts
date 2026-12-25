@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editorContributions } from "@/editor/api";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 
 const forgetTemplates = vi.hoisted(() => vi.fn());
@@ -37,9 +36,5 @@ describe("Jinja templates and the index", () => {
     forgetTemplates.mockReset();
     for (let i = 0; i < 5; i++) indexState(false, 10);
     expect(forgetTemplates).not.toHaveBeenCalled();
-  });
-
-  it("registers the unresolved template inspection", () => {
-    expect(editorContributions().map((contribution) => contribution.id)).toContain("jinja.templateInspections");
   });
 });

@@ -319,12 +319,6 @@ pub fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     ops::create_file_bytes(path, data)
 }
 
-/// Writes a file in one step, replacing an existing one (or a link, not what it points to), which
-/// keeps its mode and is still there when the write fails. Creates missing parent directories.
-pub fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
-    ops::replace_file_bytes(path, data)
-}
-
 /// Creates a directory and missing parents; `AlreadyExists` if present.
 pub fn create_dir(path: &Path) -> IdeResult<()> {
     ops::create_dir(path)
