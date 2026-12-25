@@ -12,6 +12,7 @@ import { deMorganIntentions } from "./deMorgan";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
+import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { switchIfIntentions } from "./switchIf";
@@ -214,6 +215,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),
     ...nullishCoalescingIntentions(view),
+    ...splitDeclarationIntentions(view),
   ],
 };
 

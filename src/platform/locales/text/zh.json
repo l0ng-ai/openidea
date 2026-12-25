@@ -16123,5 +16123,6 @@
   "Use nullish coalescing": "使用空值合并",
   "Expand nullish coalescing": "展开空值合并",
   "Convert relative import to absolute": "将相对导入转换为绝对导入",
-  "Convert absolute import to relative": "将绝对导入转换为相对导入"
+  "Convert absolute import to relative": "将绝对导入转换为相对导入",
+  "Split into multiple declarations": "拆分为多个声明"
 }
