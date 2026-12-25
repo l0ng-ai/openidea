@@ -12,6 +12,7 @@ import {
   call,
   commands,
   IpcError,
+  isCancelled,
   isErrorKind,
   isTauri,
   type ChannelFrame,
@@ -86,12 +87,47 @@ export function encodeArgs(args: unknown): { json: string; channels: Map<number,
   return { json: JSON.stringify(plain), channels };
 }
 
-export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+/** Runs `cmd` on a server through the desktop command `via`, which takes `target` too. */
+async function invokeVia(
+  via: string,
+  target: Record<string, unknown>,
+  cmd: string,
+  args?: InvokeArgs,
+  options?: InvokeOptions,
+) {
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
-  const result = await invokeLocal<string>("remote_invoke", { cmd, args: json, onChannel }, options);
-  const value = JSON.parse(result);
+  return JSON.parse(await invokeLocal<string>(via, { ...target, cmd, args: json, onChannel }, options));
+}
+
+/** Keep in step with `NEW_PROJECT_COMMANDS` in `remote_dev.rs`. */
+const NEW_PROJECT_COMMANDS = new Set([
+  "cancel_request",
+  "scaffold_catalog",
+  "scaffold_create",
+  "scaffold_free_name",
+  "scaffold_options",
+  "scaffold_requirements",
+  "scaffold_target_taken",
+  "sdk_detect",
+]);
+
+/**
+ * Runs the New Project window's commands in WSL distribution `distro`, or on this machine again
+ * (`null`). Only for that window: it has no remote session whose route this would replace.
+ */
+export function routeNewProject(distro: string | null) {
+  setInvokeRoute(
+    distro === null
+      ? null
+      : (cmd, args, options) =>
+          NEW_PROJECT_COMMANDS.has(cmd) ? invokeVia("remote_new_project_invoke", { distro }, cmd, args, options) : null,
+  );
+}
+
+export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  const value = await invokeVia("remote_invoke", {}, cmd, args, options);
   // Released servers predating independent Gradle builds return a single build.
   if (BUILD_MODEL_COMMANDS.has(cmd) && value?.gradle && !Array.isArray(value.gradle)) {
     value.gradle = [value.gradle];
@@ -167,14 +203,18 @@ const route: InvokeRoute = (cmd, args, options) => {
   });
 };
 
+function routeRemote(served: string[]) {
+  routed = new Set(served);
+  setInvokeRoute(route);
+}
+
 /**
  * Routes `session.commands` to the server from now on: the commands this build's
  * server answers, as the desktop backend knows them (not as the server reports them).
  */
 export function enableRemote(session: RemoteSession) {
-  routed = new Set(session.commands);
+  routeRemote(session.commands);
   const takenOver = session.takenOver === true;
-  setInvokeRoute(route);
   const prevLink = useRemote.getState().irohLink;
   const irohLink =
     !takenOver && session.target.kind === "iroh" && prevLink?.hostId === session.target.host ? prevLink : null;
@@ -270,6 +310,8 @@ async function attachRemote(
     isCurrent: () => boolean;
     isSuperseded: () => boolean;
     previousSession: RemoteSession | null;
+    /** The session being reattached: a failure leaves the window on it, lost, to be tried again. */
+    reattaching?: RemoteSession;
   },
 ): Promise<void> {
   const checkCurrent = () => {
@@ -278,16 +320,20 @@ async function attachRemote(
   };
   checkCurrent();
   attachingRemote = true;
+  const session: RemoteSession = {
+    target: r.target,
+    root: r.root,
+    host: r.host,
+    os: r.os,
+    commands: r.commands,
+    idlePolicy: r.idlePolicy,
+    serverMismatch: r.serverMismatch,
+  };
+  // The window keeps its state (lost, with its project shown) until the project is there again.
+  const reopening = guard?.reattaching !== undefined && !switchingTransport;
   try {
-    enableRemote({
-      target: r.target,
-      root: r.root,
-      host: r.host,
-      os: r.os,
-      commands: r.commands,
-      idlePolicy: r.idlePolicy,
-      serverMismatch: r.serverMismatch,
-    });
+    if (reopening) routeRemote(session.commands);
+    else enableRemote(session);
     if (takeLegacyRemoteTrust(r.target, path, r.host)) {
       const status = await call(commands.projectTrustStatus(r.root));
       checkCurrent();
@@ -303,6 +349,10 @@ async function attachRemote(
     if (current) r.project = current;
     r.project.settings = await clientSettings(r.project.settings);
     checkCurrent();
+    if (reopening) {
+      useProject.setState({ project: null });
+      enableRemote(session);
+    }
     useProject.setState({ project: r.project, settings: r.project.settings });
     rememberRemote({
       target: r.target,
@@ -314,7 +364,10 @@ async function attachRemote(
   } catch (error) {
     // Once published, a failed trust or project snapshot request must not leave
     // the window routing commands (including close checks) to this server.
-    if (!guard?.isSuperseded()) {
+    if (guard?.reattaching && guard.isCurrent() && isRemoteWindow() && !isCancelled(error)) {
+      useRemote.setState({ session: guard.reattaching, lost: guard.reattaching.host, irohLink: null });
+      if (isErrorKind(error, "timedOut") && isTauri()) await commands.remoteDisconnect().catch(() => {});
+    } else if (!guard?.isSuperseded()) {
       disableRemote();
       if (guard?.previousSession) {
         useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host, irohLink: null });
@@ -475,11 +528,12 @@ function sessionReconnectCurrent(attempt: number): boolean {
   return sessionReconnect?.attempt === attempt;
 }
 
-function sessionReconnectGuard(attempt: number) {
+function sessionReconnectGuard(attempt: number, session: RemoteSession) {
   return {
     isCurrent: () => sessionReconnectCurrent(attempt),
     isSuperseded: () => !sessionReconnectCurrent(attempt),
     previousSession: null,
+    reattaching: session,
   };
 }
 
@@ -527,9 +581,7 @@ export function reconnectRemote(): Promise<void> {
   return beginSessionReconnect(session, async (attempt) => {
     const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
     abandonIfStale(attempt);
-    useProject.setState({ project: null });
-    abandonIfStale(attempt);
-    await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+    await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
   });
 }
 
@@ -564,7 +616,7 @@ export function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
       transportSwitchSource = previousLocation;
       switchingTransport = true;
       try {
-        await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+        await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
       } finally {
         switchingTransport = false;
         transportSwitchSource = null;
@@ -593,9 +645,7 @@ export async function upgradeRemoteServer(
       abandonIfStale(attempt);
       const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
       abandonIfStale(attempt);
-      useProject.setState({ project: null });
-      abandonIfStale(attempt);
-      await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+      await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
     },
     false,
   );

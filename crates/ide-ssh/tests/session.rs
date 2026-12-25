@@ -1076,3 +1076,30 @@ async fn legacy_server_is_reached_through_the_algorithms_of_ssh_config() {
     env.files.config = Some(config);
     assert!(env.connect_trusted(&target, Some("secret")).await.is_ok());
 }
+
+#[tokio::test]
+async fn a_forgotten_session_is_not_shared_again_but_stays_open_for_its_holder() {
+    let env = env().await;
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+    let target = env.target(SshAuth::Password);
+    manager.set_configs(vec![SshConfiguration {
+        id: "box".into(),
+        host: target.host.clone(),
+        port: target.port,
+        user: target.user.clone(),
+        auth: SshAuth::Password,
+        ..Default::default()
+    }]);
+    manager.set_secret("box", Some("secret".into()), false).unwrap();
+    assert!(manager.session("box").await.is_err(), "unknown host key first");
+    manager.trust_host("box").await.unwrap();
+
+    let held = manager.session("box").await.unwrap();
+    assert!(Arc::ptr_eq(&held, &manager.session("box").await.unwrap()), "shared while the host answers");
+    manager.forget("box", &held);
+    let fresh = manager.session("box").await.unwrap();
+    assert!(!Arc::ptr_eq(&held, &fresh));
+    assert!(!held.is_closed());
+    manager.forget("box", &held);
+    assert!(Arc::ptr_eq(&fresh, &manager.session("box").await.unwrap()), "only the session it was called for");
+}

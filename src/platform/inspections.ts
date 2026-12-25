@@ -311,6 +311,10 @@ export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-d
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
 export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-template";
 
+/** Jinja2 template names in `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` that resolve to no template (`features/jinja/templateInspections.ts`). */
+export const JINJA_MISSING_TEMPLATE_PRODUCER = "jinja-missing-template";
+export const JINJA_MISSING_TEMPLATE_INSPECTION = "builtin:jinja-missing-template";
+
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
@@ -347,6 +351,14 @@ export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-doc
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
 export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
 export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
+export const PYTHON_UNNECESSARY_BACKSLASH_PRODUCER = "python-unnecessary-backslash";
+export const PYTHON_UNNECESSARY_BACKSLASH_INSPECTION = "builtin:python-unnecessary-backslash";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-arg-assignment";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
+export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
+export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
+export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
+export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -738,6 +750,67 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: JINJA_MISSING_TEMPLATE_INSPECTION,
+    producer: JINJA_MISSING_TEMPLATE_PRODUCER,
+    name: "Unresolved Jinja2 template reference",
+    group: "Django",
+    description:
+      "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_UNNECESSARY_BACKSLASH_INSPECTION,
+    suppressId: "PyUnnecessaryBackslash",
+    producer: PYTHON_UNNECESSARY_BACKSLASH_PRODUCER,
+    name: "Redundant backslash",
+    group: "Python",
+    description:
+      "Reports a backslash line continuation inside parentheses, brackets, braces, parameter lists or argument lists where the brackets already join the lines. Backslashes outside brackets and inside strings or comments are not reported. Alt+Enter removes the unnecessary backslash.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION,
+    suppressId: "PyMethodFirstArgAssignment",
+    producer: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER,
+    name: "Reassigning the first argument of a method",
+    group: "Python",
+    description:
+      "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_CHAINED_COMPARISONS_INSPECTION,
+    suppressId: "PyChainedComparisons",
+    producer: PYTHON_CHAINED_COMPARISONS_PRODUCER,
+    name: "Too complex chained comparisons",
+    group: "Python",
+    description:
+      "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.",
+    defaultLevel: "weakWarning",
+    options: [
+      {
+        key: "ignoreConstantInTheMiddle",
+        label: "Ignore statements with a constant in the middle",
+        default: false,
+      },
+    ],
+  },
+  {
+    id: PYTHON_REDUNDANT_PARENTHESES_INSPECTION,
+    suppressId: "PyRedundantParentheses",
+    producer: PYTHON_REDUNDANT_PARENTHESES_PRODUCER,
+    name: "Redundant parentheses",
+    group: "Python",
+    description:
+      "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.",
+    defaultLevel: "weakWarning",
+    options: [
+      { key: "myIgnorePercOperator", label: "Ignore argument of % operator", default: false },
+      { key: "myIgnoreTupleInReturn", label: "Ignore tuples", default: false },
+      { key: "myIgnoreEmptyBaseClasses", label: "Ignore empty lists of base classes", default: false },
+    ],
   },
 ];
 

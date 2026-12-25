@@ -51,6 +51,15 @@ describe("validateWorkflow", () => {
     expect(enabled("off")).toBe(true);
   });
 
+  it("defaults applying creation confirmation to external files off", () => {
+    const external = (value: unknown) =>
+      validateVcs({ confirmation: { applyToExternalFiles: value } }).confirmation.applyToExternalFiles;
+    expect(DEFAULT_WORKFLOW.vcs.confirmation.applyToExternalFiles).toBe(false);
+    expect(external(undefined)).toBe(false);
+    expect(external(true)).toBe(true);
+    expect(external("yes")).toBe(false);
+  });
+
   it("recurses into submodules when cloning unless switched off", () => {
     const recurse = (cloneSubmodules: unknown) =>
       validateWorkflow({ vcs: { git: { cloneSubmodules } } }).vcs.git.cloneSubmodules;
