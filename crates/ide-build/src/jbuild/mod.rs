@@ -9,10 +9,12 @@
 //!   the model is built from changes ([`model::prepare_fingerprint`],
 //!   [`model::gradle_prepare_fingerprint`]): build scripts, settings, the launcher, generator
 //!   inputs, or a missing generated root.
-//! - **Outputs.** Maven projects compile into Maven's own output folders, so the tools that read
-//!   them see the IDE's builds; the few whose folders the IDE can't share, and Gradle projects,
-//!   compile into the IDE's cache. Projects of the build resolve to those folders, never to jars.
-//!   A terminal build may clean or rewrite Maven's folders: each build compares the files with
+//! - **Outputs.** Supported Maven and Gradle projects compile into the output folders reported by
+//!   the build tool, so the tools that read them see the IDE's builds. Gradle's classes and
+//!   processed resources remain separate; Maven's are combined. Projects whose folders or build
+//!   steps cannot be shared are delegated to the build tool. Projects of the build resolve to
+//!   those folders, never to jars.
+//!   A terminal build may clean or rewrite the shared folders: each build compares the files with
 //!   what it left there, compiles what isn't the same any more and removes the classes of sources
 //!   that are gone.
 //! - **Compile.** Projects compile in dependency order with javac (`jbuild::javac`), class by
@@ -1191,7 +1193,25 @@ impl JavaBuild<'_> {
         let record = model::load_record(&model::reactor_dir(self.cache, &top.key()))?;
         let project = record.model.projects.iter().find(|p| p.dir == module)?;
         let paths = class_paths(project, test, include_provided);
-        paths.first().is_some_and(|p| p.exists()).then_some(paths)
+        let main = project.main.output.is_dir();
+        let tests = !test || project.test.output.is_dir();
+        let resources = |set: &SourceSet| {
+            resource_outputs(set, &CancellationToken::new())
+                .is_ok_and(|paths| paths.is_empty() || set.resource_output().is_dir())
+        };
+        let test_resources = !test || resources(&project.test);
+        (main && tests && resources(&project.main) && test_resources && !paths.is_empty()).then_some(paths)
+    }
+
+    /// Whether a prepared, supported module has no complete application output for a no-build
+    /// launch. This lets callers report a missing output instead of silently using JDT's
+    /// diagnostic folders.
+    pub fn recorded_output_missing(&self, module: &Path, test: bool) -> bool {
+        let Some(top) = self.reactor_of(module) else { return false };
+        let Some(record) = model::load_record(&model::reactor_dir(self.cache, &top.key())) else { return false };
+        let Some(project) = record.model.projects.iter().find(|p| p.dir == module) else { return false };
+        project.unsupported(test, self.ignored_maven_compile_goals).is_none()
+            && self.recorded_launch(module, test, false).is_none()
     }
 
     /// The source set of `module`'s main code (and of its tests) as the last build recorded them,
@@ -2018,9 +2038,9 @@ impl JavaBuild<'_> {
         if let Some(fingerprint) = fingerprint {
             model::save_record(dir, &model::PrepareRecord { fingerprint, model: reactor_model.clone() })?;
         }
-        if matches!(top, Reactor::Maven(_)) {
-            remove_unused_outputs(&out, &reactor_model);
-        }
+        // Older models redirected Gradle application outputs here. Prune that tree after every
+        // fresh prepare now that supported builds use the tool's declared folders directly.
+        remove_unused_outputs(&out, &reactor_model);
         // The prepare run processed every project's resources.
         for project in &reactor_model.projects {
             for test in [false, true] {
@@ -2122,7 +2142,10 @@ impl JavaBuild<'_> {
             let _ = std::fs::remove_file(stale);
             // The folders a removed resource leaves empty are not part of the output either.
             let mut parent = stale.parent();
-            while let Some(folder) = parent.filter(|d| d.starts_with(&set.output) && *d != set.output) {
+            while let Some(folder) = parent.filter(|d| {
+                (d.starts_with(&set.output) && *d != set.output)
+                    || (d.starts_with(set.resource_output()) && *d != set.resource_output())
+            }) {
                 if std::fs::remove_dir(folder).is_err() {
                     break;
                 }
@@ -2167,9 +2190,9 @@ impl JavaBuild<'_> {
         Ok(())
     }
 
-    /// Whether the set compiles into Maven's own folder, not into the IDE's cache.
-    fn is_maven_output(&self, top: Reactor, set: &SourceSet) -> bool {
-        matches!(top, Reactor::Maven(_)) && !set.output.starts_with(self.cache)
+    /// Whether the set uses Maven's declared output folder, which all supported Maven models do.
+    fn is_maven_output(&self, top: Reactor, _set: &SourceSet) -> bool {
+        matches!(top, Reactor::Maven(_))
     }
 
     /// Compiles `projects` in dependency order, running independent source sets concurrently.
@@ -2748,11 +2771,14 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
         model.projects.iter().map(|p| (p.main.output.as_path(), p)).collect();
     let by_test_output: HashMap<&Path, &ProjectModel> =
         model.projects.iter().map(|p| (p.test.output.as_path(), p)).collect();
+    let by_resource: HashMap<&Path, &ProjectModel> =
+        model.projects.iter().flat_map(|p| [(p.main.resource_output(), p), (p.test.resource_output(), p)]).collect();
     fn visit<'a>(
         project: &'a ProjectModel,
         test: bool,
         by_output: &HashMap<&Path, &'a ProjectModel>,
         by_test_output: &HashMap<&Path, &'a ProjectModel>,
+        by_resource: &HashMap<&Path, &'a ProjectModel>,
         seen: &mut HashSet<(PathBuf, bool)>,
         out: &mut Vec<(&'a ProjectModel, bool)>,
     ) {
@@ -2760,13 +2786,16 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
             return;
         }
         if test {
-            visit(project, false, by_output, by_test_output, seen, out);
+            visit(project, false, by_output, by_test_output, by_resource, seen, out);
         }
         for entry in project.set(test).classpath.iter().chain(&project.set(test).runtime_classpath) {
             if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
-                visit(upstream, false, by_output, by_test_output, seen, out);
+                visit(upstream, false, by_output, by_test_output, by_resource, seen, out);
             } else if let Some(upstream) = by_test_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
-                visit(upstream, true, by_output, by_test_output, seen, out);
+                visit(upstream, true, by_output, by_test_output, by_resource, seen, out);
+            } else if let Some(upstream) = by_resource.get(entry.as_path()).filter(|p| p.dir != project.dir) {
+                let test = upstream.test.resource_output() == entry.as_path();
+                visit(upstream, test, by_output, by_test_output, by_resource, seen, out);
             }
         }
         // javac loads the processors from `-processorpath`, whose reactor modules the classpath
@@ -2774,13 +2803,13 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
         // reads the processor's `META-INF/services` from an output folder no compile has filled yet.
         for entry in project.set(test).compiler.iter().flat_map(|c| c.processor_path.iter().flatten()) {
             if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
-                visit(upstream, false, by_output, by_test_output, seen, out);
+                visit(upstream, false, by_output, by_test_output, by_resource, seen, out);
             }
         }
         out.push((project, test));
     }
     let mut out = Vec::new();
-    visit(target, test, &by_output, &by_test_output, &mut HashSet::new(), &mut out);
+    visit(target, test, &by_output, &by_test_output, &by_resource, &mut HashSet::new(), &mut out);
     out
 }
 
@@ -2838,8 +2867,10 @@ fn class_paths(target: &ProjectModel, test: bool, include_provided: bool) -> Vec
     if target.packaging != "pom" {
         if test {
             push(&target.test.output);
+            push(&target.test.resource_output().to_path_buf());
         }
         push(&target.main.output);
+        push(&target.main.resource_output().to_path_buf());
     }
     if include_provided && !test && target.gradle_path.is_none() {
         // Maven records the entire graph in dependency order on the test classpath.
@@ -3002,8 +3033,10 @@ fn resource_classes(dir: &Path, project: &ProjectModel, test: bool) -> BTreeSet<
 }
 
 fn owns_resource(set: &SourceSet, path: &Path) -> bool {
-    path.strip_prefix(&set.output).is_ok_and(|rel| {
-        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    [set.output.as_path(), set.resource_output()].iter().any(|root| {
+        path.strip_prefix(root).is_ok_and(|rel| {
+            !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
     })
 }
 
@@ -3012,7 +3045,7 @@ fn owns_resource(set: &SourceSet, path: &Path) -> bool {
 fn resource_outputs(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeSet<PathBuf>> {
     let mut out = BTreeSet::new();
     for root in &set.resources {
-        let target = set.output.join(root.target_path.as_deref().unwrap_or("").replace('\\', "/"));
+        let target = set.resource_output().join(root.target_path.as_deref().unwrap_or("").replace('\\', "/"));
         walk_files(&root.directory, cancel, &mut |path, _, _| {
             let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
             let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));

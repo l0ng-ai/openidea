@@ -41,6 +41,10 @@ pub struct ProjectModel {
 pub struct SourceSet {
     pub source_roots: Vec<PathBuf>,
     pub output: PathBuf,
+    /// Gradle keeps processed resources beside, rather than inside, its classes output.
+    /// Maven omits this field because its resources are combined with `output`.
+    #[serde(default)]
+    pub resource_output: PathBuf,
     pub classpath: Vec<PathBuf>,
     pub runtime_classpath: Vec<PathBuf>,
     #[serde(default)]
@@ -59,6 +63,14 @@ pub struct ResourceRoot {
     pub includes: Vec<String>,
     #[serde(default)]
     pub excludes: Vec<String>,
+}
+
+impl SourceSet {
+    /// The folder whose files belong on the runtime classpath for this source set's resources.
+    /// Older Maven models have no `resourceOutput`, and Maven's classes/resources are combined.
+    pub fn resource_output(&self) -> &Path {
+        if self.resource_output.as_os_str().is_empty() { &self.output } else { &self.resource_output }
+    }
 }
 
 /// maven-compiler-plugin's configuration of one source set, as its mojo was configured.
@@ -97,9 +109,11 @@ pub struct CompilerConfig {
 }
 
 impl ReactorModel {
-    /// The output folders of every project's classes and test classes.
+    /// The application output folders of every project's classes and resources.
     pub fn outputs(&self) -> impl Iterator<Item = &Path> {
-        self.projects.iter().flat_map(|p| [p.main.output.as_path(), p.test.output.as_path()])
+        self.projects.iter().flat_map(|p| {
+            [p.main.output.as_path(), p.main.resource_output(), p.test.output.as_path(), p.test.resource_output()]
+        })
     }
 }
 
@@ -183,7 +197,9 @@ pub(super) struct PrepareRecord {
     pub model: ReactorModel,
 }
 
-const MODEL_VERSION: u32 = 1;
+// Bump when the recorded application output layout changes. Version 2 invalidates models that
+// redirected Gradle classes/resources into the old cache-only output tree.
+const MODEL_VERSION: u32 = 2;
 
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
 /// linked projects' effective POMs and generator inputs (`proto`, `antlr4`, `avro`…),

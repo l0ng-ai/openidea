@@ -350,8 +350,19 @@ impl Fixture {
 
     /// `<groupId>.<artifactId>/classes/…` in the project's output folder.
     fn out(&self, rel: &str) -> PathBuf {
-        let Some(maven) = &self.model.maven else { return model::output_root(&self.cache, self.key).join(rel) };
         let (project, rel) = rel.split_once('/').unwrap();
+        if self.model.maven.is_none() {
+            let name = project.strip_prefix("t.").unwrap_or(project);
+            let project = self.model.gradle[0].projects.iter().find(|p| p.name == name).unwrap();
+            let (set, rel) = if let Some(rel) = rel.strip_prefix("test-classes/") {
+                ("test", rel)
+            } else {
+                ("main", rel.strip_prefix("classes/").unwrap())
+            };
+            let output = if rel.ends_with(".class") { "classes" } else { "resources" };
+            return subdir(&self.root, &project.dir).join("build").join(output).join(set).join(rel);
+        }
+        let maven = self.model.maven.as_ref().unwrap();
         let project = maven.projects.iter().find(|p| format!("{}.{}", p.group_id, p.artifact_id) == project).unwrap();
         subdir(&self.root, &project.dir).join("target").join(rel)
     }
@@ -759,6 +770,8 @@ fn spring_boot_includes_provided_dependencies_in_maven_order() {
     );
     project.gradle_path = Some(":app".into());
     assert_eq!(class_paths(&project, false, true), runtime);
+    project.main.resource_output = "resources".into();
+    assert_eq!(class_paths(&project, false, false), paths(&["classes", "resources", "compile", "runtime", "system"]));
 }
 
 #[test]
@@ -1003,7 +1016,7 @@ fn a_class_another_plugin_put_into_the_output_stays_there() {
 }
 
 #[test]
-fn projects_that_share_an_output_folder_keep_folders_of_their_own_in_the_cache() {
+fn projects_that_share_an_output_folder_are_delegated_to_maven() {
     let shared = |pom: &str| {
         let build = "<build><outputDirectory>${project.basedir}/../classes</outputDirectory>";
         if pom.contains("<build>") {
@@ -1021,22 +1034,15 @@ fn projects_that_share_an_output_folder_keep_folders_of_their_own_in_the_cache()
     ]) else {
         return;
     };
-    let built = f.launch(false);
-    assert_eq!(built.failure, None, "{:?}", built.messages);
-    let out = model::output_root(&f.cache, f.key);
-    assert_eq!(built.class_paths[..2], [out.join("t.app/classes"), out.join("t.lib/classes")]);
-    assert_eq!(run_app(&built.class_paths), "one");
-    assert!(!f.root.join("classes").exists());
-    // The resources step runs for one project alone and must write to the same place.
-    f.write("app/src/main/resources/app.properties", "a=22\n");
-    f.steps_of_launch();
-    assert_eq!(fs::read_to_string(out.join("t.app/classes/app.properties")).unwrap(), "a=22\n");
-    assert!(!f.root.join("classes").exists());
-    assert!(f.steps_of_launch().is_empty());
+    let built =
+        f.try_build(Target::Launch { module: &f.root.join("app"), test: false, include_provided: false }, &[]).unwrap();
+    let Built::Unsupported(reason) = built else { panic!("shared Maven outputs must be delegated") };
+    assert!(reason.contains("safely share"), "{reason}");
+    assert!(!model::output_root(&f.cache, f.key).exists());
 }
 
 #[test]
-fn a_project_the_language_server_compiles_in_place_moves_to_the_cache_and_back() {
+fn a_project_the_language_server_compiles_in_place_is_delegated() {
     let Some(f) = Fixture::new(&[
         ("lib/src/main/java/l/L.java", &lib_named("one")),
         ("app/src/main/java/a/A.java", PRINTS_LIB),
@@ -1044,18 +1050,17 @@ fn a_project_the_language_server_compiles_in_place_moves_to_the_cache_and_back()
     ]) else {
         return;
     };
-    let built = f.launch(false);
-    assert_eq!(built.failure, None, "{:?}", built.messages);
-    let cached = model::output_root(&f.cache, f.key).join("t.lib/classes");
-    assert_eq!(built.class_paths[..2], [f.out("t.app/classes"), cached.clone()]);
-    assert_eq!(run_app(&built.class_paths), "one");
+    let built =
+        f.try_build(Target::Launch { module: &f.root.join("app"), test: false, include_provided: false }, &[]).unwrap();
+    let Built::Unsupported(reason) = built else { panic!("an Eclipse project must be delegated") };
+    assert!(reason.contains("safely share"), "{reason}");
 
     fs::remove_file(f.root.join("lib/.project")).unwrap();
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     assert_eq!(built.class_paths[..2], [f.out("t.app/classes"), f.out("t.lib/classes")]);
     assert_eq!(run_app(&built.class_paths), "one");
-    assert!(!cached.exists(), "the output nothing uses any more is removed");
+    assert!(!model::output_root(&f.cache, f.key).exists());
 }
 
 #[test]
@@ -1915,11 +1920,12 @@ fn builds_gradle_projects_with_javac_and_only_what_changed() {
     assert!(f.out("t.lib/classes/l/L.class").is_file());
     assert!(f.out("t.app/classes/a/A.class").is_file());
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
-    // Gradle's own outputs stay untouched.
-    assert!(!f.root.join("app/build/classes").exists());
+    // The resident javac uses Gradle's declared output folders.
+    assert!(f.root.join("app/build/classes/java/main").exists());
+    assert!(!model::output_root(&f.cache, f.key).exists());
 
     let built = f.launch(false);
-    assert!(built.class_paths.iter().any(|p| p.ends_with("t.lib/classes")), "{:?}", built.class_paths);
+    assert!(built.class_paths.contains(&f.root.join("lib/build/classes/java/main")), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| p.extension().is_some_and(|e| e == "jar")), "{:?}", built.class_paths);
     assert_eq!(f.steps(), Vec::<String>::new(), "nothing changed");
 
@@ -1954,6 +1960,11 @@ fn builds_gradle_projects_with_javac_and_only_what_changed() {
     assert!(built.failure.is_some());
     let error = built.messages.iter().find(|m| m.severity == Severity::Error).expect("an error");
     assert_eq!(error.path.as_deref(), Some(f.root.join("lib/src/main/java/l/L.java").as_path()));
+
+    // NoBuild reports a missing application output instead of silently using a diagnostic folder.
+    fs::remove_dir_all(f.root.join("app/build/classes/java/main")).unwrap();
+    assert!(f.java_build(&[]).recorded_output_missing(&f.root.join("app"), false));
+    assert!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false).is_none());
 }
 
 #[test]

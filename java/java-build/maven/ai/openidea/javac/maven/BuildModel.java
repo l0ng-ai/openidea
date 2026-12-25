@@ -84,6 +84,7 @@ import org.eclipse.aether.resolution.DependencyResult;
 @Singleton
 public final class BuildModel extends AbstractMavenLifecycleParticipant implements ProjectExecutionListener {
     private static final String LAUNCH_TEST_JARS = "openidea.launch.testJars";
+    private static final String SEPARATE_OUTPUT = "openidea.javac.separateOutput";
     private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
     private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     /** Test phases before test-compile, which the prepare run doesn't reach. */
@@ -119,14 +120,13 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant implemen
 
     /**
      * {@code -Dopenidea.build.output=<dir>} marks a run of the IDE's Java build. It writes to the
-     * projects' own output folders, as Maven does. A project whose folders the IDE can't keep up to
-     * date by itself ({@link #separateOutputs}) gets {@code <dir>/<groupId>.<artifactId>/classes}
-     * and {@code test-classes} instead.
+     * projects' own output folders, as Maven does. A project whose folders cannot safely be shared
+     * is marked unsupported in the model and delegated to Maven instead of being redirected to a
+     * second application output tree.
      */
     @Override public void afterProjectsRead(MavenSession session) {
         if (session.getUserProperties().containsKey(LAUNCH_TEST_JARS)) markTestJarProducers(session);
-        String output = session.getUserProperties().getProperty("openidea.build.output");
-        if (output == null) return;
+        if (!session.getUserProperties().containsKey("openidea.build.output")) return;
         // A pom aggregator has no default resources binding. Without a version Maven still
         // needs repository metadata for the command-line goal, even with the full plugin name.
         // Reuse a version the reactor already needs without overriding a module's own choice.
@@ -141,15 +141,13 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant implemen
         boolean overwrite = Boolean.parseBoolean(session.getUserProperties().getProperty("maven.resources.overwrite"));
         // Of every project, not the selected ones: a run for some of them must agree with the others.
         Set<File> separate = separateOutputs(session.getAllProjects());
+        for (MavenProject project : session.getAllProjects())
+            project.setContextValue(SEPARATE_OUTPUT, separate.contains(project.getBasedir()));
         for (MavenProject project : session.getProjects()) {
             if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
             if (overwrite) configureResourceOverwrite(project);
-            File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
             relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
-            if (!separate.contains(project.getBasedir())) continue;
-            project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
-            project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
         }
     }
 
@@ -200,10 +198,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant implemen
     @Override public void afterProjectExecutionFailure(ProjectExecutionEvent event) {}
 
     /**
-     * The folders of the projects that don't get to write their own output folders: another source
-     * set writes the same folder or one inside it, so each would remove the other's classes; the
-     * folder holds the project itself or its sources; or the project has an Eclipse
-     * {@code .project} file, and the language server compiles into the folder in the background.
+     * The folders whose output layout cannot be shared with a resident compiler: another source
+     * set writes the same folder or one inside it, the folder holds the project itself or its
+     * sources, or the project has an Eclipse {@code .project} file and the language server writes
+     * there in the background.
      */
     private static Set<File> separateOutputs(List<MavenProject> projects) {
         Map<Path, List<File>> outputs = new HashMap<>();
@@ -294,7 +292,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant implemen
     @Override public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         String destination = session.getUserProperties().getProperty("openidea.build.model");
         if (destination == null) return;
-        StringBuilder json = new StringBuilder("{\"version\":1,\"projects\":[");
+        StringBuilder json = new StringBuilder("{\"version\":2,\"projects\":[");
         boolean first = true;
         MavenProject current = session.getCurrentProject();
         try {
@@ -337,6 +335,8 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant implemen
             .append(",\"version\":").append(q(project.getVersion()))
             .append(",\"packaging\":").append(q(project.getPackaging()));
         List<String> problems = new ArrayList<>();
+        if (Boolean.TRUE.equals(project.getContextValue(SEPARATE_OUTPUT)))
+            problems.add("The IDE Java build cannot safely share this project's output folders");
         Map<String, Mojo> compilers = new HashMap<>();
         List<MojoExecution> configured = new ArrayList<>();
         List<String> others = new ArrayList<>();

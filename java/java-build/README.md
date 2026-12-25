@@ -28,10 +28,8 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
   `-Dmaven.ext.class.path`. `-Dopenidea.build.output=<dir>` marks the IDE's runs, which write
   to the projects' own output folders and resolve reactor projects to them. A project whose
-  folders can't be shared gets `<dir>/<groupId>.<artifactId>/classes|test-classes`: another
-  source set writes the same folder or one inside it, the folder holds the project or its
-  sources, or the project has an Eclipse `.project` file (jdtls compiles such a project in
-  place). With `-Dopenidea.build.model=<file>` it writes, after the build,
+  folders cannot safely be shared is marked unsupported in the model and remains delegated to
+  Maven; no second application output tree is created. With `-Dopenidea.build.model=<file>` it writes, after the build,
   each project's source roots, classpaths, resources and the configuration maven-compiler-plugin's
   mojos get (including the resolved `annotationProcessorPaths`), as JSON.
   Next to that file, `poms/<groupId>.<artifactId>.pom` holds each project's dependencies as the
@@ -78,7 +76,8 @@ only to the IDE's Maven javac build. Dependency and resource preparation can sti
 Gradle builds get the same model from an init script instead
 (`crates/ide-build/src/jbuild/gradle-build.init.gradle`, task `openideaBuildModel`, with
 `-Popenidea.build.output` and `-Popenidea.build.model`), when Settings › Gradle › Build and run
-using is set to the IDE.
+using is set to the IDE. The model reports Gradle's declared classes and resources folders
+separately, and the resident javac writes there directly.
 
 The jar is committed and embedded by `ide-sdk` (`java_build_jar`). It is built with `--release 8`
 against Maven 3.9.11, whose files `build-dependencies.sha256` pins. Rebuild it after changing

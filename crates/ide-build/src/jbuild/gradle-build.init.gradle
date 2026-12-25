@@ -1,9 +1,8 @@
-// OpenIDEA's Java build of a Gradle build (ide_build::jbuild). With -Popenidea.build.output=<dir>,
-// every Java source set writes its classes and resources to <dir>/[<group>.]<project>/classes|test-classes,
-// so neither the language server nor a terminal `gradle` writes what the IDE runs. The task
+// OpenIDEA's Java build of a Gradle build (ide_build::jbuild). The task
 // `openideaBuildModel` (-Popenidea.build.model=<file>) runs what generates sources, processes the
-// resources and writes, as JSON, each source set's roots, classpaths and how JavaCompile compiles it:
-// the same model the Maven extension writes (java/java-build, BuildModel).
+// resources and writes, as JSON, each source set's roots, declared classes/resources outputs,
+// classpaths and how JavaCompile compiles it. The resident javac then writes to those same
+// directories, so a terminal Gradle build and an IDE launch consume one application output.
 import groovy.json.JsonOutput
 import org.gradle.api.tasks.compile.AbstractCompile
 import org.gradle.api.tasks.compile.JavaCompile
@@ -15,10 +14,6 @@ if (outRoot == null || gradle.parent != null) return
 
 // The project's name in the build: unique, unlike `name`.
 def nameOf = { Project p -> p == p.rootProject ? p.name : p.path.substring(1).replace(':', '.') }
-def outputOf = { Project p, String set ->
-    def folder = p.group ? "${p.group}.${nameOf(p)}" : nameOf(p)
-    new File(outRoot, folder + '/' + (set == 'main' ? 'classes' : 'test-classes'))
-}
 def javaSets = { Project p ->
     def sets = p.extensions.findByName('sourceSets')
     sets == null ? [] : ['main', 'test'].collect { sets.findByName(it) }.findAll { it != null }
@@ -26,16 +21,6 @@ def javaSets = { Project p ->
 
 gradle.projectsEvaluated {
     def root = gradle.rootProject
-    root.allprojects.each { p ->
-        javaSets(p).each { ss ->
-            def out = outputOf(p, ss.name)
-            // Gradle before 6.1.
-            if (ss.java.hasProperty('destinationDirectory')) ss.java.destinationDirectory.set(out)
-            else ss.java.outputDir = out
-            ss.output.resourcesDir = out
-            p.tasks.named(ss.processResourcesTaskName).configure { destinationDir = out }
-        }
-    }
     root.tasks.register('openideaBuildModel') {
         // What compiling needs from the same project (generated sources), and the resources.
         dependsOn {
@@ -56,14 +41,22 @@ gradle.projectsEvaluated {
                 def main = javaSets(p).find { it.name == 'main' }
                 if (main == null) return
                 def jar = p.tasks.findByName('jar')
-                if (jar instanceof Jar) artifacts[jar.archiveFile.get().asFile.canonicalPath] = outputOf(p, 'main')
+                if (jar instanceof Jar) {
+                    def classes = main.java.hasProperty('destinationDirectory')
+                        ? main.java.destinationDirectory.get().asFile
+                        : main.java.outputDir
+                    def resources = main.output.resourcesDir ?: classes
+                    artifacts[jar.archiveFile.get().asFile.canonicalPath] = [classes.canonicalFile, resources.canonicalFile]
+                }
             }
             def files = { collection ->
                 def out = []
                 try {
                     collection?.files?.each { f ->
-                        def mapped = artifacts[f.canonicalPath] ?: f
-                        if (!out.contains(mapped.canonicalPath)) out << mapped.canonicalPath
+                        def mapped = artifacts[f.canonicalPath]
+                        (mapped instanceof Collection ? mapped : [mapped ?: f]).each { path ->
+                            if (!out.contains(path.canonicalPath)) out << path.canonicalPath
+                        }
                     }
                 } catch (e) {
                     out << "!${e.message}".toString()
@@ -78,15 +71,30 @@ gradle.projectsEvaluated {
                 }.collect { "${it.class.name.replace('_Decorated', '')}@${it.name}".toString() }
                 def setModel = { String name ->
                     def ss = javaSets(p).find { it.name == name }
-                    if (ss == null) return [sourceRoots: [], output: outputOf(p, name).path, classpath: [], runtimeClasspath: []]
+                    if (ss == null) {
+                        return [
+                            sourceRoots: [],
+                            output: new File(p.buildDir, "classes/java/${name}").canonicalPath,
+                            resourceOutput: new File(p.buildDir, "resources/${name}").canonicalPath,
+                            classpath: [],
+                            runtimeClasspath: [],
+                        ]
+                    }
                     JavaCompile compile = p.tasks.getByName(ss.compileJavaTaskName)
                     def o = compile.options
+                    // Keep Gradle's own output layout, including custom destination directories.
+                    def classOutput = ss.java.hasProperty('destinationDirectory')
+                        ? ss.java.destinationDirectory.get().asFile
+                        : ss.java.outputDir
+                    def resourceOutput = ss.output.resourcesDir ?: classOutput
                     def classpath = files(compile.classpath)
                     def runtime = files(ss.runtimeClasspath)
                     (classpath + runtime).findAll { it.startsWith('!') }.each { problems << "Cannot resolve the dependencies: ${it.substring(1)}".toString() }
                     def processorPath = files(o.annotationProcessorPath)
                     def processorProblems = processorPath.findAll { it.startsWith('!') }
-                    def projectProcessors = processorPath.findAll { path -> artifacts.values().any { it.canonicalPath == path } }
+                    def projectProcessors = processorPath.findAll { path ->
+                        artifacts.values().any { mapped -> mapped.any { it.canonicalPath == path } }
+                    }
                     // Gradle before 6.3.
                     def generated = o.hasProperty('generatedSourceOutputDirectory')
                         ? o.generatedSourceOutputDirectory.asFile.orNull
@@ -95,7 +103,8 @@ gradle.projectsEvaluated {
                     try { home = compile.javaCompiler.orNull?.metadata?.installationPath?.asFile?.canonicalPath } catch (ignored) {}
                     [
                         sourceRoots: ss.java.srcDirs.collect { it.canonicalPath },
-                        output: outputOf(p, name).canonicalPath,
+                        output: classOutput.canonicalPath,
+                        resourceOutput: resourceOutput.canonicalPath,
                         classpath: classpath.findAll { !it.startsWith('!') },
                         runtimeClasspath: runtime.findAll { !it.startsWith('!') },
                         resources: ss.resources.srcDirs.collect { [directory: it.canonicalPath, filtering: false] },
@@ -124,6 +133,15 @@ gradle.projectsEvaluated {
                 }
                 def mainModel = setModel('main')
                 def testModel = setModel('test')
+                def outputs = [mainModel.output, testModel.output, mainModel.resourceOutput, testModel.resourceOutput]
+                    .findAll { it != null }
+                    .collect { new File(it).canonicalFile.toPath() }
+                def overlaps = outputs.withIndex().any { a, i -> outputs.drop(i + 1).any { b -> a == b || a.startsWith(b) || b.startsWith(a) } }
+                def inputs = (mainModel.sourceRoots + testModel.sourceRoots +
+                    (javaSets(p).collectMany { it.resources.srcDirs.collect { it.canonicalPath } }))
+                    .collect { new File(it).canonicalFile.toPath() }
+                if (overlaps || outputs.any { out -> inputs.any { input -> input.startsWith(out) } })
+                    problems << 'The IDE Java build cannot safely share this project\'s output folders'
                 // Gradle compiles tests against the main classes: they're the main output here.
                 [
                     dir: p.projectDir.canonicalPath,
@@ -143,7 +161,7 @@ gradle.projectsEvaluated {
             if (modelFile != null) {
                 def file = new File(modelFile)
                 def temporary = new File(file.parentFile, file.name + '.tmp')
-                temporary.text = JsonOutput.toJson([version: 1, projects: projects])
+                temporary.text = JsonOutput.toJson([version: 2, projects: projects])
                 temporary.renameTo(file) || { file.delete(); temporary.renameTo(file) }()
             }
         }
