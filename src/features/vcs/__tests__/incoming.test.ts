@@ -231,6 +231,25 @@ describe("installIncomingCheck", () => {
     }
   });
 
+  it("checks nothing while background network requests are blocked, and starts again once they aren't", async () => {
+    vi.useFakeTimers();
+    const settings = (blockBackgroundRequests: boolean) =>
+      useProject.setState({
+        settings: { general: { blockBackgroundRequests }, vcs: { git: { incomingCheck: "always" } } },
+      } as never);
+    settings(true);
+    const dispose = installIncomingCheck();
+    try {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(calls).toEqual([]);
+      settings(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls.map(({ root }) => root)).toEqual(ROOTS);
+    } finally {
+      dispose();
+    }
+  });
+
   it("skips incoming checks and does not fall back to s.root when all repositories are unavailable", async () => {
     vi.useFakeTimers();
     useVcs.setState({ roots: [], unavailableRoots: ["/ws"] });
