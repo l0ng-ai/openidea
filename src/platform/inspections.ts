@@ -314,6 +314,11 @@ export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-templa
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
+/** Django template tags used without `{% load %}` that a project templatetags library defines (`features/django/templateLoadInspections.ts`). */
+export const DJANGO_UNLOADED_TAG_PRODUCER = "django-unloaded-tag";
+export const DJANGO_UNLOADED_TAG_INSPECTION = "builtin:django-unloaded-tag";
+export const DJANGO_UNLOADED_FILTER_PRODUCER = "django-unloaded-filter";
+export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -422,6 +427,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_TAG_INSPECTION,
+    producer: DJANGO_UNLOADED_TAG_PRODUCER,
+    name: "Unresolved Django template tag",
+    group: "Django",
+    description:
+      "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_FILTER_INSPECTION,
+    producer: DJANGO_UNLOADED_FILTER_PRODUCER,
+    name: "Unresolved Django template filter",
+    group: "Django",
+    description:
+      "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
