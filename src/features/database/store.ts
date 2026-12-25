@@ -2,6 +2,7 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { toBase64 } from "@/platform/base64";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -2763,9 +2764,21 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
   return driver === "sqlite" ? formatted(text, driver) : text;
 }
 
+/** Writes a generated DDL file next to the console: on the project host in a remote window
+ * (`db_export_file` stays in the desktop shell, where the console's path does not exist), on
+ * this machine otherwise. */
+async function writeDdlFile(path: string, text: string): Promise<void> {
+  if (isRemoteWindow()) {
+    await call(commands.fsDelete(path, true)).catch(() => undefined);
+    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
+    return;
+  }
+  await call(commands.dbExportFile(path, text));
+}
+
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
-  await call(commands.dbExportFile(path, text));
+  await writeDdlFile(path, text);
   await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
@@ -3235,7 +3248,7 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
     if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, text));
+    await writeDdlFile(path, text);
     bindConsole(path, id);
     await editorService().openFile(path, { focus: true });
   } catch (e) {
