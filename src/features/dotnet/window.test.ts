@@ -154,6 +154,7 @@ describe("standalone .NET tool window removal", () => {
       "separator",
       "dotnet.solution.newProject [object Object]",
       "dotnet.solution.addProject [object Object]",
+      "dotnet.solution.newFolder [object Object]",
       "separator",
     ]);
     expect(actions("/repo/Demo.slnx")).toContain("dotnet.format /repo/Demo.slnx");

@@ -59,6 +59,7 @@ import {
 } from "./DiffEditor";
 import { DiffFontZoomIndicator, DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffInput, hasGitlink, openDiff, sideFile, withChain, type DiffData } from "./diffInput";
+import { combinedDiffToolbars } from "./diffViewerProviders";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
@@ -646,6 +647,7 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const reveal =
     entries.find((e) => e.key === data.revealKey)?.key ??
     (data.reveal ? entries.find((e) => e.data.path === data.reveal)?.key : undefined);
+  const extraToolbars = combinedDiffToolbars();
   return (
     <CombinedDiffView
       items={entries}
@@ -657,6 +659,15 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
         setAllInOneDiff(false);
         void openDiff(withChain(data.items, at)).then(close);
       }}
+      toolbarEnd={
+        extraToolbars.length ? (
+          <>
+            {extraToolbars.map(({ id, Toolbar }) => (
+              <Toolbar key={id} items={data.items} />
+            ))}
+          </>
+        ) : undefined
+      }
     />
   );
 }

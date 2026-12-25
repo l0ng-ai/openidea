@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
@@ -474,6 +474,32 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const labels = currentCompletions(view.state).map((c) => c.label);
       expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([true, false])("stops the keyword fallback at an explicit empty source (stopped: %s)", async (stopped) => {
+    let calls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "lsp_completion") {
+        calls++;
+        return Promise.reject({ kind: "unavailable", message: "no running language server" });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      const stop: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
+      const { view } = setup("an|", "", [
+        completionExtension(),
+        lspDoc.of({ doc: 1 } as EditorDocContext),
+        EditorState.languageData.of(() => [{ autocomplete: [{ label: "and", type: "keyword" }] }]),
+        ...(stopped ? [Prec.highest(EditorState.languageData.of(() => [{ autocomplete: stop }]))] : []),
+      ]);
+      startCompletion(view);
+      await expect.poll(() => calls, { timeout: 2000 }).toBe(1);
+      await expect.poll(() => completionStatus(view.state), { timeout: 2000 }).not.toBe("pending");
+      expect(currentCompletions(view.state).map((c) => c.label)).toEqual(stopped ? [] : ["and"]);
     } finally {
       setInvokeRoute(null);
     }

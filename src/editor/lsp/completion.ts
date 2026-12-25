@@ -55,10 +55,13 @@ import {
   type CompletionItem,
   type Markup,
   type RequestId,
+  type SymbolMatch,
 } from "@/platform/ipc";
 import { getContext, setContext } from "@/platform/context";
 import { bindingsFor } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { currentRoots } from "@/platform/projectRoots";
+import { projectSymbolItems } from "./projectSymbols";
 import {
   completionSymbolKind,
   identifierEnd,
@@ -951,9 +954,9 @@ async function fallback(ctx: CompletionContext): Promise<CompletionResult | null
   );
   for (const s of sources) {
     const source = typeof s === "function" ? s : completeFromList(s);
-    // oxlint-disable-next-line no-await-in-loop -- falls back to the next source only when this one has no result; first answer wins
+    // oxlint-disable-next-line no-await-in-loop -- next source when this one has no suggestions; first answer wins
     const r = await source(ctx);
-    if (r) return r;
+    if (r && (r.options.length || r.filter === false)) return r;
   }
   return null;
 }
@@ -1578,13 +1581,28 @@ const smartLookup = StateField.define<boolean>({
   update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setSmartLookup) ? e.value : v), value),
 });
 
-/** Ends Smart Type mode when its lookup closes or finds nothing. */
-const endSmartLookup = EditorView.updateListener.of((u) => {
-  if (!u.state.field(smartLookup) || completionStatus(u.startState) === null || completionStatus(u.state) !== null)
-    return;
+/**
+ * Second Basic completion in Python: while its lookup is open, project symbols
+ * are added to the server's list.
+ */
+const setProjectLookup = StateEffect.define<boolean>();
+const projectLookup = StateField.define<boolean>({
+  create: () => false,
+  update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setProjectLookup) ? e.value : v), value),
+});
+
+/** Ends Smart Type and project-symbol modes when their lookup closes or finds nothing. */
+const endLookupModes = EditorView.updateListener.of((u) => {
+  const smart = u.state.field(smartLookup);
+  const project = u.state.field(projectLookup);
+  if ((!smart && !project) || completionStatus(u.startState) === null || completionStatus(u.state) !== null) return;
   queueMicrotask(() => {
-    if (u.view.state.field(smartLookup) && completionStatus(u.view.state) === null)
-      u.view.dispatch({ effects: setSmartLookup.of(false) });
+    if (completionStatus(u.view.state) !== null) return;
+    const effects = [
+      ...(u.view.state.field(smartLookup) ? [setSmartLookup.of(false)] : []),
+      ...(u.view.state.field(projectLookup) ? [setProjectLookup.of(false)] : []),
+    ];
+    if (effects.length) u.view.dispatch({ effects });
   });
 });
 
@@ -1607,14 +1625,22 @@ function smartHint(ctx: CompletionContext, text: string) {
 
 /** ⌃Space: Basic completion, leaving Smart Type mode as IDEA does. */
 export function basicCompletion(view: EditorView): boolean {
-  if (view.state.field(smartLookup, false)) view.dispatch({ effects: setSmartLookup.of(false) });
+  const state = view.state;
+  if (state.field(smartLookup, false)) {
+    view.dispatch({ effects: [setSmartLookup.of(false), setProjectLookup.of(false)] });
+    return explicitCompletion(view);
+  }
+  const open = completionStatus(state) !== null;
+  const project = state.field(projectLookup, false);
+  if (project && !open) view.dispatch({ effects: setProjectLookup.of(false) });
+  else if (!project && open) view.dispatch({ effects: setProjectLookup.of(true) });
   return explicitCompletion(view);
 }
 
 /** ⌃⇧Space: the lookup lists only what fits the expected type at the caret. */
 export function smartTypeCompletion(view: EditorView): boolean {
   closeCompletion(view);
-  view.dispatch({ effects: setSmartLookup.of(true) });
+  view.dispatch({ effects: [setSmartLookup.of(true), setProjectLookup.of(false)] });
   const started = explicitCompletion(view);
   if (!started) view.dispatch({ effects: setSmartLookup.of(false) });
   return started;
@@ -1985,17 +2011,81 @@ const pathFallbackSource: CompletionSource = async (ctx) => {
   return pathCompletionSource(ctx);
 };
 
+/**
+ * Whether Python completion at `from` is in a string, comment, format spec, import
+ * statement or attribute name, where project symbols are not offered.
+ */
+function blockedProjectContext(state: EditorState, from: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1); node; node = node.parent) {
+    if (node.name === "FormatSpec") return true;
+    if (node.name === "FormatReplacement") return false;
+    if (
+      node.name === "String" ||
+      node.name === "FormatString" ||
+      node.name === "Comment" ||
+      node.name === "ImportStatement" ||
+      node.name === "PropertyName"
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * Second Basic completion in Python: top-level classes, functions and variables from the
+ * project index, each with the import its acceptance adds. Only active after Basic was pressed
+ * again while the lookup was open.
+ */
+const projectSymbolSource: CompletionSource = async (ctx) => {
+  if (!ctx.state.field(projectLookup, false)) return null;
+  const doc = ctx.state.facet(lspDoc);
+  if (!doc || doc.readOnly || doc.virtual || doc.language?.toLowerCase() !== "python") return null;
+  const word = ctx.matchBefore(WORD_BEFORE);
+  if (!word || !word.text) return null;
+  if (blockedProjectContext(ctx.state, word.from)) return null;
+  let matches: unknown;
+  try {
+    matches = await call(commands.findSymbols(word.text, "all", 100));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(matches)) return null;
+  const root = useProject.getState().project?.root ?? null;
+  if (!root) return null;
+  const sourceRoots = currentRoots()
+    .filter((r) => r.kind === "source" && r.path)
+    .map((r) => `${root}/${r.path}`);
+  const items = projectSymbolItems(matches as readonly SymbolMatch[], {
+    docPath: doc.path,
+    docText: ctx.state.doc,
+    root,
+    sourceRoots,
+  });
+  if (!items.length) return null;
+  const req: RequestContext = {
+    doc: doc.doc,
+    path: doc.path,
+    language: doc.uiMode,
+    languageId: doc.language,
+    pos: ctx.pos,
+    text: ctx.state.doc,
+  };
+  return { from: word.from, options: items.map((item) => makeCompletion(item, req)), validFor: VALID_FOR };
+};
+
 export function completionExtension() {
   return [
     lookupKeys,
     prefetchResolve,
     smartLookup,
-    endSmartLookup,
+    projectLookup,
+    endLookupModes,
     autocompletion({
       override: [
         gated(contributedSource, true),
         gated(claimingLspSource),
         gated(contributedSource),
+        gated(projectSymbolSource),
         gated(pathFallbackSource),
         gated(cssVariableSource),
         gated(sassMemberSource),

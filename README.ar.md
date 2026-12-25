@@ -74,7 +74,7 @@ Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB
 أما السمات وسمات الأيقونات واللغات فلا تحتاج إلى أي شيفرة إطلاقًا.
 
 ثبّتها من Settings › Plugins، أو ابدأ إضافتك الخاصة بالأمر
-`openidea-plugin new`، وراجع [كتابة إضافات OpenIDEA](https://openidea.sh/en/plugins).
+`openidea-plugin new`، وراجع [كتابة إضافات OpenIDEA](https://openidea.sh/en/plugins/overview).
 واجهة برمجة الإضافات (plugin API) ما زالت في مرحلة المعاينة.
 
 ## المجتمع

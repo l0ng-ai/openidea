@@ -2,6 +2,7 @@
 //! user exclude globs plus layered `.gitignore` / `.ignore` files.
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use ide_core::Subtrees;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::{Mutex, RwLock};
@@ -104,32 +105,6 @@ pub struct GitignoreStack {
     /// older rules must not land in the cache after that.
     generation: AtomicU64,
     nested: Mutex<NestedRepos>,
-}
-
-/// The directories whose trees one invalidation drops: sorted, and none below another. Paths
-/// order by their components, so everything below a directory sorts right after it and before
-/// any other path that follows it. The only member that can be a path or one of its ancestors
-/// is therefore the last member that does not sort after that path.
-struct Subtrees<'a>(Vec<&'a Path>);
-
-impl<'a> Subtrees<'a> {
-    fn new(dirs: impl IntoIterator<Item = &'a Path>) -> Self {
-        let mut sorted: Vec<&Path> = dirs.into_iter().collect();
-        sorted.sort_unstable();
-        let mut roots: Vec<&Path> = Vec::with_capacity(sorted.len());
-        for dir in sorted {
-            if !roots.last().is_some_and(|root| dir.starts_with(root)) {
-                roots.push(dir);
-            }
-        }
-        Self(roots)
-    }
-
-    /// Whether `path` is one of the directories or below one.
-    fn contains(&self, path: &Path) -> bool {
-        let after = self.0.partition_point(|root| *root <= path);
-        after > 0 && path.starts_with(self.0[after - 1])
-    }
 }
 
 /// How long [`GitignoreStack::cached`] reuses the repository lookup of a directory.

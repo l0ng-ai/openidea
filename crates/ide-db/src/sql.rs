@@ -272,6 +272,8 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
 /// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
 /// SQL Server: `filegroup, partition scheme (column), the lowest and the highest data compression
 /// of the partitions`, which differ when the partitions do; no row for a memory-optimized table.
+/// Oracle: `tablespace, partition key, Y for a temporary table, pctfree, initrans, data compression`,
+/// a view and a table that can't be moved with only their comment.
 pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -312,9 +314,27 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
              WHERE s.name = {s} AND t.name = {t} GROUP BY ds.type, ds.name, c.name"
         )),
+        // An index-organized, clustered or external table has no segment of its own to move.
+        DbDriver::Oracle => Some(format!(
+            "SELECT t.tablespace_name, (SELECT p.partitioning_type || ' (' || \
+               (SELECT LISTAGG(k.column_name, ', ') WITHIN GROUP (ORDER BY k.column_position) \
+                FROM all_part_key_columns k WHERE k.owner = p.owner AND k.name = p.table_name \
+                AND TRIM(k.object_type) = 'TABLE') || ')' \
+               FROM all_part_tables p WHERE p.owner = c.owner AND p.table_name = c.table_name), \
+             t.temporary, t.pct_free, t.ini_trans, \
+             CASE t.compression WHEN 'ENABLED' THEN LOWER(t.compress_for) ELSE 'none' END, c.comments \
+             FROM all_tab_comments c LEFT JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name \
+             AND t.iot_type IS NULL AND t.cluster_name IS NULL AND NOT EXISTS (SELECT 1 FROM all_external_tables e \
+               WHERE e.owner = t.owner AND e.table_name = t.table_name) \
+             WHERE c.owner = {s} AND c.table_name = {t}"
+        )),
         _ => None,
     }
 }
+
+/// The tablespaces an Oracle user can put a table in.
+pub const ORACLE_TABLESPACES: &str =
+    "SELECT tablespace_name FROM user_tablespaces WHERE contents = 'PERMANENT' ORDER BY tablespace_name";
 
 /// MySQL's `create_options` (`max_rows=10 COMPRESSION="zlib" partitioned`, MariaDB's
 /// `` `page_compressed`='1' ``) as `(name, value)`: names in lower case, values without quotes,
@@ -1189,7 +1209,7 @@ pub fn package_ddl(driver: DbDriver, schema: &str, name: &str, body: bool) -> Op
     match driver {
         DbDriver::Oracle => Some(format!(
             "SELECT DBMS_METADATA.GET_DDL('{}', {}, {}) FROM DUAL",
-            if body { "PACKAGE_BODY" } else { "PACKAGE" },
+            if body { "PACKAGE_BODY" } else { "PACKAGE_SPEC" },
             quote_literal(driver, name),
             quote_literal(driver, schema)
         )),
@@ -1866,7 +1886,7 @@ mod tests {
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", false)
                 .unwrap()
-                .contains("DBMS_METADATA.GET_DDL('PACKAGE', 'pkg', 'hr')")
+                .contains("DBMS_METADATA.GET_DDL('PACKAGE_SPEC', 'pkg', 'hr')")
         );
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", true)

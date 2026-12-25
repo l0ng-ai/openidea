@@ -108,11 +108,18 @@ export function columnReference(
 const exists = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "snowflake" || (o.kind !== "index" && o.kind !== "trigger");
 
-export const canRename = (driver: DbDriver, o: DbObjectRef) =>
+/** The schema of the Oracle user a data source's `user` names: `scott` is `SCOTT`, `"scott"` stays. */
+const oracleSchema = (user: string) => {
+  const name = user.trim();
+  return /^".+"$/.test(name) ? name.slice(1, -1) : name.toUpperCase();
+};
+
+/** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
+export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&
   (o.kind === "table" ||
     o.kind === "column" ||
-    (o.kind === "view" && driver !== "sqlite") ||
+    (o.kind === "view" && driver !== "sqlite" && (driver !== "oracle" || o.schema === oracleSchema(user))) ||
     (o.kind === "index" && driver === "postgres") ||
     (o.kind === "schema" && (driver === "postgres" || driver === "snowflake")));
 
@@ -137,7 +144,8 @@ export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string 
       // Snowflake resolves an unqualified new name in the session's schema: a rename could move the object.
       if (driver === "snowflake") return `alter view ${q} rename to ${qualifiedName(driver, o.schema, to)};`;
       if (driver === "postgres") return `alter view ${q} rename to ${ident(driver, to)};`;
-      if (driver === "oracle") return `rename ${q} to ${ident(driver, to)};`;
+      // Oracle's RENAME takes no schema.
+      if (driver === "oracle") return `rename ${ident(driver, o.name)} to ${ident(driver, to)};`;
       return `rename table ${q} to ${qualifiedName(driver, o.schema, to)};`;
     default:
       if (driver === "mysql" || driver === "clickhouse")
@@ -853,7 +861,8 @@ export function propertySupport(driver: DbDriver): PropertySupport {
   // SQL Server's only editable property is its data compression, which isn't one of these.
   const pg = driver === "postgres";
   const mysql = driver === "mysql";
-  return { accessMethod: mysql, owner: pg, tablespace: pg || mysql, storageOptions: pg || mysql, persistence: pg };
+  const storage = pg || mysql || driver === "oracle";
+  return { accessMethod: mysql, owner: pg, tablespace: storage, storageOptions: storage, persistence: pg };
 }
 
 /** The table properties Modify Table edits, as its fields show them. */
@@ -863,9 +872,9 @@ export interface TableProperties {
   tablespace: string;
   /** MySQL's row format; empty on the other engines. */
   rowFormat: string;
-  /** SQL Server's data compression, `mixed…` when the partitions differ; empty on the other engines. */
+  /** SQL Server's (`mixed…` when the partitions differ) and Oracle's data compression; empty on the other engines. */
   compression: string;
-  /** `name=value, …`, without the row format and SQL Server's data compression. */
+  /** `name=value, …`, without the row format and data compression. */
   storageOptions: string;
   persistence: DbPersistence | null;
 }
@@ -919,8 +928,9 @@ export function mysqlRowFormats(engine: string, current: string): string[] {
   return [...new Set([current, "default", ...(MYSQL_ROW_FORMATS[engine.toLowerCase()] ?? [])])].filter(Boolean);
 }
 
-/** The data compressions a SQL Server table stored as `original` takes; a columnstore has its own. */
-export function sqlServerCompressions(original: string): string[] {
+/** The data compressions a table stored as `original` takes; SQL Server's columnstore has its own. */
+export function dataCompressions(driver: DbDriver, original: string): string[] {
+  if (driver === "oracle") return [...new Set(["none", "basic", "advanced", original])];
   const all = original.includes("columnstore") ? ["columnstore", "columnstore_archive"] : ["none", "row", "page"];
   return original.startsWith("mixed") ? [original, ...all] : all;
 }
@@ -957,6 +967,31 @@ function mysqlPropertySql(q: string, { original: o, value: v }: PropertyEdits): 
   return changes.length ? [`alter table ${q} ${changes.join(", ")};`] : [];
 }
 
+/** Oracle's defaults: its physical attributes can't be cleared. */
+const ORACLE_OPTION_CLEARED: Record<string, string> = { pctfree: "10", initrans: "1" };
+
+/** Oracle's property changes as one statement: a tablespace or compression change moves the table. */
+function oraclePropertySql(q: string, { original: o, value: v }: PropertyEdits): string[] {
+  const options = (text: string) => new Map([...parseStorageOptions(text)].map(([k, x]) => [k.toLowerCase(), x]));
+  const before = options(o.storageOptions);
+  const after = options(v.storageOptions);
+  for (const [k, x] of Object.entries(ORACLE_OPTION_CLEARED)) if (before.has(k) && !after.has(k)) after.set(k, x);
+  const compresses = v.compression !== o.compression;
+  // A move to basic compression sets a `pctfree` it doesn't name to 0.
+  const named = (k: string) => compresses && v.compression === "basic" && k === "pctfree";
+  const attributes = [...after]
+    .filter(([k, x]) => before.get(k) !== x || named(k))
+    .map(([k, x]) => `${k} ${optionValue(x)}`);
+  const tablespace = v.tablespace !== o.tablespace ? [`tablespace ${ident("oracle", v.tablespace)}`] : [];
+  const compression = compresses
+    ? [v.compression === "none" ? "nocompress" : `row store compress ${v.compression}`]
+    : [];
+  if (!tablespace.length && !compression.length)
+    return attributes.length ? [`alter table ${q} ${attributes.join(" ")};`] : [];
+  // Without `update indexes` the move leaves every index of the table unusable.
+  return [`alter table ${q} move ${[...tablespace, ...attributes, ...compression].join(" ")} update indexes;`];
+}
+
 /** The table's properties as the dialog started (`original`) and as edited. */
 export interface PropertyEdits {
   original: TableProperties;
@@ -976,6 +1011,7 @@ function propertySql(
   const s = propertySupport(driver);
   const q = qualifiedName(driver, schema, table);
   if (driver === "mysql") return { storage: mysqlPropertySql(q, { original: o, value: v }), owner: () => [] };
+  if (driver === "oracle") return { storage: oraclePropertySql(q, { original: o, value: v }), owner: () => [] };
   if (driver === "sqlServer") {
     const changed = v.compression && v.compression !== o.compression;
     // Without a partition number the rebuild covers every partition.

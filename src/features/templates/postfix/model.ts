@@ -10,6 +10,7 @@ import type { TemplateVariable } from "../live/model";
 import { charAround } from "@/platform/codePoints";
 import { suggestVariableName } from "../editorContext";
 import { goErrorReturn } from "./goErrors";
+import { phpCandidates } from "./phpExpressions";
 
 /** Value kinds an expression can be classified as locally, for `expressionTypes` filters. */
 export const POSTFIX_EXPRESSION_TYPES = [
@@ -798,6 +799,88 @@ const cpp = set("cpp", CPP_LANGS, [
   { key: "co_return", description: "co_return expr;", body: "co_return $EXPR$;$END$", statement: true },
 ]);
 
+/** Loops share the function's variables: a nested one can't reuse the outer one's. */
+const PHP_ITEM: TemplateVariable = {
+  name: "ITEM",
+  expression: 'unusedVariable("item", "child")',
+  defaultValue: '"item"',
+};
+
+/** `$` is written `$$` in a template body. */
+const php = set(
+  "php",
+  ["php"],
+  [
+    { key: "if", description: "if (expr)", body: "if ($EXPR$) {\n\t$END$\n}", statement: true },
+    { key: "else", description: "if (!expr)", body: "if (!$EXPR$) {\n\t$END$\n}", statement: true, wrapCompound: true },
+    { key: "not", description: "!expr", body: "!$EXPR$$END$", wrapCompound: true },
+    ...["nn", "notnull"].map((key) => ({
+      key,
+      description: "if (expr !== null)",
+      body: "if ($EXPR$ !== null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+    })),
+    {
+      key: "null",
+      description: "if (expr === null)",
+      body: "if ($EXPR$ === null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+    },
+    // `isset()` takes only variables, their members and elements; constants have no kind.
+    { key: "isset", description: "isset(expr)", body: "isset($EXPR$)$END$", expressionTypes: ["identifier", "member"] },
+    { key: "empty", description: "empty(expr)", body: "empty($EXPR$)$END$" },
+    {
+      key: "var",
+      description: "$name = expr;",
+      body: "$$$NAME$ = $EXPR$;$END$",
+      statement: true,
+      variables: [NAME],
+      // `=` binds tighter than these.
+      values: (expression): Record<string, string> =>
+        /\s(?:and|or|xor)\s/i.test(expression) ? { EXPR: `(${expression})` } : {},
+    },
+    { key: "return", description: "return expr;", body: "return $EXPR$;$END$", statement: true },
+    { key: "echo", description: "echo expr;", body: "echo $EXPR$;$END$", statement: true },
+    { key: "var_dump", description: "var_dump(expr);", body: "var_dump($EXPR$);$END$", statement: true },
+    {
+      key: "foreach",
+      description: "foreach (expr as $item)",
+      body: "foreach ($EXPR$ as $$$ITEM$) {\n\t$END$\n}",
+      statement: true,
+      variables: [PHP_ITEM],
+    },
+    {
+      key: "forek",
+      description: "foreach (expr as $key => $item)",
+      body: "foreach ($EXPR$ as $$$KEY$ => $$$ITEM$) {\n\t$END$\n}",
+      statement: true,
+      variables: [{ name: "KEY", expression: 'unusedVariable("key", "childKey")', defaultValue: '"key"' }, PHP_ITEM],
+    },
+    {
+      key: "fori",
+      description: "for ($i = 0; $i < expr; $i++)",
+      body: "for ($$$I$ = 0; $$$I$ < $EXPR$; $$$I$++) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+      variables: [{ name: "I", expression: 'unusedVariable("i", "j", "k")', defaultValue: '"i"' }],
+    },
+    { key: "while", description: "while (expr)", body: "while ($EXPR$) {\n\t$END$\n}", statement: true },
+    { key: "switch", description: "switch (expr)", body: "switch ($EXPR$) {\n\t$END$\n}", statement: true },
+    { key: "match", description: "match (expr)", body: "match ($EXPR$) {\n\t$END$\n}" },
+    { key: "count", description: "count(expr)", body: "count($EXPR$)$END$" },
+    { key: "par", description: "(expr)", body: "($EXPR$)$END$" },
+    {
+      key: "try",
+      description: "try { expr } catch",
+      body: "try {\n\t$EXPR$;$END$\n} catch (\\Exception $$e) {\n\tthrow $$e;\n}",
+      statement: true,
+    },
+    { key: "throw", description: "throw expr;", body: "throw $EXPR$;$END$", statement: true },
+  ],
+);
+
 export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...tsLike,
   ...rust,
@@ -809,6 +892,7 @@ export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...csharp,
   ...c,
   ...cpp,
+  ...php,
 ];
 
 export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] }> = [
@@ -822,6 +906,7 @@ export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] 
   { id: "cs", title: "C#", langs: ["csharp"] },
   { id: "c", title: "C", langs: C_ONLY_LANGS },
   { id: "cpp", title: "C++", langs: CPP_LANGS },
+  { id: "php", title: "PHP", langs: ["php"] },
 ];
 
 /** The user-editable fields of a postfix template. */
@@ -1534,6 +1619,11 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   if (dot <= line.from - 1 || state.sliceDoc(dot, dot + 1) !== ".") return null;
   if (state.sliceDoc(dot - 1, dot) === ".") return null;
 
+  if (language === "php") {
+    const candidates = phpCandidates(state, dot);
+    return candidates.length ? { dot, end: pos, key, candidates } : null;
+  }
+
   const windowFrom = Math.max(0, dot - 4000);
   const text = state.sliceDoc(windowFrom, dot);
   const start = windowFrom + scanExpressionStart(text, text.length, language);
@@ -1590,7 +1680,7 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
 }
 
 /** `a + b` → needs parentheses for prefix templates. */
-export function isCompound(expr: string): boolean {
+export function isCompound(expr: string, language = ""): boolean {
   let depth = 0;
   for (let i = 0; i < expr.length; i++) {
     const c = expr[i]!;
@@ -1603,6 +1693,8 @@ export function isCompound(expr: string): boolean {
       depth--;
       // `(Type)x`
       if (c === ")" && depth === 0 && /[\w"']/.test(expr[i + 1] ?? "")) return true;
+    } else if (language === "php" && depth === 0 && c === "." && !/\d/.test(expr[i + 1] ?? "")) {
+      return true;
     } else if (
       depth === 0 &&
       /[\s+\-*/%<>=&|^?:,]/.test(c) &&
@@ -1610,7 +1702,7 @@ export function isCompound(expr: string): boolean {
       !(c === ":" && expr[i - 1] === ":") &&
       !(c === "-" && expr[i + 1] === ">") &&
       !(c === ">" && expr[i - 1] === "-") &&
-      !(c === "?" && (expr[i + 1] === "." || expr[i + 1] === "["))
+      !(c === "?" && (expr[i + 1] === "." || expr[i + 1] === "[" || expr.startsWith("->", i + 1)))
     )
       return true;
   }
@@ -1633,8 +1725,8 @@ export function bindsLooserThanComparison(expr: string): boolean {
 }
 
 /** Whether `expr` goes into the template's body in parentheses. */
-export function needsParentheses(t: PostfixTemplate, expr: string): boolean {
-  return t.wrapCompound === "loose" ? bindsLooserThanComparison(expr) : !!t.wrapCompound && isCompound(expr);
+export function needsParentheses(t: PostfixTemplate, expr: string, language = ""): boolean {
+  return t.wrapCompound === "loose" ? bindsLooserThanComparison(expr) : !!t.wrapCompound && isCompound(expr, language);
 }
 
 /**

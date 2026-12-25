@@ -88,7 +88,7 @@ test("follows the reloaded history through layout changes after reopening a proj
       (await import(trustPath)).provideProjectTrustPrompt(async () => true);
       commands.closeProject = async () => {};
       commands.openProject = async () => ({ status: "ok", data: initial });
-      commands.agentEntries = async () => ({ status: "ok", data: entries });
+      commands.agentConversation = async () => ({ status: "ok", data: { entries, images: [] } });
 
       await project.closeProject();
       await project.openProject(initial.root);

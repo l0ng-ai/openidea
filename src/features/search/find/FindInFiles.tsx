@@ -12,6 +12,7 @@ import {
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
 import { disambiguateTitles } from "@/editor/core/model/tabTitles";
+import { ResultLine, currentRange, useResultEdits } from "@/editor/resultPositions";
 import { useFormFactor } from "@/platform/formFactor";
 import { executeAction } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
@@ -72,7 +73,7 @@ import {
   type Usage,
 } from "./replaceFlow";
 import { SINGLE_FIRST, isRowSelected, selectRow, selectedRows, type RowSelection } from "./rowSelection";
-import { FindSession, IDLE, matchRows, type FindState, type MatchRow } from "./session";
+import { FindSession, IDLE, highlightsOf, matchRows, placeToOpen, type FindState, type MatchRow } from "./session";
 import {
   FIND_POPUP_SPLIT_KEY,
   SEARCH_CONTEXTS,
@@ -160,7 +161,7 @@ function FindInFilesDialog() {
   const [previewVersion, setPreviewVersion] = useState(0);
   // OpenIDEA's Replace › Preview: the preview shows the replacement as a diff.
   const [previewMode, setPreviewMode] = useState(false);
-  const [diffPreview, setDiffPreview] = useState<{ key: string; lines: PreviewLine[] } | null>(null);
+  const [diffPreview, setDiffPreview] = useState<{ key: string; lines: PreviewLine[]; line: number } | null>(null);
   const [initialSize] = useState(loadFindPopupSize);
   const [marks, setMarks] = useState<ReplaceMarks>(NO_MARKS);
   const [running, setRunning] = useState<ReplaceRun | null>(null);
@@ -292,11 +293,7 @@ function FindInFilesDialog() {
   // A very long line has several results. Once one is replaced, the others go by position: the
   // text they show may include it.
   const changedLines = useMemo(() => new Set([...marks.done].map((k) => k.slice(0, k.lastIndexOf(":")))), [marks.done]);
-  const resultsOf = (path: string): FileMatches | undefined => {
-    const file = resultsByPath.get(path);
-    if (!file || !changedLines.size) return file;
-    return { ...file, matches: file.matches.filter((m) => !changedLines.has(`${path}:${m.line}`)) };
-  };
+  const resultsOf = (path: string): FileMatches | undefined => resultsByPath.get(path);
   // Files that share a name get the parent directory that tells them apart.
   const directories = useMemo(
     () => (workspace ? new Map<string, string>() : disambiguateTitles(state.files.map((f) => f.relPath))),
@@ -307,14 +304,8 @@ function FindInFilesDialog() {
   const previewDirectory = selected?.relPath.includes("/") ? dirname(selected.relPath) : "";
   const previewParentStart = Math.max(0, previewDirectory.lastIndexOf("/"));
   const chosen = useMemo(() => selectedRows(rows, sel), [rows, sel]);
-  const fileHighlights = useMemo(() => {
-    if (stale || !selected) return [];
-    const f = state.files.find((x) => x.path === selected.path);
-    return (f?.matches ?? []).map((m) => ({
-      line: m.line,
-      ranges: m.ranges.map(([a, b]) => [a + m.textOffset, b + m.textOffset] as [number, number]),
-    }));
-  }, [stale, selected, state.files]);
+  const highlightsNow = () => highlightsOf(stale || !selected ? undefined : resultsOf(selected.path));
+  const fileHighlights = useMemo(() => highlightsNow(), [stale, selected, state.files]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => {
     rememberFindString("find", s.pattern);
@@ -341,7 +332,7 @@ function FindInFilesDialog() {
   /** Opens a result; a pinned popup stays open (IDEA's pin). */
   const openRow = (row: MatchRow | undefined, side = false) => {
     if (!row) return;
-    const pos = { line: row.line, col: row.col, endLine: row.line, endCol: row.endCol };
+    const pos = placeToOpen(row.place);
     if (pinned) {
       rememberFindString("find", s.pattern);
       void openLocation(row.path, pos, { side, focus: false });
@@ -405,12 +396,15 @@ function FindInFilesDialog() {
   /** Replaces `usages` in the backend, then marks them done (IDEA's Replace / Replace All). */
   const replaceUsages = async (usages: Usage[], allInScope = false): Promise<ReplaceMarks | null> => {
     if (!query || !canReplace() || !usages.length || running || searchAgainFirst()) return null;
+    const targets = () =>
+      allInScope ? skipTargets(marks, resultsOf) : replaceTargets(usages, resultsOf, changedLines);
     const run = startReplace(
       {
         query,
         replacement: s.replacement,
         preserveCase: s.preserveCase,
-        targets: allInScope ? skipTargets(marks) : replaceTargets(usages, resultsOf),
+        targets: targets(),
+        retarget: targets,
         allInScope,
       },
       { onProgress: setProgress },
@@ -478,6 +472,7 @@ function FindInFilesDialog() {
     if (done) close();
   };
 
+  const selectedEdits = useResultEdits(selected?.path ?? "");
   const diffPreviewKey = JSON.stringify([
     selected?.key,
     queryKey,
@@ -485,6 +480,7 @@ function FindInFilesDialog() {
     s.preserveCase,
     rerun,
     previewVersion,
+    selectedEdits,
   ]);
   useEffect(() => {
     if (!query || stale || !previewMode || !s.replace || !selected) return;
@@ -492,8 +488,9 @@ function FindInFilesDialog() {
     const key = diffPreviewKey;
     const usages = pendingUsages([selected], marks);
     const t = setTimeout(() => {
-      loadReplacePreview(query, s.replacement, s.preserveCase, selected.path, usages, resultsOf).then(
-        (p) => alive && setDiffPreview({ key, lines: replacePreviewLines(p.before, p.edits) }),
+      const { line } = currentRange(selected.place);
+      loadReplacePreview(query, s.replacement, s.preserveCase, selected.path, usages, resultsOf, changedLines).then(
+        (p) => alive && setDiffPreview({ key, lines: replacePreviewLines(p.before, p.edits), line }),
         () => alive && setDiffPreview(null),
       );
     }, 80);
@@ -717,7 +714,9 @@ function FindInFilesDialog() {
                     <span className={styles.rowDirectory}> {directories.get(r.relPath)}</span>
                   )}
                 </span>{" "}
-                <span className={styles.rowLine}>{r.line + 1}</span>
+                <span className={styles.rowLine}>
+                  <ResultLine path={r.path} result={r.place} />
+                </span>
               </span>
             </>
           );
@@ -1015,13 +1014,17 @@ function FindInFilesDialog() {
                   {!stale && previewMode && s.replace && selected && !replacementError && !isOutdated(state.files) ? (
                     <ReplaceDiffPreview
                       lines={diffPreview?.key === diffPreviewKey ? diffPreview.lines : null}
-                      line={selected.line}
+                      line={diffPreview?.line ?? selected.line}
                     />
                   ) : (
                     <CodePreview
                       path={selected?.path ?? null}
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
+                      locate={() => ({
+                        line: selected ? currentRange(selected.place).line : 0,
+                        highlights: highlightsNow(),
+                      })}
                       findInFiles
                       version={previewVersion}
                       findScope={resultsRef}

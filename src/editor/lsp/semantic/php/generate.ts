@@ -172,45 +172,57 @@ const MAGIC_METHODS: readonly MagicMethod[] = [
 const magicBlock = (m: MagicMethod): Block =>
   method(`public ${m.static ? "static " : ""}function ${m.name}${m.signature}`, m.body);
 
-/** What a class that already has the method makes of a duplicate: nothing to offer. */
-const free = (cls: PhpClass, names: readonly string[]) => names.every((n) => !cls.methods.has(n.toLowerCase()));
+/** Cut short by the end of the text, or by syntax the grammar does not know (`private(set)`). */
+function unfinished(member: SyntaxNode): boolean {
+  let node: SyntaxNode | null = member;
+  while (node && !node.type.isError) node = node.lastChild;
+  return !!node;
+}
 
 /**
  * Inserts `blocks` into the body of `cls`: after its last member, or with `beforeMethods` after
  * the last member that precedes its first method and that method's comments (the constructor goes
- * with the properties).
+ * with the properties). What follows on the same line moves to a line of its own.
  */
 function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[], beforeMethods = false) {
   const doc = view.state.doc;
   const unit = view.state.facet(indentUnit) || "    ";
-  const classLine = doc.lineAt(cls.node.from);
-  const classIndent = /^\s*/.exec(classLine.text)![0];
+  const classIndent = /^\s*/.exec(doc.lineAt(cls.node.from).text)![0];
+  const lineBefore = (pos: number) => doc.sliceString(doc.lineAt(pos).from, pos);
+  const lineAfter = (pos: number) => doc.sliceString(pos, doc.lineAt(pos).to);
   const members: SyntaxNode[] = [];
   for (let m = cls.body.firstChild; m; m = m.nextSibling) if (m.name !== "{" && m.name !== "}") members.push(m);
-  const firstMember = members[0];
-  const indent = firstMember ? /^\s*/.exec(doc.lineAt(firstMember.from).text)![0] : classIndent + unit;
+  const ownLine = members.find((m) => !m.type.isError && !lineBefore(m.from).trim());
+  const indent = ownLine ? lineBefore(ownLine.from) : classIndent + unit;
   const text = blocks.map((b) => b(indent, unit)).join("\n\n");
-  const firstMethod = beforeMethods ? members.find((m) => m.name === "MethodDeclaration") : undefined;
-  const before = members.filter((m) => !firstMethod || m.to <= firstMethod.from);
-  // A comment behind a property on its line belongs to that property.
-  while (firstMethod && before.length) {
-    const comment = before[before.length - 1]!;
-    const line = doc.lineAt(comment.from);
-    if (!comment.name.endsWith("Comment") || doc.sliceString(line.from, comment.from).trim()) break;
-    before.pop();
+  const firstMethod = beforeMethods ? members.findIndex((m) => m.name === "MethodDeclaration") : -1;
+  let count = firstMethod < 0 ? members.length : firstMethod;
+  for (; count; count--) {
+    const m = members[count - 1]!;
+    // The `;` in `function f() {};` is an error too, but stays with the method.
+    if (unfinished(m) && doc.sliceString(m.from, m.to) !== ";") continue;
+    const below = members[count];
+    if (!below || !m.name.endsWith("Comment")) break;
+    // A comment that ends the line of a member belongs to it, unless it is the docblock of what the next line starts.
+    const docblock =
+      doc.sliceString(m.from, m.from + 3) === "/**" &&
+      !below.name.endsWith("Comment") &&
+      doc.lineAt(below.from).number === doc.lineAt(m.to).number + 1;
+    if (!docblock && lineBefore(m.from).trim() && !lineAfter(m.to).trim()) break;
   }
-  const last = before[before.length - 1];
-  const open = cls.body.firstChild!;
-  let change: { from: number; to?: number; insert: string };
-  if (last) change = { from: last.to, insert: `\n\n${text}` };
-  else {
-    const close = cls.body.lastChild!;
-    const sameLine = !doc.sliceString(open.to, close.from).includes("\n");
-    change = sameLine
-      ? { from: open.to, to: close.from, insert: `\n${text}\n${classIndent}` }
-      : { from: open.to, insert: `\n${text}${members.length ? "\n" : ""}` };
-  }
-  view.dispatch({ changes: change, userEvent: "input.complete", scrollIntoView: true });
+  const last = members[count - 1];
+  const from = last?.to ?? cls.body.firstChild!.to;
+  const rest = lineAfter(from);
+  const next = rest.trimStart();
+  const close = cls.body.getChild("}");
+  const to = next ? from + rest.length - next.length : from;
+  let after = !last && members.length ? "\n" : "";
+  if (next) after = to === close?.from ? `\n${classIndent}` : `\n\n${indent}`;
+  view.dispatch({
+    changes: { from, to, insert: `${last ? "\n\n" : "\n"}${text}${after}` },
+    userEvent: "input.complete",
+    scrollIntoView: true,
+  });
 }
 
 const detail = (p: PhpProperty) => (p.type ? `: ${p.type}` : undefined);
@@ -276,9 +288,16 @@ async function generateAccessors(view: EditorView, getters: boolean, setters: bo
         : "Choose Properties to Generate Setters For";
   const chosen = await chooseProperties(view, cls, title, candidates);
   if (!chosen?.length || !unchanged(view, text)) return;
+  // `$first_name` and `$firstName` share their accessors: both go to the first, even if it is readonly and has no setter.
+  const taken = new Set(cls.methods);
+  const add = (name: string, block: Block, wanted: boolean) => {
+    const free = !taken.has(name.toLowerCase());
+    taken.add(name.toLowerCase());
+    return free && wanted ? [block] : [];
+  };
   const blocks = chosen.flatMap((p) => [
-    ...(getters && free(cls, [getterName(p)]) ? [getterBlock(p)] : []),
-    ...(setters && !p.readonly && free(cls, [setterName(p)]) ? [setterBlock(p)] : []),
+    ...add(getterName(p), getterBlock(p), getters),
+    ...add(setterName(p), setterBlock(p), setters && !p.readonly),
   ]);
   insertBlocks(view, cls, blocks);
 }
@@ -291,7 +310,7 @@ export const generatePhpGettersAndSetters = (view: EditorView) => generateAccess
 export async function implementPhpMagicMethods(view: EditorView): Promise<void> {
   const cls = phpClassAt(view);
   if (!cls) return;
-  const candidates = MAGIC_METHODS.filter((m) => free(cls, [m.name]));
+  const candidates = MAGIC_METHODS.filter((m) => !cls.methods.has(m.name.toLowerCase()));
   if (!candidates.length) return showHint(view, "The class already defines every magic method");
   const text = view.state.doc.toString();
   const ids = await chooseMembers(view, {

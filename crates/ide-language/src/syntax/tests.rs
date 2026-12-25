@@ -84,6 +84,20 @@ fn builtin_outline_covers_shaderlab_and_hlsl() {
 }
 
 #[test]
+fn a_deeply_nested_file_has_an_outline_of_limited_depth() {
+    fn measure(items: &[OutlineItem]) -> (usize, usize) {
+        items
+            .iter()
+            .map(|i| measure(&i.children))
+            .fold((0, 0), |(count, depth), (n, d)| (count + n + 1, depth.max(d + 1)))
+    }
+    let nested = 3000;
+    let text = format!("{}{}", "mod a {\n".repeat(nested), "}\n".repeat(nested));
+    let (count, depth) = measure(&syntax().outline(&lang("rust"), &text));
+    assert_eq!((count, depth), (nested, 200));
+}
+
+#[test]
 fn builtin_outline_covers_ui_toolkit() {
     check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
     check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");

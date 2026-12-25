@@ -44,6 +44,7 @@ import {
   createDatabaseSql,
   createSchemaSql,
   commentsSupported,
+  dataCompressions,
   createTableCommentSql,
   createTableKeySql,
   createTableSql,
@@ -58,7 +59,6 @@ import {
   keyName,
   keySupport,
   propertySupport,
-  sqlServerCompressions,
   referenceableColumns,
   referentialActionSql,
   referentialActions,
@@ -1742,7 +1742,7 @@ const PERSISTENCE: Record<DbPersistence, string> = {
 /**
  * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
  * persistence the engine reports, and its access method or MySQL engine (editable per
- * `propertySupport`); SQL Server's data compression; its partition key read-only.
+ * `propertySupport`); SQL Server's and Oracle's data compression; its partition key read-only.
  */
 function PropertiesPanel({
   driver,
@@ -1803,12 +1803,21 @@ function PropertiesPanel({
           <label className={styles.formLabel} htmlFor="db-table-tablespace">
             {driver === "sqlServer" ? <T>Filegroup</T> : <T>Tablespace</T>}
           </label>
-          <Input
-            id="db-table-tablespace"
-            value={value.tablespace}
-            disabled={!support.tablespace}
-            onChange={(e) => onChange({ tablespace: e.target.value })}
-          />
+          {details?.tablespaces ? (
+            <Select
+              id="db-table-tablespace"
+              value={value.tablespace}
+              options={[...new Set([...details.tablespaces, value.tablespace])].map((t) => ({ value: t, label: t }))}
+              onChange={(tablespace) => onChange({ tablespace })}
+            />
+          ) : (
+            <Input
+              id="db-table-tablespace"
+              value={value.tablespace}
+              disabled={!support.tablespace}
+              onChange={(e) => onChange({ tablespace: e.target.value })}
+            />
+          )}
         </>
       )}
       {reported(details?.persistence) && (
@@ -1846,7 +1855,10 @@ function PropertiesPanel({
           <Select
             id="db-table-compression"
             value={value.compression}
-            options={sqlServerCompressions(tablePropertiesOf(details).compression).map((c) => ({ value: c, label: c }))}
+            options={dataCompressions(driver, tablePropertiesOf(details).compression).map((c) => ({
+              value: c,
+              label: c,
+            }))}
             onChange={(compression) => onChange({ compression })}
           />
         </>
@@ -1860,7 +1872,11 @@ function PropertiesPanel({
             id="db-table-options"
             mono
             placeholder={
-              driver === "mysql" ? "key_block_size=8, stats_persistent=1" : "fillfactor=70, autovacuum_enabled=false"
+              driver === "mysql"
+                ? "key_block_size=8, stats_persistent=1"
+                : driver === "oracle"
+                  ? "pctfree=10, initrans=2"
+                  : "fillfactor=70, autovacuum_enabled=false"
             }
             value={value.storageOptions}
             disabled={!support.storageOptions}

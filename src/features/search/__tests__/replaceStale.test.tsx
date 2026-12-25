@@ -146,9 +146,8 @@ const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
 const { FindToolWindow } = await import("../find/FindToolWindow");
 const { hideFindPopup, runFindPopupCommand, showFindPopup, useFindPopup } = await import("../find/store");
-const { disposeFindWindow, openInFindWindow, rerunActiveFindTab, useFindViewOptions } =
+const { disposeFindWindow, openInFindWindow, rerunActiveFindTab, useFindViewOptions, useFindMarks } =
   await import("../find/windowStore");
-const { useFindMarks } = await import("../find/findExport");
 const { SEARCH_AGAIN_NOTICE } = await import("../find/replaceFlow");
 
 const PATH = "/p/a.txt";

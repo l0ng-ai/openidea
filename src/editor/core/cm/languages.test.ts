@@ -1,14 +1,23 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
+import {
+  LanguageDescription,
+  ensureSyntaxTree,
+  foldable,
+  highlightingFor,
+  indentUnit,
+  syntaxHighlighting,
+  type Language,
+} from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { IndentContext, getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
 import { registerLanguageMode } from "@/editor/api";
 import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
-import { logWarning, rustMacro, rustSelf } from "./highlight";
+import { completedSyntaxState } from "@/test/syntax";
+import { logWarning, openideaHighlightStyle, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
 describe("language modes", () => {
@@ -1105,6 +1114,42 @@ describe("language modes", () => {
       ["new", "builtin"],
       ["int", "type"],
     ]);
+  });
+
+  it("colours Go nil, true and false with the keyword colour, not identifiers", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = [
+      "package main",
+      "var Nothing = nil",
+      "func f() {",
+      "  x := nil",
+      "  y := true",
+      "  z := false",
+      "  println(x, y, z, Nothing)",
+      "}",
+      "",
+    ].join("\n");
+    const view = new EditorView({
+      parent: document.body,
+      state: completedSyntaxState(
+        EditorState.create({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
+      ),
+    });
+    try {
+      const literal = highlightingFor(view.state, [t.null])!;
+      const variable = highlightingFor(view.state, [t.variableName])!;
+      expect(literal).toBe(highlightingFor(view.state, [t.bool]));
+      expect(literal).not.toBe(variable);
+      const texts = (cls: string) =>
+        [...view.contentDOM.querySelectorAll(`.${CSS.escape(cls)}`)].map((el) => el.textContent);
+      expect(texts(literal)).toEqual(["nil", "nil", "true", "false"]);
+      const rules = openideaHighlightStyle.module?.getRules() ?? "";
+      const rule = (cls: string) => rules.split("\n").find((line) => line.startsWith(`.${cls} `)) ?? "";
+      expect(rule(literal)).toContain("var(--syn-keyword");
+      expect(rule(variable)).not.toContain("--syn-keyword");
+    } finally {
+      view.destroy();
+    }
   });
 
   it("colours TOML keys as keywords in files, lock files and ```toml code blocks", async () => {

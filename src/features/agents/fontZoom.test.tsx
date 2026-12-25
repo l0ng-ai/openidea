@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
@@ -8,6 +9,7 @@ import { fontZoom as cmFontZoom, resetAllEditorsFontZoom } from "@/editor/core/c
 import type { EditorSlot } from "@/editor/core/model/slot";
 import { executeAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { EditorShownProvider, EditorTabIdProvider } from "@/workbench/contributions";
 import { HomeEditor } from "./HomeEditor";
@@ -52,6 +54,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       const url = imageReads.get(path);
       if (url) return { status: "ok", data: url };
       return { status: "error", error: { kind: "notFound", message: path } };
+    },
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
     },
     agentEntries: async () => ({ status: "ok", data: [] as AgentEntry[] }),
     agentChanges: async () => ({ status: "ok", data: [] }),
@@ -134,6 +139,7 @@ describe("Agent chat font size zoom", () => {
     activeSlot = null;
     disconnect();
     resetAllAgentFontZoom();
+    useFormFactor.setState({ formFactor: "desktop", touch: false });
     useProject.setState({ project: null, settings: null });
     useContextKeys.setState({}, true);
   });
@@ -510,6 +516,62 @@ describe("Agent chat font size zoom", () => {
     // Keyboard zoom steps on top of the chosen chat size, not the interface size.
     act(() => stepAgentSurfaceFontZoom("agent:t1", 2));
     expect(session.style.getPropertyValue("--markdown-zoom-scale")).toBe("1.125");
+  });
+
+  it("ignores desktop Agent chat and code font overrides on phones and uses the mobile base size", () => {
+    act(() => {
+      useFormFactor.setState({ formFactor: "phone", touch: true });
+      useProject.setState((s) => ({
+        ...s,
+        settings: {
+          agents: {
+            chatUseUiFont: false,
+            chatFontFamily: "Maple Mono NF CN",
+            chatFontFallback: "PingFang SC",
+            chatFontSize: 24,
+            codeUseDefaultFont: false,
+            codeFontFamily: "Hack",
+            codeFontSize: 20,
+          },
+        } as never,
+      }));
+    });
+    const { container } = render(
+      <EditorShownProvider value={true}>
+        <SessionEditor
+          docked
+          input={{
+            kind: SESSION_KIND,
+            key: sessionKey("t1"),
+            data: { task: "t1" },
+          }}
+        />
+      </EditorShownProvider>,
+    );
+    const session = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(false);
+    expect(session.style.getPropertyValue("--agent-font-ui")).toBe("");
+    expect(session.style.getPropertyValue("--agent-fs-ui")).toBe("");
+    expect(session.style.getPropertyValue("--agent-fs-small")).toBe("");
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("");
+    expect(session.style.getPropertyValue("--fs-small")).toBe("");
+    expect(session.style.getPropertyValue("--fs-tiny")).toBe("");
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("");
+    expect(session.style.getPropertyValue("--agent-font-code")).toBe("");
+    expect(session.style.getPropertyValue("--agent-fs-code")).toBe("");
+    expect(session.style.getPropertyValue("--agent-fs-code-chosen")).toBe("");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("");
+    expect(session.style.getPropertyValue("--lh-code")).toBe("");
+
+    // Any per-surface zoom steps on top of the phone's 15px floor rather than desktop's 24px.
+    act(() => stepAgentSurfaceFontZoom("docked:agent:t1", 3));
+    expect(session.style.getPropertyValue("--markdown-zoom-scale")).toBe("1.2");
+
+    // Switching back to desktop restores the desktop overrides.
+    act(() => useFormFactor.setState({ formFactor: "desktop", touch: false }));
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(true);
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("24px");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("20px");
   });
 
   it("shows the Agent font size indicator using the dedicated chat size, and resets or closes it", async () => {

@@ -160,8 +160,43 @@ export function methodSignature(name: string, detail?: string | null): string {
 /** The signature of an outline method, from its `name` and the `detail` its server sends. */
 export const outlineSignature = (item: OutlineItem): string => methodSignature(item.name, item.detail);
 
-/** The outline node of the type declared at `item` (found by position). */
+/**
+ * Whether the server names `item` but not its place: for a class it decompiles, jdtls answers a
+ * hierarchy with an empty range at the start of the file.
+ */
+export function isUnplaced(item: HierarchyItem): boolean {
+  const { start, end } = item.selectionRange;
+  return item.path.startsWith("jdt:") && !start.line && !start.col && !end.line && !end.col;
+}
+
+/**
+ * The type jdtls names in `item` (`Outer$Inner`, or `p.Outer$Inner` as a method's detail), or null
+ * when the outline lacks it. Its URI can be that of another class of the same source, open in a
+ * tab; only a local class's own file lists it.
+ */
+function typeNamed(outline: readonly OutlineItem[], item: HierarchyItem): OutlineItem | null {
+  const asked = METHODS.has(item.kind) ? item.detail?.split(".").pop() : baseName(item.name);
+  const types: OutlineItem[] = [];
+  const collect = (items: readonly OutlineItem[]) => {
+    for (const i of items) {
+      // jdtls reports an annotation type as a property.
+      if (TYPES.has(i.kind) || i.kind === "property") types.push(i);
+      collect(i.children);
+    }
+  };
+  collect(outline);
+  // By extent: jdtls lists the nested types of a decompiled class beside it, not below it.
+  const binaryName = (type: OutlineItem) =>
+    types
+      .filter((t) => inside(t, type.selection_range.start))
+      .map((t) => baseName(t.name))
+      .join("$");
+  return types.find((t) => binaryName(t) === asked) ?? null;
+}
+
+/** The outline node of the type declared at `item` (found by position, or by name when the server gives none). */
 export function typeOf(outline: readonly OutlineItem[], item: HierarchyItem): OutlineItem | null {
+  if (isUnplaced(item)) return typeNamed(outline, item);
   const at = item.selectionRange.start;
   const find = (items: readonly OutlineItem[]): OutlineItem | null => {
     for (const i of items) {
@@ -174,6 +209,19 @@ export function typeOf(outline: readonly OutlineItem[], item: HierarchyItem): Ou
   return find(outline);
 }
 
+/** `signature` with the simple names of its types: a decompiled class has `put(Map.Entry)` where the server names `put(Entry)`. */
+export const simpleTypeNames = (signature: string) => signature.replace(/[\p{L}\p{N}_$]+\.(?!\.)/gu, "");
+
+/** Those of `methods`, declared by the type at `item`, with the signature `name`. */
+function withSignature(methods: OutlineItem[], item: HierarchyItem, name: string): OutlineItem[] {
+  const asked = methodSignature(name);
+  const exact = methods.filter((m) => outlineSignature(m) === asked);
+  if (exact.length || !isUnplaced(item)) return exact;
+  // A decompiled class also has `Map<K,V>` where the server names `Map<K, V>`.
+  const loose = (signature: string) => simpleTypeNames(signature).replace(/\s+/g, "");
+  return methods.filter((m) => loose(outlineSignature(m)) === loose(asked));
+}
+
 /**
  * Methods named `name` directly inside the type declared at `item`: the
  * overload with the same signature when the server names them with one
@@ -183,7 +231,7 @@ export function methodsInType(outline: readonly OutlineItem[], item: HierarchyIt
   const type = typeOf(outline, item);
   const bare = baseName(name);
   const named = type ? type.children.filter((c) => METHODS.has(c.kind) && baseName(c.name) === bare) : [];
-  const exact = named.filter((c) => outlineSignature(c) === methodSignature(name));
+  const exact = withSignature(named, item, name);
   if (exact.length) return exact;
   // Another parameter count is another method: `notify(ServerMetaInfo)` does not override
   // `Object.notify()` (java-analyzer names both `notify` and puts the parameters in `detail`).
@@ -194,6 +242,25 @@ export function methodsInType(outline: readonly OutlineItem[], item: HierarchyIt
     const other = parameterCount(outlineSignature(c));
     return other === null || other === count;
   });
+}
+
+/** `outline`, or none when it takes long: to open an item it only improves the line. */
+export const promptOutline = (outline: Promise<OutlineItem[]>): Promise<OutlineItem[]> =>
+  Promise.race([outline, new Promise<OutlineItem[]>((resolve) => setTimeout(() => resolve([]), 2000))]);
+
+/**
+ * `item` where its class's outline declares it, when the server gave no place: its method, or its
+ * type for one the outline lacks (a record's constructor). Unchanged when neither is found.
+ */
+export async function placeItem(
+  item: HierarchyItem,
+  outlineOf: (path: string) => Promise<readonly OutlineItem[]>,
+): Promise<HierarchyItem> {
+  if (!isUnplaced(item)) return item;
+  const outline = await outlineOf(item.path).catch(() => []);
+  const methods = METHODS.has(item.kind) ? methodsInType(outline, item, item.name) : [];
+  const declared = methods.length === 1 ? methods[0] : typeOf(outline, item);
+  return declared ? { ...item, range: declared.range, selectionRange: declared.selection_range } : item;
 }
 
 /**
@@ -210,7 +277,7 @@ export function overridersInType(
   if (!type) return null;
   const bare = baseName(signatureName);
   const named = type.children.filter((c) => METHODS.has(c.kind) && baseName(c.name) === bare);
-  const exact = named.filter((c) => outlineSignature(c) === methodSignature(signatureName));
+  const exact = withSignature(named, item, signatureName);
   if (named.length === exact.length) return exact;
   // A same-named method with another parameter count is an overload, not an override. One with
   // the same count may still be a generic base method (`save(T)`), which only the server can settle.

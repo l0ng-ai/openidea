@@ -9,6 +9,7 @@ license.workspace = true
 encoding_rs.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
+ide-vfs.workspace = true
 ignore.workspace = true
 notify.workspace = true
 serde.workspace = true
@@ -25,6 +26,9 @@ regex-lite = "0.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -35,6 +35,7 @@ agent_cli_update                             trusted            project_host bin
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
 agent_context_usage                          trusted            project_host bindings async
+agent_conversation                           always             project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
 agent_create_batch                           trusted            project_host bindings async
@@ -257,6 +258,7 @@ db_disconnect                                trusted            project_host bin
 db_drop_database                             trusted            project_host bindings async
 db_dump_info                                 trusted            desktop      bindings async
 db_execute                                   trusted            project_host bindings async
+db_execute_cursor                            trusted            project_host bindings async
 db_execute_file_stream                       trusted            project_host bindings async
 db_execute_stream                            trusted            project_host bindings async
 db_explain                                   trusted            project_host bindings async
@@ -269,6 +271,7 @@ db_jdbc_driver_classes                       trusted            project_host bin
 db_jdbc_drivers                              trusted            project_host bindings sync
 db_object_ddl                                trusted            project_host bindings async
 db_release_console                           trusted            project_host bindings async
+db_release_cursor                            trusted            project_host bindings sync
 db_release_result                            trusted            project_host bindings sync
 db_remove_history                            trusted            project_host bindings async
 db_remove_jdbc_driver                        trusted            project_host bindings sync
@@ -513,12 +516,14 @@ http_environment_file                        trusted            project_host bin
 http_environment_sources                     trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
+http_execute_stream                          trusted            project_host bindings async
 http_from_curl                               trusted            project_host bindings sync
 http_history                                 trusted            project_host bindings async
 http_history_clear                           trusted            project_host bindings async
 http_history_get                             trusted            project_host bindings async
 http_requests                                trusted            project_host bindings sync
 http_run_steps                               trusted            project_host bindings async
+http_save_response                           trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync
@@ -861,6 +866,7 @@ recent_import_jetbrains                      always             desktop      bin
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
 redo_workspace_edit                          always             project_host bindings async
+refactor_copy_files                          always             project_host bindings async
 refactor_file_move_edits                     always             project_host bindings async
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async

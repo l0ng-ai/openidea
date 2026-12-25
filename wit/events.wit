@@ -83,6 +83,11 @@ interface events {
     /// (for example a burst above the bound or a local diagnostics change), in which case
     /// read everything with `problems(None)`. The payload-less `problems-changed` remains
     /// available for plugins that do not opt into paths.
+    /// API 1.26 also delivers `window-focused` (JSON {}) through `other` when a window takes the
+    /// focus, opens or shows another project, and once for the focused window when a plugin
+    /// subscribes. It runs in that window, so `ui.set-window-status-item` writes there. The same
+    /// window taking the focus again, with no other window in between, sends nothing. It
+    /// requires `events`.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
@@ -94,7 +99,8 @@ interface events {
     /// `agent-limits-changed` (an agent provider's usage limits changed or were cleared),
     /// `input-method-changed` (the OS keyboard layout or IME state changed),
     /// `problems-changed` (problems changed; re-read all problems), `problems-changed-paths`
-    /// (problems of named files changed, API 1.26), and
+    /// (problems of named files changed, API 1.26), `window-focused`
+    /// (a window took the focus, API 1.26), and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed` and `input-method-changed`,
@@ -142,7 +148,7 @@ interface events {
     /// another windowless timer), the timer is global: it fires with `client` and
     /// `workspace-root` set to `none` (in SDKs, `invocation.project()` is `none`), even
     /// while a project window is open. Check `workspace-root` (or `invocation.project()`),
-    /// schedule from a window command or event such as `project-opened` for per-project work,
+    /// schedule from a window command or event such as `window-focused` for per-project work,
     /// or handle open projects across the workspace in the callback.
     ///
     /// Scheduling an `id` again replaces it, so the next delay is the plugin's own choice.

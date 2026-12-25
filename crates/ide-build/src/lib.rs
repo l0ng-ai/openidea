@@ -174,6 +174,19 @@ pub fn load_declared_maven(
     })
 }
 
+/// Whether the disk has to be asked if `path`, written in the project's settings, is inside `base`.
+/// A path on another network share is not, and asking makes Windows sign in to its server.
+fn may_be_inside(base: &Path, path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let on_a_drive = || {
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    };
+    path.starts_with(base) || !cfg!(windows) || on_a_drive()
+}
+
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
 /// extra content roots, as IDEA lists module roots beside the project folder.
 /// Reads only the sync's cached projects (no build script), so it is cheap enough for hot paths.
@@ -316,12 +329,16 @@ pub fn android_modules(
 }
 
 /// Source, resource and build folders of the last sbt sync of every linked build,
-/// with the folder of the project reporting each; all absolute.
+/// with the folder of the project reporting each; all absolute. The folder is searched for builds
+/// only when one was synced: every Find in Files asks for them.
 pub fn sbt_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::SbtSettings,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    if !sbt::cache_dir(cache_dir, "").is_dir() {
+        return Vec::new();
+    }
     let reported = sbt::load_linked(root, settings)
         .iter()
         .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
@@ -502,6 +519,20 @@ pub fn affects_build(rel: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_build_on_another_share_is_not_looked_up() {
+        let base = Path::new(r"C:\work\app");
+        for inside in ["api", r"..\app\api", r"D:\api"] {
+            assert!(may_be_inside(base, &base.join(inside)), "{inside}");
+        }
+        for share in [r"\\host\share\api", r"\\?\UNC\host\share\api", "//host/share/api"] {
+            assert!(!may_be_inside(base, &base.join(share)), "{share}");
+        }
+        let share = Path::new(r"\\host\share\app");
+        assert!(may_be_inside(share, &share.join("api")));
+    }
 
     #[test]
     fn external_linked_build_is_indexed_before_sync_and_disappears_when_unlinked() {

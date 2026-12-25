@@ -16,7 +16,8 @@ interface Statement {
   code: string;
 }
 
-const TOKEN =
+/** Strings, comments, `\` at the end of a line, brackets and line breaks. */
+export const PYTHON_TOKEN =
   /("""|''')(?:[^\\"']+|\\[\s\S]|(?!\1)["'])*\1?|(["'])(?:[^\\"'\n]+|\\[\s\S]|(?!\2)["'])*\2?|#.*|\\\n|[([{]|[)\]}]|\n/g;
 /** Starts a statement even below a bracket that isn't closed yet. */
 const NEW_STATEMENT = /^(?:import|from|class|def|async\s+def)\s|^@/;
@@ -38,7 +39,7 @@ function topLevelStatements(lines: readonly string[]): Statement[] {
   const end = () => {
     if (/^\S/.test(code)) out.push({ from, to: line, code });
   };
-  for (const m of text.matchAll(TOKEN)) {
+  for (const m of text.matchAll(PYTHON_TOKEN)) {
     const token = m[0];
     code += text.slice(pos, m.index);
     pos = m.index + token.length;

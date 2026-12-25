@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask } from "@/bindings";
 import {
@@ -28,6 +29,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentCreate: backend.create,
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: backend.entries,
     agentRespond: backend.respond,
     agentCancel: backend.cancel,

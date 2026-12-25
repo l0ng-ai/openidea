@@ -465,6 +465,28 @@ describe("analysis", () => {
     expect(at("create table |").context.kind).not.toBe("table");
   });
 
+  it("does not take a function's FROM for the query's FROM", () => {
+    expect(at("select extract(year from created_at|) y from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select trim(leading 'x' from name|) t from users").context).toEqual({
+      kind: "column",
+      clause: "select",
+    });
+    expect(at("select * from (select id from orders|) x").context).toEqual({ kind: "table", join: false });
+    expect(at("select id from users where id is not distinct from |id", "postgres").context.kind).toBe("column");
+  });
+
+  it("keeps tables in parenthesized joins and data-modifying CTEs", () => {
+    expect(at("select * from (users u join |orders o on o.user_id = u.id)").context).toEqual({
+      kind: "table",
+      join: true,
+    });
+    for (const sql of ["delete from |", "insert into |", "update |"])
+      expect(at(`with x as (${sql}) select 1`, "postgres").context).toEqual({ kind: "table", join: false });
+  });
+
   it("resolves aliases, CTEs, derived tables and enclosing queries", () => {
     const a = at(
       "with recent as (select id, total as amount from orders) select r.| from recent r join users u on u.id = r.id",
@@ -1054,6 +1076,55 @@ describe("resolve", () => {
     expect(problems("select nope from users;")).toEqual(["nope: Unable to resolve column 'nope'"]);
     expect(problems("insert into users (emial) values (1);")).toEqual(["emial: Unable to resolve column 'emial'"]);
     expect(problems("update users set nme = 1;")).toEqual(["nme: Unable to resolve column 'nme'"]);
+    expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
+  });
+
+  it("accepts output aliases defined after CASE…END", () => {
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by grp;")).toEqual([]);
+    const sql = "select id, case when id > 1 then 1 else 2 end grp from users order by grp;";
+    const r = new SqlResolver(sql, "sqlite", model);
+    expect(r.resolveAt(sql.indexOf("grp") + 2)).toBeNull(); // the alias being defined is not a name
+    const use = r.resolveAt(sql.lastIndexOf("grp") + 2)!;
+    expect(use.problem).toBeUndefined();
+    expect(use.symbol).toBeNull();
+    expect(
+      problems("select email, case when id > 1 then 1 else 2 end grp from users group by email having grp > 1;"),
+    ).toEqual([]);
+    expect(problems("select id, case id when 1 then 2 end grp from users order by grp;", "postgres")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 'a' else 'b' end grp from users order by grp;", "mysql")).toEqual(
+      [],
+    );
+    expect(
+      new SqlResolver(
+        "select id, case when id > 1 then 1 end grp from users order by grp;",
+        "duckdb",
+        model,
+      ).problems(),
+    ).toEqual([]);
+    // The AS form and genuinely unresolved names keep their behavior.
+    expect(problems("select id, case when id > 1 then 1 else 2 end as grp from users order by grp;")).toEqual([]);
+    expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by nope;")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
+  it("keeps a function's argument list out of table positions", () => {
+    expect(problems("select extract(year from created_at) y from users order by y;", "postgres")).toEqual([]);
+    expect(problems("select trim(leading 'x' from name) t from users;", "postgres")).toEqual([]);
+    expect(problems("select extract(month from created_at) from users;", "mysql")).toEqual([]);
+    expect(new SqlResolver("from users select extract(year from created_at);", "duckdb", model).problems()).toEqual([]);
+    // A real FROM keeps checking its table, inside and outside function calls.
+    expect(problems("select extract(year from created_at) y from nope;", "postgres")).toEqual([
+      "nope: Unable to resolve table 'nope'",
+    ]);
+    expect(problems("select (select count(*) from users) c from orders;")).toEqual([]);
+  });
+
+  it("accepts output aliases defined without AS", () => {
+    expect(problems("select id n from users order by n;")).toEqual([]);
+    expect(problems('select id "n" from users order by n;')).toEqual([]);
+    expect(problems('select "id" "n" from users order by n;')).toEqual([]);
+    expect(problems("select email, id n from users group by email having n > 1;")).toEqual([]);
   });
 
   it("leaves names alone when it cannot judge them", () => {

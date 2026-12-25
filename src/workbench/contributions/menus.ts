@@ -373,16 +373,21 @@ export function provideVcsScope(fn: typeof vcsScope): () => void {
 // Project view selection, for actions run outside the project view (Find Action,
 // main menu) right after it had focus. Provided by features/project-tree.
 let projectSelection: (() => string[]) | undefined;
+let projectFolders: (() => string[]) | undefined;
 
-export function provideProjectViewSelection(get: () => string[]): () => void {
+export function provideProjectViewSelection(get: () => string[], folders?: () => string[]): () => void {
   projectSelection = get;
+  projectFolders = folders;
   return () => {
-    if (projectSelection === get) projectSelection = undefined;
+    if (projectSelection === get) projectSelection = projectFolders = undefined;
   };
 }
 
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
+
+/** The folders among them. */
+export const projectViewFolders = (): string[] => projectFolders?.() ?? [];
 
 // Project view folders whose contents are shown, for plugins that decorate the tree as it
 // opens (the `project-tree-expanded` event). Provided by features/project-tree.

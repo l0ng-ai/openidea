@@ -331,7 +331,9 @@ const containerTail = (container: string) =>
     .filter(Boolean)
     .pop() ?? container;
 
-const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${line}\u0000${name}`;
+/** A server may add the parameters the index leaves out: `formatMoney()`, `add(int, int)`. */
+const dedupeKey = (path: string, line: number, name: string) =>
+  `${path}\u0000${line}\u0000${name.replace(/\(.*\)$/, "")}`;
 
 /**
  * Index results keep the backend's order; language-server symbols that the

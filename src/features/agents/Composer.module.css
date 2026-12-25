@@ -779,13 +779,6 @@
   font-size: var(--fs-tiny, 11px);
 }
 
-.draft {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--fs-small);
-  color: var(--fg-secondary);
-}
 .phoneModel {
   position: relative;
   display: inline-flex;
