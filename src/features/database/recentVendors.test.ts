@@ -63,12 +63,6 @@ describe("recent data source types", () => {
     expect(labels.filter((label) => label === "PostgreSQL")).toHaveLength(1);
   });
 
-  it("does not offer the type of an existing source that New leaves out", () => {
-    useDatabase.setState({ sources: [{ id: "mongo", name: "Events", driver: "mongodb" }] });
-
-    expect(dataSourceSubmenu().some((item) => "label" in item && item.label === "MongoDB")).toBe(false);
-  });
-
   it("has no recent section while no data source exists", () => {
     expect(dataSourceSubmenu().some((item) => item.kind === "header")).toBe(false);
   });

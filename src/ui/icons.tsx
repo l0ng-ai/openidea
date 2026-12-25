@@ -560,6 +560,7 @@ const ICONS = {
   "db-sqlserver": "openidea/database/sqlserver",
   "db-oracle": "openidea/database/oracle",
   "db-snowflake": "openidea/database/snowflake",
+  "db-mongodb": "openidea/database/mongodb",
   "db-mariadb": "openidea/database/mariadb",
   "db-aurora": "openidea/database/aurora",
   "db-redshift": "openidea/database/redshift",
