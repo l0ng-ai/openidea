@@ -228,6 +228,19 @@ A backslash line continuation inside parentheses, square brackets or braces — 
 
 Reassigning a method's first parameter, such as `self` or `cls`, in the method body is highlighted as a warning. The check covers assignments, augmented and annotated assignments, `for` loop targets including tuple and list targets, and nested `def` and `class` definitions whose name is the first parameter. Assignments inside nested functions are reported for the enclosing method; a class body is a boundary, so assignments directly in a class body are not reported and a method of a nested class is checked against its own first parameter. Module-level code, `@staticmethod` methods, attribute and subscript targets (`self.x = …`, `self[0] = …`) and `with … as self` are not checked, and a first parameter declared as `*args`, `**kwargs`, `*` or `/` leaves nothing to check. No quick fix is offered.
 
+### Redundant parentheses
+
+Parentheses that do not change how an expression is read are reported as a weak warning:
+
+- around a name or literal, as in `(x)`, `(1)` or `("s")` — an integer literal before an attribute, as in `(45).bit_length()`, is left alone;
+- around the condition of an `if`, `elif` or `while` statement, as in `if (x):`;
+- around the value of a `return` or `yield`, as in `return (x)`, and around the tuple of `return (x, x)` or `yield (1, 2)` — one-element tuples such as `return (x,)` and `yield from (…)` are left alone;
+- around an `and` or `or` group whose left and right operands are both parenthesized, as in `((f()) and (g()))`;
+- around nested parentheses, as in `x = (((42)))`;
+- around an empty base class list, as in `class A():`.
+
+Parentheses that span lines, contain comments, surround generator expressions, or surround tuples outside `return` and `yield` are left alone. With the caret on a reported parenthesis, `⌥⏎` / `Alt+Enter` offers **Remove redundant parentheses**. Three options under **Settings › Editor › Inspections** tune the check: **Ignore argument of % operator** skips a literal or name that is an operand of `%`, **Ignore tuples** skips tuples in `return` and `yield`, and **Ignore empty lists of base classes** leaves `class A():` as written. Use `# noinspection PyRedundantParentheses` to suppress it for a statement.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

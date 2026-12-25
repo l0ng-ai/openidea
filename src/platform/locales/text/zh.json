@@ -16233,5 +16233,11 @@
   "assigned variable": "赋值变量",
   "loop object": "循环对象",
   "loop property": "循环属性",
-  "loop counter": "循环计数器"
+  "loop counter": "循环计数器",
+  "Redundant parentheses": "多余的圆括号",
+  "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.": "报告不改变表达式读法的圆括号：名称或字面量外面的圆括号，'if'、'elif' 或 'while' 语句的条件，'return' 或 'yield' 的值，两侧都带圆括号的 'and' 或 'or' 表达式，嵌套的圆括号，以及 'class A():' 这样的空基类列表。跨行、包含注释的圆括号，以及 'return' 和 'yield' 之外的元组外层的圆括号不作报告。按 Alt+Enter 可移除多余的圆括号。选项可跳过作为 '%' 运算数的字面量或名称、'return' 和 'yield' 中的元组，以及空的基类列表。",
+  "Remove redundant parentheses": "移除多余的圆括号",
+  "Ignore argument of % operator": "忽略 % 运算符的参数",
+  "Ignore tuples": "忽略元组",
+  "Ignore empty lists of base classes": "忽略空的基类列表"
 }

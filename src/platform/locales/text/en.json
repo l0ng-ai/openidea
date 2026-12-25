@@ -9488,5 +9488,11 @@
   "assigned variable": "assigned variable",
   "loop object": "loop object",
   "loop property": "loop property",
-  "loop counter": "loop counter"
+  "loop counter": "loop counter",
+  "Redundant parentheses": "Redundant parentheses",
+  "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.": "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.",
+  "Remove redundant parentheses": "Remove redundant parentheses",
+  "Ignore argument of % operator": "Ignore argument of % operator",
+  "Ignore tuples": "Ignore tuples",
+  "Ignore empty lists of base classes": "Ignore empty lists of base classes"
 }
