@@ -172,7 +172,12 @@ export interface RunConfigTypeContribution {
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(
     config: RunConfig,
-    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
+    options?: {
+      mode?: "run" | "debug";
+      report?: (text: string, kind?: "system" | "stderr") => void;
+      /** Aborted when the user stops the run before its process starts. */
+      signal?: AbortSignal;
+    },
   ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the

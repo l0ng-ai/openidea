@@ -124,6 +124,7 @@ describe("inspections tree", () => {
       "HTTP Client",
       "Java",
       "JavaScript",
+      "JavaScript and TypeScript",
       "Markdown",
       "Maven",
       "Other",
@@ -146,6 +147,8 @@ describe("inspections tree", () => {
       "builtin:python-abstract-method",
       "builtin:python-redundant-override",
       "builtin:python-method-may-be-static",
+      "builtin:python-simplify-boolean-check",
+      "builtin:python-assignment-to-loop-or-with-parameter",
       "builtin:python-single-quoted-docstring",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
