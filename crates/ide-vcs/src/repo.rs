@@ -588,7 +588,7 @@ pub(crate) fn mode_at(repo: &gix::Repository, rel: &str, rev: &str) -> IdeResult
 }
 
 /// Prefer the spelling in the revision to a later case-only rename in the index.
-fn revision_entry(
+pub(crate) fn revision_entry(
     repo: &gix::Repository,
     given: &str,
     indexed: &str,

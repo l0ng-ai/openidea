@@ -38,7 +38,7 @@ const queue = (revision: number) =>
 let view: EditorView;
 
 async function open(doc: string, hunks: LineHunk[]) {
-  agentReviewHunks.mockResolvedValue({ revision: 1, pending: false, hunks });
+  agentReviewHunks.mockResolvedValue({ revision: 1, path: PATH, pending: false, text: "", exact: true, hunks });
   view = new EditorView({
     doc,
     extensions: reviewExtension({ doc: 1, path: PATH, language: "typescript", uiMode: null, readOnly: false }),
@@ -111,7 +111,14 @@ describe("agent review in the editor", () => {
   });
 
   it("shows the queue of the real file in an editor opened through a link", async () => {
-    agentReviewHunks.mockResolvedValue({ revision: 1, pending: false, hunks: [hunk(0, 1, "z\n")] });
+    agentReviewHunks.mockResolvedValue({
+      path: PATH,
+      revision: 1,
+      pending: false,
+      text: "",
+      exact: true,
+      hunks: [hunk(0, 1, "z\n")],
+    });
     view = new EditorView({
       doc: "a\n",
       extensions: reviewExtension({
@@ -140,9 +147,16 @@ describe("agent review in the editor", () => {
     agentReviewHunks.mockReturnValueOnce(late.promise);
     queue(2);
     await vi.advanceTimersByTimeAsync(100);
-    agentReviewHunks.mockResolvedValue({ revision: 3, pending: false, hunks: [hunk(1, 1, "z\n")] });
+    agentReviewHunks.mockResolvedValue({
+      path: PATH,
+      revision: 3,
+      pending: false,
+      text: "",
+      exact: true,
+      hunks: [hunk(1, 1, "z\n")],
+    });
     view.dispatch({ changes: { from: 0, insert: "new\n" } });
-    late.resolve({ revision: 2, pending: false, hunks: [hunk(0, 1, "stale\n")] });
+    late.resolve({ revision: 2, path: PATH, pending: false, text: "", exact: true, hunks: [hunk(0, 1, "stale\n")] });
     await vi.advanceTimersByTimeAsync(0);
     // Still the first answer, moved along: the line typed into the hunk is part of it.
     expect(texts(".cm-openidea-reviewRemovedRow")).toEqual(["z"]);

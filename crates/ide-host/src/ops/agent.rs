@@ -201,6 +201,22 @@ pub async fn agent_test_model(
     resolved.test_model(&model).await
 }
 
+/// Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session.
+#[command(trust = trusted)]
+pub async fn agent_complete_prompt(
+    host: &Host,
+    window: &str,
+    service: String,
+    model: String,
+    protocol: ide_ai::AiProtocol,
+    prompt: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
+    service.complete(&model, &prompt).await
+}
+
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
 #[command(trust = trusted)]
 pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::hermes::HermesProfile>> {
@@ -1105,6 +1121,7 @@ pub async fn agent_review_undo_files(
         }
         let paths: Vec<&std::path::Path> = plan.iter().map(|file| file.path.as_path()).collect();
         project.record_before_refactoring(&paths, "Undo agent changes");
+        project.agents.review_check_paths(&plan)?;
         let id = project.documents.apply_workspace_edit_quietly(&edit)?;
         project.agents.review_undone(&plan);
         Ok(id)
@@ -4390,6 +4407,7 @@ ide_command::domain!(
     agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
+    agent_complete_prompt,
     agent_copilot_auth_status,
     agent_create,
     agent_create_batch,

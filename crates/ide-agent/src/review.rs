@@ -1,6 +1,7 @@
 use crate::{AgentEvent, AgentManager, AgentTask, Isolation, Shared, Task, config, worktree};
+use checkouts::Checkouts;
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
-use ide_vcs::{LineHunk, Repo, diff_hunks};
+use ide_vcs::{Checkout, CheckoutRecord, LineHunk, Repo, diff_hunks};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -12,7 +13,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod checkouts;
 mod compat;
+mod format;
 mod keep;
 mod restored;
 mod store;
@@ -114,8 +117,14 @@ pub struct ReviewUndo {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AgentReviewHunks {
+    /// The queued file the asked path leads to now.
+    pub path: IpcPath,
     pub revision: u32,
     pub pending: bool,
+    /// The text `hunks` were computed from.
+    pub text: String,
+    /// Whether Undo can put back the file as it was before the agent, byte for byte.
+    pub exact: bool,
     pub hunks: Vec<LineHunk>,
 }
 
@@ -126,6 +135,31 @@ struct File {
     base: Option<String>,
     text: String,
     revision: u32,
+    /// How the bytes `base` stands for were written on disk before the agent first changed
+    /// them. Set only as the file enters the queue (`take_format`) and carried with the base
+    /// from then on; `None` when that is not known to the byte, and Undo refuses.
+    format: Option<format::Format>,
+}
+
+/// The base of a file that left the queue as its text came back: what a later turn finds on
+/// disk may still be written the agent's way.
+/// What the user put on disk, or accepted there, while turns ran: a later base with this text
+/// was written so.
+struct Vouched {
+    text: String,
+    /// `None`: another program has written the file since.
+    format: Option<format::Format>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Left {
+    /// The hash of the base's text.
+    text: String,
+    format: Option<format::Format>,
+}
+
+fn text_hash(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -135,6 +169,8 @@ pub enum Origin {
     AgentTool,
     Ide,
     Save,
+    /// The document was closed: a buffer not saved by then was thrown away.
+    Closed,
 }
 
 struct Edit {
@@ -159,6 +195,9 @@ struct Turn {
     at: Option<Arc<worktree::TurnRepos>>,
     /// Each repository's ignore rules kept outside the working tree, by its root.
     rules: BTreeMap<PathBuf, IgnoreRules>,
+    /// The checked-out files as the turn began, by repository root. Empty for a record made
+    /// after the agent may have written.
+    index: BTreeMap<PathBuf, CheckoutRecord>,
 }
 
 /// The ignore files and what each held (`None`: the rules could not be read).
@@ -181,7 +220,22 @@ impl Turn {
         let at = worktree::TurnRepos::of(cwd).ok().flatten().map(Arc::new);
         let rules =
             at.iter().flat_map(|at| &at.repos).map(|repo| (repo.root().to_owned(), ignore_rules(repo))).collect();
-        Self { task, start, dir, enabled, seen: BTreeMap::new(), ignored_changed: false, order, at, rules }
+        let index = BTreeMap::new();
+        Self { task, start, dir, enabled, seen: BTreeMap::new(), ignored_changed: false, order, at, rules, index }
+    }
+
+    /// Only before the turn's prompt is sent.
+    fn record_checkout(&mut self) {
+        for repo in self.at.iter().flat_map(|at| &at.repos) {
+            if let Ok(record) = repo.checkout_record() {
+                self.index.insert(repo.root().to_owned(), record);
+            }
+        }
+    }
+
+    fn filtered(&self, repo: &Repo, path: &Path) -> bool {
+        let rel = path.strip_prefix(repo.root()).ok().and_then(Path::to_str);
+        rel.is_some_and(|rel| self.index.get(repo.root()).is_some_and(|record| record.filtered.contains(rel)))
     }
 
     /// The path as this turn's record names it.
@@ -223,6 +277,13 @@ struct State {
     revision: u32,
     removed: restored::Memory,
     started: u64,
+    /// The working copy the turns' files are in: what is under it can be in the queue. It is
+    /// above the project when that is a folder of its repository.
+    checkout: Option<PathBuf>,
+    left: BTreeMap<PathBuf, Left>,
+    vouched: BTreeMap<PathBuf, Vouched>,
+    /// What was asked of Git ahead of the update under way.
+    checkouts: Checkouts,
     /// What the store was last asked to write for.
     stamp: Stamp,
 }
@@ -258,12 +319,17 @@ fn read(path: &Path) -> Option<String> {
 }
 
 impl Shared {
+    /// The user's "Review edits in the editor".
+    pub(super) fn review_option(&self) -> bool {
+        let wanted = self.review.setting.read().clone();
+        wanted.is_some_and(|wanted| wanted())
+    }
+
     /// Whether what the task's agent writes now goes to review: the user's setting, the task's
     /// mode and its checkout, all as they are at this moment.
     pub(super) fn reviewed(&self, task: &AgentTask) -> bool {
-        let wanted = self.review.setting.read().clone();
         task.isolation == Isolation::Local
-            && wanted.is_some_and(|wanted| wanted())
+            && self.review_option()
             && config::reviewable(&self.base_id(&task.provider), &task.config)
     }
 }
@@ -315,8 +381,10 @@ impl State {
         if hunks == 0 {
             self.files.remove(&path);
         } else {
-            let confirmed = self.files.get(&path).is_some_and(|f| f.confirmed);
-            self.files.insert(path, File { confirmed, base, text, hunks, revision: self.revision });
+            let previous = self.files.get(&path);
+            let confirmed = previous.is_some_and(|f| f.confirmed);
+            let format = previous.and_then(|f| f.format.clone());
+            self.files.insert(path, File { confirmed, base, text, hunks, revision: self.revision, format });
         }
     }
 
@@ -370,6 +438,7 @@ impl State {
 
     fn change(&mut self, path: PathBuf, before: Option<&str>, after: String, author: Author) {
         let previous = self.files.get(&path).map(|f| (f.base.clone(), f.text.clone()));
+        let format = self.files.get(&path).and_then(|f| f.format.clone());
         let current = previous.as_ref().map_or(before.unwrap_or_default(), |(_, text)| text).to_owned();
         let restored = if author == Author::Agent { None } else { self.removed.restore(&path, &current, &after) };
         self.removed.follow(&path, &current, &after);
@@ -391,9 +460,121 @@ impl State {
         {
             self.removed.record(&path, old.as_deref(), &current, &after, confirmed);
         }
+        let entered = !self.files.contains_key(&path);
+        let text = text_hash(&after);
         self.put(path.clone(), base, after);
+        if entered {
+            self.take_format(&path);
+        } else if !self.files.contains_key(&path) && previous.is_some_and(|(base, _)| base.is_some()) {
+            self.left.insert(path.clone(), Left { text, format });
+        }
         if returned == Some(true) {
             self.confirm(&path);
+        }
+    }
+
+    /// Gives the base of a file entering the queue its format. The user's save or Keep of this
+    /// very text during the turns says it best. Else two things vouch for one: the base that left
+    /// the queue with this text, and the bytes on disk as the earliest turn under way began;
+    /// where both speak, they have to agree.
+    fn take_format(&mut self, path: &Path) {
+        let Some(base) = self.files.get(path).and_then(|f| f.base.as_deref()) else { return };
+        if let Some(vouched) = self.vouched.get(path).filter(|v| v.text == text_hash(base)) {
+            let format = vouched.format.clone();
+            if let Some(file) = self.files.get_mut(path) {
+                file.format = format;
+            }
+            return;
+        }
+        let left = self.left.get(path).filter(|left| left.text == text_hash(base)).map(|left| left.format.clone());
+        let earliest = self.turns.values().filter(|t| t.rel(path).is_some()).min_by_key(|t| t.order);
+        let found = earliest
+            .and_then(|turn| on_disk_at_start(turn, path, &mut self.checkouts))
+            .filter(|(text, _)| text == base)
+            .map(|(_, format)| format);
+        let format = match (left, found) {
+            (Some(left), Some(found)) => left.filter(|left| *left == found),
+            (Some(left), None) => left,
+            (None, found) => found,
+        };
+        if let Some(file) = self.files.get_mut(path) {
+            file.format = format;
+        }
+    }
+
+    /// The user's `bytes` are on disk: the source of the base should the agent change them.
+    /// A queued file has its base already, and may hold the agent's lines.
+    fn vouch(&mut self, path: &Path, bytes: &[u8]) {
+        if self.turns.is_empty() || self.files.contains_key(path) {
+            return;
+        }
+        match format::decode(bytes) {
+            Some((text, format)) => {
+                self.vouched.insert(path.to_owned(), Vouched { text: text_hash(&text), format: Some(format) });
+            }
+            None => {
+                self.vouched.remove(path);
+            }
+        }
+    }
+
+    /// The same text written another way since the user's: by someone else.
+    fn check_vouched(&mut self, path: &Path, text: &str) {
+        if let Some(vouched) = self.vouched.get_mut(path)
+            && vouched.text == text_hash(text)
+            && vouched.format != format::Format::of(path)
+        {
+            vouched.format = None;
+        }
+    }
+
+    /// A file written another way with the same text has nothing to review, yet no later turn
+    /// may take what it finds there for the original.
+    fn remember_rewritten(&mut self, path: &Path, text: &str) {
+        let earliest = self.turns.values().filter(|t| t.rel(path).is_some()).min_by_key(|t| t.order);
+        if !self.files.contains_key(path)
+            && let Some((found, format)) = earliest.and_then(|turn| on_disk_at_start(turn, path, &mut self.checkouts))
+            && found == text
+            && format::Format::of(path).is_some_and(|now| now != format)
+        {
+            self.left.insert(path.to_owned(), Left { text: text_hash(text), format: Some(format) });
+        }
+    }
+
+    /// Whether the text before the agent can go back into the file byte for byte.
+    fn exact(&self, path: &Path) -> bool {
+        let Some(File { base: Some(base), format, .. }) = self.files.get(path) else { return true };
+        // A replacement character stands for bytes that are lost.
+        !base.contains('\u{fffd}')
+            && format.as_ref().is_some_and(|was| format::Format::of(path).is_some_and(|now| was.restorable_in(&now)))
+    }
+
+    /// Takes in what another program wrote where no watcher of the project looks.
+    fn catch_up(&mut self, path: &Path) {
+        if self.unsaved.contains_key(path) || self.pending.iter().any(|p| p.edit.path == path) {
+            return;
+        }
+        let Some(file) = self.files.get(path) else { return };
+        let Some(after) = read(path).filter(|text| *text != file.text) else { return };
+        let before = file.text.clone();
+        self.edit(Edit { path: path.to_owned(), origin: Origin::Disk, absent: false, before, after });
+    }
+
+    /// A buffer thrown away (closed without saving, or gone with the process) leaves the queue
+    /// as if it was never typed: its file goes back to what it holds.
+    fn give_up(&mut self, path: PathBuf) {
+        let Some(unsaved) = self.unsaved.remove(&path) else { return };
+        let Some(after) = read(&path) else { return };
+        for turn in self.turns.values_mut() {
+            turn.seen.insert(path.clone(), after.clone());
+        }
+        let edit = Edit { path, origin: Origin::Disk, absent: false, before: String::new(), after };
+        self.reload(edit, unsaved);
+    }
+
+    fn give_up_buffers(&mut self) {
+        for path in self.unsaved.keys().cloned().collect::<Vec<_>>() {
+            self.give_up(path);
         }
     }
 
@@ -439,6 +620,9 @@ impl State {
     }
 
     fn edit(&mut self, edit: Edit) {
+        if edit.origin == Origin::Closed {
+            return self.give_up(edit.path);
+        }
         if edit.origin == Origin::Disk && self.turns.values().any(|turn| turn.seen.get(&edit.path) == Some(&edit.after))
         {
             return;
@@ -468,7 +652,8 @@ impl State {
                     return self.reload(edit, unsaved);
                 }
             }
-            Origin::AgentTool | Origin::Ide => {}
+            // `Closed` has returned above.
+            Origin::AgentTool | Origin::Ide | Origin::Closed => {}
         }
         let enabled = self.turns.iter().filter(|(_, t)| t.enabled).map(|(id, _)| id.clone()).collect();
         let modified = (edit.origin == Origin::Disk)
@@ -479,6 +664,12 @@ impl State {
         } else {
             Some(Author::Other)
         };
+        if author == Some(Author::Other) && matches!(edit.origin, Origin::Disk | Origin::Ide) {
+            let written = text_hash(&edit.after);
+            if self.vouched.get(&edit.path).is_some_and(|v| v.text != written) {
+                self.vouched.remove(&edit.path);
+            }
+        }
         if author.is_none() || self.pending.iter().any(|p| p.edit.path == edit.path) {
             self.pending.push(Pending { edit, modified, since: Instant::now(), enabled });
         } else if let Some(author) = author {
@@ -494,7 +685,18 @@ impl State {
     /// from what it held when the buffer last matched it.
     fn reload(&mut self, edit: Edit, unsaved: Unsaved) {
         match unsaved.base {
-            Some(base) => self.put(edit.path.clone(), base, unsaved.disk.clone()),
+            Some(base) => {
+                let left = !self.files.contains_key(&edit.path);
+                let format = self.files.get(&edit.path).and_then(|f| f.format.clone());
+                let had_base = base.is_some();
+                self.put(edit.path.clone(), base, unsaved.disk.clone());
+                if left {
+                    self.take_format(&edit.path);
+                } else if had_base && !self.files.contains_key(&edit.path) {
+                    let text = text_hash(&unsaved.disk);
+                    self.left.insert(edit.path.clone(), Left { text, format });
+                }
+            }
             None => {
                 self.files.remove(&edit.path);
             }
@@ -557,25 +759,46 @@ impl State {
 
 /// What `turn` recorded of `path`: `None` when it covers no such path, `Some(None)` when what
 /// was there is unknown, `Some(Some(None))` when there was no file.
-fn original(turn: &Turn, path: &Path) -> Option<Option<Option<String>>> {
+fn original(turn: &Turn, path: &Path, checkouts: &mut Checkouts) -> Option<Option<Option<String>>> {
     let at = turn.at.as_deref()?;
     let rel = turn.rel(path)?;
     let repo = at.owner(path)?;
     // A repository below that the turn did not list tracks files this record knows nothing of.
     let unlisted = path.ancestors().skip(1).take_while(|dir| *dir != repo.root()).any(|dir| dir.join(".git").exists());
-    Some(if unlisted { None } else { recorded(at, turn, repo, &rel, path) })
+    Some(if unlisted { None } else { recorded(at, turn, repo, &rel, path, checkouts) })
 }
 
-fn recorded(at: &worktree::TurnRepos, turn: &Turn, repo: &Repo, rel: &str, path: &Path) -> Option<Option<String>> {
+fn recorded(
+    at: &worktree::TurnRepos,
+    turn: &Turn,
+    repo: &Repo,
+    rel: &str,
+    path: &Path,
+    checkouts: &mut Checkouts,
+) -> Option<Option<String>> {
     if turn.start.unknown.contains(rel) {
         return None;
     }
+    let saved = worktree::saved_at_turn_start(rel, &turn.start, &turn.dir).ok()?;
     let entry = worktree::at_turn_start(at, rel, &turn.start, &turn.dir).ok()?;
     if let Some(entry) = entry {
         if entry.is_link() || entry.bytes.len() as u64 > worktree::SAVED_MAX || ide_vfs::looks_binary(&entry.bytes) {
             return None;
         }
-        return Some(Some(worktree::decode(path, &entry.bytes).replace("\r\n", "\n")));
+        let bytes = match saved {
+            Some(_) => entry.bytes,
+            // A committed blob is not what the file held when Git converts it on checkout.
+            None => match worktree::committed_at_turn_start(at, rel, &turn.start) {
+                Some((repo, head, file)) if !turn.filtered(repo, &file) => match checkouts.get(repo, &file, head) {
+                    Checkout::Bytes(bytes) => bytes,
+                    // Only an external filter knows, and review runs none: the change is
+                    // listed with nothing of the old text known, and Undo refuses it.
+                    _ => return Some(Some(String::new())),
+                },
+                _ => return Some(Some(String::new())),
+            },
+        };
+        return format::decode(&bytes).map(|(text, _)| Some(text));
     }
     if worktree::existed_at_turn_start(at, rel, &turn.start).ok()? {
         return None;
@@ -585,9 +808,9 @@ fn recorded(at: &worktree::TurnRepos, turn: &Turn, repo: &Repo, rel: &str, path:
         let rules = turn.rules.get(repo.root())?;
         if turn.ignored_changed
             || worktree::is_regenerated(rel)
-            || repo.review_ignored(path).ok()?
+            || checkouts.ignored(repo, path)?
             || rules.is_none()
-            || *rules != ignore_rules(repo)
+            || rules != checkouts.rules(repo)
         {
             return None;
         }
@@ -596,16 +819,63 @@ fn recorded(at: &worktree::TurnRepos, turn: &Turn, repo: &Repo, rel: &str, path:
 }
 
 /// The file as it was before the turns (`Some(None)`: there was none, `None`: unknown).
-fn before_turns(turns: &BTreeMap<String, Turn>, path: &Path) -> Option<Option<String>> {
+fn before_turns(turns: &BTreeMap<String, Turn>, path: &Path, checkouts: &mut Checkouts) -> Option<Option<String>> {
     let mut newest: Vec<_> = turns.values().collect();
     newest.sort_by_key(|t| std::cmp::Reverse(t.order));
-    let records: Vec<_> = newest.into_iter().filter_map(|t| original(t, path)).collect();
+    let records: Vec<_> = newest.into_iter().filter_map(|t| original(t, path, checkouts)).collect();
     // An older text stands for nothing once a later turn could not tell what was there.
     match records.first()?.as_ref()? {
         Some(text) => Some(Some(text.clone())),
         // Undo deletes a file that was not there: every turn has to agree that it was not.
         None => records.iter().all(|r| *r == Some(None)).then_some(None),
     }
+}
+
+/// The text and format `path` had on disk as `turn` began, when its bytes are known.
+fn on_disk_at_start(turn: &Turn, path: &Path, checkouts: &mut Checkouts) -> Option<(String, format::Format)> {
+    let at = turn.at.as_deref()?;
+    let rel = turn.rel(path)?;
+    if turn.start.unknown.contains(&rel) {
+        return None;
+    }
+    let bytes = match worktree::saved_at_turn_start(&rel, &turn.start, &turn.dir).ok()? {
+        Some(entry) => entry.filter(|entry| !entry.is_link())?.bytes,
+        // Unchanged then: what Git writes for the commit, if that is as long as the file was.
+        // Attributes or settings changed since would otherwise pass for what was there.
+        None => {
+            let (repo, head, file) = worktree::committed_at_turn_start(at, &rel, &turn.start)?;
+            let record = turn.index.get(repo.root())?;
+            let tracked = file.strip_prefix(repo.root()).ok()?.to_str()?;
+            let Checkout::Bytes(bytes) = checkouts.get(repo, &file, head) else { return None };
+            if turn.filtered(repo, &file) || record.sizes.get(tracked) != Some(&(bytes.len() as u64)) {
+                return None;
+            }
+            bytes
+        }
+    };
+    format::decode(&bytes)
+}
+
+/// The file at `rev` as text of the working tree; empty when absent there, `None` when
+/// unknown.
+fn version(checkouts: &mut Checkouts, repo: &Repo, path: &Path, rev: &str) -> Option<String> {
+    match checkouts.get(repo, path, rev) {
+        Checkout::Absent => Some(String::new()),
+        Checkout::Bytes(bytes) => Some(format::decode(&bytes)?.0),
+        Checkout::Unknown => None,
+    }
+}
+
+fn unchanged_among(repo: &Repo, paths: &[PathBuf], rev: &str) -> BTreeSet<PathBuf> {
+    if paths.is_empty() {
+        return BTreeSet::new();
+    }
+    repo.unchanged_since(paths, rev).unwrap_or_default()
+}
+
+fn moved(path: &Path) -> IdeError {
+    let message = format!("{} no longer leads to the file that was changed", path.display());
+    IdeError::new(ErrorKind::OutOfSync, message)
 }
 
 fn committed_base(base: &str, current: &str, old: &str, new: &str) -> String {
@@ -720,29 +990,42 @@ impl State {
             if let (Some(a), Some(b)) = (&old, &head)
                 && let Ok(files) = repo.diff_revisions(a, b)
             {
-                for file in files {
-                    let path = repo.root().join(file.path);
+                let paths: Vec<_> = files.into_iter().map(|file| repo.root().join(file.path)).collect();
+                self.checkouts.ask(repo, paths.iter().cloned(), b);
+                self.checkouts.ask(repo, paths.iter().filter(|p| self.files.contains_key(*p)).cloned(), a);
+                let filtered: Vec<_> =
+                    paths.iter().filter(|p| self.checkouts.get(repo, p, b) == Checkout::Unknown).cloned().collect();
+                let unchanged = unchanged_among(repo, &filtered, b);
+                for path in paths {
                     if self.unsaved.contains_key(&path) {
                         continue;
                     }
                     let Some(text) = read(&path) else { continue };
-                    if repo
-                        .file_bytes_at(&path, Some(b))
-                        .ok()
-                        .flatten()
-                        .is_some_and(|bytes| worktree::decode(&path, &bytes).replace("\r\n", "\n") == text)
-                    {
+                    let filtered = filtered.contains(&path);
+                    let committed = if filtered {
+                        unchanged.contains(&path)
+                    } else {
+                        version(&mut self.checkouts, repo, &path, b).is_some_and(|committed| committed == text)
+                    };
+                    if committed {
                         self.pending.retain(|p| p.edit.path != path);
                         for turn in self.turns.values_mut() {
                             turn.seen.insert(path.clone(), text.clone());
                         }
-                        if let Some(file) = self.files.get(&path) {
+                        if filtered {
+                            self.left.remove(&path);
+                            if self.files.contains_key(&path) {
+                                self.put(path, Some(text.clone()), text);
+                            }
+                        } else if let Some(file) = self.files.get(&path) {
                             // A checkout can carry an unchanged hunk while replacing other lines.
                             let base = advance(file.base.as_deref(), &file.text, &text, Author::Other);
-                            let Ok(previous) = repo.file_bytes_at(&path, Some(a)) else { continue };
-                            let previous = worktree::decode(&path, &previous.unwrap_or_default()).replace("\r\n", "\n");
+                            let Some(previous) = version(&mut self.checkouts, repo, &path, a) else { continue };
                             let next = committed_base(base.as_deref().unwrap_or_default(), &text, &previous, &text);
-                            self.put(path, (base.is_some() || !next.is_empty()).then_some(next), text);
+                            self.put(path.clone(), (base.is_some() || !next.is_empty()).then_some(next), text);
+                            if !self.files.contains_key(&path) {
+                                self.left.remove(&path);
+                            }
                         }
                     }
                 }
@@ -753,21 +1036,41 @@ impl State {
             return;
         }
         let Some(new) = head else { return };
-        for path in self.files.keys().cloned().collect::<Vec<_>>() {
-            if !path.starts_with(repo.root()) {
+        let queued: Vec<_> = self.files.keys().filter(|p| p.starts_with(repo.root())).cloned().collect();
+        self.checkouts.ask(repo, queued.iter().cloned(), &new);
+        if let Some(old) = &old {
+            self.checkouts.ask(repo, queued.iter().cloned(), old);
+        }
+        // Without the filter a file's versions cannot be compared. A commit that changed it
+        // and left nothing of it to commit took all of it.
+        let filtered: Vec<_> =
+            queued.iter().filter(|p| self.checkouts.get(repo, p, &new) == Checkout::Unknown).cloned().collect();
+        let blob = |path: &Path, rev: &str| repo.file_bytes_at(path, Some(rev)).ok().flatten();
+        let taken: Vec<_> =
+            filtered.iter().filter(|p| old.as_deref().and_then(|old| blob(p, old)) != blob(p, &new)).cloned().collect();
+        let unchanged = unchanged_among(repo, &taken, &new);
+        for path in queued {
+            if filtered.contains(&path) {
+                if unchanged.contains(&path) {
+                    let text = self.files[&path].text.clone();
+                    self.left.remove(&path);
+                    self.put(path, Some(text.clone()), text);
+                }
                 continue;
             }
-            let version = |rev: &str| {
-                repo.file_bytes_at(&path, Some(rev))
-                    .map(|bytes| worktree::decode(&path, &bytes.unwrap_or_default()).replace("\r\n", "\n"))
+            let before = match old.as_deref().map(|rev| version(&mut self.checkouts, repo, &path, rev)) {
+                Some(None) => continue,
+                before => before.flatten(),
             };
-            let Ok(before) = old.as_deref().map(version).transpose() else { continue };
-            let Ok(after) = version(&new) else { continue };
+            let Some(after) = version(&mut self.checkouts, repo, &path, &new) else { continue };
             let f = &self.files[&path];
             let base = f.base.as_deref().unwrap_or_default();
             let next = committed_base(base, &f.text, &before.unwrap_or_default(), &after);
             if next != base {
-                self.put(path, Some(next), f.text.clone());
+                self.put(path.clone(), Some(next), f.text.clone());
+                if !self.files.contains_key(&path) {
+                    self.left.remove(&path);
+                }
             }
         }
     }
@@ -814,8 +1117,10 @@ impl State {
                 self.revision = self.revision.wrapping_add(1);
             }
         }
-        // A buffer closed without saving was given up.
-        self.unsaved.retain(|path, _| open.contains(path));
+        // Documents dropped without being closed take their buffers with them too.
+        for path in self.unsaved.keys().filter(|p| !open.contains(*p)).cloned().collect::<Vec<_>>() {
+            self.give_up(path);
+        }
         for path in candidates {
             if self.unsaved.contains_key(&path) {
                 self.written_under(&path);
@@ -828,6 +1133,7 @@ impl State {
                 continue;
             }
             let Some(text) = read(&path) else { continue };
+            self.check_vouched(&path, &text);
             if self.deleted.remove(&path) {
                 self.revision = self.revision.wrapping_add(1);
             }
@@ -845,7 +1151,7 @@ impl State {
                 if self.turns.values().any(|t| t.rel(&path).is_some_and(|rel| t.start.unknown.contains(&rel))) {
                     continue;
                 }
-                prior = before_turns(&self.turns, &path);
+                prior = before_turns(&self.turns, &path, &mut self.checkouts);
             }
             if prior == Some(None) {
                 let source = missing.iter().find(|p| self.files.get(*p).is_some_and(|f| similar(&f.text, &text)));
@@ -858,7 +1164,7 @@ impl State {
                     file.revision = self.revision;
                     self.files.insert(path.clone(), file);
                 } else if let [old] = missing.as_slice()
-                    && let Some(Some(base)) = before_turns(&self.turns, old)
+                    && let Some(Some(base)) = before_turns(&self.turns, old, &mut self.checkouts)
                     && similar(&base, &text)
                 {
                     prior = Some(Some(base));
@@ -869,6 +1175,7 @@ impl State {
                 continue;
             };
             if before.as_ref() == Some(&text) {
+                self.remember_rewritten(&path, &text);
                 continue;
             }
             self.edit(Edit {
@@ -882,14 +1189,23 @@ impl State {
     }
 }
 
-/// The files at or under `path`, by the names the queue knows them by.
+/// The files at or under `path`, by the names the queue knows them by. Links are not followed:
+/// what they point at did not move with `path`, and may lead anywhere.
 fn files_under(path: &Path) -> Vec<PathBuf> {
-    let mut left = vec![ide_core::canonicalize(path).unwrap_or_else(|_| path.to_owned())];
+    let real = path
+        .parent()
+        .zip(path.file_name())
+        .and_then(|(parent, name)| Some(ide_core::canonicalize(parent).ok()?.join(name)));
+    let mut left = vec![real.unwrap_or_else(|| path.to_owned())];
     let mut files = Vec::new();
     while let Some(path) = left.pop() {
-        match std::fs::read_dir(&path) {
-            Ok(entries) => left.extend(entries.flatten().map(|e| e.path())),
-            Err(_) => files.push(path),
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_file() {
+            files.push(path);
+        } else if meta.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&path)
+        {
+            left.extend(entries.flatten().map(|e| e.path()));
         }
     }
     files
@@ -913,6 +1229,15 @@ fn ordered_update(update: impl FnOnce()) {
 }
 
 impl Shared {
+    fn project_root(&self) -> PathBuf {
+        let root = &self.paths.project_root;
+        ide_core::canonicalize(root).unwrap_or_else(|_| root.clone())
+    }
+
+    fn review_checkout(&self, state: &State) -> PathBuf {
+        state.checkout.clone().unwrap_or_else(|| self.project_root())
+    }
+
     fn flush_review(self: &Arc<Self>) {
         self.review_update(|_| {});
     }
@@ -921,13 +1246,14 @@ impl Shared {
         let mut state = self.review.state.lock();
         let (revision, waiting) = (state.revision, state.waiting());
         let edits = std::mem::take(&mut *self.review.edits.lock());
+        let checkout = self.review_checkout(&state);
         for mut edit in edits {
             // A document keeps the path it was opened by; the queue knows files by their real
             // one. Resolved here: the observer runs under the document's lock.
             if let Ok(real) = ide_core::canonicalize(&edit.path) {
                 edit.path = real;
             }
-            if edit.path.starts_with(&self.paths.project_root) {
+            if edit.path.starts_with(&checkout) {
                 state.edit(edit);
             }
         }
@@ -954,6 +1280,9 @@ impl Shared {
             state.unsaved.retain(|_, u| u.outside.is_some());
             state.heads.clear();
             state.repos.clear();
+        }
+        if state.turns.is_empty() {
+            state.vouched.clear();
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);
@@ -992,8 +1321,7 @@ impl Shared {
 
     /// Takes back the queue the project's store holds.
     pub(super) fn load_review(&self) {
-        let root = &self.paths.project_root;
-        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let root = self.project_root();
         let mut store = store::Store::new(self.paths.store_dir.join("review"), root);
         if let Some(saved) = store.read() {
             let mut state = self.review.state.lock();
@@ -1005,7 +1333,7 @@ impl Shared {
     }
 
     fn reconcile(self: &Arc<Self>, paths: &[PathBuf], full: bool, action: impl FnOnce(&mut State)) {
-        if !crate::git_enabled(self) {
+        if !crate::git_enabled(self) || !self.review_trusted() {
             return;
         }
         let root = &self.paths.project_root;
@@ -1014,6 +1342,12 @@ impl Shared {
         ide_vcs::with_git_executable(git.as_deref(), || {
             worktree::with_known_repos(known, || {
                 let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return };
+                let checkout = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
+                self.review.state.lock().checkout = Some(checkout);
+                let checkouts = self.review_prefetch(&at, paths, full);
+                self.review.state.lock().checkouts.extend(checkouts);
+                // Listed after asking Git, which takes a while: a file opened meanwhile must
+                // not pass for closed.
                 let documents = self.review.documents.lock().clone();
                 let open = documents.filter(|_| full || !paths.is_empty()).map(|sync| sync(full)).unwrap_or_default();
                 self.review_update(|state| {
@@ -1031,9 +1365,59 @@ impl Shared {
                             state.forget_deleted(&path);
                         }
                     }
+                    state.checkouts = Checkouts::default();
                 });
             })
         });
+    }
+
+    /// Asks Git, with the queue free, for what the update to come is going to read: the files
+    /// changed in the turns, and the queued ones when `HEAD` has moved.
+    fn review_prefetch(&self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool) -> Checkouts {
+        let (turns, queued, heads) = {
+            let state = self.review.state.lock();
+            let turns: Vec<_> = state.turns.values().map(|t| (t.task.clone(), t.start.clone(), t.at.clone())).collect();
+            (turns, state.files.keys().cloned().collect::<BTreeSet<_>>(), state.heads.clone())
+        };
+        let mut checkouts = Checkouts::default();
+        for repo in &at.repos {
+            let under = || queued.iter().filter(|p| p.starts_with(repo.root())).cloned();
+            if let Some(Some(old)) = heads.get(repo.root())
+                && let Ok((_, Some(new))) = repo.head()
+                && *old != new
+            {
+                checkouts.ask(repo, under(), &new);
+                checkouts.ask(repo, under(), old);
+            }
+        }
+        if !full && paths.is_empty() {
+            return checkouts;
+        }
+        for (task, start, own) in turns {
+            let (Some(task), Some(own)) = (task.upgrade(), own) else { continue };
+            let (cwd, _, _) = task.last_turn();
+            let changed: Vec<PathBuf> = if full {
+                let changed = worktree::changed_in_turn(&cwd, &start).map(|(_, all)| all).unwrap_or_default();
+                changed.into_iter().map(|rel| own.base.join(rel)).collect()
+            } else {
+                paths.to_vec()
+            };
+            let mut wanted: BTreeMap<(&Path, &str), (&Repo, Vec<PathBuf>)> = BTreeMap::new();
+            for path in changed.into_iter().filter(|p| !queued.contains(p)) {
+                let Ok(rel) = worktree::rel_in(&own.base, &path) else { continue };
+                if let Some((repo, head, path)) = worktree::committed_at_turn_start(&own, &rel, &start) {
+                    wanted.entry((repo.root(), head)).or_insert_with(|| (repo, Vec::new())).1.push(path);
+                }
+            }
+            for ((_, head), (repo, files)) in wanted {
+                // Those the commit lacks are new, unless ignored.
+                checkouts.ask(repo, files.iter().cloned(), head);
+                let new: Vec<_> =
+                    files.into_iter().filter(|p| checkouts.get(repo, p, head) == Checkout::Absent).collect();
+                checkouts.ask_ignored(repo, &new);
+            }
+        }
+        checkouts
     }
 
     pub(super) fn review_changed(self: &Arc<Self>, paths: &[PathBuf], full: bool) {
@@ -1050,7 +1434,8 @@ impl Shared {
             return;
         }
         ordered_update(|| {
-            if self.review.state.lock().turns.get(id).is_some_and(|t| t.enabled != on) {
+            let joined = on && !self.review.state.lock().turns.contains_key(id) && self.review_join(None);
+            if joined || self.review.state.lock().turns.get(id).is_some_and(|t| t.enabled != on) {
                 self.reconcile(&[], true, |state| {
                     if let Some(turn) = state.turns.get_mut(id) {
                         turn.enabled = on;
@@ -1058,6 +1443,75 @@ impl Shared {
                 });
             }
         });
+    }
+
+    /// Records, not yet on review, the turns under way that began while there was nothing to
+    /// review; returns whether there were any. The full comparison that must follow takes what
+    /// their agents wrote until now as seen.
+    fn review_join(self: &Arc<Self>, except: Option<&str>) -> bool {
+        let Some(tasks) = self.all_tasks.get().and_then(Weak::upgrade) else { return false };
+        let tasks: Vec<_> = tasks.read().values().cloned().collect();
+        let mut joined = false;
+        for task in tasks {
+            if except == Some(task.id.as_str()) || self.review.state.lock().turns.contains_key(&task.id) {
+                continue;
+            }
+            let under_way = {
+                let s = task.state.lock();
+                let turns = crate::turn_starts(&s.history.conversation.main.entries).len();
+                // Before its start is recorded, the last record is the previous turn's.
+                s.task.isolation == Isolation::Local && s.busy && s.history.turns.len() == turns
+            };
+            let (cwd, Some(checkpoint), dir) = task.last_turn() else { continue };
+            if !under_way {
+                continue;
+            }
+            let order = {
+                let mut state = self.review.state.lock();
+                state.started += 1;
+                state.started
+            };
+            let turn = Turn::new(Arc::downgrade(&task), &cwd, checkpoint, dir, false, order);
+            self.review.state.lock().turns.insert(task.id.clone(), turn);
+            joined = true;
+        }
+        joined
+    }
+
+    /// Whether what changes in the checkout now may be an agent's on review.
+    pub(super) fn review_under_way(&self) -> bool {
+        let state = self.review.state.lock();
+        !state.background.is_empty() || state.turns.values().any(|t| t.enabled)
+    }
+
+    /// The agents are stopped by an orderly exit: what they wrote is compared now and their
+    /// turns end here, so that what changes before the next start is not taken for theirs.
+    fn review_trusted(&self) -> bool {
+        let trust = self.repo_trust.read().clone();
+        trust.is_none_or(|trusted| trusted(&self.project_root()))
+    }
+
+    /// Revoking trust stops the agents too, and no Git may run for them then: without the
+    /// turns' records nothing that follows looks into the repository.
+    pub(super) fn review_distrust(&self) {
+        if !self.review_trusted() {
+            let mut state = self.review.state.lock();
+            state.turns.clear();
+            state.background.clear();
+        }
+    }
+
+    pub(super) fn review_finish(self: &Arc<Self>, under_way: bool) {
+        if under_way {
+            self.review_update(State::give_up_buffers);
+            self.reconcile(&[], true, |_| {});
+            self.review_update(|state| {
+                state.flush(true);
+                state.turns.clear();
+                state.background.clear();
+            });
+        }
+        self.save_review();
     }
 
     pub(super) fn review_rollback(self: &Arc<Self>, paths: &[PathBuf]) {
@@ -1127,11 +1581,30 @@ impl Task {
             let active = task.shared.review.active.load(Ordering::Acquire);
             let next = task.state.lock().snapshot();
             let enabled = start && task.shared.reviewed(&next);
+            // Nothing to review and nothing waiting: the turn does no work for it, and is
+            // recorded by `review_join` if that changes.
+            // With the option off and nothing waiting the turn does no work for review, and is
+            // recorded by `review_join` if that changes. With it on, the checkout is recorded
+            // now even in a mode not reviewed: the mode may change mid-turn.
+            if start && !active && !task.shared.review_option() {
+                return Ok(());
+            }
+            let joined = start && (active || enabled) && task.shared.review_join(Some(&task.id));
+            let turn = checkpoint.filter(|_| start).map(|checkpoint| {
+                let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                ide_vcs::with_git_executable(git.as_deref(), || {
+                    let mut turn = Turn::new(Arc::downgrade(&task), &cwd, checkpoint, dir, enabled, 0);
+                    if task.shared.review_option() && crate::git_enabled(&task.shared) && task.shared.review_trusted() {
+                        turn.record_checkout();
+                    }
+                    turn
+                })
+            });
             let update = |state: &mut State| {
                 if start {
-                    if let Some(checkpoint) = checkpoint {
+                    if let Some(mut turn) = turn {
                         state.started += 1;
-                        let turn = Turn::new(Arc::downgrade(&task), &cwd, checkpoint, dir, enabled, state.started);
+                        turn.order = state.started;
                         state.turns.insert(task.id.clone(), turn);
                     }
                 } else {
@@ -1141,7 +1614,7 @@ impl Task {
             };
             // Even a disabled turn may switch mode later or overlap another task.
             if active || enabled {
-                task.shared.reconcile(&[], !start, update);
+                task.shared.reconcile(&[], !start || joined, update);
             } else {
                 task.shared.review_update(update);
             }
@@ -1175,7 +1648,24 @@ impl Task {
     }
 }
 
+impl Shared {
+    /// Whether `path` still leads to the queued file itself: a folder above it replaced by a
+    /// link would send a write or a delete elsewhere.
+    fn in_place(&self, state: &State, path: &Path) -> bool {
+        ide_core::canonicalize(path).is_ok_and(|real| real == path && real.starts_with(self.review_checkout(state)))
+    }
+}
+
 impl AgentManager {
+    /// Asked again right before `plan` is written.
+    pub fn review_check_paths(&self, plan: &[ReviewUndo]) -> IdeResult<()> {
+        let state = self.shared.review.state.lock();
+        match plan.iter().find(|undo| !self.shared.in_place(&state, &undo.path)) {
+            Some(undo) => Err(moved(&undo.path)),
+            None => Ok(()),
+        }
+    }
+
     pub fn set_review_setting_hook(&self, wanted: impl Fn() -> bool + Send + Sync + 'static) {
         *self.shared.review.setting.write() = Some(Arc::new(wanted));
     }
@@ -1230,8 +1720,11 @@ impl AgentManager {
         if !self.observing_review() {
             return;
         }
+        // Walked before the queue is locked.
+        let moved = files_under(to);
         // Before returning: a scan that ran first would take the old path for a deleted file.
         self.shared.review_update(|state| {
+            let checkout = self.shared.review_checkout(state);
             let paths: Vec<_> = state.files.keys().filter(|p| p.starts_with(from)).cloned().collect();
             for path in paths {
                 let target = to.join(path.strip_prefix(from).unwrap());
@@ -1240,15 +1733,33 @@ impl AgentManager {
                     state.revision = state.revision.wrapping_add(1);
                     file.revision = state.revision;
                     state.deleted.remove(&path);
-                    state.files.insert(target, file);
+                    if target.starts_with(&checkout) {
+                        state.files.insert(target, file);
+                    }
                 }
             }
-            for path in files_under(to) {
+            let left: Vec<_> = state.left.keys().filter(|p| p.starts_with(from)).cloned().collect();
+            for path in left {
+                if let (Some(mark), Ok(rest)) = (state.left.remove(&path), path.strip_prefix(from)) {
+                    let target = if path == from { to.to_owned() } else { to.join(rest) };
+                    state.left.insert(target, mark);
+                }
+            }
+            for path in moved {
                 if !state.files.contains_key(&path) {
                     state.ide_wrote(path);
                 }
             }
         });
+    }
+
+    /// A save the user asked for wrote `bytes` to `path`.
+    pub fn review_user_saved(&self, path: &Path, bytes: &[u8]) {
+        if !self.observing_review() || bytes.len() as u64 > worktree::SAVED_MAX {
+            return;
+        }
+        let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        self.shared.review_update(|state| state.vouch(&path, bytes));
     }
 
     pub fn review_files(&self) -> Vec<AgentReviewFile> {
@@ -1264,14 +1775,21 @@ impl AgentManager {
         let path = canonical.as_deref().unwrap_or(path);
         // The editor undoes a hunk by this answer: a commit not yet reported has to count.
         self.shared.reconcile(&[], false, |_| {});
+        let unwatched = !path.starts_with(self.shared.project_root());
         self.shared.review_update(|s| {
+            if unwatched {
+                s.catch_up(path);
+            }
             if s.deleted.contains(path) {
                 return Err(IdeError::not_found("no pending edits"));
             }
             let file = s.files.get(path).ok_or_else(|| IdeError::not_found("no pending edits"))?;
             Ok(AgentReviewHunks {
+                path: IpcPath(path.to_owned()),
                 revision: file.revision,
                 pending: s.waits(path),
+                text: file.text.clone(),
+                exact: s.exact(path),
                 hunks: diff_hunks(file.base.as_deref().unwrap_or_default(), &file.text),
             })
         })
@@ -1317,10 +1835,23 @@ impl AgentManager {
                         .get(path)
                         .filter(|f| f.revision == target.revision && !s.deleted.contains(path))
                         .filter(|_| !s.waits(path))
-                        .map(|f| ReviewUndo { path: path.clone(), base: f.base.clone(), text: f.text.clone() })
                         .ok_or_else(|| {
                             let message = format!("{} has changed; review it again", path.display());
                             IdeError::new(ErrorKind::OutOfSync, message)
+                        })
+                        .and_then(|f| {
+                            if !self.shared.in_place(s, path) {
+                                return Err(moved(path));
+                            }
+                            if !s.exact(path) {
+                                let message = format!(
+                                    "{} cannot be put back exactly: its encoding, BOM or line endings changed, \
+                                     or its earlier text cannot be read in full",
+                                    path.display()
+                                );
+                                return Err(IdeError::invalid(message));
+                            }
+                            Ok(ReviewUndo { path: path.clone(), base: f.base.clone(), text: f.text.clone() })
                         })
                 })
                 .collect()
@@ -1355,6 +1886,18 @@ impl AgentManager {
         }
         let result = commit();
         let after = repo.head();
+        // Asked with the queue free.
+        let mut checkouts = Checkouts::default();
+        let queued: Vec<_> = {
+            let state = self.shared.review.state.lock();
+            state.files.keys().filter(|p| p.starts_with(repo.root())).cloned().collect()
+        };
+        for head in [&before, &after] {
+            if let Ok((_, Some(head))) = head {
+                checkouts.ask(repo, queued.iter().cloned(), head);
+            }
+        }
+        self.shared.review.state.lock().checkouts.extend(checkouts);
         self.shared.review_update(|state| {
             if let Ok((_, head)) = after {
                 state.apply_head(repo, head, before.is_ok() && result.is_ok());
@@ -1362,8 +1905,35 @@ impl AgentManager {
             drop(guard);
             // Watcher notifications during hooks may belong to a later commit.
             state.head(repo);
+            state.checkouts = Checkouts::default();
         });
         result
+    }
+}
+
+#[cfg(test)]
+impl Queue {
+    pub(super) fn records(&self) -> usize {
+        self.state.lock().turns.len()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod walk {
+    #[test]
+    fn links_are_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let (moved, store) = (root.join("moved"), root.join("store"));
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(moved.join("own"), "").unwrap();
+        std::fs::write(store.join("package"), "").unwrap();
+        std::os::unix::fs::symlink(&store, moved.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&moved, moved.join("self")).unwrap();
+        assert_eq!(super::files_under(&moved), [moved.join("own")]);
+        // A moved link is not the folder it points at.
+        assert!(super::files_under(&moved.join("node_modules")).is_empty());
     }
 }
 
@@ -1385,8 +1955,11 @@ mod rules_metadata {
         let newer = turn("newer", 2);
         std::fs::write(root.join("made"), "agent\n").unwrap();
         let turns: BTreeMap<_, _> = [("a".to_owned(), older), ("b".to_owned(), newer)].into();
-        assert_eq!(before_turns(&turns, &root.join("note")), Some(Some("the user's\n".into())));
-        assert_eq!(before_turns(&turns, &root.join("made")), Some(None));
+        assert_eq!(
+            before_turns(&turns, &root.join("note"), &mut Checkouts::default()),
+            Some(Some("the user's\n".into()))
+        );
+        assert_eq!(before_turns(&turns, &root.join("made"), &mut Checkouts::default()), Some(None));
     }
 
     #[test]
@@ -1408,7 +1981,7 @@ mod rules_metadata {
         std::fs::write(root.join("note"), "the user's later work\n").unwrap();
         let newer = turn("newer", 2, false);
         let turns: BTreeMap<_, _> = [("a".to_owned(), older), ("b".to_owned(), newer)].into();
-        assert_eq!(before_turns(&turns, &root.join("note")), None);
+        assert_eq!(before_turns(&turns, &root.join("note"), &mut Checkouts::default()), None);
     }
 
     #[test]
@@ -1425,7 +1998,7 @@ mod rules_metadata {
         let start = serde_json::from_value(serde_json::to_value(start).unwrap()).unwrap();
         let turn = Turn::new(Weak::new(), &root, Arc::new(start), dir, true, 1);
         std::fs::write(&path, "edited").unwrap();
-        assert_eq!(original(&turn, &path), Some(None));
+        assert_eq!(original(&turn, &path, &mut Checkouts::default()), Some(None));
         let mut state = State::default();
         state.change(path.clone(), Some("buffer"), "edited".into(), Author::Agent);
         assert_eq!(state.files[&path].base.as_deref(), Some("buffer"));

@@ -162,7 +162,7 @@ export async function navigateTo(loc: Location) {
 const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
 const NAME_MATCH_NOTE = "Matched by name only";
-const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i;
 
 /** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
 function fileStem(path: string): string {
@@ -2441,6 +2441,83 @@ async function syntaxHighlights(
   }
 }
 
+/**
+ * A click moves the caret and asks for the usages at once, but painting the marks before the
+ * button is released replaces the line DOM under the pressed pointer. The browser may then pair
+ * the mousedown and mouseup with different elements (the click vanishes) or write a stale DOM
+ * selection back over the clicked caret, and the lookup at the restored caret clears the marks
+ * again (#13716). Non-sticky marks are therefore painted once the pointer is released.
+ */
+class HighlightPainter {
+  private pressed = false;
+  private pending: (() => void) | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private off: () => void;
+
+  constructor(view: EditorView) {
+    const down = (e: PointerEvent) => {
+      if (e.button === 0) this.pressed = true;
+    };
+    const up = () => {
+      this.pressed = false;
+      this.flush();
+    };
+    const doc = view.dom.ownerDocument;
+    const win = doc.defaultView;
+    view.contentDOM.addEventListener("pointerdown", down, true);
+    doc.addEventListener("pointerup", up, true);
+    doc.addEventListener("pointercancel", up, true);
+    win?.addEventListener("blur", up);
+    this.off = () => {
+      view.contentDOM.removeEventListener("pointerdown", down, true);
+      doc.removeEventListener("pointerup", up, true);
+      doc.removeEventListener("pointercancel", up, true);
+      win?.removeEventListener("blur", up);
+    };
+  }
+
+  schedule(paint: () => void) {
+    if (!this.pressed) return paint();
+    this.pending = paint;
+    clearTimeout(this.timer);
+    // A pointerup can be lost with the DOM under the pointer replaced: still deliver the answer.
+    this.timer = setTimeout(() => {
+      this.pressed = false;
+      this.flush();
+    }, 400);
+  }
+
+  private flush() {
+    const paint = this.pending;
+    this.drop();
+    paint?.();
+  }
+
+  private drop() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = null;
+  }
+
+  destroy() {
+    this.off();
+    // The view is being changed or destroyed: it takes no more transactions.
+    this.drop();
+  }
+}
+
+const highlightPainters = new WeakMap<EditorView, HighlightPainter>();
+
+/** Paints marks for the caret of `state`, unless the text or the caret changed until it may. */
+function paintHighlights(view: EditorView, state: EditorState, paint: () => void) {
+  const current = () => {
+    if (view.state.doc === state.doc && view.state.selection.main.head === state.selection.main.head) paint();
+  };
+  const painter = highlightPainters.get(view);
+  if (painter) painter.schedule(current);
+  else current();
+}
+
 async function fetchHighlights(view: EditorView, sticky: boolean) {
   const doc = docOf(view);
   if (!doc) return;
@@ -2449,8 +2526,12 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   const head = state.selection.main.head;
   const apply = (items: HighlightItem[]) => {
     if (!sticky && view.state.field(highlightField, false)?.source === "usagesInFile") return;
-    view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
-    rememberHighlights(view, state.doc, items);
+    const paint = () => {
+      view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
+      rememberHighlights(view, state.doc, items);
+    };
+    if (sticky) paint();
+    else paintHighlights(view, state, paint);
     if (!sticky) return;
     if (!items.length) {
       if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
@@ -2518,7 +2599,11 @@ const highlightPlugin = ViewPlugin.fromClass(
   class {
     // Keyboard moves wait a little, so holding an arrow key does not ask for every line.
     private request = debounce(() => void fetchHighlights(this.view, false), 100);
-    constructor(private view: EditorView) {}
+    private painter: HighlightPainter;
+    constructor(private view: EditorView) {
+      this.painter = new HighlightPainter(view);
+      highlightPainters.set(view, this.painter);
+    }
     update(u: ViewUpdate) {
       const before = u.startState.field(highlightField);
       const st = u.state.field(highlightField);
@@ -2550,7 +2635,9 @@ const highlightPlugin = ViewPlugin.fromClass(
         queueMicrotask(() => {
           const now = this.view.state;
           if (now.doc === doc && now.selection.main.head === head)
-            this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) });
+            paintHighlights(this.view, now, () =>
+              this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
+            );
         });
       // A click asks at once (IDEA highlights as the caret lands).
       if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
@@ -2560,6 +2647,8 @@ const highlightPlugin = ViewPlugin.fromClass(
     }
     destroy() {
       this.request.cancel();
+      this.painter.destroy();
+      highlightPainters.delete(this.view);
       if (useUsagesStatus.getState().owner === this.view) setUsagesStatus(null, null);
     }
   },

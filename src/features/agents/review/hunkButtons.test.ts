@@ -44,8 +44,19 @@ const file = (over: Partial<AgentReviewFile> = {}): AgentReviewFile => ({
 
 let view: EditorView;
 
+/** The backend's answer for the text the buffer holds when asked. */
+const answers = (revision: number, hunks: LineHunk[]) =>
+  backend.agentReviewHunks.mockImplementation(async () => ({
+    revision,
+    path: PATH,
+    pending: false,
+    text: view.state.doc.toString(),
+    exact: true,
+    hunks,
+  }));
+
 async function open(doc = AGENT, hunks = HUNKS, also: Extension = []) {
-  backend.agentReviewHunks.mockResolvedValue({ revision: 1, pending: false, hunks });
+  answers(1, hunks);
   view = new EditorView({
     doc,
     extensions: [reviewExtension({ doc: 1, path: PATH, language: "typescript", uiMode: null, readOnly: false }), also],
@@ -135,7 +146,7 @@ describe("the buttons under a hunk", () => {
   it("ask anew after a refused Keep and show what is pending now", async () => {
     await open();
     backend.agentReviewKeep.mockResolvedValueOnce([PATH]);
-    backend.agentReviewHunks.mockResolvedValue({ revision: 2, pending: false, hunks: [HUNKS[0]!] });
+    answers(2, [HUNKS[0]!]);
     named("Keep")[1]!.click();
     await vi.advanceTimersByTimeAsync(10);
     expect(named("Keep")).toHaveLength(1);

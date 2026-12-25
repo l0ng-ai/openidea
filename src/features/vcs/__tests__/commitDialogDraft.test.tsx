@@ -180,7 +180,7 @@ it("keeps the Fixup… message when the dialog opens on another changelist", asy
   await act(async () => prepareFixup(target, "fixup"));
   await waitFor(() => expect(dialog()).toBeInTheDocument());
   expect(message()).toBe("fixup! Add parser");
-  expect(useCommit.getState().fixupTarget).toBe(target);
+  expect(useCommit.getState().fixupTarget).toEqual(target);
 });
 
 it("leaves out only the block unchecked in the diff of a changelist that is not active", () => {

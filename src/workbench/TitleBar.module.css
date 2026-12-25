@@ -161,6 +161,18 @@
   align-items: center;
   gap: var(--space-1);
 }
+.entrySeparator {
+  flex: none;
+  height: 16px;
+  margin: 0 var(--space-1);
+  border-left: 1px solid var(--border-strong);
+}
+/* Nothing to separate: the entry before it shows nothing, at the start of a group or after another separator. */
+.drag + .item:empty + .entrySeparator,
+.item:empty:first-child + .entrySeparator,
+.entrySeparator + .item:empty + .entrySeparator {
+  display: none;
+}
 .tools {
   display: flex;
   align-items: center;

@@ -1285,15 +1285,21 @@ impl Documents {
         self.save_document(doc, false).map(|_| ())
     }
 
+    /// [`save`](Self::save), or [`autosave`](Self::autosave) with `autosave`, giving the bytes
+    /// written; `None` when nothing was.
+    pub fn save_written(&self, doc: DocId, autosave: bool) -> IdeResult<(bool, Option<Vec<u8>>)> {
+        self.save_document(doc, autosave)
+    }
+
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
     /// on disk after this buffer was edited, which only an explicit save may overwrite.
     pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
-        self.save_document(doc, true)
+        Ok(self.save_document(doc, true)?.0)
     }
 
     /// Checks under `operations`, then writes, records the save and notifies observers holding only
     /// the document lock, so edits of other documents can proceed meanwhile.
-    fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<bool> {
+    fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<(bool, Option<Vec<u8>>)> {
         let slot;
         let mut st;
         {
@@ -1306,16 +1312,16 @@ impl Documents {
             if autosave {
                 self.check_disk_conflict(doc, &mut st);
                 if st.dirty && st.disk_conflict {
-                    return Ok(false);
+                    return Ok((false, None));
                 }
             }
             if !st.dirty || st.uri.is_some() {
-                return Ok(true);
+                return Ok((true, None));
             }
         }
         self.wait_save_io_block();
-        self.write(doc, &mut st)?;
-        Ok(true)
+        let written = self.write(doc, &mut st)?;
+        Ok((true, written))
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not

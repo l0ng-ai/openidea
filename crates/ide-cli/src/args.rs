@@ -1,16 +1,18 @@
 //! Command-line arguments of `openidea`.
 
-use crate::Target;
+use crate::{Target, link};
 use std::path::Path;
 
 pub const USAGE: &str = "\
 Usage: openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
        openidea diff <left> <right> [<base>]
+       openidea ssh://<host>/<folder>
 
 Opens folders as projects and files in the editor of the running OpenIDEA,
 starting it if needed. Without paths, brings OpenIDEA to the front.
 Lines and columns start at 1; --line and --column apply to the next path.
 With a third file, diff compares left and right against it as their common base.
+With ssh://, opens a folder on a host of Settings > Tools > SSH Configurations.
 
 Options:
   --new-window   Open the files in a window of their own, not in an open project's
@@ -27,6 +29,8 @@ pub enum Command {
     Open(Vec<Target>),
     OpenInNewWindow(Vec<Target>),
     Diff(Vec<Target>),
+    /// A link to a remote project or a local file, as given ([`link::parse`]).
+    Link(String),
 }
 
 /// Parses `args` (without the program name); relative paths resolve against `cwd`.
@@ -35,6 +39,9 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Command, String> {
 }
 
 fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Command, String> {
+    if link::in_args(args)?.is_some() {
+        return Ok(Command::Link(args[0].clone()));
+    }
     if args.first().is_some_and(|arg| arg == "diff") {
         return match parse_paths(&args[1..], cwd, exists)? {
             Command::Open(targets) if matches!(targets.len(), 2 | 3) => Ok(Command::Diff(targets)),
@@ -231,6 +238,20 @@ mod tests {
         assert_eq!(parse_in(&["--version"], &[]), Ok(Command::Version));
         assert!(parse_in(&["--nope"], &[]).is_err());
         assert_eq!(parse_in(&["--", "-h"], &["/work/-h"]), Ok(Command::Open(vec![at("/work/-h", None, None)])));
+    }
+
+    #[test]
+    fn a_link_opens_a_remote_folder() {
+        for link in ["ssh://devbox/srv/app", "openidea://open?ssh=devbox&project=/srv/app"] {
+            assert_eq!(parse_in(&[link], &[]), Ok(Command::Link(link.into())));
+            assert!(parse_in(&["diff", link, "a.rs"], &["/work/a.rs"]).is_err());
+        }
+        assert!(parse_in(&["ssh://devbox"], &[]).is_err());
+        assert!(parse_in(&["openidea://open?file=hosts"], &[]).is_err());
+        assert_eq!(
+            parse_in(&["--", "ssh:notes"], &["/work/ssh:notes"]),
+            Ok(Command::Open(vec![at("/work/ssh:notes", None, None)]))
+        );
     }
 
     #[test]

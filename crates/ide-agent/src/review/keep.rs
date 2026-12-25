@@ -1,6 +1,6 @@
 //! Keep: the shown text of a hunk, or of a file, becomes the base. Nothing is written.
 
-use super::State;
+use super::{State, Vouched, format, text_hash};
 use ide_vcs::diff_hunks;
 use std::path::Path;
 
@@ -30,7 +30,29 @@ impl State {
                 lines.concat()
             }
         };
-        self.put(path.to_owned(), Some(base), text);
+        self.put(path.to_owned(), Some(base), text.clone());
+        // Accepted bytes are the user's from here on, as the disk has them at this moment.
+        let disk = std::fs::read(path).ok().and_then(|bytes| format::decode(&bytes));
+        match self.files.get_mut(path) {
+            // Part of the file: the new base was never on disk as a whole. It keeps the old
+            // one's format only while the file is still written that way.
+            Some(file) => {
+                let now = disk.map(|(_, format)| format);
+                file.format = file.format.take().filter(|old| now.is_some_and(|now| old.restorable_in(&now)));
+            }
+            None => {
+                self.left.remove(path);
+                match disk.filter(|(on_disk, _)| *on_disk == text) {
+                    Some((on_disk, format)) => {
+                        let vouched = Vouched { text: text_hash(&on_disk), format: Some(format) };
+                        self.vouched.insert(path.to_owned(), vouched);
+                    }
+                    None => {
+                        self.vouched.remove(path);
+                    }
+                }
+            }
+        }
         true
     }
 }

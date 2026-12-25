@@ -3371,6 +3371,21 @@ pub(crate) fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &
     }
 }
 
+/// Where `rel` was committed as the turn `start` began, if it was unchanged then: the
+/// repository, its `HEAD` and the file's path.
+pub(crate) fn committed_at_turn_start<'a>(
+    at: &'a TurnRepos,
+    rel: &str,
+    start: &'a TurnStart,
+) -> Option<(&'a Repo, &'a str, PathBuf)> {
+    if start.before.contains_key(rel) {
+        return None;
+    }
+    let path = at.base.join(rel);
+    let repo = at.owner(&path)?;
+    Some((repo, at.head_then(start, repo)?, path))
+}
+
 /// The entry of `rel` as the turn `start` began, when it was changed then (`Some(None)`: there
 /// was no file). `None` when it was unchanged, as committed.
 pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Option<Entry>>> {

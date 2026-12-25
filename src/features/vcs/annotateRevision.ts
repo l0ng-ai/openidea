@@ -13,7 +13,7 @@ import { notifications } from "@/workbench/contributions";
 import type { DiffData } from "./diffInput";
 import { commitFileDiffData, openDiff } from "./diffInput";
 import { repositoryPath } from "./repositoryPaths";
-import { currentRepoRoot, repoOf } from "./store";
+import { currentRepoRoot, logOf, repoOf } from "./store";
 
 /** The diff that shows `commit` against its first parent; `null` for a root commit. */
 export function previousRevisionDiffData(
@@ -95,9 +95,7 @@ export async function annotateLineRevision(path: string, commit: string, origin?
 export async function annotatePreviousRevision(path: string, commit: string): Promise<void> {
   const repo = repoOf(path);
   try {
-    const [found] = await call(
-      commands.vcsLog(repo, { branch: commit, path: null, author: null, text: null, skip: 0, limit: 1 }),
-    );
+    const [found] = await logOf(commit, 1, null, repo);
     const data = found ? previousRevisionDiffData(path, found) : null;
     if (!data) {
       notifications().notify({
@@ -131,18 +129,7 @@ export async function showRevisionDiff(
   const repo = repoOf(path) ?? currentRepoRoot();
   if (!repo) return;
   const relative = relativePath(ipcPath(repo).replace(/\/$/, ""), ipcPath(path));
-  const log = (file: string | null) =>
-    call(
-      commands.vcsLog(repo, {
-        branch: commit,
-        path: file,
-        follow: !!file,
-        author: null,
-        text: null,
-        skip: 0,
-        limit: 1,
-      }),
-    );
+  const direct = () => logOf(commit, 1, null, repo);
   // Only this file's change: listing a large commit's changes would make Show Diff wait for all of them.
   const change = (name: string) => call(commands.vcsCommitFileChange(repo, commit, name));
   const show = (found: Commit, changed: ChangedFile) => {
@@ -151,16 +138,26 @@ export async function showRevisionDiff(
   };
   try {
     if (pathAtCommit) {
-      const [found] = await log(null);
+      const [found] = await direct();
       // The blamed line exists at `commit`, so the file can't be absent there. No change, or a
       // deletion, means Git spells the name otherwise (NFC against NFD, a case-only rename on a
       // case-insensitive disk): the history lookup below finds Git's spelling.
       const changed = found && (await change(relative));
       if (found && changed && changed.kind !== "deleted") return await show(found, changed);
     }
-    const [inHistory] = await log(path);
+    const [inHistory] = await call(
+      commands.vcsLog(repo, {
+        branch: commit,
+        path,
+        follow: true,
+        author: null,
+        text: null,
+        skip: 0,
+        limit: 1,
+      }),
+    );
     // A line's commit is in its file's history; a merge commit may not be, so read it directly then.
-    const found = inHistory?.id === commit ? inHistory : (await log(null))[0];
+    const found = inHistory?.id === commit ? inHistory : (await direct())[0];
     if (!found) return;
     const name = (found === inHistory && found.historyPath) || relative;
     await show(found, (await change(name)) ?? { path: name, kind: "modified", oldPath: null });

@@ -62,6 +62,11 @@ function statusTone(status: number | null | undefined): string {
   return styles.statusOk ?? "";
 }
 
+/** A gRPC call's status name (`OK`, `NOT_FOUND`) decides its tone, not the HTTP status under it. */
+function grpcTone(name: string): string {
+  return (name === "OK" ? styles.statusOk : styles.statusError) ?? "";
+}
+
 function time(ms: number | null): string {
   return new Date(ms ?? 0).toLocaleTimeString();
 }
@@ -74,7 +79,14 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
       onClick={() => void selectEntry(entry.id)}
       title={entry.error ?? entry.url}
     >
-      <span className={clsx(styles.status, statusTone(entry.status))}>{entry.status ?? "ERR"}</span>
+      <span
+        className={clsx(
+          styles.status,
+          entry.grpcStatus != null ? grpcTone(entry.grpcStatus) : statusTone(entry.status),
+        )}
+      >
+        {entry.grpcStatus ?? entry.status ?? "ERR"}
+      </span>
       <span className={styles.method}>{entry.method}</span>
       <span className={styles.url}>{entry.name ?? entry.url}</span>
       <span className={styles.when}>{time(entry.timeMs)}</span>
@@ -223,9 +235,16 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
         {r ? (
           <>
             {streaming && <Spinner size={12} />}
-            <span className={clsx(styles.status, statusTone(r.status))}>
-              {r.status} {r.statusText}
-            </span>
+            {r.grpc != null ? (
+              <span className={clsx(styles.status, grpcTone(r.grpc.name))}>
+                {r.grpc.name}
+                {r.grpc.message && `: ${r.grpc.message}`}
+              </span>
+            ) : (
+              <span className={clsx(styles.status, statusTone(r.status))}>
+                {r.status} {r.statusText}
+              </span>
+            )}
             <span className={styles.meta}>{r.version}</span>
             <span className={styles.meta} title={`Headers after ${formatMs(r.ttfbMs)}`}>
               {streaming ? tx("Streaming") : formatMs(r.totalMs)}

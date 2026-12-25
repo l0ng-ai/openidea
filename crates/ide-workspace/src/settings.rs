@@ -80,6 +80,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["remoteDevelopment"],
     &["settingsSync"],
     &["editor", "customSchemes"],
+    // A project must not let the IDE connect again.
+    &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
@@ -2141,6 +2143,24 @@ mod tests {
             assert_eq!(limit(settings), json!(5));
         }
         assert_eq!(limit(SettingsStore::load(cfg.path(), Some(project.path())).effective()), json!(5));
+    }
+
+    #[test]
+    fn code_vision_inheritors_can_be_disabled_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = "editor.inlay.codeVisionInheritors";
+        let store = SettingsStore::load(temp.path(), None);
+        assert!(store.effective().editor.inlay.code_vision_inheritors);
+        store.set(SettingsScope::Global, key, json!(false)).unwrap();
+
+        let reloaded = SettingsStore::load(temp.path(), None);
+        let hints = reloaded.effective().editor.inlay;
+        assert!(!hints.code_vision_inheritors);
+        assert!(hints.code_vision && hints.code_vision_usages && hints.code_vision_author);
+        assert_eq!(serde_json::to_value(&hints).unwrap()["codeVisionInheritors"], json!(false));
+
+        reloaded.set(SettingsScope::Global, key, Json::Null).unwrap();
+        assert!(reloaded.reload().editor.inlay.code_vision_inheritors);
     }
 
     #[test]

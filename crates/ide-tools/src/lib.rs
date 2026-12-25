@@ -1494,18 +1494,6 @@ impl Tools {
             None => {}
         }
         run_streamed_picking(c, cancel, emit, dotnet::nuget_errors)?;
-        // The tool's apphost looks for .NET in the default location only; a
-        // Homebrew / user-local SDK must be named through DOTNET_ROOT.
-        let root = self.dotnet_root(&dotnet);
-        for cmd in spec.commands {
-            let exe = self
-                .exe_in(&tool, cmd)
-                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
-            match &root {
-                Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
-                None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
-            };
-        }
         // `Package Id      Version      Commands` table.
         let mut c = self.command(&dotnet);
         c.args(["tool", "list", "--tool-path"]).arg(&tool);
@@ -1516,6 +1504,20 @@ impl Tools {
                 cols.next().map(String::from)
             })
         });
+        // The tool's apphost looks for .NET in the default location only; a
+        // Homebrew / user-local SDK must be named through DOTNET_ROOT.
+        let root = self.dotnet_root(&dotnet);
+        for cmd in spec.commands {
+            let exe = self
+                .exe_in(&tool, cmd)
+                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
+            let short = if self.platform.os == Os::Windows { dotnet::move_out_of_store(&dir, cmd) } else { None };
+            let exe = short.unwrap_or(exe);
+            match &root {
+                Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
+                None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
+            };
+        }
         self.write_manifest(spec.name, &Manifest { version, source: Some(format!("nuget:{package}")) })
     }
 

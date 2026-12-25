@@ -24,7 +24,20 @@ export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
 /** java-analyzer's add-import fix in Chinese UI: `导入 java.util.List` (`Import java.util.List` in English). */
 export const LOCALIZED_IMPORT_FIX = /^导入\s/;
 const IMPORT_TITLE = /\bimport\b/i;
+const IMPORT_FIX =
+  /^(?:(?:add|insert|update) (?:an? )?import\b|import\b|from\s+[\w.]+\s+import\b|add .+ to (?:an? )?existing import\b)/i;
 const importBackoff = featureBackoff();
+
+/** The enabled import quick fixes among `actions` (several when a name is ambiguous). */
+export function importFixes(actions: readonly CodeAction[]): CodeAction[] {
+  return actions.filter(
+    (a) =>
+      a.disabledReason == null &&
+      (!a.kind || a.kind === "quickfix" || a.kind.startsWith("quickfix.")) &&
+      (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title) || LOCALIZED_IMPORT_FIX.test(a.title)) &&
+      !/^import (?:all|missing)\b/i.test(a.title),
+  );
+}
 
 /** The single import fix among `actions`, if exactly one exists. */
 export function unambiguousImport(actions: readonly CodeAction[]): CodeAction | null {

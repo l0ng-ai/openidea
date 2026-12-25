@@ -1,3 +1,5 @@
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -5,6 +7,7 @@ const state = vi.hoisted(() => ({
   files: {} as Record<string, string>,
   invalidate: vi.fn(),
   findFiles: vi.fn(),
+  findFilesNamed: vi.fn(),
   fsReadTexts: vi.fn(),
   fsReadText: vi.fn(),
   search: vi.fn(),
@@ -29,6 +32,7 @@ vi.mock("@/platform/ipc", () => ({
   },
   commands: {
     findFiles: state.findFiles,
+    findFilesNamed: state.findFilesNamed,
     fsReadTexts: state.fsReadTexts,
     fsReadText: state.fsReadText,
   },
@@ -40,11 +44,14 @@ vi.mock("./pyscan", async (importOriginal) => {
   return { ...real, masks: vi.fn(real.masks) };
 });
 
+import type { EditorDocContext } from "@/editor/api";
 import { forgetTemplates, templateNavigation } from "@/editor/templateResolution";
 import {
   blockLineMark,
   blockTargetsFor,
   djangoTemplateNavigation,
+  djangoTemplateUrlCompletion,
+  djangoTemplateUrlCompletionExtension,
   forgetTemplateData,
   parseDjangoTemplate,
   pythonTemplateMarks,
@@ -55,6 +62,7 @@ import {
   viewLineMark,
 } from "./templates";
 import { masks } from "./pyscan";
+import { forgetUrlNames } from "./urls";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const summary = (limitHit = false, cancelled = false) => ({
@@ -78,6 +86,7 @@ const at = (text: string, needle: string) => {
 };
 
 beforeEach(() => {
+  forgetUrlNames();
   forgetTemplateData();
   forgetTemplates();
   state.invalidate.mockReset();
@@ -92,6 +101,11 @@ beforeEach(() => {
         .map((path) => ({ path })),
     ),
   );
+  state.findFilesNamed
+    .mockReset()
+    .mockImplementation(async (name: string) =>
+      ok(Object.keys(state.files).filter((path) => path.endsWith(`/${name}`))),
+    );
   state.fsReadTexts
     .mockReset()
     .mockImplementation(async (paths: string[]) => ok(paths.map((path) => state.files[path] ?? null)));
@@ -170,6 +184,41 @@ describe("parseDjangoTemplate", () => {
     );
     expect(info.extends).toBeNull();
     expect(info.includes).toEqual([]);
+  });
+
+  it("records the quoted first argument of url tags outside comments and verbatim blocks", () => {
+    const text = [
+      '{% url "shop:product" %}',
+      "{% url 'shop:detail' item.pk as detail_url %}",
+      '{%   url   "shop:list"   page=2   %}',
+      "{% if page %}{% url 'inside-block' %}{% endif %}",
+      "{% url view_name %}",
+      "{% url view_name fallback='not-first' %}",
+      "{% url view_name|default:'filtered' %}",
+      "{% url %}",
+      "{% url as var %}",
+      '{# {% url "commented-line" %} #}',
+      "{% comment %}{% url 'commented-block' %}{% endcomment %}",
+      '{% verbatim %}{% url "raw" %}{% endverbatim %}',
+    ].join("\n");
+    const info = parseDjangoTemplate(text);
+    expect(info.urls).toEqual([
+      { name: "shop:product", ...at(text, "shop:product") },
+      { name: "shop:detail", ...at(text, "shop:detail") },
+      { name: "shop:list", ...at(text, "shop:list") },
+      { name: "inside-block", ...at(text, "inside-block") },
+    ]);
+  });
+
+  it("keeps an empty quoted url name for completion", () => {
+    const text = "{% url '' %}";
+    const atEmpty = text.indexOf("''") + 1;
+    expect(parseDjangoTemplate(text).urls).toEqual([{ name: "", from: atEmpty, to: atEmpty, line: 0, col: atEmpty }]);
+    const double = '{% url "" %}';
+    const atDouble = double.indexOf('""') + 1;
+    expect(parseDjangoTemplate(double).urls).toEqual([
+      { name: "", from: atDouble, to: atDouble, line: 0, col: atDouble },
+    ]);
   });
 });
 
@@ -341,10 +390,11 @@ describe("template gutter marks", () => {
     });
   });
 
-  it("links extends and include lines to the referenced templates", () => {
+  it("links extends and include lines to the referenced templates, not url tags", () => {
     const text = [
       '{% extends "shop/base.html" %}',
       '{% include "shop/nav.html" %}',
+      "{% url 'shop:product' %}",
       "{% include missing %}",
       '{% include "shop/absent.html" %}',
     ].join("\n");
@@ -654,5 +704,190 @@ describe("block navigation", () => {
         { ...nameAt(OTHER, "title", 1), path: "/p/app/templates/other.html" },
       ]),
     });
+  });
+});
+
+describe("Django template URL names", () => {
+  const TEMPLATE_PATH = "/p/shop/templates/shop/product_list.html";
+  const SHOP_URLS = "/p/shop/urls.py";
+  const API_URLS = "/p/shop/api/urls.py";
+  const SITE_URLS = "/p/site/urls.py";
+  const SHOP_TEXT = `app_name = "shop"
+urlpatterns = [
+    path("", views.product_list, name="products"),
+    path("<slug:slug>/", views.product_detail, name="product"),
+    path("api/", include("shop.api.urls")),
+]
+`;
+  const API_TEXT = `app_name = "api"
+urlpatterns = [path("items/", views.items, name="item")]
+`;
+  const SITE_TEXT = `urlpatterns = [
+    path("", include("shop.urls")),
+    path("", views.home, name="home"),
+]
+`;
+  const URL_FILES = {
+    [SHOP_URLS]: SHOP_TEXT,
+    [API_URLS]: API_TEXT,
+    [SITE_URLS]: SITE_TEXT,
+  };
+  const NAMES = ["home", "shop:api:item", "shop:product", "shop:products"];
+  const patternTarget = (path: string, text: string, line: number, name: string, targetName = name) => {
+    const lineText = text.split("\n")[line]!;
+    const col = lineText.indexOf(`"${name}"`) + 1;
+    return {
+      path,
+      range: { start: { line, col }, end: { line, col: col + name.length } },
+      name: targetName,
+    };
+  };
+  const complete = async (marked: string) => {
+    const pos = marked.indexOf("|");
+    const doc = marked.slice(0, pos) + marked.slice(pos + 1);
+    const editor = EditorState.create({ doc });
+    return djangoTemplateUrlCompletion(new CompletionContext(editor, pos, true));
+  };
+  const context: EditorDocContext = {
+    doc: 1,
+    path: TEMPLATE_PATH,
+    language: "django-html",
+    uiMode: null,
+    readOnly: false,
+    virtual: false,
+  };
+
+  beforeEach(() => {
+    state.root = "/p";
+    state.files = { ...URL_FILES };
+  });
+
+  it("offers the project URL names inside empty and partial quoted names", async () => {
+    const empty = await complete("{% url '|' %}");
+    const emptyPos = "{% url '' %}".indexOf("''") + 1;
+    expect(empty?.from).toBe(emptyPos);
+    expect(empty?.to).toBe(emptyPos);
+    expect(empty?.validFor instanceof RegExp ? empty.validFor.source : null).toBe("^[\\w:.-]*$");
+    expect(empty?.options.map((o) => o.label).sort()).toEqual(NAMES);
+    expect(empty?.options.find((o) => o.label === "shop:product")).toMatchObject({
+      type: "constant",
+      typeText: "shop/urls.py",
+      boost: 50,
+    });
+
+    const doc = "{% url 'shop:pr' %}";
+    const partial = await complete("{% url 'shop:pr|' %}");
+    expect(partial?.from).toBe(doc.indexOf("shop:pr"));
+    expect(partial?.to).toBe(doc.indexOf("shop:pr") + "shop:pr".length);
+    expect(partial?.options.map((o) => o.label).sort()).toEqual(NAMES);
+    const start = await complete("{% url '|shop:pr' %}");
+    expect(start?.from).toBe(doc.indexOf("shop:pr"));
+    expect(start?.to).toBe(doc.indexOf("shop:pr") + "shop:pr".length);
+    const closed = "{% url 'shop:product' %}";
+    const atEnd = await complete("{% url 'shop:product|' %}");
+    expect(atEnd?.from).toBe(closed.indexOf("shop:product"));
+    expect(atEnd?.to).toBe(closed.indexOf("shop:product") + "shop:product".length);
+    const unclosed = "{% url 'shop:pr";
+    const typing = await complete(`${unclosed}|`);
+    expect(typing?.from).toBe(unclosed.indexOf("shop:pr"));
+    expect(typing?.to).toBe(unclosed.length);
+    expect(typing?.options.map((o) => o.label).sort()).toEqual(NAMES);
+    const missingQuote = "{% url 'shop:pr %}";
+    const beforeEnd = missingQuote.indexOf(" %}");
+    const insideTag = await complete(`${missingQuote.slice(0, beforeEnd)}|${missingQuote.slice(beforeEnd)}`);
+    expect(insideTag?.from).toBe(missingQuote.indexOf("shop:pr"));
+    expect(insideTag?.to).toBe(beforeEnd);
+  });
+
+  it("does not fire outside the first quoted argument or in raw blocks", async () => {
+    expect(await complete("{% include 'shop:pr|' %}")).toBeNull();
+    expect(await complete("{% if 'shop:pr|' %}")).toBeNull();
+    expect(await complete("{% url view_name| %}")).toBeNull();
+    expect(await complete("{% url 'shop:pr' as link| %}")).toBeNull();
+    expect(await complete("{% url 'shop:product'| %}")).toBeNull();
+    expect(await complete("{% url 'home' %}|")).toBeNull();
+    expect(await complete("{% comment %}{% url 'home|' %}{% endcomment %}")).toBeNull();
+    expect(await complete('{% verbatim %}{% url "home|" %}{% endverbatim %}')).toBeNull();
+    expect(await complete("{# {% url 'home|' %} #}")).toBeNull();
+    expect(await complete("{% comment %}{% url 'home|")).toBeNull();
+    expect(await complete("{# {% url 'home|")).toBeNull();
+    state.files = {};
+    forgetUrlNames();
+    expect(await complete("{% url '|' %}")).toBeNull();
+  });
+
+  it("attaches only to editable Django Template documents", () => {
+    const doc = "{% url '' %}";
+    const pos = doc.indexOf("''") + 1;
+    const sources = (overrides: Partial<EditorDocContext>) => {
+      const editor = EditorState.create({
+        doc,
+        extensions: [djangoTemplateUrlCompletionExtension({ ...context, ...overrides })],
+      });
+      return editor.languageDataAt("openideaCompletion", pos);
+    };
+    expect(sources({})).toHaveLength(1);
+    expect(sources({ language: "python" })).toEqual([]);
+    expect(sources({ language: "html" })).toEqual([]);
+    expect(sources({ readOnly: true })).toEqual([]);
+    expect(sources({ virtual: true })).toEqual([]);
+  });
+
+  it("navigates to the path entry for a quoted URL name, namespaces included", async () => {
+    const text = "{% url 'shop:product' product.pk as product_url %}";
+    const from = text.indexOf("shop:product");
+    const match = await djangoTemplateNavigation(TEMPLATE_PATH, text, from + 4);
+    expect(match).toEqual({
+      from,
+      to: from + "shop:product".length,
+      targets: [patternTarget(SHOP_URLS, SHOP_TEXT, 3, "product", "shop:product")],
+    });
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, from + "shop:product".length)).toEqual(match);
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, from - 1)).toBeNull();
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, from + "shop:product".length + 1)).toBeNull();
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, text.indexOf("product.pk"))).toBeNull();
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, text.indexOf("product_url"))).toBeNull();
+
+    const nested = '{% url "shop:api:item" %}';
+    const nestedFrom = nested.indexOf("shop:api:item");
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, nested, nestedFrom + 5)).toEqual({
+      from: nestedFrom,
+      to: nestedFrom + "shop:api:item".length,
+      targets: [patternTarget(API_URLS, API_TEXT, 1, "item", "shop:api:item")],
+    });
+  });
+
+  it("returns every matching path entry when a URL name is defined more than once", async () => {
+    const LEGACY = `app_name = "shop"
+urlpatterns = [path("old/", views.old_detail, name="product")]
+`;
+    state.files["/p/legacy/urls.py"] = LEGACY;
+    const text = "{% url 'shop:product' %}";
+    const match = await djangoTemplateNavigation(TEMPLATE_PATH, text, text.indexOf("shop:product") + 2);
+    expect(match?.from).toBe(text.indexOf("shop:product"));
+    expect(match?.to).toBe(text.indexOf("shop:product") + "shop:product".length);
+    expect(match?.targets).toHaveLength(2);
+    expect(match?.targets).toEqual(
+      expect.arrayContaining([
+        patternTarget(SHOP_URLS, SHOP_TEXT, 3, "product", "shop:product"),
+        patternTarget("/p/legacy/urls.py", LEGACY, 1, "product", "shop:product"),
+      ]),
+    );
+  });
+
+  it("returns null for unknown, empty or dynamic names and when the index fails", async () => {
+    const missing = "{% url 'shop:missing' %}";
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, missing, missing.indexOf("missing"))).toBeNull();
+    const empty = "{% url '' %}";
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, empty, empty.indexOf("''") + 1)).toBeNull();
+    const dynamic = "{% url view_name %}";
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, dynamic, dynamic.indexOf("view_name") + 2)).toBeNull();
+    const text = "{% url 'shop:product' %}";
+    state.files = {};
+    forgetUrlNames();
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, text.indexOf("shop:product") + 2)).toBeNull();
+    state.findFilesNamed.mockRejectedValueOnce(new Error("index unavailable"));
+    forgetUrlNames();
+    expect(await djangoTemplateNavigation(TEMPLATE_PATH, text, text.indexOf("shop:product") + 2)).toBeNull();
   });
 });

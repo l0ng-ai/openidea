@@ -24,6 +24,7 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
 | CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
+| TRAE CLI           | `traecli acp serve`         | `traecli`             |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
@@ -95,7 +96,7 @@ In an existing chat, open **Model › Refresh models** to discover newly availab
 
 The model picker of an existing chat offers the agent's current model list, the same one New Task uses, plus the model the chat runs. It doesn't depend on what that chat's session reported when it started, so a model found by a refresh in any chat or in New Task can be chosen in every chat of that agent.
 
-**Optimize Prompt** (left of Send, also in Find Action) sends the draft text to the displayed agent and model for a rewrite. This uses the agent's quota and may send text to its cloud provider. Attachments stay in the composer. The action is available for a single agent with a read-only mode in a local project. To hide the button, turn off **Settings › Agents › General › Show the Optimize Prompt button**. You can **Cancel** while it runs. Review the replacement before sending or choose **Undo** to restore your draft. If you edit the draft while waiting, your edits take precedence.
+**Optimize Prompt** (left of Send, also in Find Action) sends the draft text to the displayed agent and model for a rewrite. This uses the agent's quota and may send text to its cloud provider. Attachments stay in the composer. The action is available for a single agent with a read-only mode (Plan in Claude Code) in a local project. To hide the button, turn off **Settings › Agents › General › Show the Optimize Prompt button**. You can **Cancel** while it runs. Review the replacement before sending or choose **Undo** to restore your draft. If you edit the draft while waiting, your edits take precedence.
 
 **Focus Agent Input** defaults to `⌘L` on macOS and `Ctrl+L` on Windows / Linux in every built-in keymap. When focus is inside your writable task conversation, in either an editor tab or the tool window, it returns focus to the message input without changing your draft, caret position or selection—even when pressed repeatedly. It does not send a message or jump through message history.
 
@@ -127,12 +128,12 @@ Turn on **Review edits in the editor** in **Settings › Agents › General** to
 
 The editor highlights each pending change against the text before the agent, not against Git, shows the removed lines above it and marks the changed words. Two buttons stand under every change:
 
-- **Keep** (`⌥⇧K` / `Alt+Shift+K`) accepts what you see, your own edits inside it included. It writes nothing to the file, and it cannot be taken back. It differs from **Accept** of a worktree task, which copies the task's changes into your checkout. **Keep File** (`⌥⇧S` / `Alt+Shift+S`) keeps every change of the file; **Keep All Agent Changes** in **Find Action** keeps the whole queue. If a change moved on since it was shown, Keep leaves it waiting and shows the new text.
+- **Keep** (`⌥⇧K` / `Alt+Shift+K`) accepts what you see, your own edits inside it included. It writes nothing to the file, and it cannot be taken back. It differs from **Accept** of a worktree task, which copies the task's changes into your checkout. **Keep File** (`Alt+Shift+S` on Windows and Linux; no default on macOS) keeps every change of the file; **Keep All Agent Changes** in **Find Action** keeps the whole queue. If a change moved on since it was shown, Keep leaves it waiting and shows the new text.
 - **Undo** (`⌥⇧⌫` / `Alt+Shift+Backspace`) puts the text from before the agent back, together with whatever you changed inside that change; `⌘Z` / `Ctrl+Z` takes it back. **Undo Agent Changes in File** and **Undo All Agent Changes** are in **Find Action**. Undoing a file the agent created deletes it, after asking. A new file that no edit of the agent names (a command may have made it, or you, while one ran) is listed apart in that question.
 
 A bar at the top of the file counts its pending changes and the files of the queue. The arrows move between changes (`⌥⇧PageDown` and `⌥⇧PageUp`, or `Alt+Shift+PageDown` and `Alt+Shift+PageUp`), going on into the next file after the last one, or straight to the next or previous file. A move opens a folded block and scrolls to the first changed word, even deep inside a long wrapped paragraph. After Keep or Undo the editor goes to the change after the one you answered, wherever your caret was. The bar also has **Undo File**, **Keep File**, **Undo All** and **Keep All**; in a narrow editor the ones that don't fit are in its menu.
 
-Undo waits while any agent works in the checkout; Keep does not. Undo also refuses, and writes nothing, when the file changed since it was shown, or when the text before the agent is not known for certain.
+Undo waits while any agent works in the checkout; Keep does not. Undo also refuses, and writes nothing, when the file changed since it was shown, when the text before the agent is not known for certain, or when the file no longer has the encoding, BOM or line endings that text had.
 
 Pending changes stay across turns, tasks and restarts, and turning the setting off keeps the ones already there while adding no new ones. A commit of yours accepts what it put into `HEAD`: any commit made in the IDE, and one made elsewhere while no agent is working. A commit the agent made, or one made outside the IDE while a turn or its background command was running, leaves its changes pending. A process an agent leaves running after its turn counts as yours. `git stash` removes the changes it stashes; popping it brings them back until the IDE restarts. Binary files, files over 8 MiB, ignored files that are not open in an editor, and projects without Git are not reviewed.
 

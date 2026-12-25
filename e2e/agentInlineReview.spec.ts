@@ -29,7 +29,7 @@ async function review(page: Page, path: string, text: string, hunks: Hunk[]) {
       h.vcs_line_hunks = () => [
         { kind: "added", start: 0, lines: text.split("\n").length - 1, oldStart: 0, oldLines: 0, oldText: "" },
       ];
-      h.agent_review_hunks = () => ({ revision: 1, hunks });
+      h.agent_review_hunks = () => ({ path, revision: 1, hunks, text, exact: true });
       const service = "/src/workbench/contributions.ts";
       await (await import(/* @vite-ignore */ service)).editorService().openFile(path);
       const vcs = "/src/features/vcs/store.ts";
@@ -422,7 +422,10 @@ for (const answer of ["Keep", "Undo"] as const) {
     // Three removed lines take the place of one, above the caret's line.
     if (answer === "Undo") await expect(editor.locator(".cm-content > .cm-line", { hasText: "old a" })).toHaveCount(1);
     await page.evaluate(async () => {
-      window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks: [] });
+      window.__ipc.handlers.agent_review_hunks = () => {
+        const path = "/dev/acme-api/scroll.txt";
+        return { path, revision: 2, pending: false, hunks: [], text: "", exact: true };
+      };
       const queue = "/src/features/agents/review/store.ts";
       const { receiveReview } = await import(/* @vite-ignore */ queue);
       receiveReview([]);
@@ -443,7 +446,15 @@ test("Undo takes back the agent's line and keeps what the user typed beside it",
   await page.keyboard.press("End");
   // The backend's next answers count the typed line.
   await page.evaluate((hunk) => {
-    window.__ipc.handlers.agent_review_hunks = () => ({ revision: 2, pending: false, hunks: [{ ...hunk, start: 2 }] });
+    const text = "one\ntyped by hand\nagent\nthree\n";
+    window.__ipc.handlers.agent_review_hunks = () => ({
+      path: "/dev/acme-api/manual.txt",
+      revision: 2,
+      pending: false,
+      hunks: [{ ...hunk, start: 2 }],
+      text,
+      exact: true,
+    });
     window.__ipc.handlers.doc_autosave = () => true;
   }, hunk);
   await page.keyboard.press("Enter");
@@ -515,7 +526,11 @@ async function queueFiles(page: Page, files: Record<string, { text: string; hunk
           .map(([path, file]) => ({ path, revision, hunks: file.hunks.length, newFile: false })),
       );
     const h = window.__ipc.handlers;
-    h.agent_review_hunks = (args) => ({ revision, hunks: files[(args as { path: string }).path]?.hunks ?? [] });
+    h.agent_review_hunks = (args) => {
+      const { path } = args as { path: string };
+      const file = files[path];
+      return { path, revision, hunks: file?.hunks ?? [], text: file?.text ?? "", exact: true };
+    };
     h.agent_review_keep = (args) => {
       for (const target of (args as { targets: { path: string; hunk: { start: number } | null }[] }).targets) {
         const file = files[target.path]!;
@@ -738,6 +753,9 @@ for (const [name, path] of [
       page.evaluate(
         async ({ path, queued }) => {
           window.__ipc.handlers.agent_review_hunks = () => ({
+            path,
+            text: "",
+            exact: true,
             revision: queued ? 1 : 2,
             hunks: queued ? [{ kind: "added", start: 190, lines: 1, oldStart: 190, oldLines: 0, oldText: "" }] : [],
           });

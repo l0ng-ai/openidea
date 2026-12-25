@@ -13,6 +13,11 @@ describe("agent review shortcuts", () => {
   it.each(Object.keys(PRESETS))("%s binds them to strokes nothing else takes", (preset) => {
     const keymap = PRESETS[preset]!;
     for (const [action, key] of Object.entries(SHORTCUTS)) {
+      // Option+Shift+S types a letter on some layouts (Polish: Ś), and Keep cannot be undone.
+      if (action === "agents.review.keepFile" && preset.endsWith("macos")) {
+        expect(keymap[action] ?? [], action).toEqual([]);
+        continue;
+      }
       expect(keymap[action], action).toEqual([key]);
       const stroke = normalizeBinding(key);
       const taken = Object.entries(keymap)

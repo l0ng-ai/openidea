@@ -1,7 +1,7 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
 import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./historyPage";
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
-import { hostSupports } from "@/platform/hostCommands";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { Channel } from "@tauri-apps/api/core";
@@ -1515,8 +1515,17 @@ async function readPage(task: string, subagent: string | null, before: number | 
   return { entries, start: page.start, earlier: page.earlier };
 }
 
+/** Over a network, pages arrive compressed and images are read as they are shown. */
+function pagesHistory() {
+  return (
+    phoneServes("agent_entries_mobile") ||
+    (!!commandSession() && hostSupports("agent_entries_mobile") && typeof DecompressionStream !== "undefined")
+  );
+}
+
 /** The whole conversation. When it has too many images for one response, they are read as they are shown. */
 export async function readEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
+  if (pagesHistory()) return (await readPage(task, subagent, null, 0)).entries;
   // A host built before the command sends every image in the response.
   if (!hostSupports("agent_conversation")) return call(commands.agentEntries(task, subagent));
   const { entries, images } = await call(commands.agentConversation(task, subagent));
@@ -1525,7 +1534,7 @@ export async function readEntries(task: string, subagent: string | null): Promis
 }
 
 async function readConversation(task: string, subagent: string | null) {
-  if (!phoneServes("agent_entries_mobile")) return readEntries(task, subagent);
+  if (!pagesHistory()) return readEntries(task, subagent);
   const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
   const from = saved?.stick === false ? (saved.from ?? null) : null;
   let { entries, start, earlier } = await readPage(task, subagent, null, from);
@@ -1586,6 +1595,8 @@ export async function loadEntries(task: string, subagent: string | null = null):
       entryLoads.delete(key);
       return { entries: new Map(s.entries).set(key, loaded), entryLoads };
     });
+    // The desktop's assets, usage and prompt history cover the whole conversation.
+    if (!phoneServes("agent_entries_mobile")) void loadEarlierEntries(task, subagent, 0);
     if (subagent === null) {
       const taskMeta = useAgents.getState().tasks.get(task);
       if (

@@ -138,6 +138,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "find.usagesInFile": [],
   "find.showUsages": ["Shift+F12"],
   "find.recentUsages": [],
+  "find.usagesSettings": [],
   "find.highlightUsages": [],
 
   // Code
@@ -203,6 +204,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.transpose": [],
   "code.cycleCase": [],
   "code.pasteFromHistory": [],
+  "tool.pasteFromHistory": [],
   "code.sortLines": [],
   "code.reverseLines": [],
   "code.uniqueLines": [],
@@ -464,7 +466,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // The agent's change at the caret (keyWhen).
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": ["Alt+Shift+K"],
-  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.keepFile": [],
   "agents.review.nextChange": ["Alt+Shift+PageDown"],
   "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": [],

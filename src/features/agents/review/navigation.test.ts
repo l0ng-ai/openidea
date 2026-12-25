@@ -72,6 +72,13 @@ function mount(path: string) {
   return view;
 }
 
+/** The backend's answer: `hunks` of the text each file's editor holds. */
+const answer = (hunks: LineHunk[]) =>
+  backend.agentReviewHunks.mockImplementation(async (path) => {
+    const text = views.get(path)?.state.doc.toString() ?? "";
+    return { path, revision: 7, pending: false, text, exact: true, hunks };
+  });
+
 async function open(...queue: AgentReviewFile[]) {
   const view = mount("/p/a.ts");
   receiveReview(queue.length ? queue : [file("/p/a.ts")]);
@@ -91,7 +98,7 @@ const at = (view: EditorView, line: number) =>
 beforeEach(() => {
   vi.useFakeTimers();
   for (const mock of Object.values(backend)) mock.mockReset();
-  backend.agentReviewHunks.mockResolvedValue({ revision: 7, pending: false, hunks: HUNKS });
+  answer(HUNKS);
   backend.agentReviewKeep.mockResolvedValue([]);
   backend.docAutosave.mockResolvedValue(true);
   backend.fsCanonicalize.mockImplementation(async (path) => path);
@@ -184,7 +191,7 @@ describe("after Keep and Undo", () => {
     at(view, 8);
     // Two lines come back for one.
     const two = [{ ...HUNKS[0]!, oldLines: 2, oldText: "old\nolder\n" }, ...HUNKS.slice(1)];
-    backend.agentReviewHunks.mockResolvedValue({ revision: 7, pending: false, hunks: two });
+    answer(two);
     receiveReview([{ ...file("/p/a.ts"), revision: 8 }]);
     await vi.advanceTimersByTimeAsync(400);
     await undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);

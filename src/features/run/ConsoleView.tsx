@@ -31,7 +31,7 @@ import {
 } from "@/ui/consoleRules";
 import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
-import type { ConsoleLine, ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, type ConsoleLine, type ConsoleModel } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { useLoggerLinks } from "./useLoggerLinks";
@@ -524,8 +524,9 @@ export function ConsoleView({
   const [, setPauseChanged] = useState(0);
   const paused = model.paused;
   const allLines = paused ?? model.lines;
+  // Every level selected is the default and keeps every line, including those without a level.
   const lines = useMemo(
-    () => (levels ? allLines.filter(levelFilter(levels)) : allLines),
+    () => (levels && levels.size < CONSOLE_LEVELS.length ? allLines.filter(levelFilter(levels)) : allLines),
     [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
   );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {

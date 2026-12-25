@@ -2,7 +2,7 @@
 //! It outlives the IDE, so whatever cannot be read back with certainty is left out: an entry
 //! without its true base must never be offered for Undo.
 
-use super::{Author, State, hunk_count, read};
+use super::{Author, Left, State, format::Format, hunk_count, read};
 use ide_vcs::Repo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,9 @@ pub(super) struct Saved {
     pub repos: BTreeMap<PathBuf, Mark>,
     /// A turn on review was under way: what changed since the last write is its agent's.
     pub mid_turn: bool,
+    /// The working copy the files are in, when it is not just the project.
+    pub checkout: Option<PathBuf>,
+    pub left: BTreeMap<PathBuf, Left>,
 }
 
 /// What tells a repository from another one later found at its path.
@@ -87,6 +90,7 @@ pub(super) struct SavedFile {
     /// What the file held last.
     text: String,
     confirmed: bool,
+    format: Option<Format>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +98,10 @@ struct Index {
     version: u32,
     root: PathBuf,
     mid_turn: bool,
+    #[serde(default)]
+    checkout: Option<PathBuf>,
+    #[serde(default)]
+    left: BTreeMap<PathBuf, Left>,
     heads: BTreeMap<PathBuf, Option<String>>,
     #[serde(default)]
     repos: BTreeMap<PathBuf, Mark>,
@@ -106,6 +114,8 @@ struct Entry {
     base: Option<String>,
     text: String,
     confirmed: bool,
+    #[serde(default)]
+    format: Option<Format>,
 }
 
 pub(super) struct Store {
@@ -130,7 +140,7 @@ impl Store {
 
     pub fn write(&mut self, saved: &Saved) -> std::io::Result<()> {
         let index = self.dir.join(INDEX);
-        if saved.files.is_empty() {
+        if saved.files.is_empty() && saved.left.is_empty() {
             if !self.mine {
                 return Ok(());
             }
@@ -171,11 +181,15 @@ impl Store {
                 base: file.base.as_deref().map(&mut put).transpose()?,
                 text: put(&file.text)?,
                 confirmed: file.confirmed,
+                format: file.format.clone(),
             });
         }
         let heads = saved.heads.clone();
         let repos = saved.repos.clone();
-        let whole = Index { version: VERSION, root: self.root.clone(), mid_turn: saved.mid_turn, heads, repos, files };
+        let (mid_turn, checkout) = (saved.mid_turn, saved.checkout.clone());
+        let left =
+            saved.left.iter().filter(|(p, _)| p.to_str().is_some()).map(|(p, l)| (p.clone(), l.clone())).collect();
+        let whole = Index { version: VERSION, root: self.root.clone(), mid_turn, checkout, left, heads, repos, files };
         atomic(&index, &serde_json::to_vec(&whole)?)?;
         self.mine = true;
         self.sweep(&used);
@@ -239,12 +253,21 @@ impl Store {
             }
             true_to_name.then_some(text)
         };
-        let mut saved =
-            Saved { mid_turn: whole.mid_turn, heads: whole.heads, repos: whole.repos, ..Default::default() };
+        // Only a working copy around the project widens where an entry may point.
+        let checkout = whole.checkout.filter(|c| self.root.starts_with(c) && c.join(".git").exists());
+        let bound = checkout.clone().unwrap_or_else(|| self.root.clone());
+        let mut saved = Saved {
+            mid_turn: whole.mid_turn,
+            heads: whole.heads,
+            repos: whole.repos,
+            checkout,
+            left: whole.left,
+            ..Default::default()
+        };
         for entry in whole.files {
             // `starts_with` alone lets `..` climb out, and Undo writes to this path.
             let climbs = entry.path.components().any(|c| c == Component::ParentDir);
-            if climbs || !entry.path.starts_with(&self.root) {
+            if climbs || !entry.path.starts_with(&bound) {
                 continue;
             }
             let base = match &entry.base {
@@ -255,7 +278,8 @@ impl Store {
                 None => None,
             };
             let Some(last) = text(&entry.text) else { continue };
-            saved.files.insert(entry.path, SavedFile { base, text: last, confirmed: entry.confirmed });
+            let file = SavedFile { base, text: last, confirmed: entry.confirmed, format: entry.format };
+            saved.files.insert(entry.path, file);
         }
         Some(saved)
     }
@@ -270,23 +294,30 @@ impl State {
             .iter()
             .filter(|(path, _)| !self.deleted.contains(*path) && !self.unsaved.contains_key(*path))
             .map(|(path, f)| {
-                (path.clone(), SavedFile { base: f.base.clone(), text: f.text.clone(), confirmed: f.confirmed })
+                let (base, text, format) = (f.base.clone(), f.text.clone(), f.format.clone());
+                (path.clone(), SavedFile { base, text, confirmed: f.confirmed, format })
             })
             .collect();
         for (path, unsaved) in &self.unsaved {
             if let Some(base) = &unsaved.base
                 && hunk_count(base.as_deref(), &unsaved.disk) > 0
             {
-                let confirmed = self.files.get(path).is_some_and(|f| f.confirmed);
-                files.insert(path.clone(), SavedFile { base: base.clone(), text: unsaved.disk.clone(), confirmed });
+                let file = self.files.get(path);
+                let confirmed = file.is_some_and(|f| f.confirmed);
+                let format = file.and_then(|f| f.format.clone());
+                let (base, text) = (base.clone(), unsaved.disk.clone());
+                files.insert(path.clone(), SavedFile { base, text, confirmed, format });
             }
         }
         let mid_turn = !self.background.is_empty() || self.turns.values().any(|t| t.enabled);
-        Saved { files, heads: self.heads.clone(), repos: self.repos.clone(), mid_turn }
+        let (checkout, left) = (self.checkout.clone(), self.left.clone());
+        Saved { files, heads: self.heads.clone(), repos: self.repos.clone(), mid_turn, checkout, left }
     }
 
     /// Takes a saved queue back, comparing each file with what it holds now.
     pub(super) fn restore(&mut self, saved: Saved) {
+        self.checkout = saved.checkout;
+        self.left = saved.left;
         let trusted: BTreeMap<_, _> = saved.repos.iter().map(|(root, mark)| (root, mark.trust(root))).collect();
         for (path, file) in saved.files {
             // The innermost repository's word; a file of none has nothing to vouch for it.
@@ -303,6 +334,7 @@ impl State {
             self.put(path.clone(), file.base.clone(), file.text.clone());
             if let Some(entry) = self.files.get_mut(&path) {
                 entry.confirmed = file.confirmed;
+                entry.format = file.format;
             }
             if now == file.text {
                 continue;

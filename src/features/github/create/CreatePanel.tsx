@@ -9,7 +9,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useVcs } from "@/features/vcs/store";
+import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
+import { proseInputProps } from "@/platform/ime";
 import {
   Button,
   Icon,
@@ -105,6 +107,7 @@ export function CreatePanel() {
 
 /** `CodeReviewTitleDescriptionComponentFactory`: the title and description editors. */
 function TextPanel() {
+  const touch = useFormFactor((s) => s.touch);
   const title = useCreatePr((s) => s.title);
   const description = useCreatePr((s) => s.description);
   const templateLoading = useCreatePr((s) => s.templateLoading);
@@ -121,6 +124,7 @@ function TextPanel() {
         className={styles.titleInput}
         aria-label="Title"
         placeholder="Title"
+        {...proseInputProps(touch, { enterKeyHint: "next" })}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
       />
@@ -138,6 +142,7 @@ function TextPanel() {
           className={styles.description}
           aria-label={tx("Description")}
           placeholder={tx("Description")}
+          {...proseInputProps(touch, { desktopSpellCheck: true })}
           value={description}
           disabled={templateLoading}
           onChange={(e) => setDescription(e.target.value)}

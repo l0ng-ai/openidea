@@ -20,7 +20,9 @@ import {
   pythonSubtypes,
   type LibraryDeps,
 } from "@/editor/navigation/pythonHierarchy";
+import { whenAllSynced } from "@/editor/api";
 import { incompleteNote } from "@/editor/lsp/lsp";
+import { updateInheritanceGraphForEdits } from "@/editor/navigation/inheritanceGraph";
 import {
   baseName,
   isUnplaced,
@@ -31,6 +33,7 @@ import {
 } from "@/editor/navigation/structureNav";
 import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
 import { rangeContains } from "@/editor/lsp/positions";
+import { currentRange, followEdits, resultAt, watchEdits, type ResultRange } from "@/editor/resultPositions";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
 import { basename } from "@/platform/project";
@@ -82,6 +85,16 @@ export const openedPath = (root: HierarchyRoot) => root.openedIn ?? openedAt(roo
 
 /** Where the requests for `root` ask: another project's server may not know what the one asked first does. */
 export const openedAt = (root: HierarchyRoot) => root.openedAt ?? root;
+
+const rootPlaces = new WeakMap<HierarchyRoot, readonly ResultRange[]>();
+const placesOfRoot = (root: HierarchyRoot): readonly ResultRange[] => {
+  let places = rootPlaces.get(root);
+  if (!places) rootPlaces.set(root, (places = [{ line: root.line, col: root.col, endCol: root.col }]));
+  return places;
+};
+
+/** The place of `root`, which follows its code. */
+export const rootPlace = (root: HierarchyRoot): ResultRange => placesOfRoot(root)[0]!;
 
 /** `opened` at the declaration the server resolved it to. */
 function declaredRoot(opened: HierarchyRoot, item: HierarchyItem, mode: HierarchyMode): HierarchyRoot {
@@ -169,6 +182,51 @@ export const useHierarchy = create<HierarchyState>(() => ({
   tabs: [],
   active: null,
 }));
+
+const levelPlaces = new WeakMap<readonly HierarchyNode[], ReadonlyMap<string, readonly ResultRange[]>>();
+/** A caller's call site, which its row opens; a callee's is in the file of its caller. */
+const callSite = ({ mode, direction }: Pick<HierarchyState, "mode" | "direction">, item: HierarchyItem) =>
+  mode === "call" && direction === "incoming" ? item.fromRanges[0] : undefined;
+
+/** Where the row of `item` is and leads. */
+function placesOfRow(shown: Pick<HierarchyState, "mode" | "direction">, item: HierarchyItem): readonly ResultRange[] {
+  const call = callSite(shown, item);
+  return [item.selectionRange, ...(call ? [call] : [])].map(resultAt);
+}
+
+/** `placesOfRow` of a level, by file. */
+function placesIn(
+  shown: Pick<HierarchyState, "mode" | "direction">,
+  level: readonly HierarchyNode[],
+): ReadonlyMap<string, readonly ResultRange[]> {
+  let byPath = levelPlaces.get(level);
+  if (!byPath) {
+    const files = new Map<string, ResultRange[]>();
+    for (const { item } of level) {
+      let places = files.get(item.path);
+      if (!places) files.set(item.path, (places = []));
+      places.push(...placesOfRow(shown, item));
+    }
+    levelPlaces.set(level, (byPath = files));
+  }
+  return byPath;
+}
+
+followEdits((path) => {
+  const s = useHierarchy.getState();
+  return s.tabs.flatMap((tab) => {
+    const shown = tabHierarchy(s, tab);
+    const { root, children } = shown;
+    const roots = root ? [...new Set([root, openedAt(root)])] : [];
+    return [
+      ...roots.filter((r) => r.path === path).map(placesOfRoot),
+      ...[...children.values()].flatMap((level) => {
+        const places = placesIn(shown, level).get(path);
+        return places ? [places] : [];
+      }),
+    ];
+  });
+});
 
 let tabSeq = 0;
 
@@ -345,6 +403,11 @@ async function typeHierarchy(
   rooted: boolean,
 ): Promise<TypeHierarchy> {
   const python = isPythonPath(path);
+  // Read before the server's answer: in the text `pos` is in, for `classAt`.
+  if (python) updateInheritanceGraphForEdits();
+  const graphed = python ? projectPythonHierarchy() : null;
+  // The server's failure is reported first.
+  graphed?.catch(() => {});
   let served: TypeHierarchy = { items: [] };
   let unavailable = false;
   try {
@@ -368,11 +431,11 @@ async function typeHierarchy(
     if (!python || !isUnavailable(e)) throw e;
     unavailable = true;
   }
-  if (!python) return served;
+  if (!graphed) return served;
   // `Base` in `class Middle(Base)`: the class declared on this line isn't the one asked about.
   const { root } = served;
   if (root && (root.path !== path || root.selectionRange.start.line !== pos.line)) return served;
-  const hierarchy = await projectPythonHierarchy();
+  const hierarchy = await graphed;
   const cls = classAt(hierarchy, path, pos);
   // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
   const graph =
@@ -392,14 +455,32 @@ async function request(
   mode: HierarchyMode,
   doc: number,
   path: string,
-  line: number,
-  col: number,
+  pos: Pos,
   direction: HierarchyDirection,
   rooted = false,
 ): Promise<CallHierarchy> {
-  if (mode !== "call")
-    return { ...(await typeHierarchy(path, doc, { line, col }, direction, rooted)), incomplete: null };
-  return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction)));
+  if (mode !== "call") return { ...(await typeHierarchy(path, doc, pos, direction, rooted)), incomplete: null };
+  return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, pos, direction)));
+}
+
+/** What an answer is read with: the keys `ancestors` had when it was asked for, and the edits made since. */
+interface Asked {
+  ancestors: readonly Ancestor[];
+  keys: ReadonlySet<string>;
+  edits: ReturnType<typeof watchEdits>;
+}
+
+/** Runs `ask` with where the last of `ancestors` is, in the text the backend has. */
+async function askAt<T>(ancestors: readonly Ancestor[], ask: (pos: Pos) => Promise<T>): Promise<T & Asked> {
+  await whenAllSynced();
+  const { line, col } = currentRange(ancestors.at(-1)!.place);
+  const keys = keysOf(ancestors);
+  const edits = watchEdits();
+  try {
+    return { ...(await ask({ line, col })), ancestors, keys, edits };
+  } finally {
+    edits.done();
+  }
 }
 
 async function inflightRequest<T>(run: (id: RequestId) => Promise<T>): Promise<T> {
@@ -417,30 +498,41 @@ export function childId(parent: string, item: HierarchyItem): string {
   return `${parent}/${item.path}:${p.line}:${p.col}:${item.name}`;
 }
 
-/** Position-unique key of a hierarchy item: the same symbol always has the same one. */
-function itemKey(item: HierarchyItem): string {
-  const p = item.selectionRange.start;
-  return `${item.path}:${p.line}:${p.col}:${item.name}`;
+/** Position-unique key of a symbol: the same one always has the same key. */
+const symbolKey = ({ path, name }: { path: string; name: string }, { line, col }: Pos) =>
+  `${path}:${line}:${col}:${name}`;
+
+const itemKey = (item: HierarchyItem) => symbolKey(item, item.selectionRange.start);
+
+/** A symbol above a level, at its place in the code. */
+interface Ancestor {
+  path: string;
+  name: string;
+  place: ResultRange;
 }
 
-/** The root's key, matching itemKey of the item its position resolves to. */
-function rootKey(root: HierarchyRoot): string {
-  return `${root.path}:${root.line}:${root.col}:${root.name}`;
-}
+/** The `itemKey` of each of `ancestors` where they are now. */
+const keysOf = (ancestors: readonly Ancestor[]): ReadonlySet<string> =>
+  new Set(ancestors.map((a) => symbolKey(a, currentRange(a.place))));
 
-/** Each node's position key plus its ancestors', so a child repeating one is a cycle. */
-const nodeKeys = new WeakMap<HierarchyNode, readonly string[]>();
+const ancestorOf = (item: HierarchyItem): Ancestor => ({
+  path: item.path,
+  name: item.name,
+  place: resultAt(item.selectionRange),
+});
+
+/** Each node's symbol after its ancestors', so a child repeating one is a cycle. */
+const nodeAncestors = new WeakMap<HierarchyNode, readonly Ancestor[]>();
 
 function setChildren(
   generation: number,
   parent: string,
-  parentKeys: readonly string[],
+  { ancestors, keys, edits }: Asked,
   items: HierarchyItem[],
   note: string | null,
 ) {
   const s = useHierarchy.getState();
   if (s.generation !== generation) return;
-  const ancestors = new Set(parentKeys);
   const seen = new Set<string>();
   const nodes: HierarchyNode[] = [];
   const children = new Map(s.children);
@@ -453,15 +545,28 @@ function setChildren(
     // A recursive symbol arrives with a fresh id on every level (the id carries the
     // parent chain); only its position key reveals the cycle. Keep such a node a
     // leaf — expanding it again would request the same level forever.
-    const node: HierarchyNode = ancestors.has(key) ? { id, item, recursion: true } : { id, item };
+    const node: HierarchyNode = keys.has(key) ? { id, item, recursion: true } : { id, item };
     if (node.recursion) children.set(id, []);
-    nodeKeys.set(node, [...parentKeys, key]);
+    nodeAncestors.set(node, [...ancestors, ancestorOf(item)]);
     nodes.push(node);
+    edits.arrived(item.path, placesOfRow(s, item));
   }
   useHierarchy.setState({
     children,
     ...(note ? { notes: new Map(s.notes).set(parent, note) } : {}),
   });
+}
+
+/** A root in the answers `finding` gets, which are read from now on. */
+async function findRoot<T extends HierarchyRoot | null>(finding: Promise<T>): Promise<T> {
+  const edits = watchEdits();
+  try {
+    const root = await finding;
+    if (root) edits.arrived(root.path, placesOfRoot(root));
+    return root;
+  } finally {
+    edits.done();
+  }
 }
 
 type RootResult = "loaded" | "noTarget" | "failed" | "stale";
@@ -485,23 +590,24 @@ async function loadRoot(quiet = false): Promise<RootResult> {
   });
   try {
     if (s.mode === "method" && !root.method) {
-      root = await methodRoot(root);
+      root = await findRoot(methodRoot(root));
       if (useHierarchy.getState().generation !== generation) return "stale";
       useHierarchy.setState({ root });
     }
     const opened = openedAt(root);
-    const {
-      root: called,
-      items,
-      incomplete,
-    } = await withDocument(opened.path, (doc) =>
-      request(s.mode, doc, opened.path, opened.line, opened.col, s.direction, true),
+    const ancestor = { path: opened.path, name: opened.name, place: rootPlace(opened) };
+    const answer = await withDocument(opened.path, (doc) =>
+      askAt([ancestor], (pos) => request(s.mode, doc, opened.path, pos, s.direction, true)),
     );
+    const { root: called, items, incomplete, edits } = answer;
     if (useHierarchy.getState().generation !== generation) return "stale";
-    useHierarchy.setState({ root: called ? declaredRoot(opened, called, s.mode) : opened });
+    const shown = called ? declaredRoot(opened, called, s.mode) : opened;
+    if (called) edits.arrived(shown.path, placesOfRoot(shown));
+    useHierarchy.setState({ root: shown });
     if (called && isUnplaced(called)) void placeRoot(called);
-    const key = called ? itemKey(called) : rootKey(opened);
-    setChildren(generation, ROOT_ID, [key], items, incomplete && incompleteNote(incomplete, opened.name));
+    const declared = called && { path: called.path, name: called.name, place: rootPlace(shown) };
+    const asked = declared ? { ancestors: [declared], keys: new Set([itemKey(called)]), edits } : answer;
+    setChildren(generation, ROOT_ID, asked, items, incomplete && incompleteNote(incomplete, opened.name));
     if (s.mode === "method" && root.method) void markPresence(generation, ROOT_ID, root.method);
     return "loaded";
   } catch (e) {
@@ -550,56 +656,82 @@ async function enclosingRoot(c: CaretContext, mode: HierarchyMode): Promise<Hier
  * Marks each class of a method hierarchy level by whether it declares the method, from its outline.
  * A class whose outline can't tell (a library class, a generic base the server must settle) stays unmarked.
  */
-async function markPresence(generation: number, parent: string, signature: string) {
+async function markPresence(generation: number, parent: string, signature: string, classes?: HierarchyNode[]) {
   const nodes = useHierarchy.getState().children.get(parent) ?? [];
-  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
-  const outlineOf = (path: string) => {
-    let outline = outlines.get(path);
-    if (!outline) {
-      outline = withDocument(path, (doc) => call(commands.docOutline(doc))).catch(() => null);
-      outlines.set(path, outline);
-    }
-    return outline;
-  };
-  const marks = await Promise.all(
-    nodes.map(async (node): Promise<[string, MethodPresence] | null> => {
-      if (node.recursion) return null;
-      const outline = await outlineOf(node.item.path);
-      const found = outline && overridersInType(outline, node.item, signature);
-      return found ? [node.id, found.length ? "defines" : "absent"] : null;
+  const files = new Map<string, HierarchyNode[]>();
+  for (const node of classes ?? nodes) {
+    if (node.recursion) continue;
+    const inFile = files.get(node.item.path);
+    if (inFile) inFile.push(node);
+    else files.set(node.item.path, [node]);
+  }
+  await whenAllSynced();
+  const edits = watchEdits();
+  const marks: [string, MethodPresence][] = [];
+  const again: HierarchyNode[] = [];
+  await Promise.all(
+    [...files].map(async ([path, inFile]) => {
+      const places = inFile.map((node) => currentRange(resultAt(node.item.selectionRange)));
+      const outline = await withDocument(path, (doc) => call(commands.docOutline(doc))).catch(() => null);
+      if (!outline) return;
+      inFile.forEach((node, i) => {
+        const place = places[i]!;
+        // The outline can be of the text before or after the edit.
+        if (edits.touched(path, place)) return again.push(node);
+        // Without a place (`isUnplaced`), its class is found by name.
+        const item = isUnplaced(node.item) ? node.item : { ...node.item, selectionRange: { start: place, end: place } };
+        const found = overridersInType(outline, item, signature);
+        if (found) marks.push([node.id, found.length ? "defines" : "absent"]);
+      });
     }),
   );
+  edits.done();
   const s = useHierarchy.getState();
-  if (s.generation !== generation) return;
-  const presence = new Map(s.presence);
-  for (const mark of marks) if (mark) presence.set(...mark);
-  useHierarchy.setState({ presence });
+  if (s.generation !== generation || s.children.get(parent) !== nodes) return;
+  useHierarchy.setState({ presence: new Map([...s.presence, ...marks]) });
+  if (again.length) await markPresence(generation, parent, signature, again);
+}
+
+let requests = 0;
+/** Node id → the latest request that answered its level, in the tree of `answeredGeneration`. */
+const answered = new Map<string, number>();
+let answeredGeneration = -1;
+
+/** Whether `request` is the latest that answered the level of `id`: one sent before an edit can answer after it. */
+function isLatestAnswer(generation: number, id: string, request: number): boolean {
+  if (useHierarchy.getState().generation !== generation) return false;
+  if (answeredGeneration !== generation) answered.clear();
+  answeredGeneration = generation;
+  if ((answered.get(id) ?? 0) > request) return false;
+  answered.set(id, request);
+  return true;
 }
 
 /** Loads `node`'s level. `ahead`: a look-ahead load (prefetchLevel), which reports nothing. */
 export async function loadChildren(node: HierarchyNode, ahead = false) {
   const { mode, direction, generation } = useHierarchy.getState();
-  const at = node.item.selectionRange.start;
+  const { path } = node.item;
+  const ancestors = nodeAncestors.get(node) ?? [ancestorOf(node.item)];
+  let sent = ++requests;
   try {
-    const { items, incomplete } = await withDocument(node.item.path, async (doc) => {
+    const answer = await withDocument(path, async (doc) => {
       // Opening the document took a while: a look-ahead still gives way and drops a replaced tree's.
       if (ahead) await background();
       const now = useHierarchy.getState();
       if (ahead && (now.generation !== generation || now.children.has(node.id)))
         throw new IpcError({ kind: "cancelled", message: "cancelled" });
-      return request(mode, doc, node.item.path, at.line, at.col, direction);
+      return askAt(ancestors, (pos) => {
+        sent = ++requests;
+        return request(mode, doc, path, pos, direction);
+      });
     });
-    setChildren(
-      generation,
-      node.id,
-      nodeKeys.get(node) ?? [],
-      items,
-      incomplete && incompleteNote(incomplete, node.item.name),
-    );
+    if (!isLatestAnswer(generation, node.id, sent)) return;
+    const { items, incomplete } = answer;
+    setChildren(generation, node.id, answer, items, incomplete && incompleteNote(incomplete, node.item.name));
     const method = useHierarchy.getState().root?.method;
     if (mode === "method" && method) void markPresence(generation, node.id, method);
   } catch (e) {
-    if (ahead || useHierarchy.getState().generation !== generation) return;
+    if (ahead || !isLatestAnswer(generation, node.id, sent)) return;
     useHierarchy.setState((st) => ({
       failed: new Set(st.failed).add(node.id),
       children: new Map(st.children).set(node.id, []),
@@ -868,8 +1000,10 @@ async function declaredMethod(path: string, doc: number, pos: Pos) {
  * the one around it.
  */
 async function methodRoot(asked: HierarchyRoot): Promise<HierarchyRoot> {
-  const pos = { line: asked.line, col: asked.col };
   return withDocument(asked.path, async (doc) => {
+    await whenAllSynced();
+    const { line, col } = currentRange(rootPlace(asked));
+    const pos = { line, col };
     const around = await declaredMethod(asked.path, doc, pos).catch(() => null);
     if (around?.named) return around.root;
     try {
@@ -888,19 +1022,21 @@ async function methodRoot(asked: HierarchyRoot): Promise<HierarchyRoot> {
 /** How long a caret outside every method waits for the server to say it is on a call. */
 const CALLED_METHOD_WAIT_MS = 1000;
 
-async function showMethodHierarchy(c: CaretContext, turn: number) {
+/** The root of the method hierarchy at the caret, or null outside every method. */
+async function methodRootAt(c: CaretContext): Promise<HierarchyRoot | null> {
   await caretSynced(c);
   const asked: HierarchyRoot = { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col };
   const around = await declaredMethod(c.path, c.doc, asked).catch(() => null);
+  if (around) return around.named ? around.root : asked;
+  return Promise.race([
+    methodRoot(asked).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), CALLED_METHOD_WAIT_MS)),
+  ]);
+}
+
+async function showMethodHierarchy(c: CaretContext, turn: number) {
   // Outside a method there may be none to show: the shown tree stays until one is found.
-  const root = around
-    ? around.named
-      ? around.root
-      : asked
-    : await Promise.race([
-        methodRoot(asked).catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), CALLED_METHOD_WAIT_MS)),
-      ]);
+  const root = await findRoot(methodRootAt(c));
   if (turn !== lastTurn) return;
   if (!root) {
     hint("No method at the caret to show the method hierarchy of");
@@ -930,11 +1066,13 @@ export async function showHierarchy(mode: HierarchyMode) {
   await caretSynced(c);
   if ((await loadRoot(true)) !== "noTarget") return;
   // Nothing at the caret: retry at the enclosing method / class.
-  const root = await enclosingRoot(c, mode);
+  await caretSynced(c);
+  const at = currentRange(rootPlace(asked));
+  const root = await findRoot(enclosingRoot({ ...c, line: at.line, col: at.col }, mode));
   const now = useHierarchy.getState();
   // By identity: another hierarchy has another root. A Refresh meanwhile may have found a symbol.
   if (now.mode !== mode || now.root !== asked || now.children.has(ROOT_ID)) return;
-  if (root && (root.line !== c.line || root.col !== c.col)) {
+  if (root && (root.line !== at.line || root.col !== at.col)) {
     useHierarchy.setState({ root });
     await loadRoot();
   } else {
@@ -953,11 +1091,8 @@ export function hierarchyTarget(
   direction: HierarchyDirection,
   item: HierarchyItem,
 ): { path: string; line: number; col: number } {
-  const at =
-    mode === "call" && direction === "incoming" && item.fromRanges[0]
-      ? item.fromRanges[0].start
-      : item.selectionRange.start;
-  return { path: item.path, line: at.line, col: at.col };
+  const { line, col } = currentRange(resultAt(callSite({ mode, direction }, item) ?? item.selectionRange));
+  return { path: item.path, line, col };
 }
 
 export function setDirection(direction: HierarchyDirection) {
