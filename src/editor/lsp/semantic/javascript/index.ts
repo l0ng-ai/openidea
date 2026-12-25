@@ -17,6 +17,7 @@ import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
@@ -220,6 +221,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...nullishCoalescingIntentions(view),
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
+    ...stringQuotesIntentions(view),
   ],
   quickFixes: shorthandPropertyFixes,
 };

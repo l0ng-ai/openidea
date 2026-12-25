@@ -30,7 +30,7 @@ import {
   SearchField,
   Select,
   T,
-  fuzzyMatch,
+  fuzzyMatchHit,
   type MenuItem,
   type SelectOption,
 } from "@/ui";
@@ -1026,8 +1026,12 @@ export function memberRows(
         !members.includes(c.id) &&
         !compoundCycle({ ...config, compound: [...members, c.id] }, all),
     )
-    .map((c) => ({ c, indices: q ? fuzzyMatch(c.name, q) : null }))
+    .map((c) => {
+      const hit = q ? fuzzyMatchHit(c.name, q) : { indices: [], layout: false };
+      return { c, indices: hit ? hit.indices : null, layout: hit?.layout ?? false };
+    })
     .filter((x) => !q || x.indices)
+    .sort((a, b) => Number(a.layout) - Number(b.layout))
     .map(({ c, indices }) => ({ config: c, indices }));
 }
 

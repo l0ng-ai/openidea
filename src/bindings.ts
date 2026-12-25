@@ -25201,6 +25201,8 @@ export type Variable_Serialize = {
 export type VcsConfirmationSettings = {
 	/**  `ask` | `silently` | `never`. */
 	onCreate?: string,
+	/**  Add files created outside OpenIDEA when `on_create` is `silently`. */
+	applyToExternalFiles?: boolean,
 	onDelete?: string,
 	/**  Update Project opens its options dialog first. */
 	showUpdateOptions?: boolean,

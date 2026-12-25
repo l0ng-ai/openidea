@@ -146,6 +146,10 @@ With the caret on the `if` keyword or its condition, it offers **Replace 'if' wi
 
 On a shorthand property, `⌥⏎` / `Alt+Enter` offers **Expand shorthand property**: `{foo}` becomes `{foo: foo}`, and in a pattern `{foo = 1}` becomes `{foo: foo = 1}`. Computed and string keys, methods, getters and setters, rest properties, `__proto__` in an object literal and properties with comments inside are left alone, as is code the parser reads as incomplete.
 
+### String quotes
+
+With the caret inside a single-quoted string literal, `⌥⏎` / `Alt+Enter` offers **Replace single-quoted string with double-quoted string**, and inside a double-quoted string it offers **Replace double-quoted string with single-quoted string**: `'it\'s'` becomes `"it's"` and `"say \"hi\""` becomes `'say "hi"'`. Quotes in the text are escaped or unescaped as needed while every other escape, such as `\n`, `\x41`, `\u0041` and a line continuation, stays as written, so the value of the string does not change. Only the literal at the caret is rewritten. Strings inside template literal substitutions and JSX expressions are converted, and so are string literal types in TypeScript; template literals and template literal types themselves, regular expression literals and JSX attribute values (`<A v="x" />`) are not. Directive prologues such as `"use strict"` are converted like any other string.
+
 ### Add and remove braces
 
 On the keyword or unbraced body of an `if`, `else`, `for`, `for…in`, `for…of`, `for await`, `while` or `do` statement, `⌥⏎` / `Alt+Enter` offers **Add braces to 'if' statement**, named after the branch (`else`, `for`, `while` or `do`): `if (a) b();` becomes `if (a) { b(); }`, and a body on its own line keeps its layout. Comments between the header and the body are kept inside the braces.
