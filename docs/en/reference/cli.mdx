@@ -39,6 +39,7 @@ The action is also available in Find Action. Open a new terminal afterwards.
 ```text
 openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
 openidea diff <left> <right>
+openidea ssh://<host>/<folder>
 ```
 
 ```sh
@@ -48,6 +49,7 @@ openidea --line 12 --column 5 src/main.rs
 openidea src/main.rs:12:5               # same, as path:line:column
 openidea --new-window notes.md          # open a file in a window of its own
 openidea diff before.txt after.txt      # compare two files
+openidea ssh://devbox/home/me/app       # open a folder on an SSH host
 openidea                                # bring OpenIDEA to the front
 ```
 
@@ -56,6 +58,7 @@ openidea                                # bring OpenIDEA to the front
 - `path:line` and `path:line:column` are read as a position only when no file with that exact name exists.
 - Relative paths resolve against the current directory.
 - Use `--` before a file name that starts with `-`, or before a file named `diff`.
+- `ssh://` opens a remote project on a host from your SSH configurations, and so does an `openidea://` link. See [Open from a link or a terminal](/en/guide/remote/ssh#open-from-a-link-or-a-terminal).
 
 ## Options
 
@@ -74,7 +77,7 @@ openidea                                # bring OpenIDEA to the front
 
 ## Exit status
 
-The command exits with `0` once OpenIDEA has accepted the request, and with `1` on an unknown option, a missing file, or when the app can't be reached or doesn't start within 30 seconds. Errors are printed as `openidea: <message>`.
+The command exits with `0` once OpenIDEA has accepted the request, and with `1` on an unknown option, a missing file, an SSH host without a configuration, or when the app can't be reached or doesn't start within 30 seconds. Errors are printed as `openidea: <message>`.
 
 The GUI executable and the operating system's file associations keep working without the command.
 

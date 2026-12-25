@@ -1675,6 +1675,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
       "editor tabs",
       "hibernate",
       "memory",
+      "network",
+      "privacy",
+      "offline",
     ],
     sections: [
       {
@@ -1723,6 +1726,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Synchronization",
             keywords: ["Synchronize external changes when switching to the IDE window"],
             component: FileSynchronizationRow,
+          },
+        ],
+      },
+      {
+        title: "Network",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.blockBackgroundRequests",
+            label: "Block background network requests",
+            hint: "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
           },
         ],
       },

@@ -8534,7 +8534,6 @@
   "Check for language server updates": "Check for language server updates",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
   "Download updates automatically": "Download updates automatically",
-  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
   "Language server updates are ready to install": "Language server updates are ready to install",
   "Install All": "Install All",
   "Downloading the {display} update": "Downloading the {display} update",
@@ -9292,5 +9291,12 @@
   "Create template '{name}'": "Create template '{name}'",
   "Cannot create template '{name}'": "Cannot create template '{name}'",
   "Unresolved Django template reference": "Unresolved Django template reference",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.",
+  "Block background network requests": "Block background network requests",
+  "Network": "Network",
+  "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.": "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
+  "Paused while background network requests are blocked in System Settings.": "Paused while background network requests are blocked in System Settings.",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.": "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
+  "Unavailable provider": "Unavailable provider",
+  "The changes are sent straight to the provider's model, without starting an agent.": "The changes are sent straight to the provider's model, without starting an agent."
 }

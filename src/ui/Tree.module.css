@@ -114,6 +114,14 @@
   border-radius: var(--radius-selection);
   box-shadow: var(--shadow-popup);
 }
+/* Reset the native popover box without overriding the row inset or height. */
+.popout[popover] {
+  inset: auto;
+  margin: 0;
+  border: 0;
+  padding-block: 0;
+  overflow: visible;
+}
 /* The wrapper rises above the neighbouring panes the popped row reaches over, while the
    tree itself stops clipping at the pane edge. */
 .wrap[data-row-popout] {

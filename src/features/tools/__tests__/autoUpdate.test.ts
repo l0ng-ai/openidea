@@ -89,6 +89,16 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(notes).toEqual([]);
   });
 
+  it("does not look while background network requests are blocked, whatever the options say", async () => {
+    const lookups = vi.spyOn(backend, "updates");
+    useProject.setState({
+      settings: { general: { blockBackgroundRequests: true }, toolDownloads: { autoDownloadUpdates: true } } as never,
+    });
+    await lookForToolUpdates(1_000);
+    expect(lookups).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+  });
+
   it("downloads the update when asked to, and says it is installed at the next start", async () => {
     settings({ autoDownloadUpdates: true });
     const install = vi.spyOn(backend, "install");
@@ -122,6 +132,58 @@ describe("language server updates (System Settings › Updates)", () => {
     await vi.waitFor(() => expect(install).toHaveBeenCalledTimes(1));
     expect(install.mock.calls[0]![0]).toBe(npm.name);
     await vi.waitFor(() => expect(backend.restarted).toContain(npm.name));
+  });
+
+  describe("java-analyzer", () => {
+    const own = { name: "java-analyzer", current: "0.3.8", latest: "0.3.33" };
+    beforeEach(() => {
+      const release = backend.tools.find((t) => t.name === update.name)!;
+      backend.tools = [
+        ...backend.tools,
+        { ...release, name: own.name, displayName: own.name, status: "installed", version: own.current },
+      ];
+    });
+    const titles = () => notes.map((n) => n.title);
+
+    it("is downloaded while the other tools are only announced", async () => {
+      backend.available = [own, update];
+      await lookForToolUpdates(1_000);
+      expect(backend.downloaded).toEqual([own]);
+      expect(notes.find((n) => n.title === "Language server updates are available")?.body).toBe(
+        "rust-analyzer 1.85.0 → 1.86.0",
+      );
+      expect(titles()).toContain("Language server updates are ready to install");
+      // Downloaded once per version.
+      await lookForToolUpdates(Date.now() + 2 * UPDATES_EVERY_MS);
+      expect(notes).toHaveLength(2);
+    });
+
+    it("is downloaded although an earlier version of the IDE announced it already", async () => {
+      localStorage.setItem("openidea.tools.updates.announced.v1", JSON.stringify({ [own.name]: own.latest }));
+      backend.available = [own];
+      await lookForToolUpdates(1_000);
+      expect(backend.downloaded).toEqual([own]);
+    });
+
+    it("is offered once after a failed download, and tried again at the next lookup", async () => {
+      backend.available = [own];
+      backend.failNext = own.name;
+      const now = Date.now();
+      await lookForToolUpdates(now);
+      expect(titles()).toEqual(["Language server updates are available"]);
+      backend.failNext = own.name;
+      await lookForToolUpdates(now + 2 * UPDATES_EVERY_MS);
+      expect(notes).toHaveLength(1);
+      await lookForToolUpdates(now + 4 * UPDATES_EVERY_MS);
+      expect(backend.downloaded).toEqual([own]);
+    });
+
+    it("is left alone while checking is switched off", async () => {
+      settings({ autoCheckUpdates: false });
+      backend.available = [own];
+      await lookForToolUpdates(1_000);
+      expect(backend.downloaded).toEqual([]);
+    });
   });
 
   it("offers a failed download for installing instead", async () => {

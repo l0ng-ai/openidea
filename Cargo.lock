@@ -4549,11 +4549,13 @@ name = "ide-cli"
 version = "0.1.63"
 dependencies = [
  "dirs 6.0.0",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "windows-sys 0.61.2",
  "winreg 0.56.0",
 ]
