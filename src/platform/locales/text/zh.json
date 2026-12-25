@@ -16056,6 +16056,7 @@
   "Plugin updates are ready to install": "插件更新已可安装",
   "Plugins updated": "插件已更新",
   "Plugin updates need your confirmation": "插件更新需要您确认",
+  "{0}? (multiple choices…)": "{0}？（有多个选项…）",
   "Show import popup": "显示导入弹窗",
   "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "在输入缺少导入语句的类名时自动显示导入弹窗对话框",
   "Preferred import style": "首选导入样式",

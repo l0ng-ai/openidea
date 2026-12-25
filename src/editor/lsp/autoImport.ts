@@ -24,7 +24,8 @@ export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
 /** java-analyzer's add-import fix in Chinese UI: `导入 java.util.List` (`Import java.util.List` in English). */
 export const LOCALIZED_IMPORT_FIX = /^导入\s/;
 const IMPORT_TITLE = /\bimport\b/i;
-const IMPORT_FIX = /^(?:(?:add|insert|update) (?:an? )?import\b|import\b|add .+ to (?:an? )?existing import\b)/i;
+const IMPORT_FIX =
+  /^(?:(?:add|insert|update) (?:an? )?import\b|import\b|from\s+[\w.]+\s+import\b|add .+ to (?:an? )?existing import\b)/i;
 const importBackoff = featureBackoff();
 
 /** The enabled import quick fixes among `actions` (several when a name is ambiguous). */

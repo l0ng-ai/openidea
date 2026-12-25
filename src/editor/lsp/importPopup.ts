@@ -1,9 +1,9 @@
 /**
- * PyCharm's Python "Show import popup": while the caret is on an unresolved
- * name, the language server's import quick fixes are listed in a popup at the
- * caret; choosing one applies it. It waits until typing/diagnostics settle,
- * stays out of comments, strings and import statements, and dismisses on any
- * edit, caret move, blur, completion, rename or imports-on-paste popup.
+ * PyCharm's Python "Show import popup": while the caret is on an unresolved name, a hint above it
+ * asks whether to import it (`collections.OrderedDict? ⌥⏎`). Alt+Enter or a click adds the import,
+ * or lists the candidates when there are several. The hint leaves the keyboard to the editor. It
+ * waits until typing and diagnostics settle, stays out of comments, strings and import statements,
+ * and goes away on any edit, caret move, blur, completion or rename.
  * "Add unambiguous imports on the fly" skips the caret line, so both can be on.
  */
 import { completionStatus } from "@codemirror/autocomplete";
@@ -14,15 +14,17 @@ import type { SyntaxNode } from "@lezer/common";
 import { commands, nextRequestId, type CodeAction, type Diagnostic } from "@/platform/ipc";
 import { editorPrefs, type PreferredImportStyle } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
+import { shortcutLabel } from "@/platform/keymap";
 import type { EditorDocContext } from "@/editor/api";
 import { featureBackoff } from "./availability";
 import { diagnosticsFor, subscribeDiagnostics } from "./diagnostics";
 import { importFixes } from "./autoImport";
+import { hideHint, showHint, shownHint } from "./hint";
 import { withCommandEdit } from "./importsOnPaste";
 import { inplaceSession } from "./inplaceRename";
 import { actionsForDiagnostic, applyCodeAction } from "./intentions";
 import { docOf, isUnavailable, lspRequest } from "./lsp";
-import { caretAnchor, closePopup, openPopup, useLspPopup, type ListPopupItem, type LspPopup } from "./popupStore";
+import { caretAnchor, openPopup, useLspPopup, type ListPopupItem } from "./popupStore";
 import { comparePos, rangeToOffsets } from "./positions";
 import { UNDEFINED_NAME } from "./semantic/python/createFromUsage";
 
@@ -132,9 +134,51 @@ export function preferredImportFixes(actions: readonly CodeAction[], style: Pref
   return [...preferred, ...rest];
 }
 
-interface ActivePopup {
-  popup: Extract<LspPopup, { kind: "list" }>;
-  context: EditorDocContext;
+interface ImportQuestion {
+  /** The hint asking it; another hint in its place ends the question. */
+  hint: object;
+  accept: () => void;
+}
+
+/** The question each editor shows, for Alt+Enter. */
+const questions = new WeakMap<EditorView, ImportQuestion>();
+
+const asking = (view: EditorView): ImportQuestion | null => {
+  const question = questions.get(view);
+  return question && shownHint(view) === question.hint ? question : null;
+};
+
+/** Alt+Enter while the import hint shows: adds the import, or lists the candidates. */
+export function acceptImportHint(view: EditorView): boolean {
+  const question = asking(view);
+  if (!question) return false;
+  question.accept();
+  return true;
+}
+
+/** `collections.OrderedDict`: the name with the module its first candidate imports from. */
+function qualifiedName(fix: CodeAction, name: string): string {
+  const source = importSourceOf(fix);
+  return source && source !== name && !source.endsWith(`.${name}`) ? `${source}.${name}` : (source ?? name);
+}
+
+function hintContent(text: string, accept: () => void): HTMLElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.tabIndex = -1;
+  button.className = "cm-lsp-import-hint";
+  button.textContent = text;
+  const keys = shortcutLabel("code.showIntentions");
+  if (keys) {
+    const shortcut = document.createElement("span");
+    shortcut.className = "cm-lsp-import-hint-keys";
+    shortcut.textContent = keys;
+    button.append(" ", shortcut);
+  }
+  // The caret stays in the editor.
+  button.addEventListener("mousedown", (e) => e.preventDefault());
+  button.addEventListener("click", accept);
+  return button;
 }
 
 const importPopupPlugin = ViewPlugin.fromClass(
@@ -143,7 +187,6 @@ const importPopupPlugin = ViewPlugin.fromClass(
     private unsubscribe: (() => void) | undefined;
     private shown = new Set<string>();
     private pendingKey: string | undefined;
-    private active: ActivePopup | undefined;
     private generation = 0;
     private cancelRequest: (() => void) | undefined;
 
@@ -162,15 +205,14 @@ const importPopupPlugin = ViewPlugin.fromClass(
         this.dismiss();
         if (lost || off) return;
       }
-      if (this.active) return;
-      if (u.docChanged || u.selectionSet) return;
+      if (asking(u.view)) return;
       if (completion || renaming) return;
       const completionEnded = completionStatus(u.startState) !== null && !completion;
       if ((u.focusChanged && u.view.hasFocus) || completionEnded) this.schedule();
     }
 
     private schedule() {
-      if (this.active) return;
+      if (asking(this.view)) return;
       clearTimeout(this.timer);
       this.timer = setTimeout(() => {
         this.timer = undefined;
@@ -185,9 +227,13 @@ const importPopupPlugin = ViewPlugin.fromClass(
       this.pendingKey = undefined;
       this.cancelRequest?.();
       this.cancelRequest = undefined;
-      const active = this.active;
-      this.active = undefined;
-      if (active && useLspPopup.getState().popup === active.popup) closePopup();
+      const question = asking(this.view);
+      questions.delete(this.view);
+      // An edit or a caret move removed the hint already; a view can't be changed while it updates.
+      if (question)
+        queueMicrotask(() => {
+          if (shownHint(this.view) === question.hint) hideHint(this.view);
+        });
     }
 
     private ready(context: EditorDocContext, state: EditorState): boolean {
@@ -205,6 +251,7 @@ const importPopupPlugin = ViewPlugin.fromClass(
         completionStatus(state) === null &&
         inplaceSession(state) === null &&
         useLspPopup.getState().popup === null &&
+        shownHint(view) === null &&
         !popupBackoff.active(context.doc)
       );
     }
@@ -283,39 +330,46 @@ const importPopupPlugin = ViewPlugin.fromClass(
         return;
       }
       clearPending();
-      if (!current() || !candidates.length || useLspPopup.getState().popup) return;
+      if (!current() || !candidates.length) return;
 
       const ordered = preferredImportFixes(candidates, editorPrefs().autoImport.preferredImportStyle);
       const popupDoc = view.state.doc;
       this.shown.add(key);
       if (this.shown.size > MAX_SHOWN) this.shown.clear();
-      const items: ListPopupItem[] = ordered.map((fix, index) => {
-        const detail = importSourceOf(fix);
-        return {
-          id: `${index}:${fix.title}`,
-          label: fix.title,
-          ...(detail ? { detail } : {}),
-          quickFix: true,
-          errorFix: true,
-          run: () => {
-            if (view.dom.isConnected && view.state.doc === popupDoc && docOf(view) === context)
-              void applyCodeAction(view, fix);
-          },
-        };
-      });
+      const apply = (fix: CodeAction) => {
+        if (view.dom.isConnected && view.state.doc === popupDoc && docOf(view) === context)
+          void applyCodeAction(view, fix);
+      };
+      const accept = () => {
+        questions.delete(view);
+        hideHint(view);
+        if (ordered.length === 1) apply(ordered[0]!);
+        else
+          openPopup({
+            kind: "list",
+            anchor: caretAnchor(view, head),
+            title: tx("Import"),
+            compact: true,
+            items: ordered.map((fix, index): ListPopupItem => {
+              // basedpyright titles a fix with the statement it adds, which names the module already.
+              const statement = FROM_STATEMENT.test(fix.title) || IMPORT_STATEMENT.test(fix.title);
+              const detail = statement ? null : importSourceOf(fix);
+              return {
+                id: `${index}:${fix.title}`,
+                label: fix.title,
+                ...(detail ? { detail } : {}),
+                run: () => apply(fix),
+              };
+            }),
+          });
+      };
       clearTimeout(this.timer);
       this.timer = undefined;
-      const popup: Extract<LspPopup, { kind: "list" }> = {
-        kind: "list",
-        anchor: caretAnchor(view, head),
-        title: tx("Import"),
-        items,
-        onClose: () => {
-          if (this.active?.popup === popup) this.active = undefined;
-        },
-      };
-      this.active = { popup, context };
-      openPopup(popup);
+      const { from, to } = rangeToOffsets(popupDoc, diagnostic.range);
+      const name = qualifiedName(ordered[0]!, view.state.sliceDoc(from, to));
+      const text = ordered.length > 1 ? tx`${name}? (multiple choices…)` : `${name}?`;
+      showHint(view, () => hintContent(text, accept), { pos: from, timeout: null });
+      questions.set(view, { hint: shownHint(view)!, accept });
     }
 
     destroy() {

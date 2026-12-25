@@ -9298,6 +9298,7 @@
   "Plugin updates are ready to install": "Plugin updates are ready to install",
   "Plugins updated": "Plugins updated",
   "Plugin updates need your confirmation": "Plugin updates need your confirmation",
+  "{0}? (multiple choices…)": "{0}? (multiple choices…)",
   "Show import popup": "Show import popup",
   "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "Automatically display an import popup dialog when typing the name of a class that lacks an import statement",
   "Preferred import style": "Preferred import style",

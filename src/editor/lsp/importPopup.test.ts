@@ -7,6 +7,7 @@ import type { EditorDocContext } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { findLanguageDescription, loadSupport } from "../core/cm/languages";
 import type { DiagnosticPublication } from "./diagnostics";
+import { hideHint } from "./hint";
 import { lspDoc } from "./lsp";
 import { offsetsToRange } from "./positions";
 import { closePopup, openPopup, useLspPopup, type LspPopup } from "./popupStore";
@@ -52,6 +53,7 @@ vi.mock("./intentions", async (orig) => ({
   applyCodeAction: mocks.apply,
 }));
 import {
+  acceptImportHint,
   importPopupAllowedAt,
   importPopupDiagnosticKey,
   importPopupExtension,
@@ -157,11 +159,19 @@ async function publish(items: Diagnostic[]) {
   mocks.listener?.({ source: "basedpyright", items });
 }
 const settle = () => vi.advanceTimersByTimeAsync(250);
+/** The text of the import hint above the name, without its shortcut. */
+const hint = () => {
+  const button = document.querySelector(".cm-lsp-import-hint");
+  return button ? button.firstChild!.textContent : null;
+};
 const popup = () => {
   const current = useLspPopup.getState().popup;
   return current?.kind === "list" ? current : null;
 };
-const shownPopup = () => {
+/** The candidates Alt+Enter lists. */
+const shownPopup = (view = views.at(-1)!) => {
+  expect(popup()).toBeNull();
+  expect(acceptImportHint(view)).toBe(true);
   const current = popup();
   if (!current) throw new Error("Expected a list popup");
   return current;
@@ -186,27 +196,43 @@ afterEach(() => {
 });
 
 describe("import popup", () => {
-  it("shows import fixes at the caret and applies the chosen one", async () => {
+  it("asks above the name without taking the keyboard, and Alt+Enter adds the only import", async () => {
     const { view, doc } = mount("p = Pa|th()\n");
     const fix = action(doc);
     mocks.query.mockResolvedValue(ok({ actions: [fix], advertisedKinds: ["quickfix"] }));
     const diagnostic = diagnosticFor(doc);
+    expect(acceptImportHint(view)).toBe(false);
     await publish([diagnostic]);
     await settle();
     expect(mocks.query.mock.calls[0]!.slice(1)).toEqual([3, diagnostic.range, ["quickfix"]]);
-    const shown = shownPopup();
+    expect(hint()).toBe("pathlib.Path?");
+    expect(view.hasFocus).toBe(true);
+    expect(popup()).toBeNull();
+    expect(acceptImportHint(view)).toBe(true);
+    expect(mocks.apply).toHaveBeenCalledWith(view, fix);
+    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
+    expect(acceptImportHint(view)).toBe(false);
+  });
+
+  it("lists several candidates on a click, with the module of each", async () => {
+    const { view, doc } = mount("p = Pa|th()\n");
+    const other = candidate(doc, 'Import "Path" from "zipfile"', "from zipfile import Path\n");
+    mocks.query.mockResolvedValue(ok({ actions: [action(doc), other], advertisedKinds: ["quickfix"] }));
+    await publish([diagnosticFor(doc)]);
+    await settle();
+    expect(hint()).toBe("pathlib.Path? (multiple choices…)");
+    document.querySelector<HTMLElement>(".cm-lsp-import-hint")!.click();
+    const shown = popup()!;
     expect(shown.title).toBe("Import");
-    expect(shown.items).toHaveLength(1);
     expect(shown.items[0]).toMatchObject({
       id: '0:Import "Path" from "pathlib"',
       label: 'Import "Path" from "pathlib"',
       detail: "pathlib",
-      quickFix: true,
-      errorFix: true,
     });
     closePopup();
-    await shown.items[0]!.run();
-    expect(mocks.apply).toHaveBeenCalledWith(view, fix);
+    await shown.items[1]!.run();
+    expect(mocks.apply).toHaveBeenCalledWith(view, other);
   });
 
   it("waits for diagnostics to settle before asking for fixes", async () => {
@@ -252,6 +278,27 @@ describe("import popup", () => {
     ]);
   });
 
+  it("lists basedpyright's fixes, titled with the statement they add", async () => {
+    const { doc } = mount("p = Pa|th()\n");
+    const ignore = action(doc, { title: "Add `# pyright: ignore[reportUndefinedVariable]`" });
+    mocks.query.mockResolvedValue(
+      ok({
+        actions: [
+          candidate(doc, "from pathlib import Path", "from pathlib import Path\n"),
+          candidate(doc, "import pathlib", "import pathlib\n"),
+          ignore,
+        ],
+        advertisedKinds: ["quickfix"],
+      }),
+    );
+    await publish([diagnosticFor(doc)]);
+    await settle();
+    expect(shownPopup().items.map((item) => [item.label, item.detail])).toEqual([
+      ["from pathlib import Path", undefined],
+      ["import pathlib", undefined],
+    ]);
+  });
+
   it("resolves lazy import fixes before showing them", async () => {
     const { view, doc } = mount("p = Pa|th()\n");
     const lazy = action(doc, { edit: null, data: "lazy" });
@@ -261,9 +308,7 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.resolve.mock.calls[0]!.slice(0, 2)).toEqual([3, lazy]);
-    const shown = shownPopup();
-    expect(shown.items[0]).toMatchObject({ label: resolved.title, detail: "pathlib" });
-    await shown.items[0]!.run();
+    expect(acceptImportHint(view)).toBe(true);
     expect(mocks.apply).toHaveBeenCalledWith(view, resolved);
   });
 
@@ -275,7 +320,7 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.resolve).toHaveBeenCalledOnce();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
   });
 
   it("ranks the preferred import style first and keeps the other style available", async () => {
@@ -298,7 +343,7 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.query).not.toHaveBeenCalled();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
   });
 
   const noShowCases: [string, MountOptions][] = [
@@ -313,7 +358,7 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.query).not.toHaveBeenCalled();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
   });
 
   const noShowTexts: [string, string][] = [
@@ -329,7 +374,7 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.query).not.toHaveBeenCalled();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
   });
 
   it("waits while completion is open and shows after completion closes", async () => {
@@ -341,11 +386,11 @@ describe("import popup", () => {
     await publish([diagnosticFor(doc)]);
     await settle();
     expect(mocks.query).not.toHaveBeenCalled();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
     closeCompletion(view);
     await settle();
     expect(mocks.query).toHaveBeenCalledOnce();
-    expect(shownPopup().items[0]?.label).toBe(action(doc).title);
+    expect(hint()).toBe("pathlib.Path?");
   });
 
   it("closes an open popup when completion starts", async () => {
@@ -355,9 +400,10 @@ describe("import popup", () => {
     mocks.query.mockResolvedValue(ok({ actions: [action(doc)], advertisedKinds: ["quickfix"] }));
     await publish([diagnosticFor(doc)]);
     await settle();
-    expect(shownPopup()).toBeTruthy();
+    expect(hint()).not.toBeNull();
     startCompletion(view);
-    expect(useLspPopup.getState().popup).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hint()).toBeNull();
   });
 
   const otherPopups: [string, LspPopup][] = [
@@ -380,7 +426,7 @@ describe("import popup", () => {
     );
     await publish([diagnosticFor(doc)]);
     await settle();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
   });
 
   it("cancels a pending query when the caret moves and ignores its late reply", async () => {
@@ -401,7 +447,7 @@ describe("import popup", () => {
     expect(mocks.cancel).toHaveBeenCalledWith(request);
     answer(ok({ actions: [action(doc)], advertisedKinds: ["quickfix"] }));
     await settle();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
     expect(mocks.apply).not.toHaveBeenCalled();
   });
 
@@ -411,13 +457,14 @@ describe("import popup", () => {
     const diagnostic = diagnosticFor(doc);
     await publish([diagnostic]);
     await settle();
-    expect(shownPopup()).toBeTruthy();
+    expect(hint()).not.toBeNull();
     view.dispatch({ selection: { anchor: 0 } });
-    expect(useLspPopup.getState().popup).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hint()).toBeNull();
     view.dispatch({ selection: { anchor: 8 } });
     await publish([diagnostic]);
     await settle();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
     expect(mocks.query).toHaveBeenCalledOnce();
   });
 
@@ -427,11 +474,11 @@ describe("import popup", () => {
     const diagnostic = diagnosticFor(doc);
     await publish([diagnostic]);
     await settle();
-    expect(shownPopup()).toBeTruthy();
-    closePopup();
+    expect(hint()).not.toBeNull();
+    hideHint(views.at(-1)!);
     await publish([diagnostic]);
     await settle();
-    expect(popup()).toBeNull();
+    expect(hint()).toBeNull();
     expect(mocks.query).toHaveBeenCalledOnce();
   });
 
@@ -440,13 +487,14 @@ describe("import popup", () => {
     mocks.query.mockResolvedValue(ok({ actions: [action(doc)], advertisedKinds: ["quickfix"] }));
     await publish([diagnosticFor(doc)]);
     await settle();
-    expect(shownPopup()).toBeTruthy();
+    expect(hint()).not.toBeNull();
     view.dispatch({
       changes: { from: 6, insert: "x" },
       selection: { anchor: 7 },
       userEvent: "input.type",
     });
-    expect(useLspPopup.getState().popup).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hint()).toBeNull();
   });
 
   it("dismisses on blur", async () => {
@@ -454,10 +502,11 @@ describe("import popup", () => {
     mocks.query.mockResolvedValue(ok({ actions: [action(doc)], advertisedKinds: ["quickfix"] }));
     await publish([diagnosticFor(doc)]);
     await settle();
-    expect(shownPopup()).toBeTruthy();
+    expect(hint()).not.toBeNull();
     view.contentDOM.blur();
     await vi.advanceTimersByTimeAsync(10);
-    expect(useLspPopup.getState().popup).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hint()).toBeNull();
   });
 
   it("shows existing diagnostics when the editor gains focus", async () => {
@@ -470,7 +519,7 @@ describe("import popup", () => {
     await vi.advanceTimersByTimeAsync(10);
     await settle();
     expect(mocks.query).toHaveBeenCalledOnce();
-    expect(shownPopup()).toBeTruthy();
+    expect(hint()).not.toBeNull();
   });
 });
 
