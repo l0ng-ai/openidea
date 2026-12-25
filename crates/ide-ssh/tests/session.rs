@@ -565,7 +565,7 @@ async fn key_then_password_authentication_and_forwarding() {
         let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
         assert_eq!(prompt.prompt, "Password for two-factor@127.0.0.1:");
         assert_eq!(prompt.kind, ide_ssh::askpass::AskpassKind::Secret);
-        assert!(!prompt.remember);
+        assert!(prompt.remember);
         server.answer(prompt.id, Some("secret".into()), false);
         let session = Arc::new(connecting.await.unwrap().unwrap());
         let tunnel = Tunnel::open(session, "127.0.0.1", env.echo_port).await.unwrap();
@@ -609,7 +609,7 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
         };
         let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
         assert_eq!(prompt.prompt, "Password for two-factor@127.0.0.1:");
-        assert!(!prompt.remember);
+        assert!(prompt.remember);
         assert_ne!(previous_prompt.as_ref(), Some(&prompt.id));
         previous_prompt = Some(prompt.id);
         server.answer(prompt.id, Some(password.into()), false);
@@ -640,7 +640,7 @@ async fn second_factor_rejects_a_wrong_password_or_cancellation() {
     for (answer, kind) in [(Some("wrong"), ErrorKind::PermissionDenied), (None, ErrorKind::Cancelled)] {
         let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
         manager.set_auth_prompt(Arc::new(move |_, remember| {
-            assert!(!remember);
+            assert!(remember);
             Box::pin(async move { answer.map(|s| (s.to_owned(), false)) })
         }));
         let Err(error) = manager.connect("test", &target, None).await else { panic!("must not authenticate") };
@@ -703,7 +703,7 @@ async fn openssh_agent_stops_at_partial_success_and_requests_the_password() {
     env.files.config = Some(config);
     let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
     manager.set_auth_prompt(Arc::new(|_, remember| {
-        assert!(!remember);
+        assert!(remember);
         Box::pin(async { Some(("secret".into(), false)) })
     }));
     let target = SshTarget { host: "mfa".into(), auth: SshAuth::OpenSsh, ..Default::default() };
@@ -724,7 +724,7 @@ async fn openssh_identity_continues_with_the_required_password() {
     env.files.config = Some(config);
     let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
     manager.set_auth_prompt(Arc::new(|_, remember| {
-        assert!(!remember);
+        assert!(remember);
         Box::pin(async { Some(("secret".into(), false)) })
     }));
     let target = SshTarget { host: "mfa".into(), auth: SshAuth::OpenSsh, ..Default::default() };

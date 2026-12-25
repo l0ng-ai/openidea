@@ -19,7 +19,7 @@ use russh::{ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -27,6 +27,8 @@ use tokio::time::Instant;
 
 #[cfg(target_os = "macos")]
 mod gssapi;
+mod server_password;
+pub use server_password::ServerPasswords;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -45,9 +47,12 @@ pub trait KeyPassphrases: Send + Sync {
     /// Asks for `key`'s passphrase (`retry`: the previous one was wrong); `None` when nobody can
     /// be asked.
     fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer>;
-    /// An additional server password after public-key authentication; the answer is not saved.
-    /// `None` when nobody can be asked.
-    fn ask_password(&self, _user: &str, _host: &str) -> Option<PromptAnswer> {
+    /// Persistent credentials for the password step following public-key authentication.
+    fn server_passwords(&self) -> Option<&ServerPasswords> {
+        None
+    }
+    /// Only offer to remember a password for a verified host.
+    fn ask_password(&self, _user: &str, _host: &str, _remember: bool) -> Option<PromptAnswer> {
         None
     }
     /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
@@ -258,7 +263,7 @@ impl Session {
         let mut remote_forwards = Arc::default();
         for (i, hop) in hops.iter().enumerate() {
             let last = i == hops.len() - 1;
-            let (mut handle, forwards) = match sessions.last() {
+            let (mut handle, forwards, fingerprint) = match sessions.last() {
                 None => connect_first_hop(hop, &files.known_hosts).await?,
                 Some(prev) => {
                     let channel = prev
@@ -270,23 +275,12 @@ impl Session {
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
-            let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            let auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
             if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
                 && remaining_methods.contains(&russh::MethodKind::Password)
             {
-                let question = keys.and_then(|k| k.ask_password(&hop.user, &hop.host)).ok_or_else(|| {
-                    denied(format!(
-                        "SSH server requires a password after public key authentication for {}",
-                        hop.label()
-                    ))
-                })?;
-                let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
-                auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
-                if !auth.success() {
-                    return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
-                }
-            }
-            if !auth.success() {
+                server_password::authenticate(hop, fingerprint.as_deref(), keys, waited, &mut handle).await?;
+            } else if !auth.success() {
                 return Err(denied(format!("SSH authentication failed for {}", hop.label())).into());
             }
             sessions.push(handle);
@@ -794,6 +788,7 @@ pub struct Client {
     known_hosts: PathBuf,
     host_key_policy: HostKeyPolicy,
     issue: Arc<Mutex<Option<HostKeyIssue>>>,
+    fingerprint: Arc<OnceLock<String>>,
     /// The `RemoteForward`s whose connections this client accepts.
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
 }
@@ -810,15 +805,17 @@ impl client::Handler for Client {
             PublicKeyOrCertificate::Certificate(cert) => PublicKey::from(cert.public_key().clone()),
         };
         let issue = match known_hosts::check_known_hosts_path(&self.host, self.port, &key, &self.known_hosts) {
-            Ok(true) => return Ok(true),
-            Err(keys::Error::KeyChanged { line }) => HostKeyIssue::Changed(line),
-            Ok(false) | Err(_) if self.host_key_policy == HostKeyPolicy::AcceptNew && self.learn(&key) => {
-                return Ok(true);
-            }
-            Ok(false) | Err(_) => HostKeyIssue::Unknown(Box::new(key)),
+            Ok(true) => None,
+            Err(keys::Error::KeyChanged { line }) => Some(HostKeyIssue::Changed(line)),
+            Ok(false) | Err(_) if self.host_key_policy == HostKeyPolicy::AcceptNew && self.learn(&key) => None,
+            Ok(false) | Err(_) => Some(HostKeyIssue::Unknown(Box::new(key.clone()))),
         };
-        *self.issue.lock() = Some(issue);
-        Ok(false)
+        if let Some(issue) = issue {
+            *self.issue.lock() = Some(issue);
+            return Ok(false);
+        }
+        self.fingerprint.get_or_init(|| key.fingerprint(HashAlg::Sha256).to_string());
+        Ok(true)
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -985,8 +982,8 @@ async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Connected, C
     }
 }
 
-/// A hop's connection, and the `RemoteForward`s its client accepts.
-type Connected = (Handle<Client>, Arc<Mutex<Vec<PortForward>>>);
+/// A hop's connection, its remote forwards and the verified host key (absent if checking is off).
+type Connected = (Handle<Client>, Arc<Mutex<Vec<PortForward>>>, Option<String>);
 
 async fn connect<S>(hop: &Hop, known_hosts: &Path, stream: Option<S>) -> Result<Connected, ConnectError>
 where
@@ -1001,6 +998,7 @@ where
         ..Default::default()
     });
     let issue = Arc::new(Mutex::new(None));
+    let fingerprint = Arc::new(OnceLock::new());
     let remote_forwards = Arc::new(Mutex::new(
         hop.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote).cloned().collect::<Vec<_>>(),
     ));
@@ -1011,13 +1009,14 @@ where
         known_hosts: effective_known_hosts,
         host_key_policy: hop.host_key_policy,
         issue: issue.clone(),
+        fingerprint: fingerprint.clone(),
         remote_forwards: remote_forwards.clone(),
     };
     let result = match stream {
         None => client::connect(config, (hop.host.as_str(), hop.port), handler).await,
         Some(s) => client::connect_stream(config, s, handler).await,
     };
-    result.map(|handle| (handle, remote_forwards)).map_err(|e| match issue.lock().take() {
+    result.map(|handle| (handle, remote_forwards, fingerprint.get().cloned())).map_err(|e| match issue.lock().take() {
         Some(HostKeyIssue::Unknown(key)) => ConnectError::UnknownHostKey(Box::new(UnknownHostKey {
             host: hop.host.clone(),
             port: hop.port,

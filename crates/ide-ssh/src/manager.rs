@@ -3,7 +3,7 @@
 
 use crate::askpass::AuthPrompt;
 use crate::secrets::{LegacyPasswordAction, SecretFile};
-use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
+use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, ServerPasswords, Session, UnknownHostKey};
 use crate::target::{SshFiles, SshTarget, known_address, split_address};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub struct SshManager {
     files: SshFiles,
     saved: Arc<SecretFile>,
+    server_passwords: ServerPasswords,
     startup_migration: std::sync::Once,
     /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
     /// files' passphrases by [`key_passphrase_id`].
@@ -51,8 +52,12 @@ impl SshManager {
     }
 
     pub fn with_files(secrets: PathBuf, files: SshFiles) -> Self {
+        // Configuration IDs can be supplied by callers. Keep server passwords out of that namespace.
+        let server_passwords =
+            ServerPasswords::new(SecretFile::with_legacy(secrets.with_extension("servers.json"), |_| None));
         Self {
             files,
+            server_passwords,
             saved: Arc::new(SecretFile::ssh_passwords(secrets)),
             startup_migration: std::sync::Once::new(),
             entered: Mutex::default(),
@@ -409,10 +414,14 @@ impl KeyPassphrases for SshManager {
         Some(prompt(text, true))
     }
 
-    fn ask_password(&self, user: &str, host: &str) -> Option<PromptAnswer> {
+    fn server_passwords(&self) -> Option<&ServerPasswords> {
+        Some(&self.server_passwords)
+    }
+
+    fn ask_password(&self, user: &str, host: &str, remember: bool) -> Option<PromptAnswer> {
         let prompt = self.prompt.read().clone()?;
         // A username beginning with "username" must not turn this into a visible login prompt.
-        Some(prompt(format!("Password for {user}@{host}:"), false))
+        Some(prompt(format!("Password for {user}@{host}:"), remember))
     }
 
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
@@ -420,25 +429,6 @@ impl KeyPassphrases for SshManager {
         self.entered.lock().insert(id.clone(), passphrase.to_owned());
         if save && let Err(e) = self.saved.set(&id, passphrase) {
             tracing::warn!("SSH key passphrase kept for this session only: {}", e.message);
-        }
-    }
-}
-
-#[cfg(test)]
-impl SshManager {
-    fn with_saved(saved: SecretFile) -> Self {
-        Self {
-            files: SshFiles::default(),
-            saved: Arc::new(saved),
-            startup_migration: std::sync::Once::new(),
-            entered: Mutex::default(),
-            prompt: RwLock::default(),
-            configs: RwLock::default(),
-            sessions: Mutex::default(),
-            retiring: Arc::new(Mutex::default()),
-            epochs: Mutex::default(),
-            opening: Mutex::default(),
-            unknown: Mutex::default(),
         }
     }
 }
@@ -487,7 +477,8 @@ mod tests {
             vault.clone(),
         );
         saved.set("cfg", "secret").unwrap();
-        let manager = SshManager::with_saved(saved);
+        let mut manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.saved = Arc::new(saved);
         let config = SshConfiguration {
             id: "cfg".into(),
             name: "cfg".into(),
@@ -626,15 +617,15 @@ mod tests {
     }
 
     #[test]
-    fn server_password_prompt_is_masked_without_offering_to_remember() {
+    fn server_password_prompt_is_masked_and_offers_to_remember() {
         let dir = tempfile::tempdir().unwrap();
         let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
         manager.set_auth_prompt(Arc::new(|prompt, remember| {
             assert_eq!(crate::askpass::classify(&prompt), crate::askpass::AskpassKind::Secret);
-            assert!(!remember);
+            assert!(remember);
             Box::pin(async { None })
         }));
-        assert!(manager.ask_password("username", "bastion").is_some());
+        assert!(manager.ask_password("username", "bastion", true).is_some());
     }
 
     #[tokio::test]
