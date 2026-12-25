@@ -22368,6 +22368,11 @@ export type Settings_Deserialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps?: { [key in string]: CustomKeymap },
+	/**
+	 *  Keymap › action abbreviations (global only): action id → short codes that
+	 *  find the action in Search Everywhere and Find Action.
+	 */
+	actionAbbreviations?: { [key in string]: string[] },
 	notifications?: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy?: ProxySettings,
@@ -22457,6 +22462,11 @@ export type Settings_Serialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps: { [key in string]: CustomKeymap },
+	/**
+	 *  Keymap › action abbreviations (global only): action id → short codes that
+	 *  find the action in Search Everywhere and Find Action.
+	 */
+	actionAbbreviations: { [key in string]: string[] },
 	notifications: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy: ProxySettings,
