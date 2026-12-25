@@ -1543,27 +1543,34 @@ fn java_stream_encoding_is_the_one_the_jvm_uses() {
     assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
 }
 
-/// A JVM writing in the system charset (GBK on a Chinese Windows) reaches the console whole (#13610):
-/// like the Run console, a pipe line that isn't UTF-8 is decoded in the console's code page.
-#[cfg(windows)]
-#[tokio::test]
-async fn java_analyzer_pipe_output_falls_back_to_the_console_code_page() {
-    if ide_core::output_encoding::console_code_page() != Some(936) {
-        eprintln!("skipped: needs the GBK console code page");
-        return;
+/// A library that writes standard error in the system's charset, whatever the JVM was told.
+#[test]
+fn debuggee_output_mixes_utf8_and_the_system_code_page() {
+    // `Execute SQL：SELECT 1` in GBK.
+    let gbk = b"Execute SQL\xa3\xbaSELECT 1\r\n";
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let (out, seen) = std::sync::mpsc::channel();
+    let decoding = std::thread::spawn(move || {
+        crate::session::decode_piped_output(&rx, ide_run::OutputDecoder::mixed(Some(936)), |text| {
+            out.send(text).unwrap();
+        });
+    });
+    let utf8 = "初始化成功\n".as_bytes();
+    tx.send(utf8[..4].to_vec()).unwrap();
+    tx.send(utf8[4..].to_vec()).unwrap();
+    tx.send(gbk[..12].to_vec()).unwrap();
+    tx.send(gbk[12..].to_vec()).unwrap();
+    // A prompt shows without the end of its line.
+    tx.send("请输入：".as_bytes().to_vec()).unwrap();
+    let mut text = String::new();
+    while !text.ends_with("请输入：") {
+        text.push_str(&seen.recv_timeout(std::time::Duration::from_secs(10)).expect("the prompt is shown"));
     }
-    let program: Vec<String> = vec![
-        "powershell".into(),
-        "-NoProfile".into(),
-        "-Command".into(),
-        // 中文 in GBK, with the line's CRLF.
-        "[Console]::OpenStandardOutput.Write([byte[]](0xD6,0xD0,0xCE,0xC4,0x0D,0x0A),0,6)".into(),
-    ];
-    let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
-    h.wait_event(
-        |e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && output.contains("中文")),
-    )
-    .await;
+    assert_eq!(text, "初始化成功\nExecute SQL：SELECT 1\n请输入：");
+    tx.send(b"ok".to_vec()).unwrap();
+    drop(tx);
+    decoding.join().unwrap();
+    assert_eq!(seen.iter().collect::<String>(), "ok");
 }
 
 #[cfg(unix)]
