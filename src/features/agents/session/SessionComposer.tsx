@@ -70,6 +70,7 @@ import {
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
+import { hideEdits, useEditsHidden } from "../hiddenEdits";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
@@ -358,8 +359,11 @@ function ActivityBar({
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
   const recordedAdded = extraRecorded.reduce((n, c) => n + c.added, 0);
   const recordedRemoved = extraRecorded.reduce((n, c) => n + c.removed, 0);
+  const editsHidden = useEditsHidden(task.id, entries) && task.isolation !== "worktree";
   const hasEdits =
-    (changeCount > 0 || commitCount > 0 || recordedCount > 0) && !(phone && entries?.some(isOpenRequest));
+    (changeCount > 0 || commitCount > 0 || recordedCount > 0) &&
+    !editsHidden &&
+    !(phone && entries?.some(isOpenRequest));
 
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
@@ -379,8 +383,8 @@ function ActivityBar({
 
   const openDrawer =
     (drawer === "plan" && planShown) ||
-    (drawer === "edits" && changeCount > 0) ||
-    (drawer === "recorded" && recordedCount > 0)
+    (drawer === "edits" && hasEdits && changeCount > 0) ||
+    (drawer === "recorded" && hasEdits && recordedCount > 0)
       ? drawer
       : null;
   const filesLabel =
@@ -464,7 +468,7 @@ function ActivityBar({
                 {recordedRemoved > 0 && <span className={styles.removed}>−{recordedRemoved}</span>}
               </button>
             )}
-            {commitCount > 0 && (
+            {hasEdits && commitCount > 0 && (
               <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
                 <Icon name="commit" size={12} />
                 <span className={styles.activityChipText}>{commitsLabel}</span>
@@ -519,6 +523,18 @@ function ActivityBar({
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
+              {task.isolation !== "worktree" && entries && !isBusy(task.status) && (
+                <IconButton
+                  size="small"
+                  icon="close"
+                  title="Hide Until the Next Message"
+                  onClick={(e) => {
+                    const composer = e.currentTarget.closest(`.${styles.composerArea}`);
+                    hideEdits(task.id, entries);
+                    composer?.querySelector<HTMLElement>(".cm-content")?.focus({ preventScroll: true });
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
@@ -824,6 +840,8 @@ export function SessionComposer({
   }, [rawAgentCommands, canStartSwarm, t]);
   const phone = useContext(PhoneSession);
   const busy = isBusy(task.status);
+  // While only subagents still work, a message starts a turn at once.
+  const queues = busy && !task.turnEnded;
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
   const queuedEdit = useAgents((s) => s.queuedEdits.get(task.id) ?? null);
   const canStop = busy || shellRunning;
@@ -851,13 +869,13 @@ export function SessionComposer({
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
   const steers = canSteer && whileRunning === "steer";
-  const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
+  const canAlternate = queues && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
-  const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
+  const effectiveNow = canAlternate ? defaultNow !== altHeld : false;
   // Sending now steers whenever the agent can take the message mid-turn (the backend tries
   // that first), so the alternate action of queue mode is named after what it does.
-  const submitLabel = !busy
+  const submitLabel = !queues
     ? swarmOn
       ? "Start Swarm"
       : "Send"
@@ -870,7 +888,7 @@ export function SessionComposer({
   const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
   // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
   const altShortcut = altHeld ? primaryKey : alternateKey;
-  const submitTooltip = !busy
+  const submitTooltip = !queues
     ? swarmOn
       ? t("Start Swarm")
       : t("Send")
@@ -1061,7 +1079,7 @@ export function SessionComposer({
         placeholder={
           queuedEdit
             ? "Edit queued message"
-            : !busy
+            : !queues
               ? "Reply to the agent"
               : steers
                 ? "Send into the agent's turn"

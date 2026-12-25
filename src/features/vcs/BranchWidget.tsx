@@ -712,7 +712,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
           focusable={false}
           hoverSelects={!phone}
           rowHeight={rowHeight}
-          aria-label="Branches"
+          aria-label={tx("Branches")}
           className={styles.list}
           empty={<span className={styles.empty}>{loaded ? tx("No matching branches") : tx("Loading…")}</span>}
           renderItem={(r) =>

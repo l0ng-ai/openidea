@@ -404,8 +404,10 @@ impl Dialect {
         } else {
             children.remove(&child);
         }
-        let tasks: Vec<Value> =
-            children.keys().map(|id| json!({ "task_id": id, "task_type": "local_agent" })).collect();
+        let tasks: Vec<Value> = children
+            .keys()
+            .map(|id| json!({ "task_id": id, "task_type": "local_agent", (crate::CHILD_SESSION): true }))
+            .collect();
         self.deliver(&root, json!({ "sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks }));
     }
 
@@ -413,10 +415,11 @@ impl Dialect {
     /// another connection may have taken over the session.
     fn end_children(&self) {
         let mut lock = self.children.lock();
-        let Some(mut children) = lock.take() else { return };
-        for mut child in children.clone().into_values() {
+        let Some(children) = lock.take() else { return };
+        for mut child in children.into_values() {
             child["status"] = json!("interrupted");
-            self.on_opencode_child(&mut children, child);
+            // Each as the last one: those left would look like new work of a task that was just stopped.
+            self.on_opencode_child(&mut BTreeMap::new(), child);
         }
     }
 
