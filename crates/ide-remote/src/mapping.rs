@@ -4,9 +4,28 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use ide_core::IpcPath;
 use ide_core::remote_settings::{DeploymentServer, DeploymentSettings};
 use ide_ssh::sftp::join;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Component, Path, PathBuf};
+
+/// What a file name may hold but a URL path may not: `a#1.html` must not become a fragment.
+const URL_PATH: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 /// A server's mappings resolved against the project and the server root.
 #[derive(Debug, Clone)]
@@ -163,7 +182,7 @@ impl Mappings {
             return None;
         }
         self.entries.iter().find_map(|(l, _, web)| {
-            let rel = posix(local.strip_prefix(l).ok()?);
+            let rel = utf8_percent_encode(&posix(local.strip_prefix(l).ok()?), URL_PATH).to_string();
             let path =
                 [web.as_str(), rel.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("/");
             Some(if path.is_empty() { format!("{}/", self.web_url) } else { format!("{}/{path}", self.web_url) })
@@ -260,6 +279,16 @@ mod tests {
         assert_eq!(m.local("/var/other"), None);
         assert_eq!(m.web_url(Path::new("/p/static/x.css")).as_deref(), Some("https://example.com/app/s/x.css"));
         assert_eq!(m.web_url(Path::new("/p/index.html")).as_deref(), Some("https://example.com/app/index.html"));
+    }
+
+    #[test]
+    fn web_urls_escape_file_names() {
+        let m = Mappings::new(&server(vec![("", "www", "a%20b")]), Path::new("/p"), "/home/me");
+        let url = |rel: &str| m.web_url(&Path::new("/p").join(rel)).unwrap();
+        assert_eq!(url("docs/C#.html"), "https://example.com/app/a%20b/docs/C%23.html");
+        assert_eq!(url("what?.html"), "https://example.com/app/a%20b/what%3F.html");
+        assert_eq!(url("100% done.html"), "https://example.com/app/a%20b/100%25%20done.html");
+        assert_eq!(url("é/~x-y_z@2x.png"), "https://example.com/app/a%20b/%C3%A9/~x-y_z@2x.png");
     }
 
     #[test]

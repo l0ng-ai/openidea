@@ -7,6 +7,7 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrowFunctionBraces";
 import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
@@ -19,6 +20,7 @@ import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
 import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
 
@@ -224,12 +226,16 @@ const javascriptSemantics: LanguageSemantics = {
     ...splitDeclarationIntentions(view),
     ...shorthandPropertyIntentions(view),
     ...stringQuotesIntentions(view),
+    ...stringConcatenationIntentions(view),
     ...quotePropertyNamesIntentions(view),
     ...operatorAssignmentIntentions(view),
+    ...arrowFunctionBracesIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
     ...operatorAssignmentFixes(view, from, to),
+    ...arrowFunctionBracesFixes(view, from, to),
+    ...stringConcatenationFixes(view, from, to),
   ],
 };
 

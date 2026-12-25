@@ -24,7 +24,7 @@ import {
   searchCategories,
 } from "@/workbench/contributions";
 import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
-import { bookmarkGutter } from "./bookmarks/gutter";
+import { bookmarkGutter, followClosedBookmarks } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
   bookmarkByMnemonic,
@@ -210,6 +210,7 @@ export function activate(): void | (() => void) {
   registerCategoryActions();
 
   const disposers: Array<() => void> = [
+    followClosedBookmarks(),
     onSearchCategoriesChanged(registerCategoryActions),
     installTracking(),
     provideFindResults(openEditorResults),
