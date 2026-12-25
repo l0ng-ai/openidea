@@ -6,6 +6,8 @@ import { Checkbox } from "./Checkbox";
 import { Popup } from "./Popup";
 import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
+import { registerAction } from "@/platform/actions";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
 const labels = (bs: readonly DialogButton[]) => bs.map((b) => b.label);
@@ -903,5 +905,47 @@ describe("Dialog that takes no focus", () => {
     second.close();
     expect(document.activeElement).toBe(second.editor);
     expect(isPopupOpen()).toBe(false);
+  });
+});
+
+describe("the shortcut that closes a tab", () => {
+  const closeTab = vi.fn();
+  const cleanups: (() => void)[] = [];
+  const setup = (modeless: boolean) => {
+    closeTab.mockClear();
+    const keymap = useKeymap.getState();
+    useKeymap.setState({ overrides: { "editor.closeTab": ["Meta+W"] } });
+    cleanups.push(
+      registerAction({ id: "editor.closeTab", title: "Close Tab", run: closeTab }),
+      installKeyboardDispatcher(window),
+      () => useKeymap.setState(keymap),
+    );
+    const onClose = vi.fn();
+    render(
+      <>
+        <input aria-label="editor" />
+        <Dialog open title="Find in Files" modeless={modeless} onClose={onClose}>
+          <input aria-label="query" />
+        </Dialog>
+      </>,
+    );
+    return onClose;
+  };
+  const press = (label: string) =>
+    fireEvent.keyDown(screen.getByLabelText(label), { key: "w", code: "KeyW", metaKey: true });
+  afterEach(() => cleanups.splice(0).forEach((run) => run()));
+
+  it.each([false, true])("closes the dialog that has focus (modeless: %s)", (modeless) => {
+    const onClose = setup(modeless);
+    press("query");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(closeTab).not.toHaveBeenCalled();
+  });
+
+  it("still closes the tab when focus is outside a modeless dialog", () => {
+    const onClose = setup(true);
+    press("editor");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(closeTab).toHaveBeenCalledTimes(1);
   });
 });
