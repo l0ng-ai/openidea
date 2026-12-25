@@ -465,26 +465,12 @@ pub(crate) async fn download_update(
     // The package goes through the same GitHub mirrors as the manifest. Its signature covers
     // the bytes, not the address, and `verify_file` checks it whichever host served them.
     let candidates = ide_tools::mirror::candidates(update.download_url.as_str(), &download_settings(app));
-    for attempt in 0..3 {
-        let outcome = cancellable(token, download::fetch_any(&client, &candidates, &path, &mut progress)).await?;
-        match cancellable(token, verify_file(update.clone(), path.clone())).await {
-            Ok(bytes) => return Ok(DownloadedUpdate { update, bytes, path }),
-            Err(error) if outcome.resumed && attempt < 2 => {
-                tracing::warn!(%error, "discarding a mixed update checkpoint");
-                tokio::fs::remove_file(&path).await?;
-            }
-            Err(_) if outcome.total.is_none() && attempt < 2 => {
-                tracing::warn!("an update response of unknown length failed verification; resuming");
-            }
-            Err(error) => {
-                if outcome.resumed || outcome.total.is_some() {
-                    tokio::fs::remove_file(&path).await?;
-                }
-                return Err(error);
-            }
-        }
-    }
-    Err(IdeError::internal("update download did not produce a verified package"))
+    let bytes = cancellable(
+        token,
+        download::fetch_verified(&client, candidates, &path, &mut progress, |path| verify_file(update.clone(), path)),
+    )
+    .await?;
+    Ok(DownloadedUpdate { update, bytes, path })
 }
 
 /// Runs one fallible stage until it finishes or the command is cancelled. The

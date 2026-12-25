@@ -5,6 +5,7 @@ use crate::state::AppState;
 use crate::windows::{self, Launch, OpenOutcome, WindowsState};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_tools::mirror::Candidate;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -746,8 +747,6 @@ pub(crate) fn download_settings(app: &AppHandle) -> ide_core::settings::ToolDown
 fn update_candidates(app: &AppHandle, source: UpdateSource) -> Vec<Candidate> {
     mirrored(&update_endpoints(app, source), &download_settings(app))
 }
-
-use ide_tools::mirror::Candidate;
 
 /// The host a candidate goes through, the way the failure message names it: the mirror's,
 /// else the endpoint's own (`cnb.cool`, `github.com`).
