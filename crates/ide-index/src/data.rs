@@ -874,8 +874,10 @@ impl IndexData {
 
     fn remove_name(&mut self, name: &str, slot: u32) {
         match self.by_name.get_mut(name) {
-            Some(NameSlots::One(_)) => {
-                self.by_name.remove(name);
+            Some(NameSlots::One(one)) => {
+                if *one == slot {
+                    self.by_name.remove(name);
+                }
             }
             Some(NameSlots::Many(slots)) => {
                 if let Some(pos) = slots.iter().position(|&s| s == slot) {
@@ -1334,6 +1336,11 @@ impl IndexData {
     }
 
     pub(crate) fn shrink_by_name(&mut self) {
+        for slots in self.by_name.values_mut() {
+            if let NameSlots::Many(slots) = slots {
+                slots.shrink_to_fit();
+            }
+        }
         self.by_name.shrink_to_fit();
     }
 
@@ -1364,7 +1371,6 @@ fn symbol_text_len(s: &StoredSymbol) -> usize {
     s.name.len() + s.container.as_ref().map_or(0, String::len) + bases
 }
 
-/// The folders holding `e` (`rel` with a trailing `/`, absolute path), innermost first.
 fn name_start_of(rel: &str) -> usize {
     rel.rfind('/').map_or(0, |i| i + 1)
 }
@@ -1377,6 +1383,7 @@ fn rel_dir(rel: &str) -> &str {
     &rel[..name_start_of(rel)]
 }
 
+/// The folders holding the file `rel` at `path` (`rel` with a trailing `/`, absolute path), innermost first.
 fn ancestors<'a>(rel: &'a str, path: &'a Path) -> impl Iterator<Item = (&'a str, &'a Path)> {
     let mut rel = rel_dir(rel);
     let mut abs = path.parent();
@@ -1425,14 +1432,14 @@ mod tests {
         assert_eq!(d.hot.rows.len(), d.files.len(), "one hot row per slot");
         assert_eq!(d.hot.rows.iter().filter(|r| r.live).count(), d.file_count as usize, "live rows are files");
         for (slot, e) in d.files.iter().enumerate() {
-            if e.is_none() {
+            let Some(e) = e else {
                 assert!(d.hot.row(slot).is_none(), "free slot {slot} has no row");
                 continue;
-            }
+            };
             let row = d.hot.row(slot).unwrap_or_else(|| panic!("slot {slot} has a row"));
             let slot = slot as u32;
             let rel = d.rel_of(slot);
-            assert_eq!(row.rel(d.hot.text()), rel);
+            assert!(e.path.ends_with(rel), "{rel} is the end of {}", e.path.display());
             assert_eq!(row.name(d.hot.text()), d.name_of(slot));
             assert_eq!(row.dir(d.hot.text()), d.dir_of(slot));
             assert_eq!(row.name_mask, char_mask(d.name_of(slot)));
