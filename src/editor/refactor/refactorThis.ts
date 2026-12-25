@@ -46,6 +46,7 @@ import {
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
 import { canInvertBoolean, invertBoolean } from "./invertBoolean";
+import { canInlinePythonVariable, pythonInlineFallback } from "./pythonInline";
 import { startHierarchyRefactoring } from "./hierarchy";
 import { SIGNATURE_LANGUAGES, startChangeSignature } from "./signature";
 import { EXTRACT_INTERFACE_LANGUAGES, startExtractInterface } from "./extractInterface";
@@ -290,6 +291,9 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
           : "error";
     if (await introduceFallback(view, introduce, reason)) return;
   }
+  if (id === "inline" && (ctx.language === "python" || ctx.uiMode === "Python")) {
+    if (await pythonInlineFallback(view)) return;
+  }
   const companion = REFACTORING_SERVERS[ctx.language];
   if (companion?.ids.has(id)) {
     // Only offered when the companion server is not installed (`tools.promptInstall` checks).
@@ -371,6 +375,7 @@ export function refactorThisItems(
     signature?: boolean;
     extractInterface?: boolean;
     invertBoolean?: boolean;
+    inline?: boolean;
   },
   run: {
     rename: (view: EditorView) => unknown;
@@ -379,6 +384,7 @@ export function refactorThisItems(
     signature?: (view: EditorView) => unknown;
     extractInterface?: (view: EditorView) => unknown;
     invertBoolean?: (view: EditorView) => unknown;
+    inline?: (view: EditorView) => unknown;
   },
 ): ListPopupItem[] {
   const { mapped, other } = groupActions(answer.status === "ok" ? answer.query.actions : []);
@@ -399,6 +405,7 @@ export function refactorThisItems(
     else if (r.id === "invertBoolean" && facts.invertBoolean && !docOf(view)?.readOnly && run.invertBoolean)
       go = () => run.invertBoolean!(view);
     else if (actions.length) go = () => runActions(view, r.label.replace(/…$/, ""), actions, r.id);
+    else if (r.id === "inline" && facts.inline && run.inline) go = () => run.inline!(view);
     else if (r.id === "rename" && facts.symbol) go = () => run.rename(view);
     else if (r.id === "safeDelete" && facts.symbol && !docOf(view)?.readOnly) go = () => run.safeDelete(view);
     else if (HIERARCHY_REFACTORINGS.has(r.id) && facts.hierarchy && serverUsable && run.hierarchy)
@@ -449,10 +456,11 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
     const signature = SIGNATURE_LANGUAGES.has(ctx.language) && !ctx.readOnly && symbol;
     const extractInterface = EXTRACT_INTERFACE_LANGUAGES.has(ctx.language) && !ctx.readOnly;
     const invertible = canInvertBoolean(view);
+    const inline = canInlinePythonVariable(view);
     items = refactorThisItems(
       view,
       answer,
-      { symbol, expression, hierarchy, signature, extractInterface, invertBoolean: invertible },
+      { symbol, expression, hierarchy, signature, extractInterface, invertBoolean: invertible, inline },
       {
         rename,
         safeDelete,
@@ -460,6 +468,7 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
         signature: startChangeSignature,
         extractInterface: startExtractInterface,
         invertBoolean,
+        inline: pythonInlineFallback,
       },
     );
   } catch (e) {
