@@ -829,6 +829,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn subagent_updates_patch_model_and_context_and_keep_the_last_on_malformed_input() {
+        let mut t = Timeline::default();
+        let card = |t: &Timeline| match &t.entries[0] {
+            AgentEntry::Subagent { model, context, .. } => (model.clone(), *context),
+            _ => panic!(),
+        };
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+                "model": "claude-sonnet-5-5", "context": {"used": 100, "size": 200_000}}),
+            1.0,
+        );
+        assert_eq!(
+            card(&t),
+            (Some("claude-sonnet-5-5".into()), Some(AgentSubagentContext { used: 100, size: Some(200_000) }))
+        );
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": 150}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": "broken"}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent("child", &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": null}), 1.0);
+        assert_eq!(card(&t).1, None);
+    }
+
+    #[test]
     fn asynchronous_questions_survive_turn_end_restart_and_duplicate_notifications() {
         let mut t = Timeline::default();
         let update = json!({"sessionUpdate":"user_question","id":"call-1","title":"Which?",
