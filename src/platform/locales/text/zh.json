@@ -16144,5 +16144,12 @@
   "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.": "报告 {% partial %} 标签中同一模板内没有任何 {% partialdef %} 标签定义的名称。按 Alt+Enter 可以在该 {% partial %} 标签之后创建局部模板定义。",
   "Partial '{name}' not found": "未找到局部模板 '{name}'",
   "Create partial '{name}'": "创建局部模板 '{name}'",
-  "Convert list comprehension to for loop": "将列表推导式转换为 for 循环"
+  "Convert list comprehension to for loop": "将列表推导式转换为 for 循环",
+  "Unresolved Django template tag": "未解析的 Django 模板标签",
+  "Unresolved Django template filter": "未解析的 Django 模板过滤器",
+  "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的标签。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
+  "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的过滤器。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
+  "Unresolved tag '{name}'": "未解析的标签 '{name}'",
+  "Unresolved filter '{name}'": "未解析的过滤器 '{name}'",
+  "Load from {library}": "从 {library} 加载"
 }

@@ -22,6 +22,8 @@ import {
   djangoTemplateUrlCompletionExtension,
   forgetTemplateData,
 } from "./templates";
+import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { forgetTemplateLibraries } from "./templatetags";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
@@ -29,6 +31,7 @@ import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 const isPythonFile = (path: string) => path.endsWith(".py");
 const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
+const isTemplateTags = (path: string) => /[\\/]templatetags[\\/]/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
 async function checkProject(attempt = 0) {
@@ -97,6 +100,10 @@ export function activate(): () => void {
     registerEditorContribution({ id: "django.templateInspections", extensions: templateInspectionExtension }),
     registerEditorContribution({ id: "django.urlInspections", extensions: urlInspectionExtension }),
     registerEditorContribution({ id: "django.templateBlocks", extensions: djangoTemplateBlockCompletionExtension }),
+    registerEditorContribution({
+      id: "django.templateLoadInspections",
+      extensions: templateLoadInspectionExtension,
+    }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
@@ -104,15 +111,17 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
+      if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
     }),
-    // A fresh open races the index: manage.py, urls.py, models.py and templates may be there once indexing ends.
+    // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
     onIndexListChanged(() => {
       forgetUrlNames();
       forgetModels();
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateLibraries();
       if (!useStubs.getState().python) void checkProject();
     }),
     // Another interpreter for the project.
@@ -125,6 +134,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateLibraries();
       resetStubs();
       if (s.project) void checkProject();
     }),
