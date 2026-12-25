@@ -98,6 +98,7 @@ const answer =
     ok({ actions, advertisedKinds } satisfies CodeActionQuery);
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 function editor(text = "fn main() { let total = price * 2; }", language = "rust") {
   view = new EditorView({
     state: EditorState.create({
@@ -115,6 +116,7 @@ function editor(text = "fn main() { let total = price * 2; }", language = "rust"
       ],
     }),
   });
+  views.push(view);
   return view;
 }
 const labels = () => {
@@ -131,7 +133,7 @@ beforeEach(() => {
   canInvertBoolean.mockReturnValue(false);
 });
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   closePopup();
   vi.clearAllMocks();

@@ -1335,6 +1335,7 @@ impl JavaBuild<'_> {
                                 cancel,
                                 &nested,
                                 &workspace,
+                                None,
                                 nest,
                             )?;
                             match prepared {
@@ -1363,7 +1364,7 @@ impl JavaBuild<'_> {
                 let (linked, kept) = self.linked_workspace(top, &skip, nest);
                 let guard = lock.lock().unwrap();
                 let (Some(reactor_model), fresh) =
-                    self.prepared_cached(top, &dir, kind, cancel, &nested, &linked, nest)?
+                    self.prepared_cached(top, &dir, kind, cancel, &nested, &linked, Some(target), nest)?
                 else {
                     // The build tool's own build reports why (a build script error, a version the
                     // extension doesn't load in).
@@ -1877,6 +1878,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         workspace: &[Linked],
+        target: Option<Target>,
         nest: &mut Nesting,
     ) -> IdeResult<(Option<Arc<ReactorModel>>, bool)> {
         let key = top.key();
@@ -1887,7 +1889,7 @@ impl JavaBuild<'_> {
         {
             return Ok((prev_model.clone(), false));
         }
-        let (model, ran) = match self.prepared(top, dir, kind, cancel, on_event, workspace)? {
+        let (model, ran) = match self.prepared(top, dir, kind, cancel, on_event, workspace, target)? {
             Ok((model, ran)) => (Some(Arc::new(model)), ran),
             Err(reason) => {
                 nest.prepare_errors.insert(key.clone(), reason);
@@ -1908,7 +1910,8 @@ impl JavaBuild<'_> {
 
     /// The reactor's model, from the record when it is current, else from a prepare run, along
     /// with whether a prepare run actually executed. `Err` with the build tool's first error when
-    /// the prepare run failed.
+    /// the prepare run failed. Maven stops early when it can tell that `target` will be left to it.
+    #[allow(clippy::too_many_arguments)]
     fn prepared(
         &self,
         top: Reactor,
@@ -1917,12 +1920,13 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         workspace: &[Linked],
+        target: Option<Target>,
     ) -> IdeResult<Result<(ReactorModel, bool), String>> {
         let out = model::output_root(self.cache, &top.key());
         let model_file = dir.join("model.json");
         // The Maven run without the linked projects, when it has some.
         let mut without_linked = None;
-        let (step, fingerprint) = match top {
+        let (mut step, fingerprint) = match top {
             Reactor::Maven(top) => {
                 let m = self.model.maven.as_ref().expect("a Maven reactor");
                 let reactor = reactor_projects_of(m, top);
@@ -1982,6 +1986,13 @@ impl JavaBuild<'_> {
             fraction: None,
         });
         let _ = std::fs::remove_file(&model_file);
+        // After the fingerprint: the model of a run that succeeds is the same for every target.
+        if let (Reactor::Maven(_), Some(target)) = (top, target) {
+            let args = model::maven_target_args(target, self.ignored_maven_compile_goals);
+            for step in std::iter::once(&mut step).chain(&mut without_linked) {
+                step.args.extend(args.iter().cloned());
+            }
+        }
         let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
         let console = Mutex::new(String::new());
         let on_event = |event: BuildEvent| {
