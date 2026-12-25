@@ -82,7 +82,7 @@ describe("Editor › Font line height multiplier", () => {
     expect(preview(dialog).style.lineHeight).toBe("22px");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Line height unit" }));
-    fireEvent.click(screen.getByRole("option", { name: "× font height" }));
+    fireEvent.click(screen.getByRole("option", { name: "× font" }));
     await vi.waitFor(() => expect(lineInput(dialog)).toHaveValue("1.41"));
     expect(preview(dialog).style.lineHeight).toBe("22px");
 

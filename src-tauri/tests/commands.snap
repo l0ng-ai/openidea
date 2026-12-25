@@ -292,6 +292,7 @@ db_set_console_manual_commit                 trusted            project_host bin
 db_set_manual_commit                         trusted            project_host bindings async
 db_set_password                              trusted            project_host bindings async
 db_set_ssh_secret                            trusted            project_host bindings async
+db_skipped_sources                           trusted            project_host bindings sync
 db_source_folders                            trusted            project_host bindings sync
 db_sources                                   trusted            project_host bindings sync
 db_statements                                trusted            project_host bindings async
@@ -478,6 +479,7 @@ fs_read_texts                                always             project_host bin
 fs_real_project_path                         always             project_host bindings async
 fs_refresh                                   always             project_host bindings async
 fs_rename                                    always             project_host bindings async
+fs_replace_file_bytes                        always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings async
@@ -897,6 +899,7 @@ remote_import_local                          trusted            desktop      bin
 remote_invoke                                always             desktop      bindings async
 remote_list                                  always             project_host bindings async
 remote_mkdir                                 trusted            project_host bindings async
+remote_new_project_invoke                    always             desktop      bindings async
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
 remote_read_bytes                            trusted            project_host bindings async

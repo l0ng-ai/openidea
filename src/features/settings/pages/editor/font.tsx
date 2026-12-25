@@ -50,7 +50,7 @@ function FontRow() {
 
 const LINE_HEIGHT_UNITS: SelectOption[] = [
   { value: "px", label: "px" },
-  { value: "font", label: "× font height" },
+  { value: "font", label: "× font" },
 ];
 
 function SizeRow() {
@@ -130,7 +130,6 @@ function SizeRow() {
               onChange={setLine}
               {...LIMITS.lineHeight}
               aria-label="Line height"
-              unit="px"
             />
           )}
           <Select

@@ -490,7 +490,7 @@ function GroupTabs({ group }: { group: string }) {
     // by its own progress report (OSC 9;4), else by whether it keeps drawing.
     const busy = !!session?.working || status === "starting";
     const mark = busy ? (
-      <Spinner size={10} variant="spokes" label="Running" />
+      <Spinner size={10} variant="spokes" label={tx("Running")} />
     ) : dead ? (
       <Badge dot tone={status === "error" ? "danger" : "neutral"}>
         {status === "error" ? "Failed" : "Exited"}

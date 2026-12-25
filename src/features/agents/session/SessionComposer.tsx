@@ -824,6 +824,8 @@ export function SessionComposer({
   }, [rawAgentCommands, canStartSwarm, t]);
   const phone = useContext(PhoneSession);
   const busy = isBusy(task.status);
+  // While only subagents still work, a message starts a turn at once.
+  const queues = busy && !task.turnEnded;
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
   const queuedEdit = useAgents((s) => s.queuedEdits.get(task.id) ?? null);
   const canStop = busy || shellRunning;
@@ -851,13 +853,13 @@ export function SessionComposer({
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
   const steers = canSteer && whileRunning === "steer";
-  const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
+  const canAlternate = queues && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
-  const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
+  const effectiveNow = canAlternate ? defaultNow !== altHeld : false;
   // Sending now steers whenever the agent can take the message mid-turn (the backend tries
   // that first), so the alternate action of queue mode is named after what it does.
-  const submitLabel = !busy
+  const submitLabel = !queues
     ? swarmOn
       ? "Start Swarm"
       : "Send"
@@ -870,7 +872,7 @@ export function SessionComposer({
   const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
   // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
   const altShortcut = altHeld ? primaryKey : alternateKey;
-  const submitTooltip = !busy
+  const submitTooltip = !queues
     ? swarmOn
       ? t("Start Swarm")
       : t("Send")
@@ -1061,7 +1063,7 @@ export function SessionComposer({
         placeholder={
           queuedEdit
             ? "Edit queued message"
-            : !busy
+            : !queues
               ? "Reply to the agent"
               : steers
                 ? "Send into the agent's turn"
