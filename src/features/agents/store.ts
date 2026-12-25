@@ -3028,13 +3028,10 @@ export const resendMessage = (task: string, text: string) =>
 export async function editQueued(task: string, queued: string): Promise<void> {
   const item = await call(commands.agentUnqueue(task, queued));
   const prior = useAgents.getState().queuedEdits.get(task);
-  if (prior) {
-    const status = useAgents.getState().tasks.get(task)?.status;
-    if (status && isBusy(status)) {
-      await call(commands.agentPrompt(task, prior.original.prompt, false)).catch(() => {
-        /* best-effort re-queue of prior item before opening the next one */
-      });
-    }
+  if (prior && turnActive(task)) {
+    await call(commands.agentPrompt(task, prior.original.prompt, false)).catch(() => {
+      /* best-effort re-queue of prior item before opening the next one */
+    });
   }
   const current = composerDraft(task);
   const cwd = useAgents.getState().tasks.get(task)?.cwd ?? "";
@@ -3061,10 +3058,9 @@ export async function editQueued(task: string, queued: string): Promise<void> {
 export async function cancelQueuedEdit(task: string): Promise<void> {
   const edit = useAgents.getState().queuedEdits.get(task);
   if (!edit) return;
-  const status = useAgents.getState().tasks.get(task)?.status;
-  // Only re-queue when the task is still running/busy; if the task went idle while editing,
-  // calling `agentPrompt` would unexpectedly start a new turn instead of canceling.
-  if (status && isBusy(status)) {
+  // Only re-queue while the turn still runs; once it has ended, calling `agentPrompt` would
+  // unexpectedly start a new turn instead of canceling.
+  if (turnActive(task)) {
     await call(commands.agentPrompt(task, edit.original.prompt, false));
   }
   useAgents.setState((s) => {
