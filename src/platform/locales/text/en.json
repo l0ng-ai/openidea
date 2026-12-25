@@ -9490,5 +9490,9 @@
   "loop property": "loop property",
   "loop counter": "loop counter",
   "Quote property names": "Quote property names",
-  "Unquote property names": "Unquote property names"
+  "Unquote property names": "Unquote property names",
+  "Too complex chained comparisons": "Too complex chained comparisons",
+  "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.": "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.",
+  "Simplify chained comparison": "Simplify chained comparison",
+  "Ignore statements with a constant in the middle": "Ignore statements with a constant in the middle"
 }

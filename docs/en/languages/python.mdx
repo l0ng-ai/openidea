@@ -228,6 +228,10 @@ A backslash line continuation inside parentheses, square brackets or braces — 
 
 Reassigning a method's first parameter, such as `self` or `cls`, in the method body is highlighted as a warning. The check covers assignments, augmented and annotated assignments, `for` loop targets including tuple and list targets, and nested `def` and `class` definitions whose name is the first parameter. Assignments inside nested functions are reported for the enclosing method; a class body is a boundary, so assignments directly in a class body are not reported and a method of a nested class is checked against its own first parameter. Module-level code, `@staticmethod` methods, attribute and subscript targets (`self.x = …`, `self[0] = …`) and `with … as self` are not checked, and a first parameter declared as `*args`, `**kwargs`, `*` or `/` leaves nothing to check. No quick fix is offered.
 
+### Chained comparisons
+
+An `and` chain of comparisons that share an operand, such as `a < b and b < c` or `b > a and b < c`, is reported as a weak warning when it can be written as one comparison chain: `a < b < c`. Existing chains are flattened too (`a < b < c and c <= d` becomes `a < b < c <= d`), and operators are inverted when the shared operand is on the left (`a > c and b < c` becomes `a > c > b`). Only `and` chains of `<`, `>`, `<=`, `>=`, `==` and `!=` comparisons are checked; `in`, `is`, `not in` and `is not` comparisons, parenthesized comparisons, and chains containing comments or line breaks are left alone. With the caret in the chain, `⌥⏎` / `Alt+Enter` offers **Simplify chained comparison**. Chains whose shared operand is a constant, such as `a < 5 and 5 < b`, are reported unless **Ignore statements with a constant in the middle** is on under **Settings › Editor › Inspections**. The check reads only the syntax tree, so it does not depend on basedpyright or Ruff, and `# noinspection PyChainedComparisons` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

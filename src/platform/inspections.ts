@@ -355,6 +355,8 @@ export const PYTHON_UNNECESSARY_BACKSLASH_PRODUCER = "python-unnecessary-backsla
 export const PYTHON_UNNECESSARY_BACKSLASH_INSPECTION = "builtin:python-unnecessary-backslash";
 export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-arg-assignment";
 export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
+export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
+export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -775,6 +777,23 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
     defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_CHAINED_COMPARISONS_INSPECTION,
+    suppressId: "PyChainedComparisons",
+    producer: PYTHON_CHAINED_COMPARISONS_PRODUCER,
+    name: "Too complex chained comparisons",
+    group: "Python",
+    description:
+      "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.",
+    defaultLevel: "weakWarning",
+    options: [
+      {
+        key: "ignoreConstantInTheMiddle",
+        label: "Ignore statements with a constant in the middle",
+        default: false,
+      },
+    ],
   },
 ];
 
