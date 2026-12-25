@@ -5,7 +5,8 @@
  */
 import type { RunConfig } from "@/platform/ipc";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
-import { jvmTestConfig } from "./application";
+import { isJunitRunner, isPlainJava, jvmTestConfig } from "./application";
+import { JUNIT_RUNNER_MAIN, TEST_CLASSPATH } from "@/platform/javaLaunch";
 import { testBasesFor, testConfigFor } from "./context";
 import { unitTestProblem } from "./androidVariantRun";
 import { androidWithoutUnitTests, inGradleModule } from "./gradleModuleTests";
@@ -35,12 +36,35 @@ function baseFor(p: Readonly<Record<string, string>>, configs: RunConfig[]): Run
   );
 }
 
+/** The runner's command line, for a project without a build tool (`null` when `p` is incomplete). */
+function runnerArgs(p: Readonly<Record<string, string>>): string[] | null {
+  const cls = p.className?.trim();
+  const method = p.methodName?.trim();
+  const pkg = p.packageName?.trim();
+  const patterns = (p.pattern ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const selector = {
+    all: "--all",
+    package: pkg && `--package=${pkg}`,
+    class: cls,
+    method: cls && (method ? `${cls}#${method}` : cls),
+    pattern: patterns.length ? `--pattern=${patterns.join(",")}` : "",
+  }[kindOf(p)];
+  return selector ? [...splitJvmArgs(p.vmOptions), "-ea", "-cp", TEST_CLASSPATH, JUNIT_RUNNER_MAIN, selector] : null;
+}
+
 /** The build's command line for `p`, from the project's detected test configurations. */
 export function junitCommandLine(
   p: Readonly<Record<string, string>>,
   configs: RunConfig[],
 ): { command: string; args: string[]; cwd: string | null } {
   const detected = baseFor(p, configs);
+  if (!detected && isPlainJava(inModule(p, "Test.java"), configs)) {
+    const args = runnerArgs(p);
+    return args ? { command: "java", args, cwd: moduleDir(p) || null } : { command: "", args: [], cwd: null };
+  }
   // An Android module without unit tests has only the lifecycle `test`, which takes no `--tests`.
   if (!detected || (detected.kind === "gradle" && androidWithoutUnitTests(moduleDir(p))))
     return { command: "", args: [], cwd: null };
@@ -93,7 +117,7 @@ export const junitType: RunConfigTypeContribution = {
   id: "junit",
   label: "JUnit",
   icon: "jvm-test",
-  description: "Run JUnit tests through the module's Maven or Gradle build",
+  description: "Run JUnit tests of a module",
   defaults: { module: ROOT_MODULE, testKind: "class" },
   debugAdapter: "java-debug",
   ownsWorkingDirectory: true,
@@ -154,6 +178,8 @@ export const junitType: RunConfigTypeContribution = {
   ],
   commandLine: (p) => junitCommandLine(p, useRun.getState().configs),
   async prepareLaunch(config) {
+    // Without a build tool the runner is launched as an Application (the store resolved it already).
+    if (isJunitRunner(config)) return config;
     const p = config.params ?? {};
     const cls = ["class", "method"].includes(kindOf(p)) ? p.className?.trim() : undefined;
     const problem = await unitTestProblem(moduleDir(p), cls);

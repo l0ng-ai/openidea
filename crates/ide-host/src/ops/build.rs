@@ -2374,7 +2374,7 @@ pub(crate) fn structure_inputs(
 
 /// A launch build of a Java project without a build tool: the IDE's Java build compiles its
 /// Project Structure, as Build Project does, and the launch runs from the module's outputs.
-/// `None` when the project has no Java sources or no JDK to compile them.
+/// `None` when the project has no Java sources.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn structure_launch_build(
     root: &Path,
@@ -2388,28 +2388,51 @@ pub(crate) fn structure_launch_build(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> Option<IdeResult<compile::LaunchBuild>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    let jdk = jdk?;
-    let jar = ide_sdk::java::java_build_jar(data_dir)?;
-    let ctx = compile::StructureBuildContext {
-        root,
-        ps: &ps,
-        roots: &roots,
-        jdk: &jdk,
-        language_level: &settings.languages.java.language_level,
-        javac_heap_mb: settings.build.javac_heap_mb,
-        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
-        cache,
-        jar: &jar,
-        service,
+    let (mut ps, mut roots, jdk) = structure_inputs(root, settings, detected);
+    ps.libraries = super::java::unmanaged_libraries(root, &ps);
+    super::java::unmanaged_roots(root, &ps, &mut roots);
+    let language_level = &settings.languages.java.language_level;
+    let incremental = match (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        (Some(jdk), Some(jar)) => compile::structure_build(
+            &compile::StructureBuildContext {
+                root,
+                ps: &ps,
+                roots: &roots,
+                jdk,
+                language_level,
+                javac_heap_mb: settings.build.javac_heap_mb,
+                javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
+                cache,
+                jar: &jar,
+                service,
+            },
+            kind,
+            cancel,
+            on_event,
+        )
+        .inspect_err(|e| tracing::warn!("Incremental Project Structure build failed: {}", e.message))
+        .ok()
+        .flatten(),
+        _ => None,
     };
-    let result = match compile::structure_build(&ctx, kind, cancel, on_event) {
-        Ok(Some(result)) => result,
-        Ok(None) => return None,
-        Err(e) => return Some(Err(e)),
+    if cancel.is_cancelled() {
+        return Some(Err(IdeError::cancelled()));
+    }
+    // Without the incremental build, plain javac.
+    let result = match incremental {
+        Some(result) => result,
+        None => match compile::structure_plan(root, &ps, &roots, jdk.as_ref(), language_level, kind, cache) {
+            Ok(Some(plan)) => match compile::run(root, &plan, cancel, on_event) {
+                Ok(result) => result,
+                Err(e) => return Some(Err(e)),
+            },
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
+        },
     };
     let (main, tests) = compile::structure_outputs(root, &ps);
-    let class_dirs = if test { vec![tests, main] } else { vec![main] };
+    let mut class_dirs = if test { vec![tests, main] } else { vec![main] };
+    class_dirs.retain(|d| d.is_dir());
     // HotSwap scans these outputs for the classes that changed.
     Some(Ok(compile::LaunchBuild {
         class_dirs,

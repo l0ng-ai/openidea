@@ -5771,7 +5771,7 @@
   "Run Highlighted Command Using IDE": "Run Highlighted Command Using IDE",
   "Run History": "Run History",
   "Run JSX": "Run JSX",
-  "Run JUnit tests through the module's Maven or Gradle build": "Run JUnit tests through the module's Maven or Gradle build",
+  "Run JUnit tests of a module": "Run JUnit tests of a module",
   "Run Judge": "Run Judge",
   "Run Lines in Terminal": "Run Lines in Terminal",
   "Run Maven Goal": "Run Maven Goal",

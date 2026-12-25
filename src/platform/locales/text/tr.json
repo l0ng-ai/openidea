@@ -396,7 +396,6 @@
   "Rollback Selected Changes…": "Seçili Değişiklikleri Geri Al…",
   "Rollback All Changes…": "Tüm Değişiklikleri Geri Al…",
   "JUnit": "JUnit",
-  "Run JUnit tests through the module's Maven or Gradle build": "JUnit testlerini modülün Maven veya Gradle derlemesi üzerinden çalıştır",
   "Test kind": "Test türü",
   "All in module": "Modüldeki tümü",
   "All in package": "Paketteki tümü",

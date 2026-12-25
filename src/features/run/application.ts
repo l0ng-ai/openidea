@@ -9,6 +9,7 @@ import { CLASSPATH, JUNIT_RUNNER_MAIN, TEST_CLASSPATH, jvmModuleDir, parseJavaAr
 import { useProject } from "@/platform/project";
 import { isTestPath, rootFor } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
+import { allClosest } from "./context";
 import { instrumentationClass } from "./gradleModuleTests";
 import { simpleClassName } from "./jvmTargets";
 import { withMavenTests } from "./mavenTests";
@@ -97,6 +98,15 @@ export function runsJunitInIde(fileConfig: RunConfig, content: string | undefine
 }
 
 /**
+ * A Java file that no Maven, Gradle or sbt build holds (its libraries are jars in `lib` or Project Structure
+ * libraries): OpenIDEA's runner runs its JUnit and TestNG tests, as IDEA does.
+ */
+export function isPlainJava(relPath: string, configs: readonly RunConfig[]): boolean {
+  const builds = configs.filter((c) => c.kind === "maven" || c.kind === "gradle" || c.kind === "sbt");
+  return relPath.endsWith(".java") && !allClosest(builds, relPath).length;
+}
+
+/**
  * A test class (`method` unset) or method run by OpenIDEA's JUnit Platform runner on the module's
  * test classpath, like IDEA's JUnit configurations: `java -ea -cp ${testClasspath} <runner> Class#method`.
  * Its working directory is the module's, as Surefire's.
@@ -122,5 +132,8 @@ export function junitRunnerConfig(
 
 /** A configuration run by OpenIDEA's JUnit runner (its arguments after the main class select the tests). */
 export function isJunitRunner(config: Pick<RunConfig, "kind" | "args">): boolean {
-  return config.kind === "application" && parseJavaArgs(config.args).mainClass === JUNIT_RUNNER_MAIN;
+  return (
+    (config.kind === "application" || config.kind === "junit") &&
+    parseJavaArgs(config.args).mainClass === JUNIT_RUNNER_MAIN
+  );
 }

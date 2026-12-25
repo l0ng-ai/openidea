@@ -118,6 +118,11 @@ pub(crate) async fn resolve_launch(
             .await
             .map_err(|e| IdeError::internal(e.to_string()))??
     });
+    // Before a Java file is opened, the server preferred over jdtls may not be known to be missing yet:
+    // in a project without a build tool only jdtls can resolve the classpath then.
+    if !project.lsp.java_served_by_jdtls(&module) {
+        project.lsp.java_debug_uses_analyzer(&module).await?;
+    }
     if !project.lsp.java_served_by_jdtls(&module) {
         return resolve_launch_without_jdtls(
             host,
@@ -590,7 +595,16 @@ async fn resolve_launch_without_jdtls(
                 }
             };
             if policy == BuildPolicy::NoBuild && !aggregator {
-                return (model, None, false);
+                // Without a build tool there is nothing to ask for a classpath: the outputs of the last build.
+                let built = unbuilt_by_tool(&model)
+                    .then(|| {
+                        let (main, tests) = compile::structure_outputs(&scope.root, &scope.settings.project_structure);
+                        let mut class_dirs = if test { vec![tests, main] } else { vec![main] };
+                        class_dirs.retain(|d| d.is_dir());
+                        compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() }
+                    })
+                    .filter(|b| !b.class_dirs.is_empty());
+                return (model, built.map(Ok), false);
             }
             if served_by_service(&scope.root, &model, &scope.settings, &module)
                 && !compile::launch_has_non_java_sources(&scope.root, &model, &module, test)
@@ -712,6 +726,8 @@ async fn resolve_launch_without_jdtls(
     tokio::task::spawn_blocking(move || {
         let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
         let is_maven = is_maven_module(root, &model, &module);
+        // Without a build tool or a server classpath, the outputs and libraries are the whole classpath.
+        let by_service = by_service || (unbuilt_by_tool(&model) && from_server.is_none());
         let delegated_maven = !by_service && settings.languages.java.maven.delegate_build && is_maven;
         apply_without_jdtls_classpath(
             &mut class_paths,
@@ -741,7 +757,16 @@ async fn resolve_launch_without_jdtls(
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
         }
-        apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
+        if unbuilt_by_tool(&model) {
+            // Run on the JDK that compiled the classes, whatever the server reports.
+            let (ps, _, jdk) = crate::ops::build::structure_inputs(root, settings, &[]);
+            if let Some(jdk) = jdk {
+                info.java_home = Some(jdk.home.into());
+            }
+            apply_library_classpath(&mut info, root, &unmanaged_libraries(root, &ps), test);
+        } else {
+            apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
+        }
         finish_launch(&mut info, root, &module, settings, &model, &data_dir);
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -751,6 +776,47 @@ async fn resolve_launch_without_jdtls(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+fn unbuilt_by_tool(model: &BuildModel) -> bool {
+    model.maven.as_ref().is_none_or(|m| m.projects.is_empty()) && model.gradle.is_empty() && model.sbt.is_empty()
+}
+
+/// The Project Structure libraries of a project without a build tool; with none configured, the
+/// jars in `lib`, which jdtls references by default.
+pub(crate) fn unmanaged_libraries(
+    root: &Path,
+    ps: &ide_core::settings::ProjectStructureSettings,
+) -> Vec<ide_core::settings::ProjectLibrary> {
+    let mut libraries = ps.libraries.clone();
+    if libraries.is_empty() && !ide_core::settings::jar_files(&root.join("lib"), true).is_empty() {
+        libraries.push(ide_core::settings::ProjectLibrary {
+            name: "lib".into(),
+            classes: vec!["lib/**/*.jar".into()],
+            ..Default::default()
+        });
+    }
+    libraries
+}
+
+/// The source and test folders of a project without a build tool that marks none: the ones jdtls
+/// gets (`src` with `test` / `tests` beside it, or `src/{main,test}/java`).
+pub(crate) fn unmanaged_roots(
+    root: &Path,
+    ps: &ide_core::settings::ProjectStructureSettings,
+    roots: &mut compile::StructureRoots,
+) {
+    if !roots.sources.is_empty() || !roots.tests.is_empty() {
+        return;
+    }
+    for path in ide_workspace::roots::unmanaged_java_source_paths(root, root, ps).unwrap_or_default() {
+        let list = if matches!(path.as_str(), "test" | "tests" | "src/test/java") {
+            &mut roots.tests
+        } else {
+            &mut roots.sources
+        };
+        list.push(root.join(path));
+    }
 }
 
 /// Picks the `java` launcher and how to shorten its command line, and explains likely
@@ -1479,7 +1545,7 @@ fn take_paths(args: &mut Vec<String>, names: &[&str]) -> Vec<String> {
 
 /// The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 /// the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
-/// classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
+/// classpath has one, or has JUnit 4 or TestNG alone; from the engine's repository, else downloaded once from
 /// Maven Central unless only the configured package registries are allowed), and,
 /// for a Maven module, what its Surefire configuration gives the forked test JVM.
 #[command(trust = trusted)]
@@ -1513,15 +1579,18 @@ pub async fn java_junit_runner(
         let runner = ide_sdk::java::junit_runner_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Cannot install the JUnit runner"))?;
         let launcher = match ide_sdk::java::junit_launcher(&class_paths) {
-            ide_sdk::java::JunitLauncher::OnClasspath | ide_sdk::java::JunitLauncher::Junit4 => None,
+            ide_sdk::java::JunitLauncher::OnClasspath
+            | ide_sdk::java::JunitLauncher::Junit4
+            | ide_sdk::java::JunitLauncher::Testng => None,
             ide_sdk::java::JunitLauncher::Found(path) => Some(path),
             ide_sdk::java::JunitLauncher::Missing(version) => {
                 Some(download_junit_launcher(&data_dir, &version, registries_only)?)
             }
             ide_sdk::java::JunitLauncher::NoPlatform => {
                 return Err(IdeError::unavailable(
-                    "Neither JUnit 5 (junit-platform-engine) nor JUnit 4 is on the test classpath. To run these tests \
-                     through Maven, set Settings › Build Tools › Maven › Run tests using to Maven.",
+                    "Neither JUnit 5 (junit-platform-engine), JUnit 4 nor TestNG is on the test classpath. Add the jars \
+                     to the project's lib folder or its Project Structure libraries; a Maven module can also set \
+                     Settings › Build Tools › Maven › Run tests using to Maven.",
                 ));
             }
         };
@@ -2706,3 +2775,37 @@ fn java_string_literal(s: &str) -> String {
 }
 
 ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_javadoc, java_jshell, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);
+
+#[cfg(test)]
+mod unmanaged_launch_tests {
+    use super::{BuildModel, unbuilt_by_tool, unmanaged_libraries, unmanaged_roots};
+    use ide_build::compile::StructureRoots;
+    use ide_core::settings::{ProjectLibrary, ProjectStructureSettings};
+
+    #[test]
+    fn a_project_without_a_build_tool_gets_its_source_folders_and_lib_jars() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ps = ProjectStructureSettings::default();
+        assert!(unbuilt_by_tool(&BuildModel::default()));
+        assert!(unmanaged_libraries(root, &ps).is_empty(), "no lib folder");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        assert!(unmanaged_libraries(root, &ps).is_empty(), "no jar in lib");
+        std::fs::write(root.join("lib/junit.jar"), "").unwrap();
+        assert_eq!(unmanaged_libraries(root, &ps)[0].classes, ["lib/**/*.jar"]);
+        let configured = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary { name: "own".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(unmanaged_libraries(root, &configured).len(), 1, "configured libraries stay as they are");
+
+        let mut roots = StructureRoots::default();
+        unmanaged_roots(root, &ps, &mut roots);
+        assert_eq!((roots.sources, roots.tests), (vec![root.join("src")], vec![root.join("test")]));
+        let mut marked = StructureRoots { sources: vec![root.join("code")], ..Default::default() };
+        unmanaged_roots(root, &ps, &mut marked);
+        assert_eq!((marked.sources, marked.tests.len()), (vec![root.join("code")], 0), "marked folders win");
+    }
+}
