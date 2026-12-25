@@ -99,6 +99,10 @@ describe("complex chained comparisons", () => {
     ]);
   });
 
+  it("leaves comparisons that only share a prefix alone", () => {
+    expect(check("a > b <= a and a > b")).toEqual([]);
+  });
+
   it("simplifies the comparisons after an unrelated conjunct", () => {
     expect(check("foo and a < b and b < c")).toEqual([
       { text: "foo and a < b and b < c", replacement: "foo and a < b < c" },

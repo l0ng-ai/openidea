@@ -143,14 +143,20 @@ function invertChain(chain: ComparisonChain): ComparisonChain {
   };
 }
 
-/** Builds the merged comparison chain from `ChainedComparisonsQuickFix.applyFix`. */
+/**
+ * Builds the merged comparison chain from `ChainedComparisonsQuickFix.applyFix`, or null when the
+ * chains don't meet at the same operand: a shared prefix such as `a > b` in `a > b <= a and a > b`
+ * is not a common operand, and joining there would change the result.
+ */
 function combineChains(
   left: ComparisonChain,
   right: ComparisonChain,
   commonLeft: boolean,
   commonRight: boolean,
-): ComparisonChain {
+): ComparisonChain | null {
   const newLeft = commonLeft ? invertChain(left) : left;
+  const shared = right.operands[commonRight ? 0 : right.operands.length - 1]!;
+  if (newLeft.operands[newLeft.operands.length - 1]!.text !== shared.text) return null;
   if (commonRight) {
     return {
       operands: [...newLeft.operands, ...right.operands.slice(1)],
