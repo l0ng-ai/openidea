@@ -140,6 +140,12 @@ With the caret on the `switch` keyword or the value in parentheses after it, `�
 
 With the caret on the `if` keyword or its condition, it offers **Replace 'if' with 'switch'** when the conditions, joined by `||` or `else if`, compare the same expression with two or more values by `===`. It is not offered when a `break` in a branch ends a loop around the `if`. Neither is offered when a comment would get lost.
 
+### Shorthand properties
+
+`{foo: foo}` in an object literal is reported by the **Property can be replaced with shorthand** inspection, without highlighting unless you give it another level in **Settings › Editor › Inspections**, and `⌥⏎` / `Alt+Enter` offers **Replace with shorthand property** to write `{foo}`. The same applies to destructuring patterns, and a default is kept: `const {foo: foo = 1} = o` becomes `const {foo = 1} = o`.
+
+On a shorthand property, `⌥⏎` / `Alt+Enter` offers **Expand shorthand property**: `{foo}` becomes `{foo: foo}`, and in a pattern `{foo = 1}` becomes `{foo: foo = 1}`. Computed and string keys, methods, getters and setters, rest properties, `__proto__` in an object literal and properties with comments inside are left alone, as is code the parser reads as incomplete.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.
