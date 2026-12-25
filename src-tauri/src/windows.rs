@@ -19,6 +19,7 @@ pub use single_instance::allow_external_launches;
 use crate::remote_dev::RemoteTarget;
 use crate::state::AppState;
 use crate::theme_frame::builtin_frame;
+use ide_cli::link::{Link, LocalFile};
 use ide_core::settings::AppearanceSettings;
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
@@ -1165,14 +1166,25 @@ pub fn cli_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
     cli::parse(args, cwd).ok().and_then(|r| r.path.or(r.file))
 }
 
-/// What the app's arguments ask for: the remote project of a link, else [`cli_launch`]. The host of
-/// a link must be one of this machine's SSH configurations (`ssh`).
-pub fn external_launch(args: &[String], cwd: &Path, ssh: &ide_ssh::SshManager) -> IdeResult<Option<Launch>> {
-    let link = ide_cli::link::in_args(args.get(1..).unwrap_or_default()).map_err(IdeError::invalid)?;
-    let Some(folder) = link else { return cli_launch(args, cwd) };
+/// What the app's arguments ask for.
+#[derive(Debug, PartialEq)]
+pub enum ExternalLaunch {
+    Launch(Box<Launch>),
+    /// A link to a local file; the user may have to allow it ([`on_second_instance`] asks).
+    LinkedFile(LocalFile),
+}
+
+/// The remote project or local file of a link in `args`, else [`cli_launch`]. The host of a link must
+/// be one of this machine's SSH configurations (`ssh`).
+pub fn external_launch(args: &[String], cwd: &Path, ssh: &ide_ssh::SshManager) -> IdeResult<Option<ExternalLaunch>> {
+    let folder = match ide_cli::link::in_args(args.get(1..).unwrap_or_default()).map_err(IdeError::invalid)? {
+        Some(Link::Folder(folder)) => folder,
+        Some(Link::File(file)) => return Ok(Some(ExternalLaunch::LinkedFile(file))),
+        None => return Ok(cli_launch(args, cwd)?.map(|launch| ExternalLaunch::Launch(Box::new(launch)))),
+    };
     let config = ssh.find_config(&folder.host)?.id;
     let remote = RemoteLaunch { target: RemoteTarget::Ssh { config }, path: folder.path };
-    Ok(Some(Launch { remote: Some(remote), ..Default::default() }))
+    Ok(Some(ExternalLaunch::Launch(Box::new(Launch { remote: Some(remote), ..Default::default() }))))
 }
 
 /// A positional folder plus `--file` opens that file in its project. Without a folder,
@@ -2448,16 +2460,18 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         }
     }
     match external_launch(&args, Path::new(&cwd), &app.state::<AppState>().ssh) {
-        Ok(Some(Launch { diff: Some(diff), .. })) => {
-            if let Err(error) = open_diff_files_at(app, *diff, true) {
-                report_cli_error(app, error);
+        Ok(Some(ExternalLaunch::LinkedFile(file))) => open_linked_file(app, file),
+        Ok(Some(ExternalLaunch::Launch(mut launch))) => {
+            if let Some(diff) = launch.diff.take() {
+                if let Err(error) = open_diff_files_at(app, *diff, true) {
+                    report_cli_error(app, error);
+                }
+                return;
             }
-        }
-        Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
             let plan = plan_cli_launch(
-                launch,
+                *launch,
                 &window_holds_with_dormant(app, preferred.as_deref()),
                 cli::opens_in_new_window(&args),
             );
@@ -2468,6 +2482,34 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(None) => focus_any(app),
         Err(error) => report_cli_error(app, error),
     }
+}
+
+/// Opens the file of a link. Any web page can offer one, so a file outside the open projects needs the
+/// user's consent, and is not touched before: looking at a path can already reach a network drive.
+fn open_linked_file(app: &AppHandle, file: LocalFile) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let args: Vec<String> = std::iter::once(String::new()).chain(file.args()).collect();
+    if open_project_roots(app).iter().any(|root| file.is_in(root)) {
+        return dispatch_cli(app, args, String::new());
+    }
+    // One question at a time, however many links a page opens.
+    if ASKING.swap(true, Ordering::SeqCst) {
+        tracing::warn!("ignoring a file link while another one is waiting for an answer");
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(format!("A link wants to open a file outside your open projects:\n\n{}", file.path.display()))
+        .title("Open File from Link")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Open".into(), "Cancel".into()))
+        .show(move |open| {
+            ASKING.store(false, Ordering::SeqCst);
+            if open {
+                on_second_instance(&handle, args, String::new());
+            }
+        });
 }
 
 /// Opens `link` for the installed command. Its host is looked up here already, so that the terminal
@@ -4816,14 +4858,15 @@ mod tests {
         let launch = |args: &[&str]| external_launch(&s(args), Path::new("/work"), &ssh);
         let remote = RemoteLaunch { target: RemoteTarget::Ssh { config: "ssh-1".into() }, path: "/srv/my app".into() };
         for link in ["openidea://open?ssh=me@devbox&project=/srv/my%20app", "ssh://DevBox/srv/my%20app"] {
-            let expected = Launch { remote: Some(remote.clone()), ..Default::default() };
+            let expected =
+                ExternalLaunch::Launch(Box::new(Launch { remote: Some(remote.clone()), ..Default::default() }));
             assert_eq!(launch(&["openidea", link]).unwrap(), Some(expected), "{link}");
         }
         for link in [
             "openidea://open?ssh=other.example.com&project=/srv/app",
             "openidea://open?ssh=root@devbox&project=/srv/app",
             "openidea://open?ssh=devbox&project=srv/app",
-            "openidea://open?file=/etc/hosts",
+            "openidea://open?file=hosts",
             "ssh://other.example.com/srv/app",
         ] {
             assert!(launch(&["openidea", link]).is_err(), "{link}");
@@ -4833,7 +4876,14 @@ mod tests {
         assert!(launch(&["openidea", link, "--file", "/etc/hosts"]).is_err());
         assert_eq!(launch(&["openidea"]).unwrap(), None);
         let diff = ["openidea", "diff", "a.txt", "b.txt"];
-        assert_eq!(launch(&diff).unwrap(), cli_launch(&s(&diff), Path::new("/work")).unwrap());
+        let compared =
+            cli_launch(&s(&diff), Path::new("/work")).unwrap().map(|launch| ExternalLaunch::Launch(Box::new(launch)));
+        assert_eq!(launch(&diff).unwrap(), compared);
+        // A file is never launched right away, even one that doesn't exist.
+        let root = if cfg!(windows) { "C:/srv" } else { "/srv" };
+        let file = LocalFile { path: format!("{root}/none.php").into(), line: Some(3), column: None };
+        let link = format!("openidea://open?file={root}/none.php&line=3");
+        assert_eq!(launch(&["openidea", &link]).unwrap(), Some(ExternalLaunch::LinkedFile(file)));
     }
 
     #[test]

@@ -80,6 +80,21 @@ OpenIDEA 接受请求后命令以 `0` 退出。遇到未知选项、文件不存
 
 不安装命令时，GUI 可执行文件和系统的文件关联照常可用。
 
+## 链接
+
+安装后的 OpenIDEA 会注册 `openidea://` 协议，因此错误页面、日志查看器或文档中的链接可以在指定行打开本机文件：
+
+```text
+openidea://open?file=/home/me/app/src/Index.php&line=215&column=3
+```
+
+- `file` 是本地磁盘上的绝对路径。空格以及 `%`、`&`、`+`、`#` 需要做百分号编码。
+- `line` 和 `column` 从 1 开始，均可省略。
+
+文件属于已打开的项目时会直接打开。其他文件会先显示路径并询问你，因为任何网页都可以提供这样的链接。
+
+链接也可以[打开 SSH 主机上的项目文件夹](/zh/guide/remote/ssh#从链接或终端打开)。
+
 ## 其他命令行工具
 
 - `openidea-server`：在远程机器上运行 OpenIDEA 后端，用于远程开发。参见 [openidea-server](/zh/guide/remote/server)。

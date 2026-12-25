@@ -81,6 +81,21 @@ The command exits with `0` once OpenIDEA has accepted the request, and with `1` 
 
 The GUI executable and the operating system's file associations keep working without the command.
 
+## Links
+
+An installed OpenIDEA registers the `openidea://` scheme, so a link in an error page, a log viewer or a document can open a file of this machine at a line:
+
+```text
+openidea://open?file=/home/me/app/src/Index.php&line=215&column=3
+```
+
+- `file` is an absolute path on a local drive. Percent-encode spaces and the characters `%`, `&`, `+` and `#`.
+- `line` and `column` start at 1 and are optional.
+
+A file of an open project opens right away. For any other file, OpenIDEA shows its path and asks first, because any web page can offer such a link.
+
+A link can also [open a project folder on an SSH host](/en/guide/remote/ssh#open-from-a-link-or-a-terminal).
+
 ## Other command-line tools
 
 - `openidea-server` runs OpenIDEA's backend on a remote machine for remote development. See [openidea-server](/en/guide/remote/server).
