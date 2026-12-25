@@ -38,7 +38,7 @@ fn build_output_tail_keeps_the_last_150_lines_across_streams() {
 }
 
 #[test]
-fn war_web_files_do_not_invalidate_the_java_build_model() {
+fn war_web_files_and_build_outputs_do_not_invalidate_the_java_build_model() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write(
@@ -67,6 +67,15 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
     write(root, "src/main/webapp/index.jsp", "second");
     write(root, "src/main/webapp/css/app.css", "body {}");
     assert!(before == fingerprint());
+    // `src` can be a module itself.
+    write(root, "src/target/classes/META-INF/NOTICE", "built");
+    assert!(before == fingerprint());
+    // The Develocity extension writes it while Maven runs.
+    write(root, ".mvn/.develocity/develocity-workspace-id", "id");
+    assert!(before == fingerprint());
+    write(root, ".mvn/maven.config", "-Pdev");
+    assert!(before != fingerprint());
+    fs::remove_file(root.join(".mvn/maven.config")).unwrap();
     write(root, "src/main/proto/service.proto", "changed");
     assert!(before != fingerprint());
 }
@@ -460,6 +469,407 @@ fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
     let cp =
         crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
     assert!(!cp.contains("test-classes"), "{cp}");
+}
+
+/// An execution of `plugin` (`artifact:version:goal`) in `phase`, `body` being its configuration
+/// and the plugin's own dependencies.
+fn early_plugin(plugin: &str, phase: &str, body: &str) -> String {
+    let [artifact, version, goal] = plugin.split(':').collect::<Vec<_>>()[..] else { panic!("{plugin}") };
+    let group = if artifact.starts_with("jacoco") { "org.jacoco" } else { "org.apache.maven.plugins" };
+    format!(
+        "<plugin><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{version}</version>\
+         <executions><execution><id>early</id><phase>{phase}</phase><goals><goal>{goal}</goal></goals></execution>\
+         </executions>{body}</plugin>"
+    )
+}
+
+/// The `lib` ← `app` reactor with `plugins` in each POM. Its group is its own, so that no `lib` a
+/// test or a person installed is found.
+fn uninstalled(lib_plugins: &str, app_plugins: &str, files: &[(&str, &str)]) -> Option<Fixture> {
+    let group = |pom: &str| pom.replace("<groupId>t</groupId>", "<groupId>t.uninstalled</groupId>");
+    let lib =
+        group(LIB_POM).replace("</project>", &format!("<build><plugins>{lib_plugins}</plugins></build></project>"));
+    let app = group(APP_POM).replace("</build>", &format!("<plugins>{app_plugins}</plugins></build>"));
+    let poms = [("pom.xml", &*group(ROOT_POM)), ("lib/pom.xml", &*lib), ("app/pom.xml", &*app)];
+    Fixture::new(&[&poms, files].concat())
+}
+
+/// Builds with a local repository of the fixture's own, filled by `install_maven_artifact`.
+fn own_repository(f: &mut Fixture) -> PathBuf {
+    let repo = f.root.join(".repo");
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", repo.display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={}", user_repo.display()));
+    }
+    repo
+}
+
+const GENERATE: &str = "<configuration><target><echo file=\"${project.build.directory}/gen/l/G.java\" \
+     message=\"package l; public class G { public static String name() { return &quot;generated&quot;; } }\"/>\
+     </target></configuration>";
+const ADD_GENERATED: &str = "<plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId>\
+     <version>3.6.0</version><executions><execution><id>add</id><phase>generate-sources</phase><goals><goal>add-source</goal>\
+     </goals><configuration><sources><source>${project.build.directory}/gen</source></sources></configuration></execution>\
+     </executions></plugin>";
+
+/// #13612: the Apache parent POM makes Maven resolve the dependencies while it processes resources,
+/// before anything is compiled.
+#[test]
+fn a_launch_builds_uninstalled_modules_that_maven_resolves_before_they_compile() {
+    let goals = [
+        early_plugin(
+            // It resolves the dependencies again while it runs, on threads of Maven's own.
+            "maven-remote-resources-plugin:1.5:process",
+            "generate-resources",
+            "<configuration><resourceBundles><resourceBundle>org.apache:apache-jar-resource-bundle:1.4</resourceBundle>\
+             </resourceBundles></configuration>",
+        ),
+        early_plugin(
+            "maven-enforcer-plugin:3.5.0:enforce",
+            "validate",
+            "<configuration><rules><requireMavenVersion><version>3</version></requireMavenVersion></rules></configuration>",
+        ),
+        early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", ""),
+        early_plugin("jacoco-maven-plugin:0.8.13:prepare-agent", "initialize", ""),
+    ];
+    let lib = early_plugin("maven-antrun-plugin:3.1.0:run", "generate-sources", GENERATE) + ADD_GENERATED;
+    let lib_source = |text: &str| {
+        format!("package l;\npublic class L {{ public static String name() {{ return \"{text} \" + G.name(); }} }}\n")
+    };
+    let app = "package a;\npublic class A { public static void main(String[] args) throws Exception {\n\
+        System.out.println(l.L.name() + \" \" + new String(A.class.getResourceAsStream(\"/a.txt\").readAllBytes())); } }\n";
+    let Some(f) = uninstalled(
+        &lib,
+        &goals.concat(),
+        &[
+            ("lib/src/main/java/l/L.java", &lib_source("first")),
+            ("app/src/main/java/a/A.java", app),
+            ("app/src/main/resources/a.txt", "${project.version}"),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(launch_output(&f), "first generated 1");
+    assert!(f.root.join("app/target/classes/META-INF/DEPENDENCIES").is_file(), "the resources Maven adds");
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new(), "nothing changed");
+    f.write("lib/src/main/java/l/L.java", &lib_source("second"));
+    assert_eq!(launch_output(&f), "second generated 1");
+    assert!(f.steps().iter().all(|s| s.starts_with("javac")), "a source needs no Maven");
+
+    // Another version, as a branch switch brings: nothing of the last one is used.
+    for pom in ["pom.xml", "lib/pom.xml", "app/pom.xml"] {
+        let text = fs::read_to_string(f.root.join(pom)).unwrap();
+        f.write(
+            pom,
+            &text.replacen("<version>1</version>", "<version>2</version>", if pom == "app/pom.xml" { 2 } else { 1 }),
+        );
+    }
+    assert_eq!(launch_output(&f), "second generated 2");
+}
+
+/// The processor is compiled before the module it generates a source for, and again when it changes.
+#[test]
+fn a_launch_runs_the_annotation_processor_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let Some(f) = uninstalled(
+        "",
+        &resolves,
+        &[
+            ("lib/src/main/java/proc/P.java", &generating_processor("\"first\"")),
+            ("lib/src/main/resources/META-INF/services/javax.annotation.processing.Processor", "proc.P\n"),
+            (
+                "app/src/main/java/a/A.java",
+                "package a;\npublic class A { public static void main(String[] args) { System.out.println(Gen.TEXT); } }\n",
+            ),
+        ],
+    ) else {
+        return;
+    };
+    let lib = fs::read_to_string(f.root.join("lib/pom.xml")).unwrap();
+    let off = "<properties><maven.compiler.proc>none</maven.compiler.proc></properties><build>";
+    f.write("lib/pom.xml", &lib.replace("<build>", off));
+    assert_eq!(launch_output(&f), "first");
+    f.write("lib/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    assert_eq!(launch_output(&f), "second");
+}
+
+/// The classes a goal would use don't exist in the prepare run, or are old: the module is left to
+/// Maven, which compiles them first.
+#[test]
+fn leaves_a_launch_to_maven_when_a_goal_uses_the_classes_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let on_lib = "<dependencies><dependency><groupId>t.uninstalled</groupId><artifactId>lib</artifactId>\
+        <version>1</version></dependency></dependencies>";
+    let cases = [
+        (
+            "a goal reads the class path",
+            String::new(),
+            early_plugin(
+                "maven-antrun-plugin:3.1.0:run",
+                "generate-sources",
+                "<configuration><target><echo message=\"run\"/></target></configuration>",
+            ),
+        ),
+        (
+            "a goal copies the jars",
+            String::new(),
+            early_plugin("maven-dependency-plugin:3.8.1:copy-dependencies", "generate-resources", ""),
+        ),
+        (
+            "a goal resolves the module by itself",
+            String::new(),
+            early_plugin(
+                "maven-dependency-plugin:3.8.1:copy",
+                "generate-resources",
+                "<configuration><artifactItems><artifactItem><groupId>t.uninstalled</groupId><artifactId>lib</artifactId>\
+                 <version>1</version></artifactItem></artifactItems></configuration>",
+            ),
+        ),
+        (
+            "a goal reads the module's folder",
+            early_plugin(
+                "maven-remote-resources-plugin:3.1.0:bundle",
+                "generate-resources",
+                "<configuration><includes><include>**/*.txt</include></includes></configuration>",
+            ),
+            early_plugin(
+                "maven-remote-resources-plugin:3.1.0:process",
+                "generate-resources",
+                "<configuration><resourceBundles><resourceBundle>t.uninstalled:lib:1</resourceBundle></resourceBundles>\
+                 </configuration>",
+            ),
+        ),
+        (
+            "a plugin runs with the module on its class path",
+            String::new(),
+            format!(
+                "{resolves}{}",
+                early_plugin("maven-resources-plugin:3.4.0:resources", "process-resources", on_lib)
+            ),
+        ),
+        (
+            "a rule of a goal reads the jars",
+            String::new(),
+            early_plugin(
+                "maven-enforcer-plugin:3.5.0:enforce",
+                "validate",
+                "<configuration><rules><banDuplicateClasses/></rules></configuration><dependencies><dependency>\
+                 <groupId>org.codehaus.mojo</groupId><artifactId>extra-enforcer-rules</artifactId>\
+                 <version>1.12.1</version></dependency></dependencies>",
+            ),
+        ),
+        (
+            "a goal forks others",
+            String::new(),
+            format!("{resolves}{}", early_plugin("maven-source-plugin:3.2.1:jar", "process-resources", "")),
+        ),
+    ];
+    for (case, lib, app) in cases {
+        let Some(f) = uninstalled(
+            &lib,
+            &app,
+            &[
+                ("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"),
+                ("lib/src/main/resources/r.txt", "r"),
+                ("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n"),
+            ],
+        ) else {
+            return;
+        };
+        let target = f.root.join("app");
+        let launch = || f.try_build(Target::Launch { module: &target, test: false, include_provided: false }, &[]);
+        // Nothing compiled, then the classes of an earlier build.
+        for round in ["fresh", "stale"] {
+            match launch().unwrap() {
+                Built::Unsupported(_) => {
+                    let output = build_output_tail(&f.events.lock().unwrap());
+                    let missing =
+                        output.lines().any(|l| l.contains("[ERROR]") && l.contains("t.uninstalled:lib:jar:1"));
+                    // Given the folder, `copy` would reject it even when a repository has the jar.
+                    assert!(missing && !output.contains("not been packaged yet"), "{case}, {round}: {output}");
+                }
+                Built::Done(built) => panic!("{case}, {round}: built by the IDE: {:?}", built.messages),
+            }
+            f.write("lib/target/classes/l/L.class", "old");
+        }
+    }
+}
+
+/// `core` isn't installed. The goal gets it through the installed jar of `lib`, or runs with it on
+/// the plugin's own class path: of `app`, or of `lib`, which misses no module as a dependency.
+#[test]
+fn leaves_a_launch_to_maven_when_a_goal_reaches_an_uninstalled_module_indirectly() {
+    let group = |pom: &str| pom.replace("<groupId>t</groupId>", "<groupId>t.uninstalled</groupId>");
+    let on = |artifact: &str| {
+        format!(
+            "<dependencies><dependency><groupId>t.uninstalled</groupId><artifactId>{artifact}</artifactId>\
+             <version>1</version></dependency></dependencies>"
+        )
+    };
+    let run = "<configuration><target><echo message=\"run\"/></target></configuration>";
+    let antrun = early_plugin("maven-antrun-plugin:3.1.0:run", "generate-sources", run);
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let resources =
+        |artifact: &str| early_plugin("maven-resources-plugin:3.4.0:resources", "process-resources", &on(artifact));
+    let root = group(ROOT_POM).replace("<module>lib</module>", "<module>core</module><module>lib</module>");
+    let core = group(LIB_POM).replace("<artifactId>lib</artifactId>", "<artifactId>core</artifactId>");
+    let lib = group(LIB_POM);
+    let lib_on_core = lib.replace("</project>", &format!("{}</project>", on("core")));
+    let lib_runs_core =
+        lib.replace("</project>", &format!("<build><plugins>{}</plugins></build></project>", resources("core")));
+    let tool = lib_on_core.replace("<artifactId>lib</artifactId>", "<artifactId>tool</artifactId>");
+    let cases = [
+        ("a dependency of an installed module", "core", &lib_on_core, antrun, vec![("lib", &lib_on_core)]),
+        ("the plugin of a module that misses none", "core", &lib_runs_core, resolves.clone(), vec![]),
+        // Maven stops at the module's own dependency, as nothing is resolved from folders.
+        (
+            "a dependency of a plugin's dependency",
+            "lib",
+            &lib,
+            format!("{resolves}{}", resources("tool")),
+            vec![("tool", &tool)],
+        ),
+    ];
+    for (case, missing, lib, app, installed) in cases {
+        let files = [
+            ("pom.xml", &*root),
+            ("core/pom.xml", &*core),
+            ("lib/pom.xml", &**lib),
+            ("app/src/main/java/a/A.java", "package a;\npublic class A { }\n"),
+        ];
+        let Some(mut f) = uninstalled("", &app, &files) else { return };
+        let repo = own_repository(&mut f);
+        let parent = ["core", "lib", "app"]
+            .iter()
+            .fold(root.clone(), |pom, module| pom.replace(&format!("<module>{module}</module>"), ""));
+        // Installing these resolves `core`, which is taken away again.
+        for (name, pom) in [("root", &parent), ("core", &core)].into_iter().chain(installed) {
+            let alone =
+                pom.replace("<version>1</version>\n  </parent>", "<version>1</version><relativePath/></parent>");
+            if !install_maven_artifact(&f, name, &alone, &[]) {
+                eprintln!("skipped: mvn install failed (offline?)");
+                return;
+            }
+        }
+        fs::remove_dir_all(repo.join("t/uninstalled/core")).unwrap();
+        let target = f.root.join("app");
+        for round in ["fresh", "stale"] {
+            let launch = Target::Launch { module: &target, test: false, include_provided: false };
+            let built = f.try_build(launch, &[]).unwrap();
+            let output = build_output_tail(&f.events.lock().unwrap());
+            // Maven names its path when the repository lists the groups it has.
+            let named =
+                [format!("t.uninstalled:{missing}:jar:1"), format!("t/uninstalled/{missing}/1/{missing}-1.jar")];
+            assert!(
+                matches!(built, Built::Unsupported(_)) && named.iter().any(|n| output.contains(n)),
+                "{case}, {round}: {output}"
+            );
+            f.write("core/target/classes/c/C.class", "old");
+        }
+    }
+}
+
+/// The IDE can't build it anyway: the prepare run ends where Maven misses the module, not after
+/// all the work. Only what the launch compiles counts, without the goals the user ignores.
+#[test]
+fn leaves_a_launch_to_maven_early_when_another_plugin_compiles_its_classes() {
+    let enhances = early_plugin(
+        "maven-antrun-plugin:3.1.0:run",
+        "process-classes",
+        "<configuration><target><echo message=\"run\"/></target></configuration>",
+    );
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let Some(f) = uninstalled(
+        "",
+        &(resolves + &enhances),
+        &[
+            ("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"),
+            ("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n"),
+        ],
+    ) else {
+        return;
+    };
+    let (app, lib) = (f.root.join("app"), f.root.join("lib"));
+    let launch = |module| Target::Launch { module, test: false, include_provided: false };
+    for target in [launch(&app), Target::Module(&app), Target::Project] {
+        match f.try_build(target, &[]).unwrap() {
+            Built::Unsupported(reason) => assert!(reason.contains("could not prepare the build"), "{reason}"),
+            Built::Done(_) => panic!("built"),
+        }
+    }
+    assert!(matches!(f.try_build(launch(&lib), &[]).unwrap(), Built::Done(_)), "it doesn't need `app`");
+    fs::remove_dir_all(&f.cache).unwrap();
+    let ignored = ["org.apache.maven.plugins:maven-antrun-plugin:run".to_owned()];
+    assert!(matches!(f.try_build(launch(&app), &ignored).unwrap(), Built::Done(_)), "the goal is ignored");
+}
+
+/// Only its shaded jar has what a classifier names; the classes folder doesn't.
+#[test]
+fn leaves_a_launch_to_maven_when_it_needs_another_jar_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let shade = early_plugin(
+        "maven-shade-plugin:3.6.0:shade",
+        "package",
+        "<configuration><shadedArtifactAttached>true</shadedArtifactAttached><shadedClassifierName>all</shadedClassifierName>\
+         </configuration>",
+    );
+    let Some(f) = uninstalled(&shade, &resolves, &[("app/src/main/java/a/A.java", "package a;\npublic class A { }\n")])
+    else {
+        return;
+    };
+    let app = fs::read_to_string(f.root.join("app/pom.xml")).unwrap();
+    f.write(
+        "app/pom.xml",
+        &app.replacen("<artifactId>lib</artifactId>", "<artifactId>lib</artifactId><classifier>all</classifier>", 1),
+    );
+    let target = f.root.join("app");
+    let built = f.try_build(Target::Launch { module: &target, test: false, include_provided: false }, &[]).unwrap();
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(matches!(built, Built::Unsupported(_)) && output.contains("t.uninstalled:lib:jar:all:1"), "{output}");
+}
+
+/// An installed module resolves to its jar as before: a goal may need the archive.
+#[test]
+fn a_prepare_run_keeps_the_installed_jar_of_a_reactor_module() {
+    let names = early_plugin(
+        "maven-dependency-plugin:3.8.1:build-classpath",
+        "initialize",
+        "<configuration><outputFile>${project.build.directory}/cp.txt</outputFile></configuration>",
+    );
+    let files =
+        [("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"), ("app/src/main/java/a/A.java", APP_SRC)];
+    let Some(mut f) = uninstalled("", &names, &files) else { return };
+    let lib = fs::read_to_string(f.root.join("lib/pom.xml")).unwrap();
+    let parent = fs::read_to_string(f.root.join("pom.xml")).unwrap();
+    let repo = own_repository(&mut f);
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    f.write("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n");
+    let resolved = |f: &Fixture| {
+        assert_eq!(f.launch(false).failure, None);
+        fs::read_to_string(f.root.join("app/target/cp.txt")).unwrap()
+    };
+    assert!(resolved(&f).trim().ends_with("classes"), "not installed");
+    let parent = parent.replace("<module>lib</module>", "").replace("<module>app</module>", "");
+    if !install_maven_artifact(&f, "root", &parent, &[])
+        || !install_maven_artifact(
+            &f,
+            "lib",
+            &lib.replace("<version>1</version>", "<version>1</version><relativePath/>"),
+            &[],
+        )
+    {
+        eprintln!("skipped: mvn install failed (offline?)");
+        return;
+    }
+    let pom = fs::read_to_string(f.root.join("pom.xml")).unwrap();
+    f.write("pom.xml", &format!("{pom}<!-- prepared again -->\n"));
+    assert!(resolved(&f).trim().ends_with("lib-1.jar"), "installed");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo2").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", repo.display(), user_repo.display()));
+    }
+    assert!(resolved(&f).trim().ends_with("lib-1.jar"), "installed in a second repository");
 }
 
 #[test]
