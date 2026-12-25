@@ -220,6 +220,10 @@ Module, class and function docstrings whose delimiters are not `"""` — single-
 
 A function or class definition, a named parameter or an assignment target in an inner scope that uses the name of a binding from an enclosing scope gets the weak warning **Shadows name 'x' from outer scope**. Enclosing bindings include function and class definitions, parameters, assignments, loop targets, `with … as` and `except … as` names, imports and `:=` targets in the module, surrounding functions and lambdas. `self`, `_`, underscore-prefixed parameters, class-body definitions and assignments, comprehension variables and names declared `global` or `nonlocal` are left alone. Inside a method, the class's attributes count as outer names, but its methods and nested classes do not. The warning is computed by the IDE from the syntax tree and does not depend on basedpyright or Ruff. With the caret on the underlined name, `⌥⏎` / `Alt+Enter` offers **Rename element**. Disable **Shadowing names from outer scopes** in **Settings › Editor › Inspections**, or use `# noinspection PyShadowingNames`, to turn it off.
 
+### Redundant backslash
+
+A backslash line continuation inside parentheses, square brackets or braces — a parenthesized expression, tuple, list, set, dict, call or function parameter list, class base list or nested expression — is reported as a warning, because Python already joins the lines inside brackets. Backslashes outside brackets, inside string literals and comments, in unbracketed `lambda` parameter lists and in bare tuples are not reported. With the caret on the backslash, `⌥⏎` / `Alt+Enter` offers **Remove unnecessary backslash in expression**, which removes the backslash, its line break and the indentation of the next line, keeping a space only when it is needed to keep tokens apart.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

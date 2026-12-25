@@ -16216,5 +16216,9 @@
   "× font": "× 字高",
   "Find in Log": "在日志中查找",
   "Apply to files created outside OpenIDEA": "应用于在 OpenIDEA 之外创建的文件",
-  "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected.": "自动将项目内由其他程序创建的文件添加到 Git。被忽略的文件，以及启用此选项或打开项目时已处于未版本控制状态的文件保持不变。仅在选择“静默添加”时可用。"
+  "Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected.": "自动将项目内由其他程序创建的文件添加到 Git。被忽略的文件，以及启用此选项或打开项目时已处于未版本控制状态的文件保持不变。仅在选择“静默添加”时可用。",
+  "Redundant backslash": "多余的反斜杠",
+  "Reports a backslash line continuation inside parentheses, brackets, braces, parameter lists or argument lists where the brackets already join the lines. Backslashes outside brackets and inside strings or comments are not reported. Alt+Enter removes the unnecessary backslash.": "报告圆括号、方括号、花括号、参数列表或实参列表中的反斜杠续行，这些位置的括号本来就会连接各行。括号之外以及字符串或注释中的反斜杠不报告。按 Alt+Enter 可移除不必要的反斜杠。",
+  "Unnecessary backslash in the expression": "表达式中不必要的反斜杠",
+  "Remove unnecessary backslash in expression": "移除表达式中不必要的反斜杠"
 }
