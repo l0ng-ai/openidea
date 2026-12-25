@@ -16151,5 +16151,8 @@
   "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的过滤器。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
   "Unresolved tag '{name}'": "未解析的标签 '{name}'",
   "Unresolved filter '{name}'": "未解析的过滤器 '{name}'",
-  "Load from {library}": "从 {library} 加载"
+  "Load from {library}": "从 {library} 加载",
+  "Assignments to 'for' loop or 'with' statement parameter": "对 'for' 循环或 'with' 语句参数的赋值",
+  "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.": "报告 `for` 循环或 `with` 语句的目标重复绑定了同一函数中外层 `for` 或 `with` 目标已绑定的名称。名称 `_` 会被忽略，属性和下标目标不检查。父 `for` 循环 `else` 分支中的内层语句不报告，嵌套的函数、类和 lambda 属于独立作用域。此检查仅基于语法，不提供快速修复。",
+  "Variable `{name}` is already declared in `for` loop or `with` statement above": "变量 `{name}` 已在上方的 `for` 循环或 `with` 语句中声明"
 }

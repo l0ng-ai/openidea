@@ -341,6 +341,8 @@ export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify
 /** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
 export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
 export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
+export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
+export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -702,6 +704,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
     defaultLevel: "weakWarning",
     options: [{ key: "ignoreComparisonToZero", label: "Ignore comparison to zero", default: true }],
+  },
+  {
+    id: PYTHON_LOOP_TARGET_INSPECTION,
+    suppressId: "PyAssignmentToLoopOrWithParameter",
+    producer: PYTHON_LOOP_TARGET_PRODUCER,
+    name: "Assignments to 'for' loop or 'with' statement parameter",
+    group: "Python",
+    description:
+      "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+    defaultLevel: "weakWarning",
   },
 ];
 
