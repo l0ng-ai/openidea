@@ -1499,7 +1499,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
     {
-        suppress_window_writing_tools_affordance(&window);
+        override_window_webview_methods(&window);
         crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
@@ -2751,7 +2751,7 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
     {
-        suppress_window_writing_tools_affordance(&window);
+        override_window_webview_methods(&window);
         crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
@@ -3568,6 +3568,9 @@ fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfig
         }
         configured = true;
     }
+    if let Some(wry_cls) = objc2::runtime::AnyClass::get(c"WryWebView") {
+        suppress_webview_class_touch_bar(wry_cls);
+    }
     #[cfg(debug_assertions)]
     if std::env::var("OPENIDEA_DEV_DISALLOW_USER_FONTS").as_deref() == Ok("1") {
         if preferences.respondsToSelector(sel!(_setShouldAllowUserInstalledFonts:)) {
@@ -3684,25 +3687,27 @@ fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPre
     set_macos_webkit_feature(preferences, objc2_foundation::ns_string!("TextInputClientSelectionUpdatesEnabled"), false)
 }
 
-/// Work around WebKit bug 327446 on macOS 27: `-[WKWebView allowsWritingToolsAffordance]` ignores
-/// `writingToolsBehavior == None` and returns `YES` for any ranged or editable selection. Override
-/// `allowsWritingToolsAffordance` on the `WKWebView` subclass (`WryWebView`) so AppKit always
-/// suppresses the affordance even if `NSTextInputContext` queries the view directly.
+/// Apply the `WKWebView` method overrides to the window's webview class (`WryWebView`).
 #[cfg(target_os = "macos")]
-fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
+fn override_window_webview_methods(window: &WebviewWindow) {
     let _ = window.with_webview(|webview| unsafe {
         let ptr = webview.inner().cast::<objc2::runtime::AnyObject>();
         if !ptr.is_null() {
             let cls = (*ptr).class();
             suppress_webview_class_writing_tools_affordance(cls);
+            suppress_webview_class_touch_bar(cls);
         }
     });
 }
 
+/// Work around WebKit bug 327446 on macOS 27: `-[WKWebView allowsWritingToolsAffordance]` ignores
+/// `writingToolsBehavior == None` and returns `YES` for any ranged or editable selection. Override
+/// `allowsWritingToolsAffordance` on the `WKWebView` subclass (`WryWebView`) so AppKit always
+/// suppresses the affordance even if `NSTextInputContext` queries the view directly.
 #[cfg(target_os = "macos")]
 fn suppress_webview_class_writing_tools_affordance(webview_cls: &objc2::runtime::AnyClass) -> bool {
     use objc2::{
-        runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+        runtime::{AnyObject, Bool, Imp, Sel},
         sel,
     };
 
@@ -3711,7 +3716,47 @@ fn suppress_webview_class_writing_tools_affordance(webview_cls: &objc2::runtime:
         Bool::NO
     }
 
-    // Only patch subclasses of WKWebView (such as WryWebView), never WKWebView itself.
+    unsafe {
+        let imp: Imp = std::mem::transmute(disallow_writing_tools_affordance as AllowsAffordance);
+        override_webview_class_method(webview_cls, sel!(allowsWritingToolsAffordance), imp, c"B@:")
+    }
+}
+
+/// Give web views no Touch Bar. While its candidate list is visible, WebKit requests typing
+/// candidates whatever `writingsuggestions` says, and crashes when the web view goes away while
+/// they are being shown. WebKit creates the list only after `makeTouchBar` was called.
+#[cfg(target_os = "macos")]
+fn suppress_webview_class_touch_bar(webview_cls: &objc2::runtime::AnyClass) -> bool {
+    use objc2::{
+        runtime::{AnyObject, Imp, Sel},
+        sel,
+    };
+
+    type MakeTouchBar = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
+    unsafe extern "C-unwind" fn no_touch_bar(_this: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
+        std::ptr::null_mut()
+    }
+
+    unsafe {
+        let imp: Imp = std::mem::transmute(no_touch_bar as MakeTouchBar);
+        override_webview_class_method(webview_cls, sel!(makeTouchBar), imp, c"@@:")
+    }
+}
+
+/// Override an inherited method on a subclass of `WKWebView` (such as `WryWebView`), never on
+/// `WKWebView` itself. Returns false when the class or the method doesn't qualify.
+///
+/// # Safety
+/// `imp` must have the signature described by `types`, matching the inherited method's.
+#[cfg(target_os = "macos")]
+unsafe fn override_webview_class_method(
+    webview_cls: &objc2::runtime::AnyClass,
+    selector: objc2::runtime::Sel,
+    imp: objc2::runtime::Imp,
+    types: &std::ffi::CStr,
+) -> bool {
+    use objc2::runtime::AnyClass;
+
     let Some(wk_cls) = AnyClass::get(c"WKWebView") else {
         return false;
     };
@@ -3721,19 +3766,17 @@ fn suppress_webview_class_writing_tools_affordance(webview_cls: &objc2::runtime:
     let Some(super_cls) = webview_cls.superclass() else {
         return false;
     };
-    let selector = sel!(allowsWritingToolsAffordance);
     if !super_cls.responds_to(selector) {
         return false;
     }
+    if webview_cls.instance_method(selector).is_some_and(|m| std::ptr::fn_addr_eq(m.implementation(), imp)) {
+        return true;
+    }
     unsafe {
-        let imp: Imp = std::mem::transmute(disallow_writing_tools_affordance as AllowsAffordance);
-        if webview_cls.instance_method(selector).is_some_and(|m| std::ptr::fn_addr_eq(m.implementation(), imp)) {
-            return true;
-        }
         let cls = (webview_cls as *const AnyClass).cast_mut();
-        let added = objc2::ffi::class_addMethod(cls, selector, imp, c"B@:".as_ptr());
+        let added = objc2::ffi::class_addMethod(cls, selector, imp, types.as_ptr());
         if !added.as_bool() {
-            objc2::ffi::class_replaceMethod(cls, selector, imp, c"B@:".as_ptr());
+            objc2::ffi::class_replaceMethod(cls, selector, imp, types.as_ptr());
         }
     }
     true
@@ -3977,6 +4020,29 @@ mod tests {
                 assert!(!allowed.as_bool());
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webview_subclass_makes_no_touch_bar() {
+        use objc2::{
+            ClassType,
+            runtime::{AnyObject, ClassBuilder, Sel},
+            sel,
+        };
+
+        let wk_cls = objc2_web_kit::WKWebView::class();
+        assert!(!suppress_webview_class_touch_bar(wk_cls), "base WKWebView class must not be modified directly");
+        let sub_cls = ClassBuilder::new(c"OpenIdeaTestTouchBarWebView", wk_cls).expect("new class name").register();
+        assert!(suppress_webview_class_touch_bar(sub_cls));
+        assert!(suppress_webview_class_touch_bar(sub_cls));
+
+        let method = sub_cls.instance_method(sel!(makeTouchBar)).expect("makeTouchBar");
+        let inherited = wk_cls.instance_method(sel!(makeTouchBar)).expect("WKWebView makeTouchBar");
+        assert!(!std::ptr::fn_addr_eq(method.implementation(), inherited.implementation()));
+        type MakeTouchBar = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
+        let imp: MakeTouchBar = unsafe { std::mem::transmute(method.implementation()) };
+        assert!(unsafe { imp(std::ptr::null_mut(), sel!(makeTouchBar)) }.is_null());
     }
 
     #[cfg(target_os = "macos")]
