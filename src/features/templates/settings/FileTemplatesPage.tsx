@@ -101,6 +101,9 @@ function TemplateSplit({ list, children }: { list: ReactNode; children: ReactNod
   );
 }
 
+/** A user's own template keeps the name they gave it. */
+const nameOf = (t: FileTemplate) => (isBuiltinFileTemplate(t.id) ? tx(t.name) : t.name);
+
 function FilesTab() {
   const templates = useFileTemplates((s) => s.templates);
   useFileTemplates((s) => s.custom);
@@ -158,8 +161,11 @@ function FilesTab() {
                   aria-label={tx`Enable ${t.name}`}
                 />
                 <Icon name={templateIcon(t)} size={14} className={layout.itemIcon} />
-                <span className={clsx(layout.itemName, isModifiedFileTemplate(t.id) && styles.modified)} title={t.name}>
-                  {t.name}
+                <span
+                  className={clsx(layout.itemName, isModifiedFileTemplate(t.id) && styles.modified)}
+                  title={nameOf(t)}
+                >
+                  {nameOf(t)}
                 </span>
               </div>
             ))}

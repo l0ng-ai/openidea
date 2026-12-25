@@ -16,7 +16,7 @@ import type {
 } from "@/bindings";
 import { actionToggled, executeAction, getAction } from "@/platform/actions";
 import { customSchemes } from "@/platform/colorScheme";
-import { createFontProbeCanvas, fontsLoaded, monoFontFamily } from "@/platform/fonts";
+import { measuredFontHeight } from "@/platform/fonts";
 import { tx } from "@/platform/i18n";
 import { importScheme, parseIcls } from "@/platform/icls";
 import { addIdeaKeymap, parseIdeaKeymap } from "@/platform/ideaKeymap";
@@ -170,28 +170,6 @@ const DEFAULT_LINE_SPACING = 1.2;
 /** The font's own line height in px, as IDEA's editor takes it from Java's FontMetrics. */
 export type FontHeight = (family: string, size: number) => Promise<number | undefined> | number | undefined;
 
-/** WebKit reports whole-pixel metrics; measured this large, they keep the font's fractions. */
-const PROBE_SIZE = 1000;
-
-async function measuredFontHeight(family: string, size: number): Promise<number | undefined> {
-  // The editor's own stack: WKWebView draws an installed font only through its loaded alias.
-  const stack = monoFontFamily(family);
-  await fontsLoaded(stack, size);
-  const canvas = createFontProbeCanvas();
-  try {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return undefined;
-    ctx.font = `${PROBE_SIZE}px ${stack}`;
-    const m = ctx.measureText("M");
-    // Java rounds the ascent and the descent up separately (anything past .05 of a pixel).
-    const px = (v: number) => Math.floor((v / PROBE_SIZE) * size + 0.95);
-    const h = px(m.fontBoundingBoxAscent) + px(m.fontBoundingBoxDescent);
-    return Number.isFinite(h) && h > 0 ? h : undefined;
-  } finally {
-    canvas.remove();
-  }
-}
-
 /** `<option name value>` children of `parent`. */
 function optionValues(parent: Element | null | undefined): Map<string, string> {
   const out = new Map<string, string>();
@@ -306,8 +284,10 @@ export async function planJetBrainsImport(
   // spacing; and the default spacing still applies when only the font changed.
   const base = size ?? editor.fontSize;
   if (base && (family || size || spacing)) {
+    const effective = spacing ?? DEFAULT_LINE_SPACING;
     const natural = (await fontHeight(family ?? editor.fontFamily, base)) ?? base * DEFAULT_LINE_SPACING;
-    add("editor.lineHeight", Math.ceil(natural * (spacing ?? DEFAULT_LINE_SPACING)), tx("Line height"));
+    add("editor.lineHeight", Math.ceil(natural * effective), tx("Line height"));
+    add("editor.lineSpacing", effective, tx("Line spacing"));
   }
   add("editor.ligatures", bool(font.get("USE_LIGATURES")), tx("Enable ligatures"));
 

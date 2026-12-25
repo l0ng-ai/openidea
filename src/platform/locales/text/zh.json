@@ -1,4 +1,7 @@
 {
+  "Cargo": "Cargo",
+  "Cargo command": "Cargo 命令",
+  "Passed after -- for cargo test.": "执行 cargo test 时在 -- 后传入。",
   "1 comment": "1 条评论",
   "Discard all {count} queued comments?": "丢弃全部 {count} 条待发送评论？",
   "Discard Comments": "丢弃评论",
@@ -2215,6 +2218,7 @@
   "Choose a data source for this console": "为此控制台选择数据源",
   "Choose a detected Tomcat installation": "选择已检测到的 Tomcat 安装目录",
   "Choose a folder": "请选择文件夹",
+  "Choose a folder inside a WSL distribution.": "请选择 WSL 发行版中的文件夹。",
   "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. In a window with several projects, the directory is attached as another project. The opened folder stays the project root, and no build file is edited.": "选择模块目录。有 pom.xml 时作为 Maven 项目链接，有 Gradle settings 或构建脚本时作为 Gradle 构建链接；两者都没有的文件夹作为另一个根附加。在包含多个项目的窗口中，该目录会作为另一个项目附加。打开的文件夹仍是项目根目录，不会修改任何构建文件。",
   "Choose a new DuckLake directory": "选择新的 DuckLake 目录",
   "Choose a path inside a repository.": "请选择仓库内的路径。",
@@ -5490,6 +5494,7 @@
   "Hide Replace": "隐藏替换",
   "Hide Side Tool Windows": "隐藏侧边工具窗口",
   "Hide Usages": "隐藏用法",
+  "Hide Until the Next Message": "隐藏到下次发送消息",
   "Hide debug window on process termination": "进程终止时隐藏调试窗口",
   "Hide details": "隐藏详细信息",
   "Hide inactive members": "隐藏未参与的成员",
@@ -16200,5 +16205,13 @@
   "Shadows name '{name}' from outer scope": "名称 '{name}' 遮蔽了外层作用域中的名称",
   "Shadowing names from outer scopes": "遮蔽外层作用域的名称",
   "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.": "报告遮蔽了外层作用域绑定的名称、参数或嵌套定义。不报告 'self'、'_'、以下划线开头的参数、类级别的定义、声明为 'global' 或 'nonlocal' 的名称以及推导式变量。按 Alt+Enter 可重命名该元素。",
-  "Rename element": "重命名元素"
+  "Rename element": "重命名元素",
+  "Unresolved Jinja2 template reference": "未解析的 Jinja2 模板引用",
+  "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %}、{% include %}、{% import %} 和 {% from %} 标签中的 Jinja2 模板名称里，项目各 templates 文件夹中都不存在的名称。动态名称和带 'ignore missing' 的 include 不作提示。按 Alt+Enter 可在项目的 templates 文件夹中创建该模板。",
+  "Convert f-string to t-string": "将 f-string 转换为 t-string",
+  "Convert t-string to f-string": "将 t-string 转换为 f-string",
+  "Line height unit": "行高单位",
+  "Line spacing": "行间距",
+  "px": "px",
+  "× font": "× 字高"
 }

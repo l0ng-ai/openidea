@@ -70,7 +70,7 @@ async function openRemoteFolderDialog(target: RemoteTarget) {
 /** Stop Background Processes (⇧⌘F2): the one running cancellable task, else a choice of them. */
 export function stopBackgroundProcesses() {
   const running = useTasks.getState().tasks.filter(canCancel);
-  if (!running.length) return showStatusInfo("No background processes to stop");
+  if (!running.length) return showStatusInfo(tx("No background processes to stop"));
   if (running.length === 1) return cancelTask(running[0]!.id);
   showContextMenu({ x: window.innerWidth / 2 - 160, y: 96 }, [
     ...running.map((t) => ({ id: String(t.id), label: t.title, icon: "stop", run: () => cancelTask(t.id) })),

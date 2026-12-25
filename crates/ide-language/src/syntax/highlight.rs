@@ -604,6 +604,31 @@ mod tests {
     }
 
     #[test]
+    fn fish_highlights_keywords_only_as_commands() {
+        use SyntaxHighlightKind as K;
+        let src =
+            "function greet -a who\n  for f in *.txt\n    git add $f\n  end\n  echo if \"hi $who\" 42 # done\nend\n";
+        let got = spans("fish", src);
+        for (text, expected) in [
+            ("function", K::Keyword),
+            ("greet", K::Function),
+            ("for", K::Keyword),
+            ("git", K::Command),
+            ("$f", K::Variable),
+            ("$who", K::Variable),
+            ("echo", K::Builtin),
+            ("42", K::Number),
+            ("# done", K::Comment),
+        ] {
+            assert!(
+                got.iter().any(|(word, kind)| word == text && *kind == expected),
+                "missing {text}: {expected:?} in {got:?}"
+            );
+        }
+        assert!(!got.iter().any(|(word, _)| word == "if"), "{got:?}");
+    }
+
+    #[test]
     fn shell_scripts_highlight_declarations_commands_and_function_names() {
         use SyntaxHighlightKind as K;
         let src = "this::check_process() {\n  local process\n  process=\"${1:?}\"\n  if [ -x \"$(command -v pgrep)\" ]; then\n    if pgrep -f -q \"${process}\"; then\n      functions::exit 1 \"'${process}' is running\"\n    fi\n  fi\n}\n# done\n";
