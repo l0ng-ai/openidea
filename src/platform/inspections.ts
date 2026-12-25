@@ -393,6 +393,8 @@ export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
 export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
 export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
 export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
+export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none";
+export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -935,6 +937,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports unresolved references to static resources.",
     defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_COMPARISON_WITH_NONE_INSPECTION,
+    suppressId: "PyComparisonWithNone",
+    producer: PYTHON_COMPARISON_WITH_NONE_PRODUCER,
+    name: "Using equality operators to compare with None",
+    group: "Python",
+    description:
+      "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.",
+    defaultLevel: "weakWarning",
   },
 ];
 

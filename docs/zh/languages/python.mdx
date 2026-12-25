@@ -245,6 +245,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 跨行、包含注释、包围生成表达式，以及 `return` 和 `yield` 之外包围元组的圆括号不作报告。将光标放在被报告的圆括号上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除多余的圆括号**。可在 **设置 › 编辑器 › 检查** 中用三个选项调整该检查：**忽略 % 运算符的参数** 跳过作为 `%` 运算数的字面量或名称，**忽略元组** 跳过 `return` 和 `yield` 中的元组，**忽略空的基类列表** 保持 `class A():` 原样。使用 `# noinspection PyRedundantParentheses` 可在语句级别关闭该警告。
 
+### 与 None 比较
+
+使用 `==` 或 `!=` 与 `None` 进行的比较（如 `x == None` 或 `x != None`）会报告为弱警告。只检查右侧操作数：`None == x` 不作提示（可用“翻转比较”将其变为 `x == None`）。将光标放在比较中，按 `⌥⏎` / `Alt+Enter` 可选择 **替换相等比较**，它会将 `==` 改写为 `is`、将 `!=` 改写为 `is not`：`x == None` 变为 `x is None`，`x != None` 变为 `x is not None`。在链式比较中，会改写以 `None` 结尾的那一段，因此 `a == b == None` 变为 `a == b is None`，`a == None == b` 变为 `a is None == b`。跨行、包含注释或位于不完整代码中的比较不作提示；`==` 可能用来构造查询或掩码而不是比较的地方也不作提示：类的属性（`User.email == None`）、调用参数、下标（`df[df.a == None]`），以及与 `&`、`|`、`~` 组合时。该检查只读取语法树，并可使用 `# noinspection PyComparisonWithNone` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

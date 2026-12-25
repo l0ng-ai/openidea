@@ -245,6 +245,10 @@ Parentheses that do not change how an expression is read are reported as a weak 
 
 Parentheses that span lines, contain comments, surround generator expressions, or surround tuples outside `return` and `yield` are left alone. With the caret on a reported parenthesis, `⌥⏎` / `Alt+Enter` offers **Remove redundant parentheses**. Three options under **Settings › Editor › Inspections** tune the check: **Ignore argument of % operator** skips a literal or name that is an operand of `%`, **Ignore tuples** skips tuples in `return` and `yield`, and **Ignore empty lists of base classes** leaves `class A():` as written. Use `# noinspection PyRedundantParentheses` to suppress it for a statement.
 
+### Comparison with None
+
+Comparing with `None` using `==` or `!=`, as in `x == None` or `x != None`, is reported as a weak warning. Only the right operand is checked: `None == x` is left alone (the Flip comparison action turns it into `x == None`). With the caret in the comparison, `⌥⏎` / `Alt+Enter` offers **Replace equality**, which rewrites `==` to `is` and `!=` to `is not`: `x == None` becomes `x is None` and `x != None` becomes `x is not None`. In a chain, the comparison that ends in `None` is rewritten, so `a == b == None` becomes `a == b is None` and `a == None == b` becomes `a is None == b`. Comparisons spanning lines, containing comments or inside incomplete code are left alone, and so are those where `==` may build a query or a mask instead of comparing: on an attribute of a class (`User.email == None`), in an argument, in a subscript (`df[df.a == None]`) or combined with `&`, `|` or `~`. The check reads only the syntax tree, and `# noinspection PyComparisonWithNone` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

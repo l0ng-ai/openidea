@@ -16286,5 +16286,9 @@
   "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.": "报告只包含一条 return 语句的箭头函数体周围的花括号，例如 (x) => { return x + 1; }，并提供移除花括号和 return 的操作：(x) => x + 1。需要时会用括号包裹表达式，例如对象字面量。花括号内的注释、指令序言、包含多条语句的代码块以及不完整的代码不作提示。",
   "String concatenation is used instead of template literal": "使用了字符串拼接而不是模板字面量",
   "Replace with template string": "替换为模板字符串",
-  "Reports a + chain that joins string literals and expressions, such as \"result: \" + a + \".\", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.": "报告用 + 链连接字符串字面量和表达式的情况，例如 \"result: \" + a + \".\"，并提供将其替换为模板字面量 `result: ${a}.` 的修复。该链必须以字符串字面量开头且至少包含一个表达式；只含常量的链和包含注释的链不报告。"
+  "Reports a + chain that joins string literals and expressions, such as \"result: \" + a + \".\", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.": "报告用 + 链连接字符串字面量和表达式的情况，例如 \"result: \" + a + \".\"，并提供将其替换为模板字面量 `result: ${a}.` 的修复。该链必须以字符串字面量开头且至少包含一个表达式；只含常量的链和包含注释的链不报告。",
+  "Using equality operators to compare with None": "使用相等运算符与 None 比较",
+  "Comparison with None performed with equality operators": "使用相等运算符与 None 进行比较",
+  "Replace equality": "替换相等比较",
+  "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.": "报告使用 == 或 != 与 None 进行的比较（如 x == None 或 x != None）。只检查右侧操作数：None == x 不作提示。按 Alt+Enter 可将 == 替换为 is，将 != 替换为 is not。"
 }
