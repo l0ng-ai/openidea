@@ -1618,3 +1618,12 @@ fn marketplace_browse_and_preview_resolve_explicit_bundled_local_and_avatar_icon
     let local_preview = preview_plugin(&gh, local_plugin.to_str().unwrap(), None, None, None, None, &cancel).unwrap();
     assert!(local_preview.icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,")));
 }
+
+#[test]
+fn a_configured_claude_directory_is_the_one_of_the_users_own_home() {
+    let (own, other) = (Path::new("/home/me"), Path::new("/home/other"));
+    let configured = || Some(PathBuf::from("/data/claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), configured()), Path::new("/data/claude"));
+    assert_eq!(claude_config_dir_of(other, Some(own), configured()), Path::new("/home/other/.claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), None), Path::new("/home/me/.claude"));
+}
