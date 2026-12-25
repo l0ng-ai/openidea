@@ -18,6 +18,7 @@ import { tx } from "@/platform/i18n";
 import {
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_PRODUCER,
+  enabledByDefault,
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
@@ -31,6 +32,11 @@ const INTENTION_ID = "javascript.replaceWithOperatorAssignment";
 const INSPECT_DELAY = 300;
 const OPERATORS = new Set(["+", "-", "*", "/", "%", "**", "<<", ">>", ">>>", "&", "|", "^"]);
 const PROPERTIES = new Set(["PropertyName", "PrivatePropertyName"]);
+
+/** Off unless the profile turns it on; the intention at the caret is offered either way. */
+const isOn = () =>
+  inspectionProfile()[JS_OPERATOR_ASSIGNMENT_INSPECTION]?.enabled ??
+  enabledByDefault(JS_OPERATOR_ASSIGNMENT_INSPECTION);
 
 export interface OperatorAssignment {
   /** The whole assignment expression. */
@@ -255,7 +261,7 @@ function fixOf(view: EditorView, found: OperatorAssignment, doc: Text): Contribu
 export function operatorAssignmentFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
   const { state } = view;
   if (state.readOnly || docOf(view)?.readOnly) return [];
-  if (inspectionProfile()[JS_OPERATOR_ASSIGNMENT_INSPECTION]?.enabled === false) return [];
+  if (!isOn()) return [];
   const doc = state.doc;
   return operatorAssignments(state)
     .filter((found) => found.from <= to && found.to >= from)
@@ -304,7 +310,7 @@ class OperatorAssignmentPlugin {
   private run() {
     const doc = docOf(this.view);
     if (!doc || isLibrarySource(doc)) return;
-    if (inspectionProfile()[JS_OPERATOR_ASSIGNMENT_INSPECTION]?.enabled === false) {
+    if (!isOn()) {
       this.publish([]);
       return;
     }

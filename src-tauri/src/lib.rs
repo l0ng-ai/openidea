@@ -155,10 +155,7 @@ pub fn run() {
 
     let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
         |_webview, _callback, _index, body| {
-            ipc_trace::note_channel(match body {
-                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
-                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
-            });
+            ipc_trace::note_channel(ipc_trace::body_len(body));
             // Not handled here: the channel sends it as usual.
             false
         },

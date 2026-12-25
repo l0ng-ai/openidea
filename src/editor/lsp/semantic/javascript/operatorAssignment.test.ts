@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
 import { EditorState, type Extension } from "@codemirror/state";
@@ -28,6 +28,14 @@ const views: EditorView[] = [];
 await ensureLanguageSemantics("typescript");
 await ensureLanguageSemantics("python");
 
+/** Turns the inspection, off by default, on or off. */
+function setEnabled(enabled: boolean) {
+  const profile = { [JS_OPERATOR_ASSIGNMENT_INSPECTION]: { enabled } };
+  const inspections = { profile: "default", default: profile, project: {}, ideProfiles: {}, projectProfiles: {} };
+  useProject.setState({ settings: { inspections } as unknown as Settings });
+}
+
+beforeEach(() => setEnabled(true));
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
   useProject.setState({ settings: null });
@@ -429,17 +437,23 @@ describe("the inspection", () => {
     const view = open("x = x + 1;\n");
     await settle();
     expect(diagnosticsFor(PATH)).toHaveLength(1);
-    const off = { [JS_OPERATOR_ASSIGNMENT_INSPECTION]: { enabled: false } };
-    const inspections = { profile: "default", default: off, project: {}, ideProfiles: {}, projectProfiles: {} };
-    useProject.setState({ settings: { inspections } as unknown as Settings });
+    setEnabled(false);
     await settle();
     expect(diagnosticsFor(PATH)).toEqual([]);
     const { from, to } = offsetsOf(view, "x = x + 1");
     expect(operatorAssignmentFixes(view, from, to)).toEqual([]);
-    useProject.setState({ settings: null });
+    setEnabled(true);
     await settle();
     expect(diagnosticsFor(PATH)).toHaveLength(1);
     expect(operatorAssignmentFixes(view, from, to)).toHaveLength(1);
+  });
+
+  it("is off by default, while the intention is offered", async () => {
+    useProject.setState({ settings: null });
+    const view = open("¦x = x + 1;\n");
+    await settle();
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    expect(operatorAssignmentIntentions(view)).toHaveLength(1);
   });
 
   it("reports nothing in a library source", async () => {
