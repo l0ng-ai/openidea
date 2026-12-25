@@ -9,6 +9,7 @@
 //! behind by replaced/removed entries is reclaimed by compaction inside `insert`/`remove`
 //! once it dominates the table, and by `shrink`.
 
+use crate::lookup::NameTable;
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -277,6 +278,12 @@ impl HotFiles {
     #[inline]
     pub(crate) fn rel(&self, slot: u32) -> &str {
         self.rows[slot as usize].rel(&self.text)
+    }
+
+    /// The file name of a live slot.
+    #[inline]
+    pub(crate) fn name(&self, slot: u32) -> &str {
+        self.rows[slot as usize].name(&self.text)
     }
 
     fn set(&mut self, slot: u32, row: FileRow) {
@@ -768,21 +775,13 @@ pub(crate) struct CompactedSyms {
     starts: Vec<u32>,
 }
 
-/// The slots of one exact basename: one file needs no list allocation.
-enum NameSlots {
-    One(u32),
-    Many(Vec<u32>),
-}
-
 #[derive(Default)]
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
     by_path: HashMap<Arc<Path>, u32>,
     /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
     /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
-    /// The name itself is read from the file's hot row; a list is kept only for names
-    /// several files share.
-    by_name: HashMap<Box<str>, NameSlots>,
+    by_name: NameTable,
     /// Every folder holding an indexed file at any depth, keyed by its `rel` with a
     /// trailing `/`: its absolute path, the number of files below it, and its row in
     /// [`HotDirs`].
@@ -852,50 +851,7 @@ impl IndexData {
     }
 
     pub(crate) fn slots_named(&self, name: &str) -> &[u32] {
-        match self.by_name.get(name) {
-            Some(NameSlots::One(slot)) => std::slice::from_ref(slot),
-            Some(NameSlots::Many(slots)) => slots,
-            None => &[],
-        }
-    }
-
-    fn add_name(&mut self, name: &str, slot: u32) {
-        match self.by_name.get_mut(name) {
-            Some(NameSlots::One(first)) => {
-                let first = *first;
-                self.by_name.insert(name.into(), NameSlots::Many(vec![first, slot]));
-            }
-            Some(NameSlots::Many(slots)) => slots.push(slot),
-            None => {
-                self.by_name.insert(name.into(), NameSlots::One(slot));
-            }
-        }
-    }
-
-    fn remove_name(&mut self, name: &str, slot: u32) {
-        match self.by_name.get_mut(name) {
-            Some(NameSlots::One(one)) => {
-                if *one == slot {
-                    self.by_name.remove(name);
-                }
-            }
-            Some(NameSlots::Many(slots)) => {
-                if let Some(pos) = slots.iter().position(|&s| s == slot) {
-                    slots.swap_remove(pos);
-                }
-                match slots.as_slice() {
-                    [one] => {
-                        let one = *one;
-                        self.by_name.insert(name.into(), NameSlots::One(one));
-                    }
-                    [] => {
-                        self.by_name.remove(name);
-                    }
-                    [_, ..] => {}
-                }
-            }
-            None => {}
-        }
+        self.by_name.slots(name, &self.hot)
     }
 
     /// Reserves the flat tables for a bulk warm-start hydration.
@@ -927,7 +883,7 @@ impl IndexData {
     ) {
         self.files = Vec::with_capacity(entries.len());
         self.by_path = HashMap::with_capacity(entries.len());
-        self.by_name = HashMap::new();
+        self.by_name = NameTable::default();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
         self.syms = SymTable { text, ..Default::default() };
@@ -964,7 +920,7 @@ impl IndexData {
                 },
             );
             self.by_path.insert(f.entry.path.clone(), slot as u32);
-            self.add_name(f.name(), slot as u32);
+            self.by_name.add(slot as u32, &self.hot);
             self.files.push(Some(f.entry));
         }
         self.file_count = self.files.len() as u32;
@@ -1097,13 +1053,14 @@ impl IndexData {
                 self.syms.free(old_row.sym_start, old_len);
                 self.syms.push(&symbols)
             };
-            let old_rel = old_row.rel(&self.hot.text).to_owned();
-            let old_name = (rel_name(&old_rel) != f.name()).then(|| rel_name(&old_rel).to_owned());
+            let renamed = old_row.name(&self.hot.text) != f.name();
             self.symbol_count = self.symbol_count - old_len + sym_len;
+            if renamed {
+                self.by_name.remove(slot, &self.hot);
+            }
             self.hot.update(slot, &f, (sym_start, sym_len), sym_mask);
-            if let Some(prev) = old_name {
-                self.remove_name(&prev, slot);
-                self.add_name(f.name(), slot);
+            if renamed {
+                self.by_name.add(slot, &self.hot);
             }
             self.files[slot as usize] = Some(f.entry);
             self.mutation_gen = self.mutation_gen.wrapping_add(1);
@@ -1137,7 +1094,7 @@ impl IndexData {
                 ignored: f.ignored,
             },
         );
-        self.add_name(f.name(), slot);
+        self.by_name.add(slot, &self.hot);
         self.files[slot as usize] = Some(f.entry);
         if let Some(e) = &self.files[slot as usize] {
             for (rel, abs) in ancestors(self.hot.rows[slot as usize].rel(&self.hot.text), &e.path) {
@@ -1170,7 +1127,7 @@ impl IndexData {
             let row = &self.hot.rows[slot as usize];
             (row.sym_start, row.sym_len)
         };
-        self.remove_name(rel_name(&rel), slot);
+        self.by_name.remove(slot, &self.hot);
         self.free.push(slot);
         self.hot.remove(slot);
         self.syms.free(sym_start, sym_len);
@@ -1336,12 +1293,7 @@ impl IndexData {
     }
 
     pub(crate) fn shrink_by_name(&mut self) {
-        for slots in self.by_name.values_mut() {
-            if let NameSlots::Many(slots) = slots {
-                slots.shrink_to_fit();
-            }
-        }
-        self.by_name.shrink_to_fit();
+        self.by_name.shrink(&self.hot);
     }
 
     /// Releases spare capacity (after large deletions).
