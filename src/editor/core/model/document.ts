@@ -664,10 +664,11 @@ export class DocModel {
     this.scheduleRefresh();
   }
 
-  private moveResults(changes: ChangeSet) {
+  private moveResults(changes: ChangeSet, reloaded = false) {
     const before = this.resultsText;
     this.resultsText = this.sync.localText;
-    moveResults(this.paths, before, changes.desc, this.resultsText, { id: this.doc, version: this.sync.changedFrom });
+    const read = { id: this.doc, version: this.sync.changedFrom };
+    moveResults(this.paths, before, changes, this.resultsText, read, reloaded);
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {
@@ -688,7 +689,7 @@ export class DocModel {
       a.applyExternal(cs, annotations(first));
       first = false;
     }
-    this.moveResults(cs);
+    this.moveResults(cs, true);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }
