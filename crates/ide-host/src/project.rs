@@ -2371,6 +2371,13 @@ fn detect_repositories(
     Repos::discover_roots(&roots, &repository_scan_skips(root, settings))
 }
 
+/// Whether a path is inside a conventional dependency or generated directory.
+fn dependency_path(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).ok().is_some_and(|relative| {
+        relative.iter().any(|part| ide_core::project_roots::is_skipped_dir(&part.to_string_lossy()))
+    })
+}
+
 /// Folders the search for nested repositories leaves out, besides hidden and dependency ones:
 /// the ignored names, Unity's generated folders and the folders marked Excluded in the project
 /// at `root` (like IDEA's `VcsRootScanner`, which doesn't visit excluded folders).
@@ -3535,12 +3542,12 @@ fn content_roots(
 ) -> Vec<PathBuf> {
     if let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(root) {
         if workspace.is_container(root) {
-            return workspace.projects;
+            return workspace.projects.into_iter().filter(|p| !dependency_path(root, p)).collect();
         }
         let mut roots = workspace
             .projects
             .into_iter()
-            .filter(|p| !p.starts_with(root) || ide_index::walk_skips(root, p))
+            .filter(|p| !p.starts_with(root) || (!dependency_path(root, p) && ide_index::walk_skips(root, p)))
             .collect::<Vec<_>>();
         for path in extra_content_roots(settings, root, build_cache, trusted) {
             if !roots.contains(&path) {
@@ -5794,6 +5801,7 @@ mod composer_tests {
 #[cfg(test)]
 mod content_roots_tests {
     use super::{SettingsStore, content_roots, exclude_globs, member_excludes, root_globs};
+    use ide_core::settings::Settings;
     use std::path::Path;
 
     #[test]
@@ -5803,6 +5811,23 @@ mod content_roots_tests {
         map.insert("B:\\proj\\member".to_string(), vec!["B:/dep".to_string()]);
         let deps = super::member_dependencies_for(&map, "B:/proj/member");
         assert_eq!(deps.map(Vec::as_slice), Some(["B:/dep".to_string()].as_slice()));
+    }
+
+    #[test]
+    fn dependency_folders_are_not_content_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("workspace");
+        let dep = root.join("node_modules/pkg");
+        let vendor = root.join("vendor/pkg");
+        let sibling = root.join("sibling");
+        for path in [&dep, &vendor, &sibling] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        ide_workspace::workspace::Workspace::save(&root, "workspace", vec![dep.clone(), vendor, sibling.clone()], true)
+            .unwrap();
+        let settings = Settings::default();
+        let roots = content_roots(&settings, &root, &tmp.path().join("build"), true);
+        assert_eq!(roots, vec![sibling]);
     }
 
     #[test]
