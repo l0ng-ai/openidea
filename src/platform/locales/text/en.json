@@ -1,4 +1,8 @@
 {
+  "Cargo": "Cargo",
+  "Cargo command": "Cargo command",
+  "Test arguments": "Test arguments",
+  "Passed after -- for cargo test.": "Passed after -- for cargo test.",
   "1 comment": "1 comment",
   "Discard all {count} queued comments?": "Discard all {count} queued comments?",
   "Discard Comments": "Discard Comments",
