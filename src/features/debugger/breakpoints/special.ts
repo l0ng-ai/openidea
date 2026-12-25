@@ -12,7 +12,7 @@ import { sameLineMark, sanitizeLineMark, type LineMark } from "@/platform/lineMa
 import { changesDebugger, newBreakpointId, type BreakpointStatus } from "./model";
 import { useBreakpoints } from "./store";
 
-interface Common extends Pick<LineMark, "was"> {
+interface Common extends Pick<LineMark, "was" | "adrift"> {
   id: string;
   /**
    * Source location (gutter icon, Go to Source); null for watchpoints made from a value. A path without
@@ -69,7 +69,7 @@ function common(raw: Record<string, unknown>): Common {
     condition: str(raw.condition),
     hitCondition: str(raw.hitCondition),
     ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
-    ...sanitizeLineMark({ was: raw.was }),
+    ...sanitizeLineMark({ was: raw.was, adrift: raw.adrift }),
   };
 }
 
@@ -272,7 +272,13 @@ export function specialMarks(path: string): SpecialMark[] {
   const { methods, fields } = useSpecialBreakpoints.getState();
   return [...methods, ...fields]
     .filter((b) => b.path === path)
-    .map(({ id, line, was }) => ({ id, line: line ?? 0, ...(line === null ? { lost: true } : {}), was }));
+    .map(({ id, line, was, adrift }) => ({
+      id,
+      line: line ?? 0,
+      ...(line === null ? { lost: true } : {}),
+      was,
+      adrift,
+    }));
 }
 
 /** Toggles the method breakpoint on `path:line` (adds `name` when there is none). */
@@ -307,9 +313,9 @@ export function setSpecialLines(path: string, moved: readonly SpecialMark[]) {
     if (b.path !== path) return b;
     const mark = marks.get(b.id);
     // Merged away by the edit (its line was deleted together with another breakpoint's).
-    if (!mark) return { ...b, path: null, line: null, was: undefined };
+    if (!mark) return { ...b, path: null, line: null, was: undefined, adrift: undefined };
     if (sameLineMark(mark, before.get(b.id)!)) return b;
-    return { ...b, line: mark.lost ? null : mark.line, was: mark.was };
+    return { ...b, line: mark.lost ? null : mark.line, was: mark.was, adrift: mark.adrift };
   };
   const nextMethods = methods.map(touch);
   const nextFields = fields.map(touch);

@@ -122,6 +122,7 @@ import {
   stagingDropPlan,
   stashableRoots,
   statusForCommit,
+  unstagedOnlySelection,
   unstagedSelection,
   unstagingPaths,
   useStagingArea,
@@ -580,16 +581,10 @@ export function nodeMenu(
   const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
   const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
-  // Grouping by staging state without the staging area still separates an Unstaged Changes row
-  // from a Staged Changes one; only the former rolls back its working side (#11265).
-  const unstagedGroups = nodes.length > 0 && nodes.every((node) => node.group === "unstaged");
-  const unstagedRollback = unstagedSelection(nodes);
-  const rollbackPaths = staging
-    ? unstagedRollback.map((file) => file.path)
-    : unstagedGroups && unstagedRollback.length
-      ? unstagedRollback.map((file) => file.path)
-      : paths;
-  const rollbackAction = staging || (unstagedGroups && unstagedRollback.length) ? ROLLBACK_UNSTAGED : "vcs.rollback";
+  const unstagedRollback = staging ? unstagedSelection(nodes) : unstagedOnlySelection(nodes);
+  const rollsBackUnstaged = staging || unstagedRollback.length > 0;
+  const rollbackPaths = rollsBackUnstaged ? unstagedRollback.map((file) => file.path) : paths;
+  const rollbackAction = rollsBackUnstaged ? ROLLBACK_UNSTAGED : "vcs.rollback";
   const stageFiles = (
     staging ? filesOf(nodes.filter((node) => node.group === "unstaged" || node.group === "unversioned")) : files
   ).filter((file) => file.unstaged);
@@ -1096,14 +1091,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
-  // The modal dialog's tree publishes its own selection; the shared store may hold
-  // the Git window's Local Changes selection instead. Mounted = empty, unmounted = null.
   const dialogMode = mode === "dialog";
-  useLayoutEffect(() => {
-    if (!dialogMode) return;
-    setCommitDialogSelection({ paths: [], keys: [] });
-    return () => setCommitDialogSelection(null);
-  }, [dialogMode, dialogList]);
 
   const repos = useVcs((s) => s.roots);
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
@@ -1278,15 +1266,26 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
     useCommit.setState({ checks: next });
   }, []);
 
-  const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
+  const selectedNodes = useCallback(
+    () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n),
+    [selected, byKey],
+  );
+  // The modal dialog's tree publishes its own selection, as the current tree shows it; the shared
+  // store may hold the Git window's Local Changes selection instead. Unmounted = null.
+  useLayoutEffect(() => {
+    if (!dialogMode) return;
+    const nodes = selectedNodes();
+    setCommitDialogSelection({
+      paths: filesOf(nodes.filter((n) => n.group !== "ignored")).map((f) => f.path),
+      keys: nodes.map((n) => n.key),
+      unstagedPaths: unstagedOnlySelection(nodes).map((f) => f.path),
+    });
+    return () => setCommitDialogSelection(null);
+  }, [dialogMode, selectedNodes]);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
   const selectedForRollback = selectedNodes();
-  const unstagedGroupSelection =
-    !staging &&
-    selectedForRollback.length > 0 &&
-    selectedForRollback.every((n) => n.group === "unstaged") &&
-    unstagedSelection(selectedForRollback).length > 0;
+  const unstagedGroupSelection = !staging && unstagedOnlySelection(selectedForRollback).length > 0;
   const rollbackOf = staging || unstagedGroupSelection ? rollbackOfSelection(selectedForRollback) : null;
   // The button takes the focus, and with it the dialog tree's selection from the action.
   const rollbackPaths =
@@ -1508,7 +1507,6 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
               unstagedSelection: unstagedSelection(nodes).map((file) => file.path),
               selectedList: nodes.find((n) => n.changelist)?.changelist ?? null,
             });
-            if (dialogMode) setCommitDialogSelection({ paths, keys: [...sel] });
             followSelection(nodes);
           }}
           onActivate={(n) => openNode(n, roots, mode === "dialog")}
