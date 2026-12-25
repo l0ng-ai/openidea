@@ -4109,7 +4109,9 @@ fn parse_marketplace_json_remote(
                     };
                     (spec, String::new(), Some(ext_repo), false)
                 }
-                "git-subdir" => {
+                // `url` is the plain-git variant of `git-subdir` (external repo, optional
+                // `path` subdirectory, optional pinned `ref`/`sha`); same validation applies.
+                "url" | "git-subdir" => {
                     let Some(ext_repo) = obj
                         .get("repo")
                         .or_else(|| obj.get("url"))
