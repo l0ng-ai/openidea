@@ -374,9 +374,15 @@ mod command_tests {
         assert_eq!(program.as_deref(), root.join("a").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert!(value.get("__goTargets").is_none());
-        let error =
-            apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut launch("./..."), &GoBuildTags::default(), false)
-                .unwrap_err();
+        let error = apply_to_debug(
+            &mut env,
+            &mut program,
+            &mut Vec::new(),
+            &mut launch("./..."),
+            &GoBuildTags::default(),
+            false,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("requires one package"), "{error}");
         std::fs::write(root.join("main.go"), "package main\nfunc main(){helper()}\n").unwrap();
         std::fs::write(root.join("helper.go"), "package main\nfunc helper(){}\n").unwrap();
