@@ -14,6 +14,7 @@ import { forgetSettings, isSettings, settingsCompletionExtension, settingsNaviga
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
+import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
 import { djangoTemplateNavigation, djangoTemplateUrlCompletionExtension, forgetTemplateData } from "./templates";
 import { urlInspectionExtension } from "./urlInspections";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
@@ -119,6 +120,12 @@ export function activate(): () => void {
       resetStubs();
       if (s.project) void checkProject();
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
+    }),
+    registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
   ];
   if (useProject.getState().project) void checkProject();
   return () => disposers.reverse().forEach((d) => d());

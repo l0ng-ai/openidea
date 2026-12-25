@@ -31,8 +31,10 @@ import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
+import { pythonMethodToPropertyIntentions } from "./methodToProperty";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -92,6 +94,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
       ...pythonYieldFromIntentions(view),
+      ...pythonMethodToPropertyIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
@@ -101,6 +104,7 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeHintIntentions(view, signal),
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
+        pythonImportStyleIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,

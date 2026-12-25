@@ -800,11 +800,14 @@ pub(crate) fn settings_check_files(settings: &Path) -> bool {
 /// `<localRepository>` of a settings file, when it names one: the repository a build
 /// with `-s <file>` resolves into, which is not necessarily the user's default.
 pub fn local_repository_of(settings: &Path) -> Option<PathBuf> {
-    let text = xml::read_text(settings)?;
-    let root = xml::parse(&text)?;
-    let repo = root.text_of("localRepository")?;
+    let repo = local_repository_text(settings)?;
     let repo = ide_core::maven_config::expand_local_repository(&repo, &dirs::home_dir().unwrap_or_default());
     (!repo.is_empty()).then(|| PathBuf::from(repo))
+}
+
+/// The same as it is written, variables included.
+pub(crate) fn local_repository_text(settings: &Path) -> Option<String> {
+    xml::parse(&xml::read_text(settings)?)?.text_of("localRepository")
 }
 
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
@@ -2391,22 +2394,23 @@ pub(crate) struct Reactor {
     pub(crate) conditions: Vec<(PathBuf, bool)>,
 }
 
-/// Reads the reactor of `pom`. `None` when Maven can build other projects from the same files, or
+/// Reads the reactor of `pom`. The reason when Maven can build other projects from the same files, or
 /// the model may have read other files than Maven does.
 pub(crate) fn read_reactor(
     root: &Path,
     local_repo: Option<PathBuf>,
     activation: &ProfileActivation,
     pom: PathBuf,
-) -> Option<Reactor> {
-    let base = pom.parent()?.to_path_buf();
+) -> Result<Reactor, &'static str> {
+    const MISSING: &str = "a parent POM wasn't found or couldn't be read";
+    let base = pom.parent().ok_or(MISSING)?.to_path_buf();
     let mut resolver = Resolver::new(local_repo.clone(), activation.clone());
     let mut model = load_resolving(&mut resolver, root, &[], vec![pom.clone()]);
     let mut own = HashMap::new();
     for p in &model.projects {
         let id = (p.group_id.clone(), p.artifact_id.clone(), p.version.clone());
         if resolver.imported.contains(&id) && own.insert(id, root.join(&p.pom)).is_some() {
-            return None;
+            return Err("two modules have the same coordinates");
         }
     }
     // The copies in the repository, should Maven read one after all.
@@ -2416,26 +2420,33 @@ pub(crate) fn read_reactor(
         model = load_resolving(&mut resolver, root, &[], vec![pom]);
         let known = |id| model.projects.iter().any(|p| (&p.group_id, &p.artifact_id, &p.version) == id);
         if !resolver.own.keys().all(|(g, a, v)| known((g, a, v))) {
-            return None;
+            return Err("a BOM among the modules changes which modules there are");
         }
     }
     // An extension can take versions from the Git branch.
     let extensions = model.option_files.iter().any(|f| f.ends_with("extensions.xml"));
-    if resolver.untracked_import || resolver.incomplete || extensions {
-        return None;
+    if extensions {
+        return Err(".mvn/extensions.xml can change versions");
+    }
+    if resolver.untracked_import {
+        return Err("an imported BOM wasn't in the local repository, or a property gives its scope");
+    }
+    if resolver.incomplete {
+        return Err("a file turns on a profile of the POMs, or their parents and BOMs can't be followed");
     }
     let read: HashMap<PathBuf, RawPom> =
         resolver.poms.iter().filter_map(|(path, pom)| Some((path.clone(), pom.clone()?))).collect();
     let mut conditions = Vec::new();
     for (path, pom) in &read {
         let in_repo = resolver.local_repo.as_ref().is_some_and(|repo| path.starts_with(repo));
-        if in_repo && path.parent()?.to_string_lossy().ends_with("SNAPSHOT") {
-            return None;
+        if in_repo && path.parent().is_some_and(|dir| dir.to_string_lossy().ends_with("SNAPSHOT")) {
+            return Err("a parent or BOM is a SNAPSHOT from a repository");
         }
         for profile in &pom.profiles {
             // Only a BOM can have one here: `incomplete` covers the parents.
             let Some(file) = profile.activation.file() else { continue };
-            let file = file.replace("${user.home}", &dirs::home_dir()?.to_string_lossy());
+            let file =
+                file.replace("${user.home}", &dirs::home_dir().ok_or("the home folder is unknown")?.to_string_lossy());
             if !file.contains("${") {
                 let file = base.join(file);
                 conditions.push((file.clone(), file.exists()));
@@ -2443,25 +2454,30 @@ pub(crate) fn read_reactor(
                 // Turning on another profile turns off those active by default.
                 (std::ptr::eq(p, profile) || p.activation.by_default) && sets_versions(p, &read)
             }) {
-                return None;
+                return Err("a file turns on a profile of a BOM that sets versions");
             }
         }
         let (mut child, mut inheritors) = (path.clone(), vec![pom]);
-        while let Some(parent) = &read.get(&child)?.parent {
-            let dir = child.parent()?;
+        while let Some(parent) = &read.get(&child).ok_or(MISSING)?.parent {
+            let dir = child.parent().ok_or(MISSING)?;
             // The model accepts a local parent of another version, which Maven doesn't.
-            let modelled = resolver.parent_path(dir, parent)?;
+            let modelled = resolver.parent_path(dir, parent).ok_or(MISSING)?;
             let maven = resolver
                 .maven_parent(dir, parent)
-                .or_else(|| resolver.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version))?;
+                .or_else(|| resolver.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version))
+                .ok_or(MISSING)?;
+            let same = ide_core::canonicalize(&modelled).ok().zip(ide_core::canonicalize(maven).ok());
             if parent.version.starts_with(['[', '('])
-                || ide_core::canonicalize(&modelled).ok()? != ide_core::canonicalize(maven).ok()?
-                || imports_vary(read.get(&modelled)?, &inheritors)
+                || same.is_none_or(|(modelled, maven)| modelled != maven)
                 || inheritors.len() > MAX_PARENT_DEPTH
             {
-                return None;
+                return Err("a parent POM can't be followed");
             }
-            inheritors.push(read.get(&modelled)?);
+            let pom = read.get(&modelled).ok_or(MISSING)?;
+            if imports_vary(pom, &inheritors) {
+                return Err("modules can import other versions of a BOM than their parent");
+            }
+            inheritors.push(pom);
             child = modelled;
         }
     }
@@ -2470,7 +2486,7 @@ pub(crate) fn read_reactor(
     files.sort();
     files.extend(model.option_files);
     conditions.sort();
-    Some(Reactor { projects: model.projects, files, conditions })
+    Ok(Reactor { projects: model.projects, files, conditions })
 }
 
 /// Whether `profile` can change the versions its POM gives to those importing it.
