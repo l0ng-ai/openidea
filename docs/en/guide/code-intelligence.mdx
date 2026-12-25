@@ -35,7 +35,7 @@ Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move betw
 
 **Cyclic Expand Word** completes the word at the caret from other words in the file and in open editors, without a language server. Press it again to cycle.
 
-Completion behaviour (case matching, auto-insert of a single suggestion, sorting, parentheses, when documentation shows) is in **Settings › Editor › General › Code Completion**. **Settings › Editor › General › Auto Import** controls imports on paste and adding unambiguous imports on the fly.
+Completion behaviour (case matching, auto-insert of a single suggestion, sorting, parentheses, when documentation shows) is in **Settings › Editor › General › Code Completion**. **Settings › Editor › General › Auto Import** controls imports on paste, adding unambiguous imports on the fly, and the Python import popup. With **Show import popup** (off by default) and the caret on an unresolved Python name, the editor lists the language server's import quick fixes at the caret. It stays out of comments, strings and import statements, waits while completion is open, and closes when you edit, move the caret, leave the editor, or open completion or rename. **Preferred import style** ranks `from <module> import <name>` (the default) or `import <module>.<name>` first when a server offers both; basedpyright and pyright currently return only the `from` form.
 
 ### Inline completion
 

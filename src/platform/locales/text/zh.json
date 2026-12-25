@@ -16044,5 +16044,11 @@
   "Create template '{name}'": "创建模板 '{name}'",
   "Cannot create template '{name}'": "无法创建模板 '{name}'",
   "Unresolved Django template reference": "未解析的 Django 模板引用",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。"
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。",
+  "Show import popup": "显示导入弹窗",
+  "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "在输入缺少导入语句的类名时自动显示导入弹窗对话框",
+  "Preferred import style": "首选导入样式",
+  "from <module> import <name>": "from <module> import <name>",
+  "import <module>.<name>": "import <module>.<name>",
+  "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "当语言服务器同时提供两种样式时生效。basedpyright 和 pyright 目前只提供 from <module> import <name>。"
 }

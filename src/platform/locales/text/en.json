@@ -9285,5 +9285,12 @@
   "Create template '{name}'": "Create template '{name}'",
   "Cannot create template '{name}'": "Cannot create template '{name}'",
   "Unresolved Django template reference": "Unresolved Django template reference",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.",
+  "Show import popup": "Show import popup",
+  "Automatically display an import popup dialog when typing the name of a class that lacks an import statement": "Automatically display an import popup dialog when typing the name of a class that lacks an import statement",
+  "Preferred import style": "Preferred import style",
+  "from <module> import <name>": "from <module> import <name>",
+  "import <module>.<name>": "import <module>.<name>",
+  "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.": "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.",
+  "Import": "Import"
 }
