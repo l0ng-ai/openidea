@@ -1543,6 +1543,29 @@ fn java_stream_encoding_is_the_one_the_jvm_uses() {
     assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
 }
 
+/// A JVM writing in the system charset (GBK on a Chinese Windows) reaches the console whole (#13610):
+/// like the Run console, a pipe line that isn't UTF-8 is decoded in the console's code page.
+#[cfg(windows)]
+#[tokio::test]
+async fn java_analyzer_pipe_output_falls_back_to_the_console_code_page() {
+    if ide_core::output_encoding::console_code_page() != Some(936) {
+        eprintln!("skipped: needs the GBK console code page");
+        return;
+    }
+    let program: Vec<String> = vec![
+        "powershell".into(),
+        "-NoProfile".into(),
+        "-Command".into(),
+        // 中文 in GBK, with the line's CRLF.
+        "[Console]::OpenStandardOutput.Write([byte[]](0xD6,0xD0,0xCE,0xC4,0x0D,0x0A),0,6)".into(),
+    ];
+    let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && output.contains("中文")),
+    )
+    .await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn blocked_program_input_does_not_hold_up_shutdown() {

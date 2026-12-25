@@ -1436,6 +1436,9 @@ fn program_started(
 }
 
 /// One output pipe of the program, decoded as `encoding` (`\r\n` as `\n`; colours are kept).
+/// Like the Run console, lines that aren't UTF-8 fall back to the Windows console's code page
+/// (`for_pipes`), so a JVM writing in the system charset (GBK on a Chinese Windows) shows 应用,
+/// not 携悴 (#13610).
 fn forward_piped_output(
     s: &Session,
     mut reader: impl std::io::Read + Send + 'static,
@@ -1444,7 +1447,7 @@ fn forward_piped_output(
 ) -> std::io::Result<()> {
     let session = s.id;
     let sink = s.owner.sink.clone();
-    let mut decoder = ide_run::OutputDecoder::for_label(encoding);
+    let mut decoder = ide_run::OutputDecoder::for_pipes(encoding);
     std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
         let emit = |output: String| {
             if !output.is_empty() {
