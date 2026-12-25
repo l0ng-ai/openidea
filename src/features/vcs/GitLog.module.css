@@ -224,6 +224,13 @@
   flex-direction: column;
   min-width: 0;
 }
+.newer {
+  display: flex;
+}
+.newer button:first-child {
+  flex: 1;
+  min-width: 0;
+}
 .speedSearch {
   position: absolute;
   top: 4px;
