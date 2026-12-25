@@ -376,6 +376,8 @@ export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
 export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
 export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
 export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
+export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
+export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -869,6 +871,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
     defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_LIST_CREATION_INSPECTION,
+    suppressId: "PyListCreation",
+    producer: PYTHON_LIST_CREATION_PRODUCER,
+    name: "List initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+    defaultLevel: "weakWarning",
   },
 ];
 

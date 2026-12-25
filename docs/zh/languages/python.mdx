@@ -245,6 +245,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 跨行、包含注释、包围生成表达式，以及 `return` 和 `yield` 之外包围元组的圆括号不作报告。将光标放在被报告的圆括号上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除多余的圆括号**。可在 **设置 › 编辑器 › 检查** 中用三个选项调整该检查：**忽略 % 运算符的参数** 跳过作为 `%` 运算数的字面量或名称，**忽略元组** 跳过 `return` 和 `yield` 中的元组，**忽略空的基类列表** 保持 `class A():` 原样。使用 `# noinspection PyRedundantParentheses` 可在语句级别关闭该警告。
 
+### 列表创建
+
+给单个名称赋一个列表字面量，并在其后连续调用 `name.append(…)` 时，如果可以写成一个列表字面量，会报告弱警告：`a = []` 后跟 `a.append(1)` 和 `a.append(2)` 会变为 `a = [1, 2]`，非空字面量（如 `a = [0]`）则在其原有元素之后加上追加的元素。将光标放在赋值语句上，按 `⌥⏎` / `Alt+Enter` 会提供 **替换为列表字面量**，它会替换该字面量并删除被合并的 `append` 语句。只合并同一块中针对同一名称的连续 `append` 调用：其他语句、给其他名称的赋值、`extend` 等其他方法、`a.append(a)`、字面量或调用内部以及语句之间的注释，以及带多个参数、关键字参数或 `*`/`**` 解包的 `append` 调用都会终止该序列。带注解、链式、元组和属性目标（如 `self.a = []`），以及不是列表字面量的值（如 `a = list()`）不检查。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyListCreation` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

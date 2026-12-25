@@ -245,6 +245,10 @@ Parentheses that do not change how an expression is read are reported as a weak 
 
 Parentheses that span lines, contain comments, surround generator expressions, or surround tuples outside `return` and `yield` are left alone. With the caret on a reported parenthesis, `⌥⏎` / `Alt+Enter` offers **Remove redundant parentheses**. Three options under **Settings › Editor › Inspections** tune the check: **Ignore argument of % operator** skips a literal or name that is an operand of `%`, **Ignore tuples** skips tuples in `return` and `yield`, and **Ignore empty lists of base classes** leaves `class A():` as written. Use `# noinspection PyRedundantParentheses` to suppress it for a statement.
 
+### List creation
+
+An assignment of a list literal to a single name followed by consecutive `name.append(…)` statements is reported as a weak warning when it can be written as one list literal: `a = []` with `a.append(1)` and `a.append(2)` becomes `a = [1, 2]`, and a non-empty literal such as `a = [0]` gains the appended items after its own. With the caret on the assignment, `⌥⏎` / `Alt+Enter` offers **Replace with a list literal**, which replaces the literal and deletes the folded `append` statements. Only `append` calls on the same name in the same block are folded: other statements, assignments to other names, other methods such as `extend`, `a.append(a)`, comments inside the literal or call or between the statements, and `append` calls with several arguments, keyword arguments or `*`/`**` unpacking stop the sequence. Annotated, chained, tuple and attribute targets such as `self.a = []`, and values other than list literals such as `a = list()`, are not checked. The check reads only the syntax tree, so it does not depend on basedpyright or Ruff, and `# noinspection PyListCreation` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

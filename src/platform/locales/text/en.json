@@ -9525,5 +9525,9 @@
   "Closing tag without an opening tag": "Closing tag without an opening tag",
   "No opening tag for '{name}'": "No opening tag for '{name}'",
   "Start comment {# without ending #}": "Start comment {# without ending #}",
-  "End comment #} without starting {#": "End comment #} without starting {#"
+  "End comment #} without starting {#": "End comment #} without starting {#",
+  "List initialization can be replaced with a literal": "List initialization can be replaced with a literal",
+  "Multi-step list initialization can be replaced with a list literal": "Multi-step list initialization can be replaced with a list literal",
+  "Replace with a list literal": "Replace with a list literal",
+  "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.": "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence."
 }
