@@ -145,7 +145,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("vibe", "Mistral Vibe", Driver::Acp, &["vibe-acp"], "Run `vibe` in a terminal and sign in."),
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
-    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
+    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy login` in a terminal."),
     ("jcode", "Jcode", Driver::Acp, &["jcode", "acp"], "Run `jcode login` in a terminal."),
 ];
 
@@ -1559,7 +1559,7 @@ mod tests {
         assert!(!is_builtin("antigravity-acp"));
         let info = describe(&spec);
         assert_eq!((info.name.as_str(), info.command.as_str()), ("Google Antigravity", "agy acp"));
-        assert_eq!(info.login_hint.as_deref(), Some("Run `agy acp --login` in a terminal."));
+        assert_eq!(info.login_hint.as_deref(), Some("Run `agy login` in a terminal."));
         assert!(info.command_editable);
         assert_eq!(info.additional_args, Some(vec![]));
     }
@@ -1621,10 +1621,10 @@ mod tests {
         .unwrap();
         let cli_reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
         assert_eq!(cli_reg.source, AgentSource::Registry { version: "1.5.32".into(), update: None });
-        assert_eq!(cli_reg.login_hint, "Run `agy acp --login` in a terminal.");
+        assert_eq!(cli_reg.login_hint, "Run `agy login` in a terminal.");
         let cli_login = cli_reg.login_launch(dir.path(), None).unwrap();
         assert_eq!(cli_login.program, cli_bin);
-        assert_eq!(cli_login.args, ["acp", "--login"]);
+        assert_eq!(cli_login.args, ["login"]);
 
         std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
         let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
@@ -1686,7 +1686,7 @@ mod tests {
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
-        assert_eq!(args("antigravity-acp"), ["acp", "--login"]);
+        assert_eq!(args("antigravity-acp"), ["login"]);
         assert!(args("qwen").is_empty());
     }
 
