@@ -22,6 +22,7 @@ import { commands } from "@/platform/ipc";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
+import { ContextMenuHost } from "@/ui";
 import * as contributions from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
 import { showCommitDialog } from "../CommitDialog";
@@ -212,6 +213,14 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
       expect([preview(), treeSelection()]).toEqual([null, []]);
     });
 
+    it("takes a file that turns up in the selected group", () => {
+      open(twoLists, kind);
+      fireEvent.mouseDown(row("Unversioned Files"));
+      expect(treeSelection()).toEqual(["/p/new.txt"]);
+      act(() => useVcs.setState({ status: [...status, file("newer.txt", "untracked")] }));
+      expect(treeSelection()).toEqual(["/p/new.txt", "/p/newer.txt"]);
+    });
+
     it("starts the preview with the file selected in Local Changes, and leaves it to Commit… there", async () => {
       useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
       useCommit.setState({ selection: ["/p/a.ts"] });
@@ -342,12 +351,148 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(row.contains(within(dialog()).getByRole("tree", { name: "Changes" }))).toBe(true);
   });
 
+  it("keeps the other lists' changes included when a file is unticked before choosing them", () => {
+    open(twoLists, kind);
+    const untick = (name: string) =>
+      fireEvent.mouseDown(within(dialog()).getByRole("checkbox", { name: `Include ${name} in commit` }));
+    untick("a.ts");
+    expect(included()).toEqual(["gone.ts"]);
+    choose("Changes");
+    expect(included()).toEqual(["b.ts"]);
+    choose("Feature");
+    expect(included()).toEqual(["gone.ts"]);
+  });
+
   it("works with a single list", () => {
     open(initialChangelists(), kind);
     expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
     expect([shown("a.ts"), shown("b.ts")]).toEqual([true, true]);
     expect(included()).toEqual(["a.ts", "gone.ts", "b.ts"]);
     expect(within(dialog()).getByRole("button", { name: "Commit" })).toBeEnabled();
+  });
+});
+
+describe("Rollback in the Commit Changes dialog grouped by staging state", () => {
+  const partial = file("src/partial.ts", "modified", "modified");
+  const other = file("src/other.ts");
+  const staged = file("src/staged.ts", null, "modified");
+  const rows = (name: string) =>
+    within(dialog())
+      .getAllByRole("treeitem")
+      .filter((item) => within(item).queryByText(name, { exact: true }));
+  const inStaged = (name: string) => rows(name)[0]!;
+  const inUnstaged = (name: string) => rows(name).at(-1)!;
+  const tree = () => within(dialog()).getByRole("tree", { name: "Changes" });
+
+  beforeEach(() => {
+    vi.spyOn(commands, "vcsDiffEntries").mockResolvedValue(null as never);
+    usePlatform.setState({ os: "macos" });
+    useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
+    const disposers = [registerVcsActions(), installKeyboardDispatcher()];
+    useCommit.setState({ groupByDir: true, groupByStaging: true });
+    const files = [partial, other, staged];
+    useChangelists.setState({ state: initialChangelists() });
+    useVcs.setState({
+      available: true,
+      root: "/p",
+      repo: "/p",
+      roots: ["/p"],
+      heads: {},
+      status: files,
+      byPath: new Map(files.map((f) => [f.path, f])),
+      kinds: { "/p": "git" },
+    });
+    setContext("vcsAvailable", true);
+    render(
+      <>
+        <VcsDialogHost />
+        <ContextMenuHost />
+      </>,
+    );
+    act(() => showCommitDialog());
+    onTestFinished(() => {
+      for (const dispose of disposers) dispose();
+      setContext("vcsAvailable", false);
+      useVcs.setState({ available: false, roots: [], root: null, status: [], byPath: new Map(), kinds: {} });
+      useProject.setState({ settings: null });
+      vi.restoreAllMocks();
+    });
+  });
+  afterEach(() => act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }))));
+
+  const entries: Record<string, (target: HTMLElement) => void> = {
+    shortcut: () => {
+      act(() => tree().focus());
+      fireEvent.keyDown(tree(), { key: "z", code: "KeyZ", metaKey: true, altKey: true });
+    },
+    toolbar: () => {
+      const button = within(dialog()).getByRole("button", { name: /^Rollback/ });
+      act(() => button.focus());
+      fireEvent.click(button);
+    },
+    menu: (target) => {
+      fireEvent.contextMenu(target);
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Rollback/ }));
+    },
+  };
+  const working = "Rollback Unstaged Changes";
+  const whole = "Rollback Changes";
+  const cases: [string, () => HTMLElement[], string, string[]][] = [
+    ["the unstaged row", () => [inUnstaged("partial.ts")], working, ["partial.ts"]],
+    ["the staged row", () => [inStaged("partial.ts")], whole, ["partial.ts"]],
+    ["both rows of a file", () => [inStaged("partial.ts"), inUnstaged("partial.ts")], whole, ["partial.ts"]],
+    [
+      "a staged and an unstaged file",
+      () => [inStaged("staged.ts"), inUnstaged("other.ts")],
+      whole,
+      ["other.ts", "staged.ts"],
+    ],
+    ["the unstaged folder", () => [inUnstaged("src")], working, ["other.ts", "partial.ts"]],
+    ["the Unstaged Changes group", () => [rows("Unstaged Changes")[0]!], working, ["other.ts", "partial.ts"]],
+  ];
+
+  const rollBack = async (entry: string, target: HTMLElement) => {
+    entries[entry]!(target);
+    const confirm = await screen.findByRole("dialog", { name: /^Rollback/ });
+    const offered = [
+      confirm.getAttribute("aria-label") ??
+        document.getElementById(confirm.getAttribute("aria-labelledby")!)!.textContent,
+      ["other.ts", "partial.ts", "staged.ts"].filter((name) => within(confirm).queryByText(name, { exact: true })),
+    ];
+    fireEvent.click(within(confirm).getByRole("button", { name: "Close" }));
+    await screen.findByRole("dialog", { name: "Commit Changes" });
+    return offered;
+  };
+
+  describe.each(Object.keys(entries))("from the %s", (entry) => {
+    it.each(cases)("takes the shown side of %s", async (_name, select, title, names) => {
+      const targets = select();
+      targets.forEach((target, i) => fireEvent.mouseDown(target, { metaKey: i > 0 }));
+      expect(await rollBack(entry, targets.at(-1)!)).toEqual([title, names]);
+    });
+
+    it("leaves out a selected row that the tree no longer shows", async () => {
+      fireEvent.mouseDown(inStaged("staged.ts"));
+      fireEvent.mouseDown(inUnstaged("partial.ts"), { metaKey: true });
+      act(() =>
+        useVcs.setState({ status: [partial, other], byPath: new Map([partial, other].map((f) => [f.path, f])) }),
+      );
+      expect(await rollBack(entry, inUnstaged("partial.ts"))).toEqual([working, ["partial.ts"]]);
+    });
+
+    it("leaves out a selected folder once the tree is not grouped by directory", async () => {
+      fireEvent.mouseDown(inStaged("src"));
+      fireEvent.mouseDown(inUnstaged("partial.ts"), { metaKey: true });
+      act(() => useCommit.setState({ groupByDir: false }));
+      expect(await rollBack(entry, inUnstaged("partial.ts"))).toEqual([working, ["partial.ts"]]);
+    });
+  });
+
+  it("does nothing on the shortcut once the selected row's group is gone", () => {
+    fireEvent.mouseDown(inUnstaged("partial.ts"));
+    act(() => useCommit.setState({ groupByStaging: false }));
+    entries.shortcut!(tree());
+    expect(screen.queryByRole("dialog", { name: /^Rollback/ })).toBeNull();
   });
 });
 
