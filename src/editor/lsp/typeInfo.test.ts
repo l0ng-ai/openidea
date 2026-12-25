@@ -98,6 +98,8 @@ describe("implement / override titles", () => {
     ["Add missing trait items", true, false],
     ["Override/Implement Methods...", true, true],
     ["Override toString()", false, true],
+    ["添加 @Override", false, false],
+    ["Add @Override", false, false],
     ["Extract method", false, false],
     ["Add import", false, false],
   ])("%s", (title, implement, override) => {

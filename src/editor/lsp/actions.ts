@@ -36,7 +36,7 @@ import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
-import type { GenerateEntry } from "./semantic/languages";
+import { ensureLanguageSemantics, type GenerateEntry } from "./semantic/languages";
 import { openTypeFromJson } from "./semantic/go/generateFromJson";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
@@ -316,7 +316,8 @@ const generateItem = (e: GenerateEntry) => ({
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
-export const OVERRIDE_TITLE = /\boverride\b/i;
+// Adding @Override to an existing method is a separate quick fix.
+export const OVERRIDE_TITLE = /(?:^|[^\w@])override\b/i;
 
 function editorAction(
   id: string,
@@ -689,7 +690,11 @@ export function registerLspActions(): () => void {
         title: OVERRIDE_TITLE,
         none: "Nothing to override",
         label: "Override Members",
-        fallback: () => languageSemantics(docOf(v)?.language)?.overrideMethods?.(v) ?? Promise.resolve(false),
+        fallback: async () => {
+          const language = docOf(v)?.language;
+          await ensureLanguageSemantics(language);
+          return languageSemantics(language)?.overrideMethods?.(v) ?? false;
+        },
       }),
     ),
     editorAction("code.expressionTypeInfo", "Expression Type Info", "View", expressionTypeInfo, {
