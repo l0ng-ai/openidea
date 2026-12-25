@@ -16205,5 +16205,9 @@
   "Unresolved Jinja2 template reference": "未解析的 Jinja2 模板引用",
   "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %}、{% include %}、{% import %} 和 {% from %} 标签中的 Jinja2 模板名称里，项目各 templates 文件夹中都不存在的名称。动态名称和带 'ignore missing' 的 include 不作提示。按 Alt+Enter 可在项目的 templates 文件夹中创建该模板。",
   "Convert f-string to t-string": "将 f-string 转换为 t-string",
-  "Convert t-string to f-string": "将 t-string 转换为 f-string"
+  "Convert t-string to f-string": "将 t-string 转换为 f-string",
+  "Line height unit": "行高单位",
+  "Line spacing": "行间距",
+  "px": "px",
+  "× font": "× 字高"
 }

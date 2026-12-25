@@ -9459,5 +9459,9 @@
   "Unresolved Jinja2 template reference": "Unresolved Jinja2 template reference",
   "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.": "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.",
   "Convert f-string to t-string": "Convert f-string to t-string",
-  "Convert t-string to f-string": "Convert t-string to f-string"
+  "Convert t-string to f-string": "Convert t-string to f-string",
+  "Line height unit": "Line height unit",
+  "Line spacing": "Line spacing",
+  "px": "px",
+  "× font": "× font"
 }
