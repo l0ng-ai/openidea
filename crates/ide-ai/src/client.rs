@@ -7,6 +7,8 @@ use std::time::Duration;
 /// Retry budget for transient failures (reference: 429/5xx, exponential backoff).
 const MAX_ATTEMPTS: u32 = 3;
 const RETRY_BASE_MS: u64 = 1_000;
+const COMPLETION_TOKENS: u32 = 4_096;
+const COMPLETION_TIMEOUT_SECONDS: u32 = 120;
 
 impl AiService {
     /// Applies protocol headers and, when configured, the API key. Kept separate so
@@ -134,27 +136,19 @@ impl AiService {
             .collect())
     }
 
-    pub async fn test_model(&self, model: &AiModel) -> IdeResult<()> {
+    /// The address and body that send `prompt` to `model` as one user message.
+    fn prompt_request(&self, model: &AiModel, prompt: &str, max_tokens: Option<u32>) -> IdeResult<(String, Value)> {
         let invalid = || IdeError::invalid("Invalid model");
         let id = &model.id;
         if !valid_id(id) || !self.models.contains(model) {
             return Err(invalid());
         }
         let base = self.endpoint(model.protocol);
-        let prompt = "Reply OK";
         let messages = json!([{"role":"user","content":prompt}]);
-        let (url, body, output) = match model.protocol {
-            Responses => (
-                format!("{base}/responses"),
-                json!({"model":id,"input":prompt,"max_output_tokens":32,"store":false}),
-                "output",
-            ),
-            ChatCompletions => {
-                (format!("{base}/chat/completions"), json!({"model":id,"messages":messages,"max_tokens":16}), "choices")
-            }
-            Anthropic | AnthropicBearer => {
-                (format!("{base}/v1/messages"), json!({"model":id,"messages":messages,"max_tokens":16}), "content")
-            }
+        let (url, mut body) = match model.protocol {
+            Responses => (format!("{base}/responses"), json!({"model":id,"input":prompt,"store":false})),
+            ChatCompletions => (format!("{base}/chat/completions"), json!({"model":id,"messages":messages})),
+            Anthropic | AnthropicBearer => (format!("{base}/v1/messages"), json!({"model":id,"messages":messages})),
             Gemini => {
                 let mut url = reqwest::Url::parse(&base).map_err(|_| invalid())?;
                 url.path_segments_mut().map_err(|_| invalid())?.extend([
@@ -162,22 +156,104 @@ impl AiService {
                     "models",
                     &format!("{id}:generateContent"),
                 ]);
-                (
-                    url.to_string(),
-                    json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":16}}),
-                    "candidates",
-                )
+                (url.to_string(), json!({"contents":[{"parts":[{"text":prompt}]}]}))
             }
         };
+        if let Some(max) = max_tokens {
+            match model.protocol {
+                Responses => body["max_output_tokens"] = json!(max),
+                Gemini => body["generationConfig"] = json!({"maxOutputTokens":max}),
+                _ => body["max_tokens"] = json!(max),
+            }
+        }
+        Ok((url, body))
+    }
+
+    async fn post(&self, protocol: AiProtocol, url: String, body: Value) -> IdeResult<Value> {
         let client = ide_http::client::shared_without_redirects()?;
         let request = client.post(url).header("content-type", "application/json").body(body.to_string());
-        let result = self.request(model.protocol, request).await?;
+        self.request(protocol, request).await
+    }
+
+    pub async fn test_model(&self, model: &AiModel) -> IdeResult<()> {
+        let (max_tokens, output) = match model.protocol {
+            Responses => (32, "output"),
+            ChatCompletions => (16, "choices"),
+            Anthropic | AnthropicBearer => (16, "content"),
+            Gemini => (16, "candidates"),
+        };
+        let (url, body) = self.prompt_request(model, "Reply OK", Some(max_tokens))?;
+        let result = self.post(model.protocol, url, body).await?;
         if result[output].as_array().is_some_and(|items| !items.is_empty()) && result["error"].is_null() {
             Ok(())
         } else {
             Err(IdeError::unavailable("Invalid model response"))
         }
     }
+
+    /// The text `model` answers `prompt` with. No tools, no history: one request, one reply.
+    pub async fn complete(&self, model: &AiModel, prompt: &str) -> IdeResult<String> {
+        // Only Anthropic requires a limit; OpenAI's reasoning models refuse `max_tokens`.
+        let max_tokens = matches!(model.protocol, Anthropic | AnthropicBearer).then_some(COMPLETION_TOKENS);
+        let (url, body) = self.prompt_request(model, prompt, max_tokens)?;
+        // The provider's timeout is meant for lists and probes; an answer takes longer to write.
+        let service = Self { timeout_seconds: self.timeout_seconds.max(COMPLETION_TIMEOUT_SECONDS), ..self.clone() };
+        let limit = Duration::from_secs(service.timeout_seconds.into());
+        let result = tokio::time::timeout(limit, service.post(model.protocol, url, body))
+            .await
+            .map_err(|_| IdeError::unavailable("The model did not answer in time"))??;
+        if !result["error"].is_null() {
+            return Err(IdeError::unavailable("Invalid model response"));
+        }
+        let (text, cut_off) = reply(model.protocol, &result);
+        if cut_off {
+            return Err(IdeError::unavailable("The model's reply was cut off"));
+        }
+        let text = without_reasoning(&text).trim();
+        if text.is_empty() {
+            return Err(IdeError::unavailable("The model did not reply with text"));
+        }
+        Ok(text.to_owned())
+    }
+}
+
+/// The text of a response, and whether it stopped at a token limit.
+fn reply(protocol: AiProtocol, value: &Value) -> (String, bool) {
+    let texts = |parts: &Value, kind: Option<&str>| -> String {
+        parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| kind.is_none_or(|kind| part["type"] == kind) && part["thought"] != true)
+            .filter_map(|part| part["text"].as_str())
+            .collect()
+    };
+    match protocol {
+        Responses => {
+            let output = value["output"].as_array().into_iter().flatten();
+            let text = output.map(|item| texts(&item["content"], Some("output_text"))).collect();
+            (text, value["status"] == "incomplete")
+        }
+        ChatCompletions => {
+            let choice = &value["choices"][0];
+            let content = &choice["message"]["content"];
+            let text = content.as_str().map_or_else(|| texts(content, Some("text")), str::to_owned);
+            (text, choice["finish_reason"] == "length")
+        }
+        Anthropic | AnthropicBearer => (texts(&value["content"], Some("text")), value["stop_reason"] == "max_tokens"),
+        Gemini => {
+            let candidate = &value["candidates"][0];
+            (texts(&candidate["content"]["parts"], None), candidate["finishReason"] == "MAX_TOKENS")
+        }
+    }
+}
+
+/// Some locally served models write their reasoning in front of the answer.
+fn without_reasoning(text: &str) -> &str {
+    text.trim_start()
+        .strip_prefix("<think>")
+        .and_then(|rest| rest.split_once("</think>"))
+        .map_or(text, |(_, answer)| answer)
 }
 
 /// The array of models in a list response; anything else is not a model list.

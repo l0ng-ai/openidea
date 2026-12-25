@@ -177,7 +177,7 @@ async function addNamedModules(
 }
 
 /** The backend's filter: any other source declares no route. */
-const FRAMEWORK = /flask|fastapi|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
+const FRAMEWORK = /flask|fastapi|rest_framework|ViewSet|\.register|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
 const mentionsFramework = (text: string) => FRAMEWORK.test(text);
 
 /** `path` as a source of the project folder it belongs to; null outside the project or in installed packages. */

@@ -8,7 +8,15 @@ import { useCallback, useEffect, useId, useMemo, useState, type MouseEvent } fro
 import clsx from "clsx";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { WORKFLOW_LIMITS, type IssueLinkValid, type VcsSettingsValid } from "@/platform/workflowSettings";
+import {
+  WORKFLOW_LIMITS,
+  commitModelOf,
+  commitModelValue,
+  commitProviderOf,
+  commitProviderValue,
+  type IssueLinkValid,
+  type VcsSettingsValid,
+} from "@/platform/workflowSettings";
 import { showInFileManagerLabel } from "@/platform/fileManager";
 import {
   Button,
@@ -24,9 +32,10 @@ import {
 } from "@/ui";
 import { choosePath } from "@/platform/choosePath";
 import { useMergeEditors } from "@/workbench/contributions";
+import { modelServices, protocolLabels } from "@/workbench/modelServices";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
 import { useBackgroundOption, useSetting } from "../components/context";
-import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
+import type { AgentModelCatalog, AgentProvider, AiModel, AiService, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -736,6 +745,23 @@ function MessageLimits() {
 
 const AUTOMATIC = "";
 
+/** The providers with an enabled model; `null` until they are loaded. */
+function useModelProviders(): AiService[] | null {
+  const [services, setServices] = useState<AiService[] | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    modelServices
+      .load()
+      .then((catalog) => live && setServices(catalog.services.filter((s) => s.models.some((m) => m.enabled))))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return services;
+}
+
 /** The installed coding agents, as the agents feature reports them; empty where agents can't run. */
 function useInstalledAgents(): AgentProvider[] {
   const [agents, setAgents] = useState<AgentProvider[]>([]);
@@ -824,6 +850,9 @@ function CommitAgentRows() {
   const [agent, setAgent] = useSetting<string>("vcs.commit.agent");
   const [model, setModel] = useSetting<string>("vcs.commit.agentModel");
   const [effort, setEffort] = useSetting<string>("vcs.commit.agentEffort");
+  const services = useModelProviders();
+  const providerId = commitProviderOf(agent);
+  const provider = services?.find((s) => s.id === providerId);
   const [browsing, setBrowsing] = useState(false);
   const catalog = useModelCatalog(agents.find((p) => p.id === agent));
   const models = modelsOf(catalog);
@@ -833,16 +862,29 @@ function CommitAgentRows() {
   const agentOptions = choiceOptions(
     tx("Automatic (the agent of the latest task)"),
     agents.map((p) => ({ value: p.id, name: p.name })),
-    agent,
+    providerId === null ? agent : AUTOMATIC,
   );
+  if (services?.length || providerId !== null) {
+    agentOptions.push({ value: "providers", label: "Providers", section: true });
+    agentOptions.push(
+      ...(services ?? []).map((s) => ({ value: commitProviderValue(s.id), verbatim: true, label: s.name })),
+    );
+    if (providerId !== null && !provider) {
+      agentOptions.push({ value: agent, label: services ? "Unavailable provider" : "Loading…" });
+    }
+  }
   const pick = (next: string) => {
     if (next === agent) return;
     setAgent(next);
-    setModel(AUTOMATIC);
+    const first = services?.find((s) => s.id === commitProviderOf(next))?.models.find((m) => m.enabled);
+    setModel(first ? commitModelValue(first) : AUTOMATIC);
     setEffort(AUTOMATIC);
   };
-  // Without a chosen agent the list has every agent's models, and choosing one chooses its agent too.
-  const modelOptions = choiceOptions(tx("The agent's current model"), models?.values ?? [], model);
+  // Without a chosen agent the list has every agent's and provider's models, and choosing one chooses its agent too.
+  const modelOptions =
+    providerId === null
+      ? choiceOptions(tx("The agent's current model"), models?.values ?? [], model)
+      : providerModelOptions(provider?.models ?? [], model);
   const owners = new Map<string, { agent: string; model: string }>();
   if (!agent) {
     for (const { agent: owner, models: values } of offered) {
@@ -851,6 +893,15 @@ function CommitAgentRows() {
         const value = JSON.stringify([owner.id, v.value]);
         owners.set(value, { agent: owner.id, model: v.value });
         modelOptions.push({ value, verbatim: true, label: v.name, keywords: owner.name });
+      }
+    }
+    for (const service of services ?? []) {
+      const owner = commitProviderValue(service.id);
+      modelOptions.push({ value: owner, verbatim: true, label: service.name, section: true });
+      for (const option of providerModelOptions(service.models, AUTOMATIC)) {
+        const value = JSON.stringify([owner, option.value]);
+        owners.set(value, { agent: owner, model: option.value });
+        modelOptions.push({ ...option, value, keywords: service.name });
       }
     }
   }
@@ -862,7 +913,14 @@ function CommitAgentRows() {
   };
   return (
     <>
-      <Row label="Agent" hint="Commit messages are short: a fast model with low effort is usually enough.">
+      <Row
+        label="Agent"
+        hint={
+          providerId === null
+            ? "Commit messages are short: a fast model with low effort is usually enough."
+            : "The changes are sent straight to the provider's model, without starting an agent."
+        }
+      >
         <Select value={agent} options={agentOptions} onChange={pick} aria-label={tx("Agent")} />
       </Row>
       <Row label="Model" hint={agent ? undefined : "Choosing a model also chooses its agent."}>
@@ -876,17 +934,31 @@ function CommitAgentRows() {
           aria-label={tx("Model")}
         />
       </Row>
-      <Row label="Effort" disabled={!agent}>
+      <Row label="Effort" disabled={!agent || providerId !== null}>
         <Select
           value={effort}
           options={choiceOptions(tx("The agent's default"), levels?.values ?? [], effort)}
           onChange={setEffort}
-          disabled={!agent}
+          disabled={!agent || providerId !== null}
           aria-label={tx("Effort")}
         />
       </Row>
     </>
   );
+}
+
+/** A provider's enabled models, naming the protocol of those it offers over several, and keeping a saved one it dropped. */
+function providerModelOptions(models: readonly AiModel[], saved: string): SelectOption<string>[] {
+  const enabled = models.filter((m) => m.enabled);
+  const options: SelectOption<string>[] = enabled.map((m) => ({
+    value: commitModelValue(m),
+    label: m.id,
+    verbatim: true,
+    detail: enabled.some((o) => o !== m && o.id === m.id) ? protocolLabels[m.protocol] : undefined,
+  }));
+  return saved && !options.some((o) => o.value === saved)
+    ? [...options, { value: saved, verbatim: true, label: commitModelOf(saved).id }]
+    : options;
 }
 
 function AgentInstructionsRow() {

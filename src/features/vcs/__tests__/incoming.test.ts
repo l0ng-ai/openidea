@@ -166,6 +166,27 @@ describe("fetchIncoming", () => {
 });
 
 describe("installIncomingCheck", () => {
+  it("only looks up the remote branches by default", async () => {
+    vi.useFakeTimers();
+    const root = ROOTS[0]!;
+    observed[root] = [
+      {
+        branch: "main",
+        trackedTip: { tracking: { remote: "fork", branch: "main" }, commit: "old" },
+        advertisedCommit: "new",
+      },
+    ];
+    useProject.setState({ settings: {} } as never);
+    const dispose = installIncomingCheck();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls).toEqual([]);
+      expect(useVcs.getState().unfetched.has(root)).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
   it("publishes only matching observations in check-only mode and clears them when disabled", async () => {
     vi.useFakeTimers();
     const root = ROOTS[0]!;
@@ -217,6 +238,7 @@ describe("installIncomingCheck", () => {
     vi.useFakeTimers();
     let finish!: () => void;
     pending = new Promise((resolve) => (finish = resolve));
+    useProject.setState({ settings: { vcs: { git: { incomingCheck: "auto" } } } } as never);
     const dispose = installIncomingCheck();
     try {
       await vi.advanceTimersByTimeAsync(20_000);

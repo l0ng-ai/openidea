@@ -1692,9 +1692,9 @@ export function ProjectView() {
         }
         getChildren={getChildren}
         isExpandable={isExpandable}
-        // A nested class row expands with its chevron; double-click opens its declaration.
+        // A file, a class or a member expands with its chevron; double-click and Enter open it.
         activateExpandable={(node) =>
-          !!node.classChild || (!node.dir && !isArchiveNode(node) && model.children.has(node.key))
+          !!node.classChild || (!node.dir && !isArchiveNode(node) && (!node.group || model.children.has(node.key)))
         }
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
