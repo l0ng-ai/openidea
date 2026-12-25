@@ -68,6 +68,18 @@ describe("paste in GDScript", () => {
   });
 });
 
+describe("paste into an empty block", () => {
+  it.each(MODES)("indents the pasted lines as its body (%s)", (mode) => {
+    const text = "if ready:\n    start()";
+    expect(paste("python", [python, indentUnit.of("    ")], mode, "def run():\n|", text)).toBe(
+      "def run():\n    if ready:\n        start()",
+    );
+    expect(paste("gdscript", [indentUnit.of("\t"), fallbackIndent("gdscript")], mode, "func run():\n|", text)).toBe(
+      "func run():\n\tif ready:\n\t\tstart()",
+    );
+  });
+});
+
 describe("paste in Python", () => {
   const BLOCK = [
     "class Active:",
