@@ -214,6 +214,9 @@ struct State {
     background: BTreeSet<String>,
     commits: BTreeMap<PathBuf, Arc<Mutex<()>>>,
     heads: BTreeMap<PathBuf, Option<String>>,
+    /// How each repository is known again after a restart. Not dropped with `heads` after a
+    /// broken turn: the next write must still carry it.
+    repos: BTreeMap<PathBuf, store::Mark>,
     pending: Vec<Pending>,
     deleted: BTreeSet<PathBuf>,
     unsaved: BTreeMap<PathBuf, Unsaved>,
@@ -702,6 +705,8 @@ impl State {
     }
 
     fn apply_head(&mut self, repo: &Repo, head: Option<String>, ide: bool) {
+        let root = ide_core::canonicalize(repo.root()).unwrap_or_else(|_| repo.root().to_owned());
+        self.repos.insert(root, store::Mark::of(repo, head.clone()));
         let Some(old) = self.heads.insert(repo.root().to_owned(), head.clone()) else { return };
         if old == head {
             return;
@@ -948,6 +953,7 @@ impl Shared {
         if state.turns.is_empty() && state.files.is_empty() && !state.commits.values().any(|gate| gate.is_locked()) {
             state.unsaved.retain(|_, u| u.outside.is_some());
             state.heads.clear();
+            state.repos.clear();
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);

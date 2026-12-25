@@ -3,9 +3,10 @@
 //! without its true base must never be offered for Undo.
 
 use super::{Author, State, hunk_count, read};
+use ide_vcs::Repo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const INDEX: &str = "index.json";
 const VERSION: u32 = 1;
@@ -17,8 +18,66 @@ const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 *
 pub(super) struct Saved {
     pub files: BTreeMap<PathBuf, SavedFile>,
     pub heads: BTreeMap<PathBuf, Option<String>>,
+    pub repos: BTreeMap<PathBuf, Mark>,
     /// A turn on review was under way: what changed since the last write is its agent's.
     pub mid_turn: bool,
+}
+
+/// What tells a repository from another one later found at its path.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Mark {
+    head: Option<String>,
+    /// The git directory's inode and creation time, where the file system has the latter:
+    /// an inode alone is soon given to a new directory.
+    dir: Option<(u64, u64)>,
+}
+
+/// How far a saved entry of a repository can still be believed.
+#[derive(Clone, Copy, PartialEq)]
+enum Trust {
+    Whole,
+    /// Nothing tells the repository apart: only a file still holding its last text.
+    Unchanged,
+    Nothing,
+}
+
+impl Mark {
+    pub fn of(repo: &Repo, head: Option<String>) -> Self {
+        Self { head, dir: repo.metadata_dirs().ok().and_then(|[dir, _]| identity(&dir)) }
+    }
+
+    fn trust(&self, root: &Path) -> Trust {
+        // A repository further up is not the one that was here.
+        let Some(repo) = Repo::discover(root)
+            .ok()
+            .flatten()
+            .filter(|r| ide_core::canonicalize(r.root()).is_ok_and(|found| found == root))
+        else {
+            return Trust::Nothing;
+        };
+        let now = Self::of(&repo, None).dir;
+        let same = self.dir.zip(now).map(|(was, now)| was == now);
+        // A new clone of the same repository has the commit, so the directory is asked too.
+        if same == Some(false) {
+            return Trust::Nothing;
+        }
+        match &self.head {
+            Some(head) if repo.contains_commit_id(head).unwrap_or(false) => Trust::Whole,
+            Some(_) => Trust::Nothing,
+            None if same == Some(true) => Trust::Whole,
+            None => Trust::Unchanged,
+        }
+    }
+}
+
+fn identity(dir: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(dir).ok()?;
+    let created = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((inode, u64::try_from(created.as_nanos()).ok()?))
 }
 
 #[derive(PartialEq)]
@@ -36,6 +95,8 @@ struct Index {
     root: PathBuf,
     mid_turn: bool,
     heads: BTreeMap<PathBuf, Option<String>>,
+    #[serde(default)]
+    repos: BTreeMap<PathBuf, Mark>,
     files: Vec<Entry>,
 }
 
@@ -113,7 +174,8 @@ impl Store {
             });
         }
         let heads = saved.heads.clone();
-        let whole = Index { version: VERSION, root: self.root.clone(), mid_turn: saved.mid_turn, heads, files };
+        let repos = saved.repos.clone();
+        let whole = Index { version: VERSION, root: self.root.clone(), mid_turn: saved.mid_turn, heads, repos, files };
         atomic(&index, &serde_json::to_vec(&whole)?)?;
         self.mine = true;
         self.sweep(&used);
@@ -177,7 +239,8 @@ impl Store {
             }
             true_to_name.then_some(text)
         };
-        let mut saved = Saved { mid_turn: whole.mid_turn, heads: whole.heads, ..Default::default() };
+        let mut saved =
+            Saved { mid_turn: whole.mid_turn, heads: whole.heads, repos: whole.repos, ..Default::default() };
         for entry in whole.files {
             // `starts_with` alone lets `..` climb out, and Undo writes to this path.
             let climbs = entry.path.components().any(|c| c == Component::ParentDir);
@@ -219,12 +282,22 @@ impl State {
             }
         }
         let mid_turn = !self.background.is_empty() || self.turns.values().any(|t| t.enabled);
-        Saved { files, heads: self.heads.clone(), mid_turn }
+        Saved { files, heads: self.heads.clone(), repos: self.repos.clone(), mid_turn }
     }
 
     /// Takes a saved queue back, comparing each file with what it holds now.
     pub(super) fn restore(&mut self, saved: Saved) {
+        let trusted: BTreeMap<_, _> = saved.repos.iter().map(|(root, mark)| (root, mark.trust(root))).collect();
         for (path, file) in saved.files {
+            // The innermost repository's word; a file of none has nothing to vouch for it.
+            let trust = trusted
+                .iter()
+                .filter(|(root, _)| path.starts_with(root))
+                .max_by_key(|(root, _)| root.components().count())
+                .map_or(Trust::Unchanged, |(_, trust)| *trust);
+            if trust == Trust::Nothing {
+                continue;
+            }
             // Gone, binary or grown too big: nothing to decide on.
             let Some(now) = read(&path) else { continue };
             self.put(path.clone(), file.base.clone(), file.text.clone());
@@ -232,6 +305,10 @@ impl State {
                 entry.confirmed = file.confirmed;
             }
             if now == file.text {
+                continue;
+            }
+            if trust == Trust::Unchanged {
+                self.files.remove(&path);
                 continue;
             }
             if file.base.is_none() {
@@ -248,7 +325,17 @@ impl State {
         // After a broken turn nobody can say who moved `HEAD`: its hunks go on waiting.
         if !saved.mid_turn {
             self.heads = saved.heads;
+            self.heads.retain(|root, _| {
+                let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.clone());
+                trusted.get(&root) != Some(&Trust::Nothing)
+            });
         }
+        self.repos = saved
+            .repos
+            .iter()
+            .filter(|(root, _)| trusted[root] != Trust::Nothing)
+            .map(|(r, m)| (r.clone(), m.clone()))
+            .collect();
     }
 }
 
@@ -269,13 +356,46 @@ mod tests {
         let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
         Project { _tmp: tmp, root, dir: base.join("store/review") }
     }
 
     const BASE: &str = "a\nb\nc\nd\n";
     const EDITED: &str = "A\nb\nc\nD\n";
 
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{args:?}: {}", String::from_utf8_lossy(&status.stderr));
+    }
+
+    fn commit(dir: &Path, message: &str) {
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", message, "--allow-empty"]);
+    }
+
     impl Project {
+        /// Records the repository as a turn on review does.
+        fn see(&self, state: &mut State) {
+            state.head(&ide_vcs::Repo::discover(&self.root).unwrap().unwrap());
+        }
+
+        /// The folder goes and another repository takes its path, its file holding other text.
+        fn recreate(&self, committed: bool) {
+            std::fs::remove_dir_all(&self.root).unwrap();
+            std::fs::create_dir_all(&self.root).unwrap();
+            git(&self.root, &["init", "-q"]);
+            if committed {
+                self.write("other", "unrelated\n");
+                commit(&self.root, "another");
+            }
+            self.write("a", "A\nsomething else\n");
+        }
+
         fn write(&self, name: &str, text: &str) -> PathBuf {
             let path = self.root.join(name);
             std::fs::write(&path, text).unwrap();
@@ -286,6 +406,7 @@ mod tests {
         fn pending(&self) -> (State, PathBuf) {
             let path = self.write("a", EDITED);
             let mut state = State::default();
+            self.see(&mut state);
             state.change(path.clone(), Some(BASE), EDITED.into(), Author::Agent);
             (state, path)
         }
@@ -348,6 +469,7 @@ mod tests {
         let p = project();
         let path = p.write("made", "agent\n");
         let mut state = State::default();
+        p.see(&mut state);
         state.change(path.clone(), None, "agent\n".into(), Author::Agent);
         state.confirm(&path);
         p.save(&state, false);
@@ -464,6 +586,84 @@ mod tests {
         let orphan = put(&hash("left behind"), true);
         p.reopen();
         assert!(!orphan.exists() && fresh.exists());
+    }
+
+    #[test]
+    fn a_repository_recreated_at_the_same_path_takes_no_queue_back() {
+        for (before, after) in [(true, true), (true, false), (false, true), (false, false)] {
+            let p = project();
+            if before {
+                commit(&p.root, "first");
+            }
+            let (state, _) = p.pending();
+            // After a broken turn every difference would pass for the agent's.
+            p.save(&state, true);
+            p.recreate(after);
+            assert!(p.reopen().files.is_empty(), "commits before: {before}, after: {after}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_clone_at_the_same_path_takes_no_queue_back() {
+        let p = project();
+        p.write("a", BASE);
+        commit(&p.root, "first");
+        let (state, _) = p.pending();
+        p.save(&state, true);
+        let clone = p.root.with_file_name("clone");
+        git(p.root.parent().unwrap(), &["clone", "-q", "project", "clone"]);
+        std::fs::remove_dir_all(&p.root).unwrap();
+        std::fs::rename(clone, &p.root).unwrap();
+        p.write("a", "A\nsomething else\n");
+        assert!(p.reopen().files.is_empty());
+    }
+
+    #[test]
+    fn a_folder_no_longer_a_repository_takes_no_queue_back() {
+        let p = project();
+        commit(&p.root, "first");
+        let (state, _) = p.pending();
+        p.save(&state, false);
+        std::fs::remove_dir_all(p.root.join(".git")).unwrap();
+        assert!(p.reopen().files.is_empty());
+    }
+
+    #[test]
+    fn a_repository_nothing_tells_apart_keeps_only_unchanged_files() {
+        for changed in [false, true] {
+            let p = project();
+            let (mut state, path) = p.pending();
+            state.repos.values_mut().for_each(|mark| mark.dir = None);
+            p.save(&state, true);
+            if changed {
+                p.write("a", "A\nB\nc\nD\n");
+            }
+            assert_eq!(p.reopen().files.contains_key(&path), !changed);
+        }
+    }
+
+    #[test]
+    fn git_work_while_closed_keeps_the_queue() {
+        for work in ["commit", "amend", "reset", "checkout", "rebase", "first commit"] {
+            let p = project();
+            if work != "first commit" {
+                commit(&p.root, "first");
+                git(&p.root, &["branch", "-q", "other"]);
+                commit(&p.root, "second");
+            }
+            let (state, path) = p.pending();
+            p.save(&state, false);
+            match work {
+                "amend" => git(&p.root, &["commit", "-q", "--amend", "--allow-empty", "-m", "amended"]),
+                "reset" => git(&p.root, &["reset", "-q", "--soft", "HEAD~1"]),
+                "checkout" => git(&p.root, &["checkout", "-q", "other"]),
+                "rebase" => git(&p.root, &["rebase", "-q", "--force-rebase", "HEAD~1"]),
+                _ => commit(&p.root, "while closed"),
+            }
+            // "commit" takes the file with it; the agent's text stays on disk either way.
+            p.write("a", EDITED);
+            assert!(p.reopen().files.contains_key(&path), "{work}");
+        }
     }
 
     #[test]
