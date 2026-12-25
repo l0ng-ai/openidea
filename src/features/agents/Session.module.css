@@ -810,6 +810,8 @@
 }
 
 .markdown {
+  /* Mermaid labels are 16px: draw diagrams at the size that makes them match the chat text. */
+  --diagram-unit: calc(var(--agent-fs-ui, var(--fs-ui)) / 16);
   line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }

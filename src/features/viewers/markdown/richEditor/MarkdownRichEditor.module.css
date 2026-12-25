@@ -464,7 +464,7 @@
 }
 
 .imageWrap[data-natural-width] {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
 }
 
 .imageWrap[data-selected="true"] .image,
