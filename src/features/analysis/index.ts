@@ -28,6 +28,7 @@ import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgA
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
+import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -175,6 +176,10 @@ export function activate(): () => void {
       extensions: pythonSingleQuotedDocstringExtension,
     }),
     registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
+    registerEditorContribution({
+      id: "analysis.python-unnecessary-backslash",
+      extensions: pythonUnnecessaryBackslashExtension,
+    }),
     registerEditorContribution({
       id: "analysis.python-method-first-arg-assignment",
       extensions: pythonMethodFirstArgAssignmentExtension,
