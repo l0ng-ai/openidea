@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { monoFontFamily, quoteFontFamily, resolveMonoFont, uiFontFamily } from "./fonts";
+import { monoFontFamily, quoteFontFamily, resolveMonoFont, uiFontFamily, wholePixelLetterSpacing } from "./fonts";
 
 const BASE = "var(--font-mono)";
 
@@ -458,5 +458,34 @@ describe("bundled mono face on Linux (#5770)", () => {
 
     fonts.noteInstalledFonts(["DejaVu Sans Mono", "Noto Sans CJK SC"]);
     expect(fonts.monoFontFamily("", "", BASE)).toBe(`"JetBrains Mono Variable", ${BASE}`);
+  });
+});
+
+describe("wholePixelLetterSpacing", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function mockAdvance(advance: (text: string) => number) {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () =>
+        ({
+          font: "",
+          measureText: (text: string) => ({ width: advance(text) }),
+        }) as unknown as CanvasRenderingContext2D,
+    );
+  }
+
+  it("rounds a monospaced advance down to whole device pixels", () => {
+    const advance = 7.6171875;
+    mockAdvance((text) => text.length * advance);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 13, 1.25)).toBeCloseTo(-0.417188, 5);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 13, 1)).toBeCloseTo(-0.617188, 5);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 0, 1.25)).toBeNull();
+  });
+
+  it("leaves proportional stacks alone and gives no extra spacing to exact widths", () => {
+    mockAdvance((text) => text.length * (text.includes("W") ? 10 : 6));
+    expect(wholePixelLetterSpacing("Inter", "", 13, 1.25)).toBeNull();
+    mockAdvance((text) => text.length * 8);
+    expect(wholePixelLetterSpacing("JetBrains Mono", "", 13, 1.25)).toBe(0);
   });
 });

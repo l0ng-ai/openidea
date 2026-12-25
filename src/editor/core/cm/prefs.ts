@@ -52,6 +52,8 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
+import { wholePixelLetterSpacing } from "@/platform/fonts";
+import { useProject } from "@/platform/project";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -732,8 +734,20 @@ export const fontZoom = StateField.define<number>({
       EditorView.editorAttributes.compute([f], (s) => {
         const z = s.field(f);
         const attrs: Record<string, string> = {};
-        if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
+        if (z) {
+          const prefs = editorPrefs();
+          const editor = useProject.getState().settings?.editor;
+          const presentationSize =
+            typeof document === "undefined"
+              ? NaN
+              : Number.parseFloat(document.documentElement.style.getPropertyValue("--openidea-presentation-size"));
+          const baseSize =
+            Number.isFinite(presentationSize) && presentationSize > 0 ? presentationSize : editor?.fontSize || 13;
+          const spacing = prefs.wholePixelWidth
+            ? wholePixelLetterSpacing(editor?.fontFamily, prefs.fallbackFont, baseSize + z)
+            : null;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)${prefs.wholePixelWidth ? `; --openidea-editor-letter-spacing: ${spacing === null ? "normal" : `${spacing}px`}` : ""}`;
+        }
         return attrs;
       }),
     ),

@@ -163,6 +163,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   /** Typography Settings › Main / Bold font weight (CSS weights, IDEA's Regular / Bold). */
   fontWeight: 400,
   boldFontWeight: 700,
+  /** Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+  wholePixelWidth: false,
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",

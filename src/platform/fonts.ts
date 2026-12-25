@@ -356,6 +356,38 @@ export function resolveMonoFont(
 }
 
 /**
+ * Extra `letter-spacing` in CSS px that rounds each character of a monospaced font to whole
+ * device pixels, as IDEA's integer font metrics do on Windows. `null` when the stack is
+ * proportional or cannot be measured, so it is left alone.
+ */
+export function wholePixelLetterSpacing(
+  family: string | undefined,
+  fallback: string,
+  size: number,
+  dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+): number | null {
+  if (typeof document === "undefined" || !(size > 0) || !(dpr > 0)) return null;
+  const stack = monoFontFamily(family, fallback, monoStack());
+  const canvas = createFontProbeCanvas();
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.font = `${size}px ${stack}`;
+    const advanceOf = (char: string) => ctx.measureText(char.repeat(20)).width / 20;
+    const zero = advanceOf("0");
+    const wide = advanceOf("W");
+    const narrow = advanceOf("i");
+    if (![zero, wide, narrow].every((v) => Number.isFinite(v) && v > 0)) return null;
+    // Proportional fonts keep the browser's own metrics.
+    if (Math.abs(zero - wide) > 0.01 || Math.abs(zero - narrow) > 0.01) return null;
+    const rounded = Math.floor(zero * dpr) / dpr;
+    return Number((rounded - zero).toFixed(6));
+  } finally {
+    canvas.remove();
+  }
+}
+
+/**
  * Resolves once the faces `family` uses at `size` are loaded, so code that measures
  * glyphs (xterm's cell size) measures the real font rather than the swap fallback.
  */

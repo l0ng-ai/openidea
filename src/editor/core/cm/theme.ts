@@ -251,6 +251,7 @@ export const openideaTheme = EditorView.theme({
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
+    letterSpacing: "var(--openidea-editor-letter-spacing, normal)",
   },
   // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
   // No horizontal bounce: it pulls the gutter away from the edge.
@@ -321,6 +322,7 @@ export const openideaTheme = EditorView.theme({
   // Gutter: numbers | VCS bar | fold chevrons | hairline
   ".cm-gutters, .cm-openidea-stickyGutter": {
     cursor: "default",
+    letterSpacing: "normal",
     backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
     color: "var(--editor-line-number)",
     border: "none",
