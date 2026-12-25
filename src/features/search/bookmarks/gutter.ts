@@ -7,7 +7,8 @@
  */
 import { RangeSet, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter } from "@codemirror/view";
-import { emptyGutterSpacer, lineMarks } from "@/editor/api";
+import { emptyGutterSpacer, lineMarks, type LineMarkStore } from "@/editor/api";
+import { followClosedFiles } from "@/editor/core/markedFiles";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { clip, sameLineMark } from "@/platform/lineMark";
 import { tx } from "@/platform/i18n";
@@ -85,14 +86,25 @@ function gutterLine(view: EditorView, e: MouseEvent): number | null {
   return block ? view.state.doc.lineAt(block.from).number - 1 : null;
 }
 
-export function bookmarkGutter(path: string, toggle: (line: number) => void): Extension {
-  const marks = lineMarks<Bookmark>({
-    read: () => fileBookmarks(useBookmarks.getState().items, path),
-    write: (own) => updateBookmarks((list) => sortBookmarks([...list.filter((b) => b.path !== path), ...own])),
+const bookmarkMarks = (path: string): LineMarkStore<Bookmark> => ({
+  key: `bookmarks:${path}`,
+  read: () => fileBookmarks(useBookmarks.getState().items, path),
+  write: (own) => updateBookmarks((list) => sortBookmarks([...list.filter((b) => b.path !== path), ...own])),
+  subscribe: (changed) => useBookmarks.subscribe((s, prev) => s.items !== prev.items && changed()),
+  same: sameBookmark,
+  update: (b, patch, text) => replaced(b, { ...b, ...patch, ...(text === undefined ? {} : { text: clip(text) }) }),
+});
+
+/** Bookmarks also follow their lines in files that have no editor. */
+export const followClosedBookmarks = () =>
+  followClosedFiles<Bookmark>({
+    paths: () => useBookmarks.getState().items.map((b) => b.path),
+    marks: bookmarkMarks,
     subscribe: (changed) => useBookmarks.subscribe((s, prev) => s.items !== prev.items && changed()),
-    same: sameBookmark,
-    update: (b, patch, text) => replaced(b, { ...b, ...patch, ...(text === undefined ? {} : { text: clip(text) }) }),
   });
+
+export function bookmarkGutter(path: string, toggle: (line: number) => void): Extension {
+  const marks = lineMarks(bookmarkMarks(path));
   const field = StateField.define<RangeSet<BookmarkMarker>>({
     create: (state) => buildMarkers(state.doc, state.field(marks.field)),
     update: (value, tr) =>

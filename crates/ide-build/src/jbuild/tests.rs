@@ -136,14 +136,14 @@ fn a_model_is_reused_with_the_repository_maven_is_told_to_use() {
 
     // What Maven reads still makes both stale.
     config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n");
-    write(tmp.path(), "settings.xml", "<settings/>");
+    write(&build, "settings.xml", "<settings/>");
     let mut before = (fingerprint(&[]).unwrap(), launch().unwrap());
     assert!(before == (fingerprint(&[]).unwrap(), launch().unwrap()));
     let changes: [(&str, &dyn Fn()); 4] = [
         ("parent", &|| {
             write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}<name>n</name></project>"))
         }),
-        ("settings", &|| write(tmp.path(), "settings.xml", "<settings><offline/></settings>")),
+        ("settings", &|| write(&build, "settings.xml", "<settings><offline/></settings>")),
         ("options", &|| config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n-Pdev\n")),
         ("environment", &|| env([None, Some("-Pdev".into())])),
     ];
