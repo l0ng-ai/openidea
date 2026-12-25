@@ -9372,5 +9372,7 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Convert f-string to t-string": "Convert f-string to t-string",
+  "Convert t-string to f-string": "Convert t-string to f-string"
 }

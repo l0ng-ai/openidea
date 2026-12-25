@@ -33,6 +33,7 @@ import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
+import { pythonTemplateStringIntentions } from "./templateString";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -101,6 +102,7 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeHintIntentions(view, signal),
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
+        pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,
