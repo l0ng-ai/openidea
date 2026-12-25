@@ -72,6 +72,8 @@ export interface SeDeps {
   cancel(request: RequestId): void;
   nextRequestId(): RequestId;
   actions(): readonly Action[];
+  /** Actions registered for an exact, case-sensitive abbreviation (Keymap › Add Abbreviation). */
+  abbreviations?(abbreviation: string): readonly string[] | undefined;
   isEnabled(a: Action): boolean;
   recentFiles(): Promise<string[]>;
   recentActions(): readonly string[];
@@ -454,6 +456,7 @@ export class SeController {
             isEnabled: (a) => this.deps.isEnabled(a),
             recent: this.deps.recentActions(),
             includeDisabled: req.includeDisabled,
+            abbreviations: this.deps.abbreviations,
           });
           if (!this.deps.settings || !text) {
             this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);
