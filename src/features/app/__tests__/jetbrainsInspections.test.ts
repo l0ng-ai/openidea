@@ -157,6 +157,23 @@ it("carries the method first argument assignment inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the chained comparisons inspection and its option over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyChainedComparisonsInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">' +
+    '<option name="ignoreConstantInTheMiddle" value="true" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-chained-comparisons": {
+      enabled: true,
+      severity: "weakWarning",
+      options: { ignoreConstantInTheMiddle: true },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the redundant parentheses inspection and its options over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
