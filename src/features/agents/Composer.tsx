@@ -99,6 +99,7 @@ import {
   fenceExitBeforeAt,
   fenceForwardDeleteAt,
   formatAttachmentSize,
+  hasLineReference,
   indentLineChange,
   insideFencedBlock,
   isPathQuery,
@@ -415,22 +416,23 @@ export function Composer(props: ComposerProps) {
   const taskCapabilities = useAgents((s) => s.tasks.get(id)?.capabilities);
   const capabilities = props.capabilities !== undefined ? props.capabilities : (taskCapabilities ?? null);
   const currentFile =
-    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
+    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath) : null;
   const chip =
     currentFile &&
     !removed?.untilSend &&
     removed?.path !== editorPath &&
+    !(draft && hasLineReference(draft, currentFile)) &&
     !text.startsWith("!") &&
     !/^\s*\/[a-zA-Z][\w:.-]*(?:\s|$)/.test(text)
-      ? currentFile
+      ? currentFile.rel
       : null;
   const dirty = useDocMeta((s) => !!editorPath && !!s[editorPath]?.dirty);
   useEditorChip(id, chip ? editorPath : null, dirty);
   useEffect(() => {
-    if (removed && !removed.untilSend && currentFile && editorPath !== removed.path) {
+    if (removed && !removed.untilSend && currentFile?.rel && editorPath !== removed.path) {
       updateComposer(id, { removedEditor: undefined });
     }
-  }, [id, removed, currentFile, editorPath]);
+  }, [id, removed, currentFile?.rel, editorPath]);
   const draftImages = draft?.images ?? NO_IMAGES;
   const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
