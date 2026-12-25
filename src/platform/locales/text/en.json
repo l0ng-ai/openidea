@@ -9488,5 +9488,7 @@
   "assigned variable": "assigned variable",
   "loop object": "loop object",
   "loop property": "loop property",
-  "loop counter": "loop counter"
+  "loop counter": "loop counter",
+  "Quote property names": "Quote property names",
+  "Unquote property names": "Unquote property names"
 }
