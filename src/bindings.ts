@@ -12355,7 +12355,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12424,7 +12430,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
