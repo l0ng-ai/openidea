@@ -405,6 +405,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
+  const [outlinedPath, setOutlinedPath] = useState<string | null>(null);
+  if (outline?.length && outlinedPath !== path) setOutlinedPath(path);
   const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
   let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
@@ -413,7 +415,8 @@ export function CodeBreadcrumbs({
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
   const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
-  if (!shown || prefs.placement !== position || !chain.length) return null;
+  const hasOutline = !!outline?.length || outlinedPath === path;
+  if (!shown || prefs.placement !== position || !hasOutline) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()

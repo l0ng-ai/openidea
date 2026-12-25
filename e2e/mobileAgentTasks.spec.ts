@@ -589,3 +589,31 @@ test("Attach File in the mobile composer opens the device file picker and stages
     .poll(() => ipcCalls(page, "agent_stage_attachment"))
     .toEqual([expect.objectContaining({ task: "retry", name: "phone-spec.pdf" })]);
 });
+
+test("mobile prose inputs enable autocorrect and predictive text while search fields stay off", async ({ page }) => {
+  await openAgents(page);
+
+  // Task search stays technical: autocorrect, autocapitalize, and spellcheck remain disabled.
+  const search = page.getByRole("textbox", { name: "Search tasks" });
+  await expect(search).toHaveAttribute("autocorrect", "off");
+  await expect(search).toHaveAttribute("autocapitalize", "off");
+  await expect(search).toHaveAttribute("spellcheck", "false");
+
+  // Open a task with an active question so we can verify both the chat composer and the Other answer box.
+  await page.getByRole("button", { name: /Receipt wording/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const composer = detail.locator("[data-agent-composer] .cm-content");
+  await expect(composer).toHaveAttribute("spellcheck", "true");
+  await expect(composer).toHaveAttribute("autocorrect", "on");
+  await expect(composer).toHaveAttribute("autocapitalize", "sentences");
+  await expect(composer).toHaveAttribute("writingsuggestions", "true");
+  await expect(composer).toHaveAttribute("enterkeyhint", "send");
+
+  await detail.getByRole("radio", { name: "Other" }).tap();
+  const answer = detail.getByPlaceholder("Type your answer");
+  await expect(answer).toHaveAttribute("spellcheck", "true");
+  await expect(answer).toHaveAttribute("autocorrect", "on");
+  await expect(answer).toHaveAttribute("autocapitalize", "sentences");
+  await expect(answer).toHaveAttribute("writingsuggestions", "true");
+  await expect(answer).toHaveAttribute("enterkeyhint", "send");
+});
