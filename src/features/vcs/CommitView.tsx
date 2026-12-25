@@ -177,7 +177,7 @@ import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
-import { runOp } from "./ops";
+import { refreshChanges, runOp } from "./ops";
 import { ShelfPanel, syncShelves, useShelf } from "./shelf";
 import {
   annotateLabel,
@@ -1297,7 +1297,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
     <div className={styles.changes}>
       <div className={clsx(styles.toolbar, styles.changesToolbar)} role="toolbar" aria-label={tx("Changes")}>
         <div className={styles.changesTools}>
-          <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshNow()} />
+          <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges()} />
           {staging && (
             <IconButton
               icon="plus"
