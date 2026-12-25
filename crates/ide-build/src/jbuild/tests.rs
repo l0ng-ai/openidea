@@ -2146,15 +2146,21 @@ fn follows_api_changes_through_the_log() {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
         incremental::Changes { classes: set(classes), names: set(names) }
     };
+    // As the sets compiled against it read the recorded state.
+    let since = |state: &SetState, generation| {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        model::write_json(file.path(), state).unwrap();
+        incremental::ApiLog::load(file.path()).unwrap().changes_since(generation)
+    };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);
-    assert_eq!(state.changes_since(3), Some(changes(&[], &[])));
-    assert_eq!(state.changes_since(2), Some(changes(&["a/B"], &[])));
-    assert_eq!(state.changes_since(1), Some(changes(&["a/A", "a/B"], &["X"])));
+    assert_eq!(since(&state, 3), Some(changes(&[], &[])));
+    assert_eq!(since(&state, 2), Some(changes(&["a/B"], &[])));
+    assert_eq!(since(&state, 1), Some(changes(&["a/A", "a/B"], &["X"])));
     // Unknown generations, and a log entry where everything changed, mean everything.
-    assert_eq!(state.changes_since(0), None);
+    assert_eq!(since(&state, 0), None);
     state.log(4, changes(&[], &[]), true);
-    assert_eq!(state.changes_since(3), None);
+    assert_eq!(since(&state, 3), None);
 }
 
 #[test]
@@ -2450,6 +2456,20 @@ fn builds_gradle_projects_that_enable_isolated_projects() {
             "gradle.properties",
             "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
         ),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}\n{}", built.messages, build_output_tail(&f.events.lock().unwrap()));
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+}
+
+/// The prepare script uses nothing deprecated: Gradle would fail these builds for it.
+#[test]
+fn builds_gradle_projects_that_fail_on_deprecated_features() {
+    let Some(f) = Fixture::gradle(&[
+        ("gradle.properties", "org.gradle.daemon=false\norg.gradle.warning.mode=fail\n"),
         ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
     ]) else {
         return;
@@ -3022,6 +3042,38 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
 #[test]
 fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+/// The server's own listing of the class path (javac 8 on Windows) finds what javac's does, in the
+/// same order: folders, archives, and a class that two folders have.
+#[test]
+fn the_servers_class_path_listing_keeps_the_order_of_the_entries() {
+    let Some(f) = Fixture::new(&[
+        (".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n"),
+        (
+            "lib/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static int value() { return 1; } }\n",
+        ),
+        ("lib/src/main/java/p/q/OnlyLib.java", "package p.q;\npublic class OnlyLib {}\n"),
+        (
+            "app/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static String value() { return \"\"; } }\n",
+        ),
+        (
+            "app/src/test/java/r/UseTest.java",
+            "package r;\nimport p.*;\nclass UseTest { String s = Same.value(); p.q.OnlyLib lib; }\n",
+        ),
+    ]) else {
+        return;
+    };
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/UseTest.class").is_file(), "{}", f.build_states());
+
+    // A package that a folder gets later is found, too.
+    f.write("lib/src/main/java/later/New.java", "package later;\npublic class New {}\n");
+    f.write("app/src/test/java/r/LaterTest.java", "package r;\nclass LaterTest { later.New n; }\n");
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/LaterTest.class").is_file(), "{}", f.build_states());
 }
 
 /// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
