@@ -11,6 +11,7 @@ import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions } from "./traditionalArrayLiteral";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -95,12 +96,19 @@ const phpSemantics: LanguageSemantics = {
   intentions: (view) => [
     ...phpReplaceQuotesIntentions(view),
     ...phpShortArrayIntentions(view),
+    ...phpTraditionalArrayLiteralIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
+  // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
+  // `array` to `(`, and `phpTraditionalArrayLiteralIntentions` adds the row elsewhere without
+  // duplicating it. The quick fixes serve hover, Alt+Shift+Enter and the Problems view.
+  quickFixes: (view, from, to) => [
+    ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpTraditionalArrayLiteralFixes(view, from, to),
+  ],
   generate: phpGenerateEntries,
 };
 
