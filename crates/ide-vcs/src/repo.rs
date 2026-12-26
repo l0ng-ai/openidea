@@ -197,6 +197,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         inner: std::sync::Mutex::new(cache),
         ignored: Default::default(),
         cli_status: Default::default(),
+        untracked_folders: Default::default(),
         stale: std::sync::atomic::AtomicBool::new(false),
         automatic_shelf: Default::default(),
         log_index: Default::default(),
