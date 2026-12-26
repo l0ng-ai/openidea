@@ -9,6 +9,10 @@ import { javaEscapeRanges } from "./escapes";
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
 import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
   javaUnnecessaryLabelOnBreakStatementFixes,
   javaUnnecessaryLabelOnBreakStatementIntentions,
 } from "./unnecessaryLabelOnBreakStatement";
@@ -129,8 +133,12 @@ const javaSemantics: LanguageSemantics = {
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);

@@ -447,3 +447,20 @@ it("carries the unnecessary stop statement inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the unnecessary code block inspection and its option over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="UnnecessaryBlockStatementInspection" enabled="true" level="INFORMATION" enabled_by_default="true">' +
+    '<option name="ignoreSwitchBranches" value="true" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-unnecessary-block-statement": {
+      enabled: true,
+      severity: "none",
+      options: { ignoreSwitchBranches: true },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
