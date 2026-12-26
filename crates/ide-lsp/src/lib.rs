@@ -2771,6 +2771,19 @@ impl LspManager {
         doc: Option<(&LanguageId, &Path)>,
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> Vec<Target> {
+        let ready = join_all(servers.iter().map(|s| s.wait_ready(START_WAIT))).await;
+        servers.iter().zip(ready).filter_map(|(s, run)| Self::matching_target(s, run?, doc, &pred)).collect()
+    }
+
+    /// [`Self::targets_for`] for popups at the caret, which the user asks for again with the next
+    /// key or pointer move: a server still starting [`READY_GRACE`] after the first match is left
+    /// out. Requests whose result stays or is applied (usages, rename, symbols) need every server.
+    async fn popup_targets_for(
+        &self,
+        servers: &[Arc<Server>],
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
         let mut waits: futures::stream::FuturesUnordered<_> = servers
             .iter()
             .enumerate()
@@ -2805,6 +2818,23 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
         self.doc_targets_impl(doc, feature, pred, true).await
+    }
+
+    /// [`Self::doc_targets`] for a popup at the caret ([`Self::popup_targets_for`]).
+    async fn popup_targets(
+        &self,
+        doc: DocId,
+        feature: &str,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        self.restore_revision(doc);
+        let snap = self.snapshot(doc)?;
+        let about = Some((&snap.language, snap.path.as_path()));
+        let targets = self.popup_targets_for(&snap.servers, about, pred).await;
+        if targets.is_empty() {
+            return Err(unsupported(&snap.servers, feature));
+        }
+        Ok((snap, targets))
     }
 
     async fn doc_targets_impl(
@@ -2903,7 +2933,7 @@ impl LspManager {
         {
             return Ok(list);
         }
-        let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
+        let (snap, targets) = match self.popup_targets(doc, "completion", |c| c.has("completionProvider")).await {
             Ok(found) => found,
             Err(_error) if asmdef.is_some() => return Ok(asmdef.expect("checked above")),
             Err(error) => return Err(error),
@@ -3052,7 +3082,7 @@ impl LspManager {
                 return Ok(Some(hover));
             }
         }
-        let (snap, targets) = self.doc_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
+        let (snap, targets) = self.popup_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             let r: IdeResult<Option<lsp::Hover>> =
@@ -3082,7 +3112,7 @@ impl LspManager {
     }
 
     pub async fn signature_help(&self, doc: DocId, pos: Pos) -> IdeResult<Option<SignatureHelp>> {
-        let (snap, targets) = self.doc_targets(doc, "signature help", |c| c.has("signatureHelpProvider")).await?;
+        let (snap, targets) = self.popup_targets(doc, "signature help", |c| c.has("signatureHelpProvider")).await?;
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             let mut params = snap.pos_params(t, pos);
@@ -8229,7 +8259,7 @@ mod ready_targets_tests {
 
         let targets = tokio::time::timeout(
             Duration::from_secs(1),
-            manager.ready_targets(&servers, |caps| caps.has("hoverProvider")),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
         )
         .await
         .expect("a ready hover server must answer without waiting for its starting sibling");
@@ -8253,12 +8283,30 @@ mod ready_targets_tests {
 
         let targets = tokio::time::timeout(
             Duration::from_secs(2),
-            manager.ready_targets(&servers, |caps| caps.has("hoverProvider")),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
         )
         .await
         .expect("the request must keep waiting for the only matching server");
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].server.id, starting.id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_whose_result_stays_waits_for_every_server() {
+        let manager = manager();
+        let ready = server("basedpyright");
+        make_ready(&ready, json!({ "referencesProvider": true }));
+        let starting = server("ruff");
+        let generation = starting.begin_start().unwrap();
+        let finishing = starting.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(READY_GRACE * 3).await;
+            complete_start(&finishing, generation, json!({ "referencesProvider": true }));
+        });
+        let servers = [ready.clone(), starting.clone()];
+
+        let targets = manager.ready_targets(&servers, |caps| caps.has("referencesProvider")).await;
+        assert_eq!(targets.iter().map(|t| t.server.id).collect::<Vec<_>>(), vec![ready.id, starting.id]);
     }
 
     #[tokio::test]
@@ -8270,7 +8318,7 @@ mod ready_targets_tests {
         make_ready(&second, hover_caps());
         let servers = [first.clone(), second.clone()];
 
-        let targets = manager.ready_targets(&servers, |caps| caps.has("hoverProvider")).await;
+        let targets = manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")).await;
         assert_eq!(targets.iter().map(|t| t.server.id).collect::<Vec<_>>(), vec![first.id, second.id]);
     }
 
@@ -8290,7 +8338,7 @@ mod ready_targets_tests {
 
         let targets = tokio::time::timeout(
             Duration::from_secs(2),
-            manager.ready_targets(&servers, |caps| caps.has("hoverProvider")),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
         )
         .await
         .expect("the sibling becoming ready within the grace should merge into the result");
