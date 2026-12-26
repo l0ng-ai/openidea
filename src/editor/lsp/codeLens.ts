@@ -115,8 +115,16 @@ export interface LensTarget {
   endLine: number;
 }
 
-/** Servers name callbacks and anonymous functions (`<function>`, `map() callback`); they have no usages. */
-const anonymous = (name: string) => /^<.*>$/.test(name) || / callback$/.test(name);
+/**
+ * Names servers give unnamed functions (`<function>`, `map() callback`); they have no usages.
+ * svelte-language-server names a `<function>` by its text instead, cut to 50 characters
+ * (`(node) => {…`, `async ({ formElement, …`), so there a function named other than by an
+ * identifier is one.
+ */
+const anonymous = ({ name, kind }: OutlineItem, language: string) =>
+  language === "svelte" && kind === "function"
+    ? !/^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u.test(name)
+    : /^<.*>$| callback$/.test(name);
 
 /**
  * Intelephense names a closure or arrow function `Closure`, placed at its `fn` / `function` keyword,
@@ -135,7 +143,7 @@ export function lensTargets(items: readonly OutlineItem[], language: string, tex
   const out: LensTarget[] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it.name) && !(php && anonymousPhp(it, text)))
+      if (LENS_KINDS.has(it.kind) && !anonymous(it, language) && !(php && anonymousPhp(it, text)))
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
