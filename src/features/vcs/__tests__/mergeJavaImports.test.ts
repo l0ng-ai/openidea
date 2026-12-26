@@ -1,7 +1,7 @@
 import { history } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { deduplicateJavaImports, optimizeJavaImportsLocal, resolveJavaImportConflicts } from "../mergeJavaImports";
+import { deduplicateJavaImports, mergeImports, resolveJavaImportConflicts } from "../mergeJavaImports";
 import { mergeField, mergeHistory, revertResolved, startMerge, summarize, unresolved } from "../mergeModel";
 
 function createMergeState(left: string, base: string, right: string) {
@@ -28,47 +28,70 @@ function createMergeState(left: string, base: string, right: string) {
   };
 }
 
-describe("optimizeJavaImportsLocal (#13766)", () => {
-  it("sorts imports into groups and removes duplicates without touching the class body", () => {
-    const doc = [
-      "package app;",
-      "",
-      "import java.util.List;",
-      "import com.B;",
-      "import static java.util.Collections.emptyList;",
-      "import javax.swing.JPanel;",
-      "import java.util.List;",
-      "import com.A;",
-      "",
-      "class App {}",
-      "",
-    ].join("\n");
-    const state = EditorState.create({ doc });
-    const spec = optimizeJavaImportsLocal(state);
-    expect(spec).not.toBeNull();
-    expect(state.update(spec!).state.doc.toString()).toBe(
-      [
+describe("mergeImports (#13766)", () => {
+  const java = mergeImports(true);
+  const organized = (lines: string[]) => {
+    const text = [...lines, "", "class App {}", ""].join("\n");
+    const merge = createMergeState(text, text, text);
+    return merge.dispatch(java.organize!(merge.state)) ? merge.text.split("\n").slice(0, -3) : null;
+  };
+
+  it("sorts imports into groups and removes duplicates", () => {
+    expect(
+      organized([
         "package app;",
         "",
-        "import com.A;",
-        "import com.B;",
-        "",
-        "import javax.swing.JPanel;",
-        "",
         "import java.util.List;",
-        "",
+        "import com.b.C;",
         "import static java.util.Collections.emptyList;",
-        "",
-        "class App {}",
-        "",
-      ].join("\n"),
-    );
+        "import javax.swing.JPanel;",
+        "import java.util.List;",
+        "import com.B;",
+      ]),
+    ).toEqual([
+      "package app;",
+      "",
+      "import com.B;",
+      "import com.b.C;",
+      "",
+      "import javax.swing.JPanel;",
+      "import java.util.List;",
+      "",
+      "import static java.util.Collections.emptyList;",
+    ]);
   });
 
-  it("leaves a comment inside the import block in place", () => {
-    const doc = ["import b.B;", "// keep this", "import a.A;", "class App {}", ""].join("\n");
-    const state = EditorState.create({ doc });
-    expect(optimizeJavaImportsLocal(state)).toBeNull();
+  it("leaves an import block with a comment, or one already in order, alone", () => {
+    expect(organized(["import b.B;", "// keep this", "import a.A;"])).toBeNull();
+    expect(organized(["import a.A;", "import b.B;"])).toBeNull();
+  });
+
+  it("sorts while a conflict in the class is open, without touching the conflict", () => {
+    const file = (value: string) => `import b.B;\nimport a.A;\n\nclass App { int x = ${value}; }\n`;
+    const merge = createMergeState(file("1"), file("0"), file("2"));
+    const conflict = () => {
+      const [c] = unresolved(merge.state);
+      return merge.text.slice(c!.from, c!.to);
+    };
+    const before = conflict();
+    expect(java.incomplete!(merge.state)).toBeTruthy();
+    merge.dispatch(java.organize!(merge.state));
+    expect(merge.text.startsWith("import a.A;\nimport b.B;\n\nclass App")).toBe(true);
+    expect(conflict()).toBe(before);
+    expect(summarize(merge.state).conflicts).toBe(1);
+  });
+
+  it("does not reorder imports while a change among them is open", () => {
+    const file = (name: string) => `import b.B;\nimport ${name};\nimport a.A;\n\nclass App {}\n`;
+    const merge = createMergeState(file("c.Ours"), file("c.Base"), file("c.Theirs"));
+    expect(java.organize!(merge.state)).toBeNull();
+  });
+
+  it("asks the server only once everything is resolved", () => {
+    const text = "import a.A;\nclass App {}\n";
+    expect(java.incomplete!(createMergeState(text, text, text).state)).toBeNull();
+    expect(mergeImports(false).incomplete!(createMergeState("a\n", "b\n", "c\n").state)).toBeTruthy();
+    expect(mergeImports(false).organize).toBeUndefined();
   });
 });
 

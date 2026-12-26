@@ -17,7 +17,6 @@ const COMMANDS = [
   ["settings", "Merge Settings", "settings"],
   ["autoApply", "Automatically Apply Non-Conflicting Changes"],
   ["resolveImportConflicts", "Resolve Conflicts in Import Statements"],
-  ["optimizeImports", "Optimize Imports", "diff-magic"],
   ["compareYoursResult", "Yours and Result"],
   ["compareResultTheirs", "Result and Theirs"],
   ["compareYoursTheirs", "Yours and Theirs"],

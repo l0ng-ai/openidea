@@ -27,7 +27,7 @@ afterEach(() => {
 
 it("keeps merge commands registered and disabled outside a merge editor", async () => {
   const commands = allActions().filter((a) => a.id.startsWith("merge."));
-  expect(commands.length).toBe(32);
+  expect(commands.length).toBe(31);
   expect(commands.filter((a) => !a.hidden).every((a) => a.keywords?.includes("merge"))).toBe(true);
   expect(commands.every((a) => !isActionEnabled(a))).toBe(true);
   expect(await executeAction("merge.acceptYours")).toBe(false);

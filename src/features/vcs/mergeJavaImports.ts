@@ -6,7 +6,9 @@
 import { javaLanguage } from "@codemirror/lang-java";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
-import { resolveConflictsWith, type MergeChange } from "./mergeModel";
+import type { SnapshotImports } from "@/editor/lsp/format";
+import { tx } from "@/platform/i18n";
+import { resolveConflictsWith, unresolved, type MergeChange } from "./mergeModel";
 
 const HEADER_NODES = new Set(["PackageDeclaration", "ImportDeclaration", "LineComment", "BlockComment", ";"]);
 
@@ -165,64 +167,62 @@ export function resolveJavaImportConflicts(state: EditorState, ours: string, the
   });
 }
 
-function importSortKey(statement: string): string {
-  return normalizeImport(statement)
-    .replace(/^import\s+(?:static\s+)?/, "")
+const importName = (statement: string): string =>
+  normalizeImport(statement)
+    .replace(/^import (?:static )?/, "")
     .replace(/;$/, "");
-}
 
+/** The groups of IDEA's default import layout, separated by blank lines: all other, `javax` and `java`, static. */
 function importGroup(statement: string): number {
-  if (/^import\s+static\s/.test(statement)) return 3;
-  const name = importSortKey(statement);
-  if (name.startsWith("javax.")) return 1;
-  if (name.startsWith("java.")) return 2;
-  return 0;
+  if (/^import static /.test(normalizeImport(statement))) return 2;
+  return /^javax?\./.test(importName(statement)) ? 1 : 0;
 }
 
-/** Sorts and groups the import block (others, javax, java, static), returning null without plain imports. */
-function sortJavaImports(state: EditorState): TransactionSpec | null {
-  const layout = analyzeJavaImports(state.doc.toString());
-  if (!layout.imports.length) return null;
-  const first = layout.imports[0]!;
-  const last = layout.imports[layout.imports.length - 1]!;
-  if (first.from < layout.regionStart || last.to > layout.regionEnd) return null;
-  const inBlock = layout.nodes.filter((node) => node.to > first.from && node.from < last.to);
-  if (inBlock.some((node) => node.name !== "ImportDeclaration" || node.isError)) return null;
-  let cursor = first.from;
-  for (const node of inBlock) {
-    if (/\S/.test(layout.source.slice(cursor, node.from))) return null;
-    cursor = node.to;
-  }
-  if (/\S/.test(layout.source.slice(cursor, last.to))) return null;
-
-  const seen = new Set<string>();
-  const groups = new Map<number, string[]>();
-  for (const node of inBlock) {
-    const statement = layout.source.slice(node.from, node.to).trim();
-    const normalized = normalizeImport(statement);
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    const group = importGroup(statement);
-    const list = groups.get(group) ?? [];
-    list.push(statement);
-    groups.set(group, list);
-  }
-  const lineBreak = state.lineBreak;
-  const blocks = [...groups.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([, imports]) => imports.sort((a, b) => importSortKey(a).localeCompare(importSortKey(b))).join(lineBreak));
-  const insert = blocks.join(`${lineBreak}${lineBreak}`);
-  if (layout.source.slice(first.from, last.to) === insert) return null;
-  return { changes: { from: first.from, to: last.to, insert } };
+function compareImports(a: string, b: string): number {
+  const x = importName(a);
+  const y = importName(b);
+  const javax = Number(y.startsWith("javax.")) - Number(x.startsWith("javax."));
+  if (importGroup(a) === 1 && javax) return javax;
+  return x < y ? -1 : x > y ? 1 : 0;
 }
 
 /**
- * Sorts, groups and deduplicates Java imports in the merge result without touching non-import
- * code; with unresolved conflicts this is the safe subset of Optimize Imports.
+ * Sorts, groups and deduplicates the Java import block. Null when that changes nothing or is not
+ * safe: the block holds a comment or a syntax error, or a part of it is still to be merged.
  */
-export function optimizeJavaImportsLocal(state: EditorState): TransactionSpec | null {
-  return sortJavaImports(state) ?? deduplicateJavaImports(state);
+function sortJavaImports(state: EditorState): TransactionSpec | null {
+  const layout = analyzeJavaImports(state.doc.toString());
+  const from = layout.imports[0]?.from;
+  const to = layout.imports.at(-1)?.to;
+  if (from === undefined || to === undefined) return null;
+  if (unresolved(state).some((c) => c.from <= to && c.to >= from)) return null;
+  const statements = extractPureImports(layout, from, to);
+  if (!statements) return null;
+  const unique = [...new Map(statements.map((s) => [normalizeImport(s), s])).values()];
+  const groups = [0, 1, 2].map((g) => unique.filter((s) => importGroup(s) === g).sort(compareImports));
+  const insert = groups
+    .filter((g) => g.length)
+    .map((g) => g.join("\n"))
+    .join("\n\n");
+  return layout.source.slice(from, to) === insert ? null : { changes: { from, to, insert } };
 }
+
+/**
+ * Optimize Imports in the merge result. While changes are unresolved the text is not the final one,
+ * so nothing is removed as unused; Java imports are then still sorted.
+ */
+export const mergeImports = (java: boolean): SnapshotImports => ({
+  incomplete: (state) =>
+    unresolved(state).length
+      ? tx(
+          java
+            ? "Unused imports are removed only after all changes are resolved"
+            : "Imports can be optimized after all changes are resolved",
+        )
+      : null,
+  cleanUp: java ? deduplicateJavaImports : undefined,
+  organize: java ? (state) => sortJavaImports(state) ?? deduplicateJavaImports(state) : undefined,
+});
 
 /**
  * Removes duplicate Java import statements in the file's import block, keeping the first
