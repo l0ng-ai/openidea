@@ -302,6 +302,10 @@ pub struct SearchPriority<'a> {
     /// Set to `None` when [`Self::indexed_priority_files`] already covers the priority files or
     /// when walking excluded trees.
     pub defer_non_priority: Option<&'a (dyn Fn(&Path) -> bool + Sync)>,
+    /// Content roots inside the searched one, which are searched on their own.
+    pub nested_roots: &'a [PathBuf],
+    /// The project's folder when the searched folder is a content root in it.
+    pub project_root: Option<&'a Path>,
 }
 
 /// [`search_filtered`] honouring [`SearchQuery::context`] with the comments and

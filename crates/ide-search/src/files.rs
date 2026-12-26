@@ -1,7 +1,7 @@
 //! The files of a search scope, for analyses that read whole files
 //! (Inspect Code, Locate Duplicates, Structural Search).
 
-use crate::engine::{rel_path, roots, walk_files};
+use crate::engine::{reads_parent_ignore_files, rel_path, roots, walk_files, walk_rules};
 use crate::{FileMask, PathFilter, SearchScope};
 use ide_core::{CancellationToken, IdeResult};
 use ignore::WalkState;
@@ -47,11 +47,15 @@ pub fn scope_files(
         }
     }
     let (tx, rx) = mpsc::channel::<Vec<ScopeFile>>();
+    let read_parent_ignore_files = reads_parent_ignore_files(scope, &on_disk);
+    let start = on_disk.first().filter(|_| !matches!(scope, SearchScope::Files { .. }));
+    let rules = start.map(|start| walk_rules(root, start, read_parent_ignore_files, &[]));
     walk_files(
         &on_disk,
         true,
-        crate::engine::reads_parent_ignore_files(scope, &on_disk),
-        &|path| mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
+        read_parent_ignore_files,
+        rules.as_ref(),
+        &|path| cancel.is_cancelled() || mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
         || {
             let keep = &keep;
             let mut batch = Batch { tx: tx.clone(), files: Vec::with_capacity(BATCH) };
