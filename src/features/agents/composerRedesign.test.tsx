@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import type { AgentConfigOption, AgentTask, PullRequestSummary } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 
 const ipcMocks = vi.hoisted(() => ({
@@ -490,6 +491,65 @@ describe("ACP prompt suggestions ghost text", () => {
     fireEvent.keyDown(content, { key: "Tab" });
     expect(composerDraft(ID).text).toBe("Explain the diff");
     expect(container.querySelector("[data-prompt-suggestion]")).toBeNull();
+  });
+
+  describe("on a touch screen", () => {
+    const initial = useFormFactor.getState();
+    beforeEach(() => useFormFactor.setState({ formFactor: "phone", touch: true }));
+    afterEach(() => act(() => useFormFactor.setState(initial)));
+
+    const renderSuggestions = () => {
+      const { container } = render(
+        <Composer
+          id={ID}
+          placeholder="Reply to the agent"
+          root="/p"
+          projectRoot="/p"
+          commands={[]}
+          history={[]}
+          config={[]}
+          suggestions={["Run the unit tests", "Explain the diff"]}
+          onSubmit={vi.fn()}
+        />,
+      );
+      return EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    };
+    const input = (view: EditorView, text: string) => {
+      let handled = false;
+      act(() => {
+        handled = view.state
+          .facet(EditorView.inputHandler)
+          .some((handler) =>
+            handler(view, 0, 0, text, () => view.state.update({ changes: { from: 0, insert: text } })),
+          );
+      });
+      return handled;
+    };
+
+    it("cycles and uses a suggestion by tapping, without focusing the box", () => {
+      const view = renderSuggestions();
+      expect(view.dom).not.toHaveTextContent("Tab");
+      fireEvent.click(screen.getByRole("button", { name: "Next suggestion" }));
+      expect(screen.getByRole("button", { name: "Next suggestion" })).toHaveTextContent("2/2");
+      fireEvent.click(screen.getByRole("button", { name: "Use suggestion" }));
+      expect(composerDraft(ID).text).toBe("Explain the diff");
+      expect(view.hasFocus).toBe(false);
+      expect(screen.queryByRole("button", { name: "Use suggestion" })).toBeNull();
+    });
+
+    it("uses the suggestion when Space is typed in the empty box only", () => {
+      const view = renderSuggestions();
+      expect(input(view, "a")).toBe(false);
+      expect(input(view, " ")).toBe(true);
+      expect(composerDraft(ID).text).toBe("Run the unit tests");
+      expect(input(view, " ")).toBe(false);
+    });
+
+    it("still accepts with Tab from a hardware keyboard", () => {
+      const view = renderSuggestions();
+      fireEvent.keyDown(view.contentDOM, { key: "Tab" });
+      expect(composerDraft(ID).text).toBe("Run the unit tests");
+    });
   });
 });
 

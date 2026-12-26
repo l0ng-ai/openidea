@@ -457,3 +457,70 @@ export function lineDirectionExtensions(): Extension {
     }),
   ];
 }
+
+interface TouchSuggestion {
+  text: string;
+  useLabel: string;
+  useHint: string;
+  onUse(): void;
+  /** Position among several suggestions (`1/3`), or null for a single one. */
+  count: string | null;
+  nextHint: string;
+  onNext(): void;
+}
+
+class TouchSuggestionWidget extends WidgetType {
+  constructor(private readonly suggestion: TouchSuggestion) {
+    super();
+  }
+  toDOM() {
+    const { text, useLabel, useHint, onUse, count, nextHint, onNext } = this.suggestion;
+    const wrap = document.createElement("span");
+    wrap.className = styles.ghostTouch ?? "";
+    wrap.setAttribute("data-prompt-suggestion", "");
+    const button = (label: string, hint: string, run: () => void) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = styles.ghostButton ?? "";
+      el.textContent = label;
+      el.setAttribute("aria-label", hint);
+      // Keeps the focus, and with it the on-screen keyboard, as it was.
+      el.addEventListener("mousedown", (e) => e.preventDefault());
+      el.addEventListener("click", run);
+      return el;
+    };
+    wrap.append(document.createTextNode(text), button(useLabel, useHint, onUse));
+    if (count) wrap.append(button(count, nextHint, onNext));
+    return wrap;
+  }
+  /** The caret of the empty box stands before the text, one line high. */
+  coordsAt(dom: HTMLElement) {
+    const range = document.createRange();
+    range.selectNodeContents(dom.firstChild!);
+    const rect = range.getClientRects()[0];
+    if (!rect) return null;
+    const x = getComputedStyle(dom).direction === "rtl" ? rect.right : rect.left;
+    return { left: x, right: x, top: rect.top, bottom: rect.bottom };
+  }
+  ignoreEvent(e: Event) {
+    return e.target instanceof Element && !!e.target.closest("button");
+  }
+}
+
+/**
+ * A prompt suggestion in the empty box of a touch device, whose on-screen keyboard has no Tab:
+ * a button or Space uses it, and tapping the count shows the next one.
+ */
+export function touchSuggestion(suggestion: TouchSuggestion): Extension {
+  const widget = Decoration.set(Decoration.widget({ widget: new TouchSuggestionWidget(suggestion), side: 1 }).range(0));
+  return [
+    EditorView.decorations.of((view) => (view.state.doc.length ? Decoration.none : widget)),
+    EditorView.contentAttributes.of({ "aria-placeholder": suggestion.text }),
+    // The inserted text, not the key: on-screen keyboards often send no usable keydown for Space.
+    EditorView.inputHandler.of((view, _from, _to, text) => {
+      if (view.state.doc.length || view.composing || !/^[ \u00a0\u3000]$/.test(text)) return false;
+      suggestion.onUse();
+      return true;
+    }),
+  ];
+}

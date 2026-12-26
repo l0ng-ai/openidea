@@ -13605,6 +13605,8 @@
   "Usages of element at caret": "光标处元素的用法",
   "Usages of {symbol}": "{symbol} 的用法",
   "Use": "使用",
+  "Use suggestion": "使用建议",
+  "Next suggestion": "下一条建议",
   "Use \"CamelHumps\" words": "使用“驼峰”单词",
   "Use \"{id}\"": "使用“{id}”",
   "Use 24-hour time format": "使用 24 小时制",
