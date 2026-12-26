@@ -7,7 +7,13 @@ use ide_core::{ChangeSet, FileEdit, Pos, Range, RequestId, TextChange, TextEdit,
 use ide_host::{
     Host,
     ops::{
-        Channel, agent::*, doc::doc_save, fs::*, project::settings_set, refactor::refactor_copy_files, vcs::vcs_commit,
+        Channel,
+        agent::*,
+        doc::{doc_autosave, doc_save},
+        fs::*,
+        project::settings_set,
+        refactor::refactor_copy_files,
+        vcs::vcs_commit,
     },
 };
 use ide_workspace::SettingsScope;
@@ -68,7 +74,9 @@ while IFS= read -r line; do
     esac
     case "$line" in
         *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
-        *'"method":"session/new"'*) result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
+        *'"method":"session/new"'*)
+            while [ -f "$dir/hold" ]; do sleep 0.02; done
+            result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
         *'"method":"session/prompt"'*)
             if [ ! -f "$dir/quiet" ]; then
                 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"review","update":{"sessionUpdate":"tool_call","toolCallId":"command","kind":"execute","title":"Write","status":"in_progress"}}}'
@@ -114,6 +122,13 @@ done
 
     /// A task of `folder` (the project itself without one).
     async fn start_in(&self, folder: Option<&Path>) -> String {
+        let id = self.begin_in(folder).await;
+        until(|| self.tmp.path().join("started").exists()).await;
+        id
+    }
+
+    /// Sends a task's first message without waiting for the agent to get it.
+    async fn begin_in(&self, folder: Option<&Path>) -> String {
         let _ = fs::remove_file(self.tmp.path().join("started"));
         let _ = fs::remove_file(self.tmp.path().join("finish"));
         self.host.trust.decide(&self.root, true, false).unwrap();
@@ -134,7 +149,6 @@ done
         )
         .await
         .unwrap();
-        until(|| self.tmp.path().join("started").exists()).await;
         task.id
     }
 
@@ -1923,5 +1937,147 @@ async fn agent_review_a_buffer_closed_without_saving_leaves_nothing_in_the_queue
         assert_eq!(shown.text, "one\nnew\n", "mid-turn: {mid_turn}");
         assert!(undo_listed(&f).await, "mid-turn: {mid_turn}");
         assert_eq!(read(&path), "one\nold\n", "mid-turn: {mid_turn}");
+    }
+}
+
+/// Starts a turn and lets `meanwhile` run after its checkpoint was taken, before the prompt.
+async fn between_checkpoint_and_prompt<F: Future<Output = ()>>(f: &Fixture, meanwhile: impl FnOnce() -> F) -> String {
+    let hold = f.tmp.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    let id = f.begin_in(None).await;
+    // Nothing tells when the checkpoint is done; the session waits for `hold` long enough.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    meanwhile().await;
+    fs::remove_file(hold).unwrap();
+    until(|| f.tmp.path().join("started").exists()).await;
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_gap_before_the_prompt_is_the_users() {
+    for case in ["save", "autosave", "another program", "closed unsaved", "new file"] {
+        let (f, path) = committed(b"one\nold\n");
+        if case == "new file" {
+            fs::remove_file(&path).unwrap();
+            git(&f.root, &["commit", "-qam", "gone"]);
+        }
+        let id = between_checkpoint_and_prompt(&f, || async {
+            let project = f.host.project("main").unwrap();
+            let docs = project.documents.clone();
+            // Undo from the queue cannot run here: the task counts as working already.
+            assert!(agent_review_undo_files(&f.host, "main", Vec::new()).await.is_err(), "{case}");
+            match case {
+                "save" | "autosave" | "closed unsaved" => {
+                    let doc = docs.open(&path).unwrap();
+                    let change = TextChange { from: 0, to: 0, insert: "mine\n".into() };
+                    docs.edit(doc.id, doc.version, ChangeSet { changes: vec![change] }).unwrap();
+                    match case {
+                        "save" => doc_save(&f.host, "main", doc.id).await.unwrap(),
+                        "autosave" => assert!(doc_autosave(&f.host, "main", doc.id).await.unwrap()),
+                        _ => {}
+                    }
+                    docs.close(doc.id);
+                }
+                "another program" | "new file" => fs::write(&path, "mine\none\nold\n").unwrap(),
+                _ => unreachable!(),
+            }
+        })
+        .await;
+        let before = fs::read_to_string(&path).unwrap();
+        let after = before.replace("old", "new");
+        assert_ne!(before, after, "{case}");
+        fs::write(&path, &after).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        f.finish(&id).await;
+        assert!(undo_listed(&f).await, "{case}: Undo refused");
+        assert_eq!(read(&path), before, "{case}");
+    }
+}
+
+/// A committed UTF-8 file under a configured Latin-1.
+fn latin1_project(text: &[u8], how: &str) -> (Fixture, PathBuf) {
+    let f = Fixture::new();
+    if how == "editorconfig" {
+        f.write(".editorconfig", "root = true\n[*]\ncharset = latin1\n");
+    } else {
+        let value = "windows-1252".into();
+        f.host.global_settings.set(SettingsScope::Global, "editor.encodings.project", value).unwrap();
+    }
+    let path = f.root.join("a");
+    fs::write(&path, text).unwrap();
+    f.commit();
+    (f, path)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_encoding_compares_what_the_document_would_save() {
+    for how in ["editorconfig", "project setting"] {
+        for listed in [true, false] {
+            let case = format!("{how}, listed: {listed}");
+            let before = "one\ncaf\u{e9}\n".as_bytes();
+            let (f, path) = latin1_project(before, how);
+            steps(&f, &path, &[(b"one\ncafe\n", 1)]).await;
+            if listed {
+                assert!(!undo_listed(&f).await, "{case}");
+            } else {
+                let answer = agent_review_hunks(&f.host, "main", path.clone()).await.unwrap();
+                assert!(!answer.exact, "{case}");
+            }
+            assert_eq!(fs::read(&path).unwrap(), b"one\ncafe\n", "{case}");
+        }
+        // What the configured encoding writes as it was still comes back.
+        for (before, new) in [(&b"one\nold\n"[..], &b"one\nnew\n"[..]), (b"caf\xe9\nold\n", b"caf\xe9\nnew\n")] {
+            let (f, path) = latin1_project(before, how);
+            steps(&f, &path, &[(new, 1)]).await;
+            assert!(undo_listed(&f).await, "{how}: {before:?}");
+            assert_eq!(fs::read(&path).unwrap(), before, "{how}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_taken_back_with_the_option_off() {
+    let (f, path) = committed(b"one\nold\n");
+    let made = f.root.join("made");
+    let id = f.start().await;
+    fs::write(&path, "one\nnew\n").unwrap();
+    fs::write(&made, "agent\n").unwrap();
+    f.notify(&[path.clone(), made.clone()]);
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 2);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    settings_set(&f.host, "main", SettingsScope::Global, "agents.reviewEdits".into(), "false".into()).await.unwrap();
+    assert!(agent_review_files(&f.host, "main").await.unwrap().is_empty());
+    // The notification's Undo.
+    let project = f.host.project("main").unwrap();
+    project.documents.undo_workspace_edit(1).unwrap();
+    project.agents.notify_fs_changes(&[path.clone(), made.clone()], false);
+    until(|| project.agents.review_files().len() == 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_undo_compares_the_line_endings_the_document_would_write() {
+    let config = "root = true\n[*]\nend_of_line = crlf\n";
+    for (before, new, conforms) in [
+        (&b"one\nold\nlast\n"[..], &b"one\nnew\nlast\n"[..], false),
+        (b"one\r\nold\r\nlast\r\n", b"one\r\nnew\r\nlast\r\n", true),
+    ] {
+        for listed in [true, false] {
+            let case = format!("conforms: {conforms}, listed: {listed}");
+            let f = Fixture::new();
+            f.write(".editorconfig", config);
+            let path = f.root.join("a");
+            fs::write(&path, before).unwrap();
+            f.commit();
+            steps(&f, &path, &[(new, 1)]).await;
+            if listed {
+                assert_eq!(undo_listed(&f).await, conforms, "{case}");
+                assert_eq!(fs::read(&path).unwrap(), if conforms { before } else { new }, "{case}");
+            } else {
+                // What the editor asks before it undoes a hunk.
+                let answer = agent_review_hunks(&f.host, "main", path.clone()).await.unwrap();
+                assert_eq!(answer.exact, conforms, "{case}");
+            }
+        }
     }
 }

@@ -59,10 +59,6 @@ fn touches(edit: &LineHunk, start: usize, len: usize) -> bool {
 }
 
 impl Memory {
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
     pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.files.keys()
     }
@@ -343,9 +339,10 @@ mod tests {
     }
 
     #[test]
-    fn documents_stay_observed_while_something_can_come_back() {
+    fn a_file_something_can_come_back_to_is_remembered_without_keeping_the_queue_active() {
         let mut state = pending(BASE, EDITED);
         user(&mut state, EDITED, BASE);
-        assert!(state.active());
+        assert!(!state.active());
+        assert_eq!(state.removed.paths().count(), 1);
     }
 }

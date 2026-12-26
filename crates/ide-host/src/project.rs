@@ -1431,6 +1431,8 @@ impl Host {
             }
             paths.into_iter().map(|path| ide_core::canonicalize(&path).unwrap_or(path)).collect()
         });
+        let review_docs = Arc::downgrade(&documents);
+        agents.set_review_encoder(move |path, text| review_docs.upgrade()?.bytes_as_saved(path, text));
         let _ = agents_weak.set(Arc::downgrade(&agents));
         agents.set_fs_watcher_attached(watcher.polling().is_none() && watcher.unwatched_reason().is_none());
         let db_sources_watch = db_sources_watch(&db, &sink, &self.runtime);
@@ -4523,8 +4525,8 @@ impl DocumentObserver for ReviewObserver {
         }
     }
 
-    fn observes_text(&self) -> bool {
-        self.0.upgrade().is_some_and(|a| a.observing_review())
+    fn observes_text(&self, path: &Path) -> bool {
+        self.0.upgrade().is_some_and(|a| a.watches_review(path))
     }
 
     fn text_changed(&self, path: &Path, origin: ide_workspace::documents::EditOrigin, before: &str, after: &str) {

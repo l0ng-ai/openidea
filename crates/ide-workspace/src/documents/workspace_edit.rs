@@ -763,28 +763,36 @@ impl Documents {
                     if fs::symlink_metadata(path)?.file_type().is_symlink() {
                         return Err(IdeError::invalid("cannot edit a symbolic link introduced by a workspace edit"));
                     }
-                    let info = self.open(path)?;
+                    // A registered document is edited as it is, its references left alone: one
+                    // kept for a disconnected client has none, and closing would drop it.
+                    let held = self.by_path(path);
+                    let id = match held {
+                        Some(id) => id,
+                        None => self.open(path)?.id,
+                    };
                     let result: IdeResult<()> = (|| {
                         // In-place rename restores its temporary typing before the
                         // server request. A dirty flag alone can therefore describe
                         // a buffer whose encoded bytes already match the saved file.
-                        let unsaved = self.with_doc(info.id, |state| Ok(state.dirty && differs_from_disk(state)?))?;
+                        let unsaved = self.with_doc(id, |state| Ok(state.dirty && differs_from_disk(state)?))?;
                         let origin = if by_agent { super::EditOrigin::AgentTool } else { super::EditOrigin::Ide };
-                        self.apply_edits_from(info.id, edits, origin)?;
+                        self.apply_edits_from(id, edits, origin)?;
                         // Do not save unrelated unsaved work as a side effect of a refactoring.
                         if !unsaved {
-                            let bytes = self.with_doc(info.id, |state| self.write(info.id, state))?;
+                            let bytes = self.with_doc(id, |state| self.write(id, state))?;
                             if let (Some(bytes), Some(file)) = (bytes, file_identity(path)) {
                                 written.insert(file, blake3::hash(&bytes));
                             }
                         } else {
-                            self.with_doc(info.id, |state| {
+                            self.with_doc(id, |state| {
                                 ide_vfs::encode(&state.doc.text_for_save(), &state.encoding, state.has_bom).map(|_| ())
                             })?;
                         }
                         Ok(())
                     })();
-                    self.close(info.id);
+                    if held.is_none() {
+                        self.close(id);
+                    }
                     result?;
                 }
                 FileEdit::Create { path, overwrite } => {
@@ -1909,7 +1917,7 @@ mod tests {
         struct Changes(Mutex<Vec<(PathBuf, EditOrigin, String, String)>>);
 
         impl DocumentObserver for Changes {
-            fn observes_text(&self) -> bool {
+            fn observes_text(&self, _: &Path) -> bool {
                 true
             }
 
