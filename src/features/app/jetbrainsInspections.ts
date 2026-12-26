@@ -88,8 +88,12 @@ function parseTool(tool: Element, out: Record<string, InspectionOverride>, unmap
   if (!name) return false;
   for (const scope of Array.from(tool.children).filter((c) => c.tagName === "scope"))
     unmapped.add(`${name} (${attr(scope, "name") ?? "scope"})`);
-  // With scopes, `enabled_by_default` is "everywhere else"; without, it equals `enabled`.
-  const on = attr(tool, "enabled_by_default") ?? attr(tool, "enabled");
+  // With scopes, `enabled_by_default` is "everywhere else"; without, `enabled` is the state in
+  // the profile (an inspection off by default can be enabled there, leaving `enabled_by_default` false).
+  const hasScopes = Array.from(tool.children).some((c) => c.tagName === "scope");
+  const on = hasScopes
+    ? (attr(tool, "enabled_by_default") ?? attr(tool, "enabled"))
+    : (attr(tool, "enabled") ?? attr(tool, "enabled_by_default"));
   const enabled = on === undefined ? undefined : on === "true";
   const level = attr(tool, "level");
   const severity = LEVELS[level ?? ""];
