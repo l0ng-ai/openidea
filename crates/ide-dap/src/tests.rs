@@ -1015,10 +1015,55 @@ mod local_debuggee {
         }
         assert_eq!(manager.debuggee_pid(id).unwrap(), Some(PID));
         assert_eq!(manager.local_debuggee_pid(id).unwrap(), expected);
+        assert_eq!(manager.local_debuggee_ownership(id).unwrap().is_some(), expected.is_some());
     }
 
     fn adapter_script() -> Script {
         Script { debuggee_pid: Some(PID), ..Script::default() }
+    }
+
+    mod ownership {
+        use super::*;
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_debuggee_tree_excludes_the_adapter() {
+            use ide_workspace::memory::{ProcEntry, ProcessTable};
+
+            let h = harness(Script::default());
+            let id = h.start(config()).await.unwrap();
+            assert_eq!(h.manager.local_debuggee_ownership(id).unwrap(), None);
+            h.manager.session(id).unwrap().record_process(&json!({"systemProcessId": 11, "isLocalProcess": true}));
+            let owner = h.manager.local_debuggee_ownership(id).unwrap().unwrap();
+            let table = ProcessTable::from_entries([
+                ProcEntry { pid: 10, ppid: 1, name: "adapter".into() },
+                ProcEntry { pid: 11, ppid: 10, name: "program".into() },
+                ProcEntry { pid: 12, ppid: 11, name: "child".into() },
+            ]);
+            assert_eq!(table.owned_tree(&owner), [11, 12]);
+        }
+
+        #[tokio::test]
+        async fn a_remote_debuggee_has_no_ownership() {
+            let h = harness(adapter_script());
+            let extra_json = Some(json!({"debugServer": "10.0.0.5:4711"}).to_string());
+            let id = h.start(LaunchConfig { extra_json, ..config() }).await.unwrap();
+            check(&h.manager, id, None).await;
+            assert_eq!(h.manager.local_debuggee_ownership(id).unwrap(), None);
+        }
+
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn an_elevated_session_owns_its_debuggee_alone() {
+            let h = harness(adapter_script());
+            let id = h.start(config()).await.unwrap();
+            check(&h.manager, id, Some(PID)).await;
+            assert!(h.manager.session(id).unwrap().job.lock().is_none());
+            assert_eq!(
+                h.manager.local_debuggee_ownership(id).unwrap(),
+                Some(ide_core::process::Ownership::Root { root: PID })
+            );
+        }
     }
 
     #[tokio::test]

@@ -44,6 +44,7 @@ pub use console::SessionConsole;
 pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
 pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
+use ide_core::process::Ownership;
 use ide_core::{DebugSessionId, IdeError, IdeResult, RunId, SharedSink};
 use ide_language::LanguageRegistry;
 pub use js_cdp::JsResponseRule;
@@ -3036,6 +3037,20 @@ impl DebugManager {
             session = ancestor;
         }
         Ok(u32::try_from(pid).ok())
+    }
+
+    /// The local debuggee's subtree, excluding the adapter and its other children.
+    pub fn local_debuggee_ownership(&self, s: DebugSessionId) -> IdeResult<Option<Ownership>> {
+        let Some(root) = self.local_debuggee_pid(s)? else { return Ok(None) };
+        #[cfg(windows)]
+        if let Some(job) = self.session(s)?.job.lock().as_ref() {
+            let (members, partial) = job.process_ids();
+            return Ok(Some(Ownership::JobSubtree { root, members, partial }));
+        }
+        #[cfg(unix)]
+        return Ok(Some(Ownership::Tree { root }));
+        #[cfg(not(unix))]
+        Ok(Some(Ownership::Root { root }))
     }
 
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK

@@ -6,6 +6,7 @@ use crate::launchers::{RunLaunch, pick_launch};
 use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
+use ide_core::process::Ownership;
 use ide_core::pty::native_pty_system;
 use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
@@ -1419,6 +1420,20 @@ impl ProcessManager {
         entry.process.lock().pid
     }
 
+    /// Processes owned by the current run, including after a build hands off to its program.
+    pub fn ownership(&self, id: RunId) -> Option<Ownership> {
+        let root = self.pid(id)?;
+        #[cfg(windows)]
+        if let Some(job) = &self.entry(id).ok()?.job {
+            let (members, partial) = job.process_ids();
+            return Some(Ownership::Job { root, members, partial });
+        }
+        #[cfg(unix)]
+        return Some(Ownership::Tree { root });
+        #[cfg(not(unix))]
+        Some(Ownership::Root { root })
+    }
+
     /// Read the PID and launch together, including after a build hands off to its program.
     pub fn measured(&self, id: RunId) -> Option<(u32, Arc<RunLaunch>)> {
         let entry = self.entry(id).ok()?;
@@ -2487,6 +2502,68 @@ mod tests {
     #[cfg(unix)]
     fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
         std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
+    #[test]
+    fn ownership_follows_the_go_build_then_run_swap() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        pm.register(entry.clone());
+        let build = pm.ownership(entry.id);
+        entry.process.lock().pid = Some(8);
+        let run = pm.ownership(entry.id);
+        entry.exited.store(true, Ordering::Release);
+        #[cfg(unix)]
+        let expected = |root| Ownership::Tree { root };
+        #[cfg(not(unix))]
+        let expected = |root| Ownership::Root { root };
+        assert_eq!(build, Some(expected(7)));
+        assert_eq!(run, Some(expected(8)));
+    }
+
+    #[test]
+    fn ownership_is_none_after_exit() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        entry.exited.store(true, Ordering::Release);
+        pm.register(entry.clone());
+        assert_eq!(pm.ownership(entry.id), None);
+        assert_eq!(pm.ownership(RunId::next()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ownership_of_a_shell_line_lists_both_children() {
+        let _guard = KILL_TRACE_LOCK.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::import::config("test", "shell", "sleep 30 & sleep 30; wait".into(), vec![], None);
+        let pm = ProcessManager::new();
+        let info = pm.start(dir.path(), &config, &StartOptions::default(), Arc::new(|_| {}), Box::new(|_| {})).unwrap();
+        let root = info.pid.unwrap();
+        let owner = pm.ownership(info.id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let table = ide_workspace::memory::ProcessTable::snapshot();
+            let children = table.children(root);
+            if children.len() == 2 {
+                assert_eq!(table.owned_tree(&owner), [root, children[0], children[1]]);
+                break;
+            }
+            assert!(Instant::now() < deadline, "shell children: {children:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_elevated_run_owns_its_root_alone() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        assert!(entry.job.is_none());
+        pm.register(entry.clone());
+        let owner = pm.ownership(entry.id);
+        entry.exited.store(true, Ordering::Release);
+        assert_eq!(owner, Some(Ownership::Root { root: 7 }));
     }
 
     #[test]
