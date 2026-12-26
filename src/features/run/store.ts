@@ -1509,11 +1509,15 @@ async function startRunIn(
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
+  const showWindow = (focus: boolean) => {
+    if (!check && servicesRevealer?.(config, focus)) return;
+    toolWindowService().show("run", focus);
+  };
   try {
     if (options.show !== false && config.focusToolWindow) {
-      toolWindowService().show("run", true);
+      showWindow(true);
     } else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart) {
-      toolWindowService().show("run");
+      showWindow(false);
     }
   } catch {
     /* no workbench (tests) */
@@ -1733,6 +1737,19 @@ async function startRunIn(
       });
   }
   return getSession(sessionId) ?? null;
+}
+
+/**
+ * Shows a started configuration in the Services tool window when it lists it, as IDEA's
+ * Run Dashboard does; returns false to leave it to the Run tool window.
+ */
+let servicesRevealer: ((config: RunConfig, focus: boolean) => boolean) | null = null;
+
+export function setServicesRevealer(reveal: (config: RunConfig, focus: boolean) => boolean): () => void {
+  servicesRevealer = reveal;
+  return () => {
+    if (servicesRevealer === reveal) servicesRevealer = null;
+  };
 }
 
 /** "Show console when a message is printed to stdout / stderr". */

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { GroupImperativeHandle, Layout } from "react-resizable-panels";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
@@ -122,6 +122,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
+  // The Run and Services windows can both show one session; a group id shared by both moves the other one.
+  const panelId = useId();
   const [follow, setFollow] = useState(true);
   // Settings › Console › Use soft wraps is shared by every run tab, so the toolbar toggle
   // writes it instead of keeping a per-tab override that a tab switch would drop.
@@ -558,7 +560,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
         {rt.tests ? (
           <SplitGroup
             orientation={testOrientation}
-            id={`run-tests-${session.id}`}
+            id={`run-tests-${session.id}-${panelId}`}
             className={styles.testSplit}
             groupRef={testSplit}
             defaultLayout={TEST_SPLIT_DEFAULTS[testOrientation]}

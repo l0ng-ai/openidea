@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { executeAction, executeActionOrThrow, registerActions, type Action } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, registerActions, type Action } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -249,6 +249,19 @@ function hideConfig(kind: string, id: string) {
   const hidden = currentHidden();
   if ((hidden[kind] ?? []).includes(id)) return;
   saveHidden({ ...hidden, [kind]: [...(hidden[kind] ?? []), id] });
+}
+
+/** Whether the Services window lists a configuration: its type is added there and it wasn't removed from it. */
+export function listedInServices(config: RunConfig): boolean {
+  return currentTypes().includes(config.kind) && !(currentHidden()[config.kind] ?? []).includes(config.id);
+}
+
+/** A started configuration the Services window lists: selects its node there instead of opening Run. */
+export function revealInServices(config: RunConfig, focus: boolean): boolean {
+  if (!listedInServices(config) || !getAction("services.selectItem")) return false;
+  const expandKeys = [TYPE_PREFIX + config.kind, ...(config.folder ? [folderKey(config.kind, config.folder)] : [])];
+  void executeAction("services.selectItem", { key: CONFIG_PREFIX + config.id, expandKeys, focus });
+  return true;
 }
 
 /** "Add Service" on a type group: pick which of the kind's configurations show. */
