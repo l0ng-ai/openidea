@@ -1,9 +1,11 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
 import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
 import { activate } from "./index";
+import { useTabs } from "@/editor/core/controller";
+import { initialTabsState, openTab, setActivePane, splitPane } from "@/editor/core/model/tabs";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
 import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
@@ -11,9 +13,16 @@ import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
-import { provideEditorService, type EditorService } from "@/workbench/contributions";
+import {
+  EditorTabIdProvider,
+  notifications,
+  provideEditorService,
+  provideNotificationService,
+  type EditorService,
+} from "@/workbench/contributions";
 import { exportData } from "./export";
 import { ALL_ROWS_CHUNK } from "./resultView";
+import { useDatabase } from "./store";
 
 const backend = vi.hoisted(() => ({
   driver: "clickhouse" as DbDriver,
@@ -1373,9 +1382,9 @@ describe("All rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     await vi.waitFor(() => expect(allCalls).toBe(1));
-    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
-    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Running Statements" })));
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
     expect(backend.releaseCursor).toHaveBeenCalledWith(allLoad);
     expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
@@ -1424,9 +1433,9 @@ describe("All rows", () => {
       render(<TableEditor input={input} />);
     });
     await vi.waitFor(() => expect(pendingAll).toHaveLength(2));
-    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
-    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Running Statements" })));
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeDisabled();
     expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
     expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
@@ -1483,8 +1492,8 @@ describe("All rows", () => {
     if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
     await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
     await vi.waitFor(() => expect(pendingFilter).not.toBeNull());
-    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Running Statements" })));
     expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue("");
     expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
     expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
@@ -1494,8 +1503,8 @@ describe("All rows", () => {
     fireEvent.change(order, { target: { value: "name" } });
     if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(order, { key: "Escape" });
     await act(async () => fireEvent.keyDown(order, { key: "Enter" }));
-    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible());
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Running Statements" })));
     expect(screen.getByRole("textbox", { name: "ORDER BY" })).toHaveValue("");
     expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
     expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
@@ -1548,7 +1557,7 @@ describe("All rows", () => {
     expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
     expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeDisabled();
   });
 
   it("disables editing, submit, revert and reload after the first chunk while All is still loading", async () => {
@@ -1594,7 +1603,7 @@ describe("All rows", () => {
       fireEvent.click(screen.getByRole("button", { name: "Page size" }));
       await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
       expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
-      expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Revert" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
@@ -1741,7 +1750,7 @@ describe("All rows", () => {
     backend.cancel.mockClear();
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     await vi.waitFor(() => expect(pendingFirst).not.toBeNull());
-    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeEnabled();
     await act(async () => {
       rendered.unmount();
     });
@@ -1800,5 +1809,202 @@ describe("All rows", () => {
       pendingSecond!.resolve({ status: "ok", data: tablePage([["2", "Stale"]], false, 1) });
     });
     expect(backend.page.mock.calls.filter((call) => call[7] === ALL_ROWS_CHUNK)).toHaveLength(2);
+  });
+});
+
+describe("cancel running statements", () => {
+  const input = tableInput("source", "public", "users");
+  const CANCEL = "db.cancelRunningStatements";
+  const stop = vi.fn();
+  const disconnect = vi.fn();
+  const notify = vi.fn();
+  const previousNotifications = notifications();
+  let teardown: Array<() => void> = [];
+  const button = (name: string) => screen.getByRole("button", { name });
+  const enabled = () => isActionEnabled(getAction(CANCEL)!);
+  let tabId = "";
+  const editor = (tab: string) => (
+    <EditorTabIdProvider value={tab}>
+      <TableEditor input={input} />
+    </EditorTabIdProvider>
+  );
+  const open = () => act(async () => void render(editor(tabId)));
+  const pressStop = () =>
+    act(async () => void fireEvent.keyDown(document.body, { key: "F2", code: "F2", metaKey: true }));
+  const filter = async (text: string) => {
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: text } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+  };
+  const cancelled = { status: "error", error: { kind: "cancelled", message: "Cancelled", data: null } };
+  const held = new Map<number, (answer: unknown) => void>();
+  /** The next page request stays open until it is cancelled, as in the backend; returns its request id. */
+  const holdNextPage = () => {
+    let request: number | undefined;
+    backend.page.mockImplementationOnce((id: number) => {
+      request = id;
+      return new Promise((resolve) => held.set(id, resolve));
+    });
+    return () => request;
+  };
+
+  beforeEach(() => {
+    backend.driver = "postgres";
+    backend.cancel.mockReset().mockImplementation(async (id: number) => {
+      held.get(id)?.(cancelled);
+      return { status: "ok", data: null };
+    });
+    for (const spy of [stop, disconnect, notify]) spy.mockClear();
+    const tabs = initialTabsState();
+    const opened = openTab(tabs, tabs.activePane, input);
+    tabId = opened.tabId;
+    useTabs.setState(opened.state, true);
+    provideNotificationService({ notify });
+    teardown = [
+      activate(),
+      registerAction({ id: "run.stop", title: "Stop", when: "projectOpen", run: stop }),
+      installKeyboardDispatcher(),
+    ];
+    // The registered Deactivate with its own conditions; only what it does is replaced.
+    teardown.push(registerAction({ ...getAction("db.disconnect")!, run: disconnect }));
+    setContext("projectOpen", true);
+    setContext("editorAreaFocus", true);
+  });
+  afterEach(() => {
+    teardown.reverse().forEach((off) => off());
+    provideEditorService(undefined);
+    provideNotificationService(previousNotifications);
+    for (const key of ["projectOpen", "editorAreaFocus", "databaseViewFocus"]) clearContext(key);
+    useDatabase.setState({ running: {} });
+    useTabs.setState(initialTabsState(), true);
+  });
+
+  it("cancels a filter's page load with Stop's shortcut and shows the earlier rows again", async () => {
+    await open();
+    await screen.findByRole("gridcell", { name: "Ann" });
+    expect(button("Cancel Running Statements")).toBeDisabled();
+    expect(enabled()).toBe(false);
+
+    const request = holdNextPage();
+    await filter("id > 1");
+    expect(button("Cancel Running Statements")).toBeEnabled();
+    expect(enabled()).toBe(true);
+    await pressStop();
+
+    expect(backend.cancel.mock.calls).toEqual([[request()]]);
+    expect(stop).toHaveBeenCalledTimes(0);
+    expect(notify).toHaveBeenCalledTimes(0);
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue("");
+    expect(button("Cancel Running Statements")).toBeDisabled();
+    expect(enabled()).toBe(false);
+  });
+
+  it("leaves the shortcut to Stop and Deactivate where they had it", async () => {
+    await open();
+    await screen.findByRole("gridcell", { name: "Ann" });
+    // In the table with nothing running.
+    await pressStop();
+    expect([stop.mock.calls.length, disconnect.mock.calls.length]).toEqual([1, 0]);
+
+    // Outside the editor while the table loads: any other part of the window, then the Database tree.
+    holdNextPage();
+    await act(async () => fireEvent.click(button("Reload Page")));
+    setContext("editorAreaFocus", false);
+    await pressStop();
+    expect([stop.mock.calls.length, disconnect.mock.calls.length]).toEqual([2, 0]);
+    setContext("databaseViewFocus", true);
+    await pressStop();
+    expect([stop.mock.calls.length, disconnect.mock.calls.length]).toEqual([2, 1]);
+    expect(backend.cancel).toHaveBeenCalledTimes(0);
+  });
+
+  it("cancels the statements of the console in front, or of the one its toolbar names", async () => {
+    provideEditorService({
+      activeInput: () => ({ kind: "file", key: "front.sql", path: "front.sql" }),
+    } as unknown as EditorService);
+    useDatabase.setState({ running: { "front.sql": 71, "split.sql": 72 } });
+    await pressStop();
+    await act(async () => void executeAction(CANCEL, "split.sql"));
+    expect(backend.cancel.mock.calls).toEqual([[71], [72]]);
+    expect(stop).toHaveBeenCalledTimes(0);
+
+    useDatabase.setState({ running: {} });
+    expect(enabled()).toBe(false);
+  });
+
+  it("cancels only the load of its own split, and leaves the shortcut to Stop in an idle one", async () => {
+    const left = useTabs.getState().activePane;
+    const split = splitPane(useTabs.getState(), left, "row");
+    await act(async () => void render(<div data-testid="left">{editor(tabId)}</div>));
+    await act(
+      async () => void render(<div data-testid="right">{editor(split.state.panes[split.paneId]!.active!)}</div>),
+    );
+    const inSplit = (side: string, name: string) => within(screen.getByTestId(side)).getByRole("button", { name });
+    const leftLoad = holdNextPage();
+    await act(async () => fireEvent.click(inSplit("left", "Reload Page")));
+
+    useTabs.setState(split.state, true);
+    await pressStop();
+    expect([stop.mock.calls.length, backend.cancel.mock.calls.length]).toEqual([1, 0]);
+
+    const rightLoad = holdNextPage();
+    await act(async () => fireEvent.click(inSplit("right", "Reload Page")));
+    await act(async () => fireEvent.click(inSplit("right", "Cancel Running Statements")));
+    expect(backend.cancel.mock.calls).toEqual([[rightLoad()]]);
+    expect(inSplit("left", "Cancel Running Statements")).toBeEnabled();
+
+    useTabs.setState(setActivePane(split.state, left), true);
+    await pressStop();
+    expect(backend.cancel.mock.calls).toEqual([[rightLoad()], [leftLoad()]]);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the earlier rows and the typed filter when something else cancels a reload", async () => {
+    await open();
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "name = 'draft'" } });
+    // Deactivate and Refresh end a load this way.
+    backend.page.mockResolvedValueOnce(cancelled);
+    await act(async () => fireEvent.click(button("Reload Page")));
+    expect(button("Reload Page")).toBeEnabled();
+    expect(button("Cancel Running Statements")).toBeDisabled();
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(where).toHaveValue("name = 'draft'");
+  });
+
+  it("says a table's first load was cancelled and loads it on Reload Page", async () => {
+    holdNextPage();
+    await open();
+    expect(screen.getByText("Loading…")).toBeVisible();
+    await pressStop();
+    expect(screen.getByText("Cancelled")).toBeVisible();
+    await act(async () => fireEvent.click(button("Reload Page")));
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+  });
+
+  it("does not offer submitted edits again after the reload that follows them is cancelled or fails", async () => {
+    backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+    await open();
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(button("Add Row"));
+    holdNextPage();
+    await act(async () => fireEvent.click(button("Submit")));
+    await pressStop();
+    expect(button("Submit")).toBeDisabled();
+    expect(button("Cancel Running Statements")).toBeDisabled();
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+
+    fireEvent.click(button("Add Row"));
+    backend.page.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "database", message: "connection lost", data: null },
+    });
+    await act(async () => fireEvent.click(button("Submit")));
+    expect(screen.getByText("connection lost")).toBeVisible();
+    expect(button("Submit")).toBeDisabled();
+    expect(backend.applyEdits).toHaveBeenCalledTimes(2);
   });
 });

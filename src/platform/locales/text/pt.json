@@ -345,7 +345,7 @@
   "Calls on the current line": "Chamadas na linha atual",
   "Cancel": "Cancelar",
   "Cancel Exclusion": "Cancelar exclusão",
-  "Cancel Running Statement": "Cancelar instrução em execução",
+  "Cancel Running Statements": "Cancelar instruções em execução",
   "Cannot add a field watchpoint": "Não é possível adicionar um ponto de inspeção de campo",
   "Cannot annotate": "Não é possível anotar",
   "Cannot change line separators": "Não é possível alterar separadores de linha",

@@ -1300,7 +1300,7 @@
   "Cancel": "Отмена",
   "Skipped": "Пропущено",
   "Cancel Exclusion": "Отменить исключение",
-  "Cancel Running Statement": "Отменить выполняемый оператор",
+  "Cancel Running Statements": "Отменить выполняемые операторы",
   "Cannot add a field watchpoint": "Не удалось добавить точку наблюдения за полем",
   "Cannot annotate": "Не удалось выполнить аннотирование",
   "Cannot change line separators": "Не удалось изменить разделители строк",

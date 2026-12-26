@@ -6,6 +6,7 @@
  */
 import { fileIconName, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
+import { useTabs } from "@/editor/core/controller";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
@@ -24,6 +25,7 @@ import { basename, useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
+  maybeEditorService,
   registerEditorDropHandler,
   registerEditorKind,
   registerFileEditorProvider,
@@ -48,7 +50,7 @@ import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
-import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
+import { TABLE_KIND, tableLoadCancel, tableTitle, type TableRef } from "./tableInput";
 import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
@@ -59,6 +61,7 @@ import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
 import { openTableData, registerDatabaseTreeActions } from "./treeActions";
 import {
   DB_TOOL_WINDOW,
+  cancelConsole,
   consoleSource,
   consoleDecorations,
   alternateRowColors,
@@ -181,6 +184,14 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
 function tableTarget({ arg, ctx }: ActionContext): TableCommandTarget {
   if (arg && typeof arg === "object" && "rows" in arg) return arg as TableCommandTarget;
   return { rows: activeCellGrid(ctx)?.selectedRows() ?? [], editor: null };
+}
+
+/** Cancels what the console `arg` (its toolbar passes the path) or the active editor tab runs; null when nothing does. */
+function runningStatements(arg: unknown): (() => void) | null {
+  const path = typeof arg === "string" ? arg : maybeEditorService()?.activeInput?.()?.path;
+  if (path !== undefined && path in useDatabase.getState().running) return () => cancelConsole(path);
+  const { panes, activePane } = useTabs.getState();
+  return tableLoadCancel(panes[activePane]?.active ?? "");
 }
 
 /** The Database window, on the stripe by default only while the project has data sources. */
@@ -698,6 +709,17 @@ export function activate(): () => void {
           if (handler?.enabled(rows)) handler.run(rows);
         },
       })),
+      {
+        id: "db.cancelRunningStatements",
+        title: "Cancel Running Statements",
+        category: "Tools",
+        icon: "stop",
+        keywords: ["query console", "table editor", "stop", "abort", "query"],
+        // Shares its shortcut with Stop, which keeps it everywhere else and while nothing runs here.
+        keyWhen: "editorAreaFocus",
+        enabled: ({ arg }) => !!runningStatements(arg),
+        run: ({ arg }) => runningStatements(arg)?.(),
+      },
       {
         id: "db.explainPlan",
         title: "Explain Plan",

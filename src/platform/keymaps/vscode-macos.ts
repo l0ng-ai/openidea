@@ -42,6 +42,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  "db.cancelRunningStatements": [],
   "navigate.relatedSymbol": [],
   // vscode-clangd's clangd.switchheadersource.
   "navigate.headerSource": ["Alt+O"],
