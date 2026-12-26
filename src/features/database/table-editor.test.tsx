@@ -11,6 +11,7 @@ import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
+import { recordHistory } from "./filterHistory";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { exportData } from "./export";
 import { ALL_ROWS_CHUNK } from "./resultView";
@@ -324,8 +325,7 @@ describe("table editor capabilities", () => {
       apply(where, "status = 'active'", 18);
       apply(where, "id > 100", 8);
 
-      const whereHistory = screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement;
-      expect(whereHistory.disabled).toBe(false);
+      const whereHistory = screen.getByRole("button", { name: "Filter History" });
       fireEvent.click(whereHistory);
       expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id > 100", "status = 'active'"]);
       fireEvent.click(screen.getByRole("option", { name: "id > 100" }));
@@ -340,9 +340,10 @@ describe("table editor capabilities", () => {
       fireEvent.click(whereHistory);
       fireEvent.click(screen.getAllByRole("button", { name: "Remove from History" })[0]!);
       expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["status = 'active'"]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      expect(document.activeElement!.textContent).toBe("status = 'active'");
       fireEvent.click(screen.getByRole("button", { name: "Clear History" }));
       expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
-      expect(whereHistory.disabled).toBe(true);
 
       apply(order, "id desc", 7);
       const orderHistory = screen.getByRole("button", { name: "Order by History" });
@@ -358,13 +359,87 @@ describe("table editor capabilities", () => {
         view = render(<TableEditor input={tableInput("source", "app", "users")} />);
       });
       await screen.findByRole("grid");
-      expect((screen.getByRole("button", { name: "Order by History" }) as HTMLButtonElement).disabled).toBe(false);
-      expect((screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Order by History" }));
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id desc"]);
+      fireEvent.click(screen.getByRole("button", { name: "Filter History" }));
+      expect(screen.getByRole("listbox", { name: "Filter History" }).textContent).toBe("No history");
       view.unmount();
       _resetTableViewStates();
     } finally {
       localStorage.removeItem("openidea.database.filterHistory");
     }
+  });
+
+  it.each([
+    ["WHERE", "WHERE filter", "Filter History"],
+    ["ORDER BY", "ORDER BY", "Order by History"],
+  ])("opens the empty history of %s from the icon at the start of the field (#14192)", async (text, field, history) => {
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "app", "users")} />);
+    });
+    await screen.findByRole("grid");
+    const input = screen.getByRole("textbox", { name: field });
+    // The only history button of the field: getByRole throws on a second one.
+    const opener = screen.getByRole("button", { name: history });
+    expect(opener.compareDocumentPosition(input)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.queryByRole("listbox", { name: history })).toBeNull();
+
+    fireEvent.click(opener);
+    expect(screen.getByRole("listbox", { name: history }).textContent).toBe("No history");
+    fireEvent.click(opener);
+    expect(screen.queryByRole("listbox", { name: history })).toBeNull();
+
+    // Going on to type in the field closes it.
+    fireEvent.click(opener);
+    act(() => input.focus());
+    expect(screen.queryByRole("listbox", { name: history })).toBeNull();
+
+    // The button comes first in the label, whose text still belongs to the input.
+    expect(screen.getByText(text).closest("label")!.control).toBe(input);
+  });
+
+  describe("with a filter history", () => {
+    const table = { id: "source", schema: "app", table: "users" };
+    beforeEach(async () => {
+      for (const entry of ["status = 'active'", "id > 100"]) recordHistory(table, "where", entry);
+      for (const entry of ["id desc", "name desc"]) recordHistory(table, "order", entry);
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+    });
+    afterEach(() => localStorage.removeItem("openidea.database.filterHistory"));
+
+    it.each([
+      ["WHERE filter", "Filter History", "id > 100", "id > 100", ["id > 100", []]],
+      ["ORDER BY", "Order by History", "name desc", "name DESC", [null, [{ column: "name", descending: true }]]],
+    ])("runs the entry picked from the icon of an empty %s on Enter", async (field, history, entry, shown, query) => {
+      const input = screen.getByRole<HTMLInputElement>("textbox", { name: field });
+      fireEvent.click(screen.getByRole("button", { name: history }));
+      fireEvent.click(screen.getByRole("option", { name: entry }));
+      await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      expect(document.activeElement).toBe(input);
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "Enter" });
+      });
+      expect(input.value).toBe(shown);
+      expect(backend.page.mock.calls.at(-1)!.slice(4, 6)).toEqual(query);
+    });
+
+    it("keeps the ORDER BY text being typed while its history has the focus", () => {
+      const order = screen.getByRole<HTMLInputElement>("textbox", { name: "ORDER BY" });
+      act(() => order.focus());
+      fireEvent.change(order, { target: { value: "name, id", selectionStart: 8 } });
+      fireEvent.keyDown(order, { key: "Escape" });
+      fireEvent.keyDown(order, { key: "ArrowDown" });
+      expect(document.activeElement!.textContent).toBe("name desc");
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(document.activeElement).toBe(order);
+      expect(order.value).toBe("name, id");
+    });
   });
 
   it("offers Submit and Revert to the keyboard while the grid has focus and edits are pending (#1549)", async () => {

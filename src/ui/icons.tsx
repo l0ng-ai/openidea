@@ -548,6 +548,8 @@ const ICONS = {
   "db-in-editor-results": "openidea/database/inEditorResults",
   "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
+  "db-sort-dropdown": "openidea/database/sortDropdown",
+  "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
