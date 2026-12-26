@@ -422,6 +422,10 @@ export const PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION = "builtin:python-decorat
 export const PYTHON_DEFAULT_ARGUMENT_PRODUCER = "python-default-argument";
 export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argument";
 
+/** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
+export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
+export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1055,6 +1059,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a function parameter whose default value is syntactically mutable: a list, dictionary or set literal, a list, dictionary or set comprehension, or an unshadowed list(), dict() or set() call without arguments. Immutable defaults such as (), numbers, strings, None, True, False, tuple() and frozenset(), custom mutable types and aliases such as MyList() or collections.defaultdict(), lambda parameters, calls with arguments, attribute calls, generator expressions, functions whose file binds or imports list, dict or set, and defaults containing comments or syntax errors are left alone. Alt+Enter replaces the parameter with name=None and inserts 'if name is None: name = <default value>' at the top of the function body, after a docstring and leading __init__() calls; an annotated parameter loses its annotation, a pass placeholder is replaced and a simple one-line suite is expanded. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DIVISION_BY_ZERO_INSPECTION,
+    suppressId: "PyDivisionByZero",
+    producer: PYTHON_DIVISION_BY_ZERO_PRODUCER,
+    name: "Division by zero",
+    group: "Python",
+    description:
+      "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
     defaultLevel: "warning",
   },
   {

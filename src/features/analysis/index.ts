@@ -26,6 +26,7 @@ import { installInspectionProfileSync, installInspectionReports, resetInspection
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
+import { pythonDivisionByZeroExtension } from "./pythonDivisionByZero";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -238,6 +239,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-default-argument",
       extensions: pythonDefaultArgumentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-division-by-zero",
+      extensions: pythonDivisionByZeroExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
