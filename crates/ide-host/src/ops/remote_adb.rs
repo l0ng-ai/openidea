@@ -16,8 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 
 /// Device source key of this computer's adb server (always enabled).
 pub const LOCAL_SOURCE: &str = "local";
@@ -189,7 +188,7 @@ impl AndroidLaunchGate {
 
 impl Drop for AndroidLaunchGate {
     fn drop(&mut self) {
-        let mut gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(list) = gates.get_mut(&self.key) {
             list.retain(|inner| !Arc::ptr_eq(inner, &self.inner));
             if list.is_empty() {
@@ -653,7 +652,7 @@ async fn run_deferred_debug(
             let serial_clean = serial.clone();
             let app_clean = app.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                ide_android::debug_stop_on(&adb_clean, &serial_clean, &app_clean, port);
+                let _ = ide_android::debug_stop_on(&adb_clean, &serial_clean, &app_clean, port);
             })
             .await;
         }

@@ -347,7 +347,7 @@ pub async fn android_debug_stop(
     state
         .host
         .remote_adb
-        .debug_stop(&state.host, project.as_ref(), sdk.as_deref(), &source, &serial, &application_id, port)
+        .debug_stop(&state.host, project.as_deref(), sdk.as_deref(), &source, &serial, &application_id, port)
         .await
 }
 
