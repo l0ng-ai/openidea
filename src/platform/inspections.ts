@@ -418,6 +418,10 @@ export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assi
 export const PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER = "python-decorator-outside-class";
 export const PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION = "builtin:python-decorator-outside-class";
 
+/** PyCharm's mutable default argument inspection (`features/analysis/pythonDefaultArgument.ts`). */
+export const PYTHON_DEFAULT_ARGUMENT_PRODUCER = "python-default-argument";
+export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argument";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1041,6 +1045,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a decorator written exactly as '@classmethod' or '@staticmethod' on a function outside any class, such as a module-level function, a function inside a module-level 'if', 'try' or 'with' block, or a function nested in another function or method. Methods in a class body, including inside class-level 'if' or 'try' blocks and nested classes, and decorators on classes are left alone. Only the exact decorator text is matched: '@classmethod()', '@builtins.classmethod', aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. Alt+Enter removes the decorator's line when the decorator is on a line of its own. This is a syntax-only check.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
+    suppressId: "PyDefaultArgument",
+    producer: PYTHON_DEFAULT_ARGUMENT_PRODUCER,
+    name: "The default argument is mutable",
+    group: "Python",
+    description:
+      "Reports a function parameter whose default value is syntactically mutable: a list, dictionary or set literal, a list, dictionary or set comprehension, or an unshadowed list(), dict() or set() call without arguments. Immutable defaults such as (), numbers, strings, None, True, False, tuple() and frozenset(), custom mutable types and aliases such as MyList() or collections.defaultdict(), lambda parameters, calls with arguments, attribute calls, generator expressions, functions whose file binds or imports list, dict or set, and defaults containing comments or syntax errors are left alone. Alt+Enter replaces the parameter with name=None and inserts 'if name is None: name = <default value>' at the top of the function body, after a docstring and leading __init__() calls; an annotated parameter loses its annotation, a pass placeholder is replaced and a simple one-line suite is expanded. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
   },
   {

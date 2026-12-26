@@ -55,7 +55,7 @@ interface Scope {
   kind: ScopeKind;
 }
 
-interface Binding {
+export interface Binding {
   name: string;
   from: number;
   to: number;
@@ -74,7 +74,7 @@ function firstDirect(node: SyntaxNode, name: string): SyntaxNode | null {
   return null;
 }
 
-function collectBindings(tree: Tree, doc: Text): Binding[] {
+export function collectBindings(tree: Tree, doc: Text): Binding[] {
   const bindings: Binding[] = [];
   const add = (scope: Scope, node: SyntaxNode, report: boolean) => {
     bindings.push({

@@ -25,6 +25,7 @@ import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
+import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -233,6 +234,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-decorator-outside-class",
       extensions: pythonDecoratorOutsideClassExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-default-argument",
+      extensions: pythonDefaultArgumentExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
