@@ -5796,7 +5796,7 @@ async fn snapshot_diagnostics_retries_when_the_server_withdraws_a_pull() {
         std::fs::write(&path, "clean disk\n").unwrap();
         let (mgr, request_path, language) = (h.mgr.clone(), path.clone(), h.lang.clone());
         let request = tokio::spawn(async move {
-            mgr.snapshot_diagnostics(&request_path, &language, "bad\n", &CancellationToken::new()).await
+            mgr.snapshot_diagnostics(&request_path, &language, "bad\n", false, &CancellationToken::new()).await
         });
 
         // The first request was withdrawn, and the retry is now in flight. Stop withdrawing.
@@ -5827,7 +5827,8 @@ async fn cancelling_a_withdrawn_snapshot_diagnostics_pull_stops_retries() {
     std::fs::write(&path, "clean disk\n").unwrap();
     let token = CancellationToken::new();
     let (mgr, language, cancel) = (h.mgr.clone(), h.lang.clone(), token.clone());
-    let request = tokio::spawn(async move { mgr.snapshot_diagnostics(&path, &language, "bad\n", &cancel).await });
+    let request =
+        tokio::spawn(async move { mgr.snapshot_diagnostics(&path, &language, "bad\n", false, &cancel).await });
     eventually(|| s.requested("textDocument/diagnostic").len() >= 2).await;
     token.cancel();
     assert_eq!(request.await.unwrap().unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
@@ -5849,10 +5850,12 @@ async fn snapshot_diagnostics_retries_are_bounded_when_the_server_stays_busy() {
     let path = h.root.join("a.mk");
     std::fs::write(&path, "clean disk\n").unwrap();
     let token = CancellationToken::new();
-    let result =
-        tokio::time::timeout(Duration::from_secs(5), h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", &token))
-            .await
-            .expect("a withdrawn diagnostic pull must not retry indefinitely");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &token),
+    )
+    .await
+    .expect("a withdrawn diagnostic pull must not retry indefinitely");
     assert!(result.is_err(), "a withdrawn response is not a clean report");
     assert!(s.requested("textDocument/diagnostic").len() >= 2);
     let opens = uris(&s.notified("textDocument/didOpen"));
@@ -5900,7 +5903,7 @@ async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems(
     };
     let language = LanguageId("mock".into());
     let cancel = Default::default();
-    let (result, shadow) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &language, "🙂bad\n", &cancel), send);
+    let (result, shadow) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &language, "🙂bad\n", false, &cancel), send);
     assert_ne!(shadow, live);
     let mut items = result.unwrap();
     items.sort_by(|a, b| a.message.cmp(&b.message));
@@ -5913,6 +5916,351 @@ async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems(
         event,
         IdeEvent::Diagnostics { items, .. } if !items.is_empty()
     )));
+}
+
+fn pull_caps() -> Value {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    caps
+}
+
+/// A server that sees the text twice, under the file's name and a copy's, reports declarations
+/// the file doesn't have twice: a snapshot the editor already shows is checked as that document.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_equal_to_the_open_document_is_checked_as_that_document() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "bad\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let uri = uri_of(&path);
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\r\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")), std::slice::from_ref(&uri));
+    assert!(s.notified("textDocument/didClose").is_empty());
+    assert!(uris(&s.requested("textDocument/diagnostic")).iter().all(|asked| *asked == uri));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_publishing_problems() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let path = h.root.join("a.mk");
+    let uri = uri_of(&path);
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", true, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")), std::slice::from_ref(&uri));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == std::slice::from_ref(&uri)).await;
+    assert_eq!(shown(&h, &path, "mock"), None);
+}
+
+/// What a server published is not known to be about the text it has now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_publishes_checks_a_copy_of_a_snapshot_equal_to_the_document() {
+    let h = harness(&[("push", incremental_caps())]);
+    let s = h.launcher.state("push");
+    let (_, path) = h.open("a.mk", "bad\n");
+    h.wait_status("push", ServerStatus::Ready).await;
+    h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_ne!(opened[1], uri_of(&path));
+}
+
+/// The answer is about the text at the time: an edit made meanwhile must not pass for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_is_checked_again_as_a_copy_when_the_document_changes_meanwhile() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let (doc, path) = h.open("a.mk", "bad\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    // The document's own first check is not the one to hold.
+    eventually(|| shown(&h, &path, "mock") == Some(vec!["bad".into()])).await;
+    let uri = uri_of(&path);
+    let gate = Arc::new(Gate::default());
+    let (held, live, answer) = (gate.clone(), uri.clone(), pull_responder());
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "textDocument/diagnostic" && params["textDocument"]["uri"] == live {
+            held.hold();
+        }
+        answer(s, method, params)
+    }));
+    let edit = async {
+        eventually(|| gate.entered()).await;
+        h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 3), "clean")], &|| unreachable!());
+        gate.open();
+    };
+    let cancel = Default::default();
+    let (items, ()) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &cancel), edit);
+    assert_eq!(items.unwrap().iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")).len(), 2, "the copy");
+}
+
+/// java-analyzer over the files on disk and the open ones: a class is reported in every file
+/// declaring it but the first, copies coming last, and `workspace/symbol` lists them all, with the
+/// fields (`int Name;`) of that name.
+fn java_duplicates(root: &Path) -> Responder {
+    let root = root.to_path_buf();
+    Arc::new(move |s, method, params| {
+        let mut files: Vec<(String, String)> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| (uri_of(&p), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        files.sort();
+        for (uri, text) in s.docs.lock().iter() {
+            match files.iter_mut().find(|(known, _)| known == uri) {
+                Some(file) => file.1 = text.clone(),
+                None => files.push((uri.clone(), text.clone())),
+            }
+        }
+        let classes = |text: &str| -> Vec<(usize, String)> {
+            let named = |(i, l): (usize, &str)| Some((i, l.strip_prefix("class ")?.split(' ').next()?.to_owned()));
+            text.lines().enumerate().filter_map(named).collect()
+        };
+        match method {
+            "workspace/symbol" => {
+                let named = |(uri, text): &(String, String)| {
+                    let query = params["query"].as_str().unwrap();
+                    let class = classes(text).iter().any(|(_, c)| c == query);
+                    (class || text.contains(&format!("int {query};"))).then(|| {
+                        json!({ "name": query, "kind": if class { 5 } else { 8 }, "containerName": "demo", "location": { "uri": uri, "range": {
+                            "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0} } } })
+                    })
+                };
+                Some(files.iter().filter_map(named).collect())
+            }
+            "textDocument/diagnostic" => {
+                let at = files.iter().position(|(uri, _)| params["textDocument"]["uri"] == *uri).unwrap();
+                let mut seen: Vec<String> =
+                    files[..at].iter().flat_map(|(_, text)| classes(text)).map(|(_, c)| c).collect();
+                let mut items = Vec::new();
+                for (line, class) in classes(&files[at].1) {
+                    if seen.contains(&class) {
+                        items.push(json!({ "range": {
+                            "start": {"line": line, "character": 6}, "end": {"line": line, "character": 6 + class.len()} },
+                            "severity": 1, "code": "duplicate-class", "message": format!("duplicate class: demo.{class}") }));
+                    }
+                    seen.push(class);
+                }
+                Some(json!({ "kind": "full", "items": items }))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// An open document whose file is gone still counts, and so does a file reached through a link.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_knows_deleted_open_files_and_linked_paths() {
+    let (two, staged) = ("class Two {}\n", "class Two { }\n");
+    let mut caps = pull_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    std::fs::create_dir(h.root.join("src")).unwrap();
+    std::fs::write(h.root.join("src/Two.java"), two).unwrap();
+    *h.launcher.state("java-analyzer").responder.lock() = Some(java_duplicates(&h.root.join("src")));
+    std::os::unix::fs::symlink(h.root.join("src"), h.root.join("link")).unwrap();
+    let check = async |path: &str| {
+        let path = h.root.join(path);
+        h.mgr.snapshot_diagnostics(&path, &h.lang, staged, false, &Default::default()).await.unwrap().len()
+    };
+    assert_eq!(check("src/Two.java").await, 0);
+    assert_eq!(check("link/Two.java").await, 0, "through a link");
+
+    let (_, other) = h.open("src/Z.java", two);
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    if other.exists() {
+        std::fs::remove_file(&other).unwrap();
+    }
+    assert_eq!(check("src/Two.java").await, 1, "open but deleted");
+}
+
+/// Such a server has the text the document was opened with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_takes_no_changes_checks_a_copy_of_the_edited_document() {
+    let mut caps = pull_caps();
+    caps["textDocumentSync"] = json!({ "openClose": true, "change": 0 });
+    let h = harness(&[("mock", caps)]);
+    *h.launcher.state("mock").responder.lock() = Some(pull_responder());
+    let (doc, path) = h.open("a.mk", "clean\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 5), "bad")], &|| unreachable!());
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.len(), 1);
+}
+
+/// One of the two answers failing must not hide what the other has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_keeps_the_findings_of_the_answer_that_did_not_fail() {
+    for own_fails in [true, false] {
+        let h = harness_for("java", "java", &[("java-analyzer", pull_caps())], &[]);
+        let s = h.launcher.state("java-analyzer");
+        *s.responder.lock() = Some(pull_responder());
+        let (_, path) = h.open("Two.java", "bad\n");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        eventually(|| shown(&h, &path, "java-analyzer") == Some(vec!["bad".into()])).await;
+        let (live, answer) = (uri_of(&path), pull_responder());
+        *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+            let fails = method == "textDocument/diagnostic" && (params["textDocument"]["uri"] == live) == own_fails;
+            if fails { Some(json!({ "items": "not a list" })) } else { answer(s, method, params) }
+        }));
+        let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+        assert_eq!(items.len(), 1, "own fails: {own_fails}");
+    }
+}
+
+/// A copy that could not be checked is a failed check when the file itself has nothing to show for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_fails_when_only_hints_are_known() {
+    for (severity, fails) in [(None, true), (Some(4), true), (Some(3), true), (Some(2), false), (Some(1), false)] {
+        let h = harness_for("java", "java", &[("java-analyzer", pull_caps())], &[]);
+        let (_, path) = h.open("Two.java", "class Two {}\n");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let live = uri_of(&path);
+        *h.launcher.state("java-analyzer").responder.lock() = Some(Arc::new(move |_, method, params| {
+            (method == "textDocument/diagnostic").then(|| {
+                let item = |severity: i32| {
+                    json!({ "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":5}},
+                            "severity": severity, "message": "found" })
+                };
+                let own = params["textDocument"]["uri"] == live;
+                let items: Vec<_> = severity.into_iter().map(item).collect();
+                json!({ "kind": "full", "items": if own { json!(items) } else { json!("not a list") } })
+            })
+        }));
+        let checked = h.mgr.snapshot_diagnostics(&path, &h.lang, "class Two {}\n", false, &Default::default()).await;
+        assert_eq!(checked.is_err(), fails, "{severity:?}");
+    }
+}
+
+/// What the file declares after an edit is no reason to drop what the copy was reported for before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_keeps_duplicates_when_the_document_changes_meanwhile() {
+    let mut caps = pull_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let (doc, path) = h.open("One.java", "class One {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let gate = Arc::new(Gate::default());
+    let (held, answer) = (gate.clone(), java_duplicates(&h.root));
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "workspace/symbol" && params["query"] == "One" {
+            held.hold();
+        }
+        answer(s, method, params)
+    }));
+    let edit = async {
+        eventually(|| gate.entered()).await;
+        h.mgr.did_change(doc, 2, &[change(rng(1, 0, 1, 0), "class Helper {}\n")], &|| unreachable!());
+        gate.open();
+    };
+    let staged = "class One { }\nclass Helper {}\nclass Helper { }\n";
+    let cancel = Default::default();
+    let (items, ()) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &h.lang, staged, false, &cancel), edit);
+    let lines: Vec<_> = items.unwrap().iter().map(|d| d.range.start.line).collect();
+    assert!(lines.contains(&2), "{lines:?}");
+}
+
+/// The server a document from outside the project is read from is the last configured one that
+/// named it, not the last to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symbols_virtual_document_is_read_from_the_same_server_whichever_answers_last() {
+    let uri = "lib:/p/Outer.mk";
+    let caps = json!({
+        "workspaceSymbolProvider": true,
+        "textDocumentSync": 1,
+        "workspace": { "textDocumentContent": { "schemes": ["lib"] } },
+    });
+    for late in ["first", "second"] {
+        let h = harness(&[("first", caps.clone()), ("second", caps.clone())]);
+        h.open("a.mk", "a\n");
+        let gate = Arc::new(Gate::default());
+        for name in ["first", "second"] {
+            h.wait_status(name, ServerStatus::Ready).await;
+            let gate = gate.clone();
+            *h.launcher.state(name).responder.lock() = Some(Arc::new(move |_, method, _| match method {
+                "workspace/symbol" => {
+                    if name == late {
+                        gate.hold();
+                    }
+                    Some(json!([{ "name": "Outer", "kind": 5, "location": { "uri": uri, "range": {
+                        "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0} } } }]))
+                }
+                "workspace/textDocumentContent" => Some(json!({ "text": format!("from {name}\n") })),
+                _ => None,
+            }));
+        }
+        let early = h.launcher.state(if late == "first" { "second" } else { "first" });
+        let answer = async {
+            eventually(|| gate.entered() && !early.requested("workspace/symbol").is_empty()).await;
+            // The other answer is on its way; let it be handled first.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            gate.open();
+        };
+        let (symbols, ()) = tokio::join!(h.mgr.workspace_symbols("Outer", CancellationToken::new()), answer);
+        assert_eq!(symbols.unwrap().len(), 2);
+        assert_eq!(h.mgr.virtual_document(uri).await.unwrap().text, "from second\n", "{late} answers last");
+    }
+}
+
+/// The file a snapshot stands in for is no other declaration of its classes; another file is,
+/// whichever of the two java-analyzer reports it in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_reports_only_classes_another_file_declares() {
+    let two = "package demo;\nclass Two {}\nclass Helper {}\n";
+    let staged = "package demo;\nclass Two { }\nclass Helper {}\n";
+    let other = "package demo;\nclass Helper {}\n";
+    // What is checked, the files on disk, the snapshot of the first and the lines reported.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a [u32]);
+    let cases: &[Case] = &[
+        ("the committed file", &[("Two.java", two)], two, &[]),
+        ("a partly staged file", &[("Two.java", two)], staged, &[]),
+        ("an earlier file", &[("Two.java", two), ("A.java", other)], two, &[2]),
+        ("a later file", &[("Two.java", two), ("Z.java", other)], two, &[2]),
+        ("an earlier file, partly staged", &[("Two.java", two), ("A.java", other)], staged, &[2]),
+        ("a later file, partly staged", &[("Two.java", two), ("Z.java", other)], staged, &[2]),
+        ("the working file dropped it", &[("Two.java", "class Two {}\n"), ("Z.java", other)], staged, &[2]),
+        ("twice in the snapshot", &[("Two.java", "class Two {}\n")], "class Two {}\nclass Two { }\n", &[1]),
+        ("twice, neither in the file", &[("Two.java", "class Two {}\n")], "class Helper {}\nclass Helper { }\n", &[1]),
+        ("twice, a field in the file", &[("Two.java", "int Helper;\n")], "class Helper {}\nclass Helper { }\n", &[1]),
+        ("a file named like a copy", &[("Two.java", two), (".openidea-Extra.java", other)], staged, &[2]),
+    ];
+    // An executable under another server's name, and a server that can't list symbols.
+    let servers = [("java-analyzer", true), ("jdtls", true), ("java-analyzer", false)];
+    for (case, files, snapshot, lines) in cases {
+        for ((server, symbols), open) in servers.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            // Without symbols it can't tell, and what the copy is reported for stays.
+            if !symbols && *case != cases[0].0 {
+                continue;
+            }
+            let mut caps = pull_caps();
+            caps["workspaceSymbolProvider"] = json!(symbols);
+            let h = harness_configured("java", "java", &[(server, caps)], |cfg| {
+                cfg.command = "/tools/java-analyzer".into()
+            });
+            for (name, text) in *files {
+                std::fs::write(h.root.join(name), text).unwrap();
+            }
+            *h.launcher.state(server).responder.lock() = Some(java_duplicates(&h.root));
+            let path = h.root.join("Two.java");
+            if open {
+                h.open("Two.java", files[0].1);
+                h.wait_status(server, ServerStatus::Ready).await;
+            }
+            let on_disk = !open && *snapshot == files[0].1;
+            let items =
+                h.mgr.snapshot_diagnostics(&path, &h.lang, snapshot, on_disk, &Default::default()).await.unwrap();
+            let found: Vec<_> = items.iter().map(|d| d.range.start.line).collect();
+            assert_eq!(found, if symbols { *lines } else { &[1, 2] }, "{case}, {server}, {symbols}, open: {open}");
+            h.mgr.shutdown_all().await;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
