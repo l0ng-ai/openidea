@@ -89,13 +89,18 @@ const structuralChange = (message: string) =>
     message,
   );
 
-/** Application and Spring Boot configurations offer Enhanced class redefinition (JetBrains Runtime's DCEVM). */
-const ENHANCEABLE_KINDS = new Set(["application", "spring-boot"]);
+/** Application, Spring Boot and Tomcat configurations offer Enhanced class redefinition (JetBrains Runtime's DCEVM). */
+const ENHANCEABLE_KINDS = new Set(["application", "spring-boot", "tomcat"]);
 
 /** Whether the session's configuration could turn on Enhanced class redefinition but has not. */
 export function canEnhanceRedefinition(s: DebugSession): boolean {
   const rc = s.runConfig;
-  return !!rc && ENHANCEABLE_KINDS.has(rc.kind) && rc.params?.enhancedClassRedefinition !== "true";
+  return (
+    !!rc &&
+    ENHANCEABLE_KINDS.has(rc.kind) &&
+    !(rc.kind === "tomcat" && rc.params?.deployment === "war") &&
+    rc.params?.enhancedClassRedefinition !== "true"
+  );
 }
 
 /** The failure text, plus how to allow structural changes when JDI refused one and the configuration can. */

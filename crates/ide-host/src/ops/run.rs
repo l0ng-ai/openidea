@@ -749,6 +749,13 @@ async fn start_inner(
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
+        // The host adds JetBrains Runtime's flag for it, or says in the console why the session runs without.
+        if config.extras.params.get("tomcatDebug").is_some_and(|v| v == "true")
+            && config.extras.params.get("enhancedClassRedefinition").is_some_and(|v| v == "true")
+            && let Err(note) = ide_run::tomcat::enhanced_redefinition(&config)
+        {
+            on_output(OutputChunk::System { text: format!("{note}\n") });
+        }
     }
     // An Android App configuration builds with Gradle before its process starts: this reads the
     // console from here on, so whatever runs Gradle below reports its errors.

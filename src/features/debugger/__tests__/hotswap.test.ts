@@ -242,7 +242,7 @@ describe("HotSwap", () => {
     "keeps ordinary adapter errors visible when building the attached module: %s",
     async (errorMessage) => {
       const s = { ...analyzerSession(), launch: null, attachedModule: "/p/web" };
-      s.runConfig = { ...s.runConfig!, kind: "tomcat", id: "tc" };
+      s.runConfig = { ...s.runConfig!, kind: "tomcat", id: "tc", params: { enhancedClassRedefinition: "true" } };
       useDebug.setState({ sessions: { 1: s } });
       const onStructuralChange = vi.fn(async () => {});
       ipc.debugRedefineClasses.mockImplementationOnce(() => ipc.ok({ changedClasses: [], errorMessage }));
@@ -679,7 +679,9 @@ describe("HotSwap", () => {
       [withConfig("application", {}), true],
       [withConfig("spring-boot", {}), true],
       [withConfig("application", { enhancedClassRedefinition: "true" }), false],
-      [withConfig("tomcat", {}), false],
+      [withConfig("tomcat", {}), true],
+      [withConfig("tomcat", { deployment: "war" }), false],
+      [withConfig("tomcat", { enhancedClassRedefinition: "true" }), false],
       [session(1, true), false],
     ] as const) {
       useDebug.setState({ sessions: { 1: s } });

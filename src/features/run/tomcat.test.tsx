@@ -74,7 +74,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
         pathListSeparator: ":",
       },
     })),
-    runTomcatSync: vi.fn(async () => ({ status: "ok", data: true })),
+    runTomcatSync: vi.fn(async () => ({ status: "ok", data: { synced: true, reload: false } })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
   },
 }));
@@ -178,6 +178,8 @@ describe("Tomcat Local", () => {
     expect(config.debugAdapter).toBe("java-debug");
     expect(typeRows([tomcatType], "")).toEqual(expect.arrayContaining([expect.objectContaining({ label: "Servers" })]));
     expect(missingParams(config, tomcatType)).toHaveProperty("tomcatHome");
+    expect(tomcatType.fields.find((f) => f.key === "enhancedClassRedefinition")).toMatchObject({ control: "checkbox" });
+    expect(tomcatType.commandLine({ enhancedClassRedefinition: "true" })).toEqual(tomcatType.commandLine({}));
   });
   it("validates ports and context paths and supports manually chosen web roots", () => {
     const config = newConfigOfType(tomcatType, []);
@@ -396,6 +398,7 @@ describe("updating a running Tomcat deployment", () => {
     expect(await syncTomcatOutputs(c, false)).toEqual({
       classFiles: ["/p/web/target/classes/A.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
@@ -406,6 +409,24 @@ describe("updating a running Tomcat deployment", () => {
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
+  });
+
+  it("propagates the reload flag and falls back when an archive cannot be patched", async () => {
+    const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: true, reload: true },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+      reload: true,
+    });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: false, reload: false },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toBe(false);
   });
 
   it("leaves WAR files, exploded directories and failed compilations to the WAR path", async () => {
@@ -474,6 +495,7 @@ describe("several Tomcat deployments", () => {
     expect(await syncTomcatOutputs(c, false)).toEqual({
       classFiles: ["/p/web/target/classes/A.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.runTomcatSync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(commands.runTomcatSync).mock.calls[1]?.[0]).toEqual(second);
