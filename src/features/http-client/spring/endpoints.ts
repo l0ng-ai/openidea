@@ -245,6 +245,12 @@ export function joinPaths(base: string, path: string): string {
   return joined.length > 1 ? joined.replace(/\/$/, "") : "/";
 }
 
+// Spring 6 matches a trailing slash literally. An empty method mapping keeps the class path.
+function springPath(base: string, path: string): string {
+  const joined = joinPaths(base, path);
+  return joined !== "/" && (path || base).endsWith("/") ? `${joined}/` : joined;
+}
+
 function annotation(p: Param, name: string): Annotation | undefined {
   return p.annotations.find((a) => a.name === name);
 }
@@ -276,7 +282,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const bases = mappingPaths(classMapping, c);
   const own = mappingPaths(m.ann, c);
   const paths: string[] = [];
-  for (const b of bases.length ? bases : [""]) for (const p of own.length ? own : [""]) paths.push(joinPaths(b, p));
+  for (const b of bases.length ? bases : [""]) for (const p of own.length ? own : [""]) paths.push(springPath(b, p));
 
   let query: QueryParam[] = [];
   let headers: { name: string; value: string }[] = [];
@@ -436,7 +442,7 @@ export function controllersOf(
       offset: cls.nameStart,
       range: { from: cls.start, to: cls.end },
       endpoints,
-      paths: mappingPaths(classMapping, constants).map((p) => joinPaths(p, "")),
+      paths: mappingPaths(classMapping, constants).map((p) => springPath(p, "")),
       urls: pathLiterals(classMapping),
     });
   }

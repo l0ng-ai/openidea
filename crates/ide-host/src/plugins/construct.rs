@@ -112,6 +112,7 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
         // Java agents load only on this machine: `openidea-server` installs no source.
         ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
     }
+    host.connect_plugins();
     host.set_workspace(workspace);
     if let Some(url) = default_market_url {
         host.set_default_market_url(Some(url));

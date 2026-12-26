@@ -31,11 +31,13 @@ function inspection(path: string): Extension {
   return ViewPlugin.define((view) => {
     const release = holdFileDiagnostics(path, GRADLE_CATALOG_REFERENCE_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
     let destroyed = false;
     const check = async () => {
+      const current = generation;
       const { doc } = view.state;
       const found = await withoutSettingsEntries(path, unresolvedReferences(parseCatalog("", path, doc.toString())));
-      if (destroyed || view.state.doc !== doc) return;
+      if (destroyed || current !== generation || view.state.doc !== doc) return;
       setFileDiagnostics(
         path,
         GRADLE_CATALOG_REFERENCE_PRODUCER,
@@ -52,6 +54,7 @@ function inspection(path: string): Extension {
       );
     };
     const schedule = () => {
+      generation++;
       clearTimeout(timer);
       timer = setTimeout(() => void check(), DELAY_MS);
     };

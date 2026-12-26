@@ -680,7 +680,8 @@ export const commands = {
 	 *  Build › Build Project / Rebuild Project / Build Module (`file`: a file or folder of the
 	 *  module) / Build Artifacts, streaming the console and messages on `on_event`; cancellable
 	 *  with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
-	 *  are cleared first; the new messages are published as `build` diagnostics.
+	 *  and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
+	 *  out as unchanged; the new messages are published as `build` diagnostics.
 	 */
 	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, request, clear, onEvent })),
 	/**
@@ -1426,10 +1427,10 @@ export const commands = {
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
 	/**
-	 *  The `.toml` of a version catalog the build imports as `group:artifact:version`, once a
-	 *  build has downloaded it.
+	 *  The `.toml` of a version catalog the build in `build_dir` imports as `group:artifact:version`,
+	 *  once a build has downloaded it.
 	 */
-	gradlePublishedCatalog: (coordinates: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates })),
+	gradlePublishedCatalog: (coordinates: string, buildDir: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates, buildDir })),
 	gradleUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_unlink_projects", { paths })),
 	/**  Shows a GTK file chooser attached to `window`. `None` when the user cancels. */
 	gtkPickPaths: (options: GtkPickOptions) => typedError<IpcPath[] | null, IdeError>(__TAURI_INVOKE("gtk_pick_paths", { options })),
@@ -2159,7 +2160,7 @@ export const commands = {
 	 *  `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 	 *  symbols, which basedpyright offers for the project and the standard library only. The first
 	 *  request indexes the interpreter's `site-packages` in the background, and a change there
-	 *  re-indexes it; a request waits for the index until cancelled.
+	 *  re-indexes it; until the index is ready, a request reads the files containing `name`.
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**  Like [`nav_resolve_module`], also in the installed packages and the standard library. */
@@ -2432,8 +2433,11 @@ export const commands = {
 } | null) => __TAURI_INVOKE<void>("plugin_post_events", { events, editor }),
 	/**  Revalidates a plugin run's executable before debugging, including reruns. */
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
-	/**  Validates the package in `path` for the install page (nothing is copied). */
-	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
+	/**
+	 *  Validates the package in `path` for the install page (nothing is copied). `together`: the
+	 *  packages installed together with it, whose APIs it may call.
+	 */
+	pluginPreviewInstall: (path: string, together: string[]) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path, together })),
 	/**  Inspect an executable for Settings without authorizing its use. */
 	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
@@ -3040,7 +3044,7 @@ export const commands = {
 	runTomcatHome: (home: string) => typedError<TomcatHome_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_home", { home })),
 	runTomcatInstallations: () => typedError<TomcatInstallation_Serialize[], IdeError>(__TAURI_INVOKE("run_tomcat_installations")),
 	runTomcatLog: (config: RunConfig_Deserialize, logKind: string, currentFile: string | null, offset: number) => typedError<TomcatLogChunk_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_log", { config, logKind, currentFile, offset })),
-	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
+	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<TomcatSyncResult, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
 	runTomcatUpdate: (config: RunConfig_Deserialize, mode: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_tomcat_update", { config, mode })),
 	/**  Temporary configurations as they are kept between sessions: without what settings derived. */
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
@@ -8683,6 +8687,14 @@ export type CallHierarchy = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**  An API another plugin exposes, as shown to the user who grants it. */
+export type CapabilityApi = {
+	/**  The name of the plugin exposing it. */
+	plugin: string,
+	/**  That plugin's words on what the API gives access to. */
+	description: string,
+};
+
 /**  A capability as the UI shows it. */
 export type CapabilityInfo = {
 	/**  `project.read`, `net:crates.io`, … */
@@ -8697,6 +8709,8 @@ export type CapabilityInfo = {
 	reason?: string | null,
 	/**  `reason` translated by the plugin's `locales/<tag>.json`, by language tag. */
 	reasonLocales?: { [key in string]: string },
+	/**  The API a `plugin:<api>` capability gives access to. */
+	api?: CapabilityApi | null,
 };
 
 /**
@@ -22576,6 +22590,7 @@ export type Settings_Deserialize = {
 	general?: GeneralSettings,
 	appearance?: AppearanceSettings_Deserialize,
 	editor?: EditorSettings_Deserialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap?: string,
 	files?: FileSettings,
 	/**
@@ -22670,6 +22685,7 @@ export type Settings_Serialize = {
 	general: GeneralSettings,
 	appearance: AppearanceSettings_Serialize,
 	editor: EditorSettings_Serialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap: string,
 	files: FileSettings,
 	/**
@@ -24547,6 +24563,17 @@ export type TomcatLogChunk_Serialize = {
 	reset: boolean,
 };
 
+/**  Result of [`sync_outputs`]. */
+export type TomcatSyncResult = {
+	/**  The deployment now carries the module's current classes and web resources. */
+	synced: boolean,
+	/**
+	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
+	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 */
+	reload: boolean,
+};
+
 /**  How tool calls between messages show. */
 export type ToolCallDisplay = 
 /**  A run of calls is one line saying what they did ("Read 4 files · Edited 2 files"). */
@@ -25468,6 +25495,8 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
+	/**  With `unavailable`: a linked worktree that was deleted, which is nothing to warn about. */
+	deleted?: boolean,
 	/**  Monotonic token advancing when this repository's refs, HEAD, or branch config change. */
 	refsVersion?: number | null,
 	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */
