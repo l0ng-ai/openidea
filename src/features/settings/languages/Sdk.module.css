@@ -1002,7 +1002,10 @@
 .adbSourceHost {
   width: 160px;
 }
+.adbSourceName {
+  color: var(--fg);
+}
 .adbSourceNote {
-  color: var(--fg-subtle);
+  color: var(--fg);
   font-size: var(--fs-small);
 }

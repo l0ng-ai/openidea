@@ -324,7 +324,16 @@ export function AndroidPage() {
           <>
             <div className={styles.adbSources}>
               <div className={styles.adbSourceRow}>
-                <Checkbox checked disabled onChange={() => {}} label={<T>This computer's adb</T>} />
+                <Checkbox
+                  checked
+                  disabled
+                  onChange={() => {}}
+                  label={
+                    <span className={styles.adbSourceName}>
+                      <T>This computer's adb</T>
+                    </span>
+                  }
+                />
                 <span className={styles.adbSourceNote}>
                   <T>Always enabled</T>
                 </span>
