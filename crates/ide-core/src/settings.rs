@@ -1623,6 +1623,8 @@ pub struct AppearanceSettings {
     pub reduce_motion: bool,
     pub different_tool_window_background: bool,
     pub compact_mode: bool,
+    /// Use the window manager's title bar on Linux X11 after restarting the IDE.
+    pub native_title_bar: bool,
     /// IDEA "Use smaller indents in trees": tool window trees indent less per level.
     pub small_tree_indents: bool,
     /// Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
@@ -1817,6 +1819,7 @@ impl Default for AppearanceSettings {
             reduce_motion: false,
             different_tool_window_background: false,
             compact_mode: false,
+            native_title_bar: false,
             small_tree_indents: false,
             tree_sticky_scroll: false,
             tree_sticky_scroll_max_rows: 5,
@@ -3690,6 +3693,15 @@ mod tests {
         let stored = serde_json::to_value(off).unwrap();
         assert_eq!(stored["appearance"]["mainMenuAlt"], false);
         assert_eq!(stored["appearance"]["menuMnemonics"], false);
+    }
+
+    #[test]
+    fn native_title_bar_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"compactMode":true}}"#).unwrap();
+        assert!(!old.appearance.native_title_bar);
+        let enabled: Settings = serde_json::from_str(r#"{"appearance":{"nativeTitleBar":true}}"#).unwrap();
+        assert!(enabled.appearance.native_title_bar);
+        assert_eq!(serde_json::to_value(enabled).unwrap()["appearance"]["nativeTitleBar"], true);
     }
 
     #[test]

@@ -373,7 +373,8 @@ export function TitleBar({
 }) {
   const overlay = usePlatform((s) => s.overlayTitleBar);
   const frameless = usePlatform((s) => s.framelessTitleBar);
-  const showMainMenu = frameless || isWebMode();
+  const nativeTitleBar = usePlatform((s) => s.nativeTitleBar);
+  const showMainMenu = frameless || nativeTitleBar || isWebMode();
   const windowButtons = usePlatform((s) => s.windowButtons);
   const { map, shown, menu } = useToolbar();
   const [menuExpanded, setMenuExpanded] = useState(false);

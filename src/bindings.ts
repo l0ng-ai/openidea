@@ -7607,6 +7607,8 @@ export type AppearanceSettings_Deserialize = {
 	reduceMotion?: boolean,
 	differentToolWindowBackground?: boolean,
 	compactMode?: boolean,
+	/**  Use the window manager's title bar on Linux X11 after restarting the IDE. */
+	nativeTitleBar?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
 	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
@@ -7710,6 +7712,8 @@ export type AppearanceSettings_Serialize = {
 	reduceMotion: boolean,
 	differentToolWindowBackground: boolean,
 	compactMode: boolean,
+	/**  Use the window manager's title bar on Linux X11 after restarting the IDE. */
+	nativeTitleBar: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
 	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */

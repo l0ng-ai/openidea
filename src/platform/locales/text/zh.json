@@ -13672,6 +13672,8 @@
   "Use smooth caret blinking": "使用平滑光标闪烁",
   "Use smooth caret movement": "使用平滑光标移动",
   "Use soft wraps in console": "在控制台中使用软换行",
+  "Use native title bar": "使用原生标题栏",
+  "Use the window manager's title bar on X11. Restart the IDE to apply changes.": "在 X11 下使用窗口管理器的标题栏。重启 IDE 后生效。",
   "Use source settings": "使用数据源设置",
   "Use tab character": "使用制表符",
   "Use the Gradle wrapper": "使用 Gradle 包装器",
