@@ -470,12 +470,15 @@ describe("MermaidVisualEditor in Live Preview", () => {
     expect(screen.getByRole("button", { name: "Expand diagram" })).toBeInTheDocument();
   });
 
-  it("supports Connect tool (click-click & shortcut C), Route styles (Auto/Straight/Curved/Elbow), Reverse, and draggable edge endpoint rewiring", async () => {
+  it("supports modeless hover-port connecting (no Connect button), pins node positions, Route styles, Reverse, endpoint rewiring, and auto-saves inline labels on tap-away", async () => {
     const doc = ["```mermaid", "flowchart LR", "  A[Client] --> B[API]", "  C[Cache]", "```", ""].join("\n");
     const { view, rendered } = mountDoc(doc);
 
     await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    // Modeless UX: no redundant Connect mode toggle button in toolbar
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
 
     const overlay = await waitFor(() => {
       const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
@@ -494,25 +497,25 @@ describe("MermaidVisualEditor in Live Preview", () => {
       toJSON: () => ({}),
     } as DOMRect);
 
-    // 1. Activate Connect tool via toolbar button -> click A then click C -> adds A --> C and selects new edge
-    const connectBtn = screen.getByRole("button", { name: "Connect" });
-    fireEvent.click(connectBtn);
-    expect(connectBtn).toHaveAttribute("aria-pressed", "true");
-    expect(overlay).toHaveAttribute("data-connect-mode", "true");
-
+    // 1. Modeless Lucidchart-style port drag: hover/select A -> drag east port to C -> adds A --> C AND pins existing node positions
     const hitA = overlay.querySelector<SVGRectElement>('[data-hit-node="A"]')!;
-    const hitC = overlay.querySelector<SVGRectElement>('[data-hit-node="C"]')!;
     fireEvent.pointerDown(hitA, { button: 0, clientX: 80, clientY: 80 });
     fireEvent.pointerUp(hitA, { button: 0, clientX: 80, clientY: 80 });
-    fireEvent.pointerMove(overlay, { clientX: 360, clientY: 80 });
-    fireEvent.pointerDown(hitC, { button: 0, clientX: 360, clientY: 80 });
-    fireEvent.pointerUp(hitC, { button: 0, clientX: 360, clientY: 80 });
 
-    await waitFor(() => expect(view.state.doc.toString()).toContain("A --> C"));
+    const portAE = await waitFor(() => {
+      const p = overlay.querySelector<SVGCircleElement>('[data-port-node="A"][data-port-side="e"]');
+      expect(p).not.toBeNull();
+      return p!;
+    });
+    fireEvent.pointerDown(portAE, { button: 0, clientX: 120, clientY: 80 });
+    fireEvent.pointerMove(overlay, { clientX: 322, clientY: 80 });
+    fireEvent.pointerUp(overlay, { clientX: 322, clientY: 80 });
 
-    // Exit Connect mode with Escape
-    fireEvent.keyDown(rendered.container.querySelector("[data-mermaid-visual-editor]")!, { key: "Escape" });
-    expect(connectBtn).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("A --> C");
+      expect(text).toContain('"pos":{"A":[80,80],"B":[220,80],"C":[360,80]}');
+    });
 
     // 2. Select edge 0 (A --> B) -> switch Route to Straight, then Elbow, then Reverse direction
     const hitEdge0 = overlay.querySelector<SVGPathElement>('[data-hit-edge="0"]')!;
@@ -535,9 +538,16 @@ describe("MermaidVisualEditor in Live Preview", () => {
       expect(h).not.toBeNull();
       return h!;
     });
-    fireEvent.pointerDown(toHandle, { button: 0, clientX: 80, clientY: 80 });
-    fireEvent.pointerMove(overlay, { clientX: 322, clientY: 80 });
-    fireEvent.pointerUp(overlay, { clientX: 322, clientY: 80 });
+    const [vbX, vbY, vbW, vbH] = (overlay.getAttribute("viewBox") ?? "0 0 500 200").split(/\s+/).map(Number);
+    const svgToClient = (sx: number, sy: number) => ({
+      clientX: ((sx - vbX!) / vbW!) * 500,
+      clientY: ((sy - vbY!) / vbH!) * 200,
+    });
+    const fromPt = svgToClient(80, 80);
+    const toCPt = svgToClient(322, 80);
+    fireEvent.pointerDown(toHandle, { button: 0, ...fromPt });
+    fireEvent.pointerMove(overlay, toCPt);
+    fireEvent.pointerUp(overlay, toCPt);
 
     await waitFor(() => {
       const text = view.state.doc.toString();
@@ -545,8 +555,31 @@ describe("MermaidVisualEditor in Live Preview", () => {
       expect(text).toContain('"toPort":"w"');
     });
 
-    // 4. Route -> Auto clears the custom edge routing entry
-    fireEvent.click(within(edgeInspector as HTMLElement).getByRole("button", { name: "Auto" }));
-    await waitFor(() => expect(view.state.doc.toString()).not.toContain("%% openidea-layout:"));
+    // 4. Double-click node A, edit its label, then tap node B -> exits inline edit mode AND saves the new label
+    const hitAAgain = overlay.querySelector<SVGRectElement>('[data-hit-node="A"]')!;
+    fireEvent.doubleClick(hitAAgain, { clientX: 80, clientY: 80 });
+    const textarea = await waitFor(() => screen.getByLabelText("Diagram label"));
+    fireEvent.change(textarea, { target: { value: "Mobile\nClient" } });
+
+    const hitB = overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!;
+    fireEvent.pointerDown(hitB, { button: 0, clientX: 220, clientY: 80 });
+    fireEvent.pointerUp(hitB, { button: 0, clientX: 220, clientY: 80 });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagram label")).toBeNull();
+      expect(view.state.doc.toString()).toContain('A["Mobile<br/>Client"]');
+    });
+
+    // 5. Double-click node B, edit its label, then tap empty canvas area -> exits inline edit mode AND saves
+    fireEvent.doubleClick(overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!, { clientX: 220, clientY: 80 });
+    const textarea2 = await waitFor(() => screen.getByLabelText("Diagram label"));
+    fireEvent.change(textarea2, { target: { value: "Edge API" } });
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 10, clientY: 10 });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagram label")).toBeNull();
+      expect(view.state.doc.toString()).toContain("B[Edge API]");
+    });
   });
 });

@@ -317,7 +317,7 @@ test("matches Preview Only diagram width in Live Preview and avoids redundant Ed
   await expect(visual.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
 });
 
-test("supports Connect tool wiring, Straight/Elbow edge routing, Reverse, and endpoint rewiring in real Mermaid", async ({
+test("supports modeless hover-port connecting without moving nodes, Straight/Elbow routing, Reverse, endpoint rewiring, and saving label edits on tap-away", async ({
   workbench: page,
 }) => {
   const doc = [
@@ -325,8 +325,9 @@ test("supports Connect tool wiring, Straight/Elbow edge routing, Reverse, and en
     "",
     "```mermaid",
     "flowchart LR",
-    "  A[Client] --> B[Gateway]",
-    "  C[Database]",
+    "  Valid{Valid Token?} -->|Yes| Order[Order Handler]",
+    "  Valid -->|No| Deny[401 Unauthorized]",
+    "  Order --> DB[(Orders DB)]",
     "```",
     "",
   ].join("\n");
@@ -339,18 +340,36 @@ test("supports Connect tool wiring, Straight/Elbow edge routing, Reverse, and en
   await visual.hover();
   await visual.getByRole("button", { name: "Edit", exact: true }).click();
 
+  // Modeless UX: no Connect button in the toolbar
+  await expect(visual.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
+
   const overlay = visual.locator("[data-mermaid-overlay]");
   await expect(overlay).toBeVisible();
 
-  // 1. Click Connect -> click B -> click C -> adds B --> C and selects the new edge
-  await visual.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(overlay).toHaveAttribute("data-connect-mode", "true");
-  await overlay.locator('[data-hit-node="B"]').click();
-  await overlay.locator('[data-hit-node="C"]').click();
+  // Record Orders DB screen position BEFORE connecting Deny -> DB
+  const dbBefore = (await overlay.locator('[data-hit-node="DB"]').boundingBox())!;
+  const orderBefore = (await overlay.locator('[data-hit-node="Order"]').boundingBox())!;
+
+  // 1. Modeless Lucidchart-style drag from Deny's east port to DB's south port
+  await overlay.locator('[data-hit-node="Deny"]').click();
+  const denyEastPort = overlay.locator('[data-port-node="Deny"][data-port-side="e"]').first();
+  const portBox = (await denyEastPort.boundingBox())!;
+  await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dbBefore.x + dbBefore.width / 2, dbBefore.y + dbBefore.height - 2, { steps: 8 });
+  await page.mouse.up();
 
   const edgeInspector = visual.locator('[data-mermaid-inspector="edge"]');
   await expect(edgeInspector).toBeVisible();
-  await expect.poll(() => readMarkdownDoc(page)).toContain("B --> C");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("Deny --> DB");
+
+  // Wait for Mermaid re-render to settle, then verify Orders DB did NOT jump down!
+  await page.waitForTimeout(400);
+  const dbAfter = (await overlay.locator('[data-hit-node="DB"]').boundingBox())!;
+  const orderAfter = (await overlay.locator('[data-hit-node="Order"]').boundingBox())!;
+  const relYBefore = dbBefore.y - orderBefore.y;
+  const relYAfter = dbAfter.y - orderAfter.y;
+  expect(Math.abs(relYAfter - relYBefore)).toBeLessThanOrEqual(4);
 
   // 2. Switch Route to Straight then Elbow -> verify actual rendered SVG path uses orthogonal segments
   await edgeInspector.getByRole("button", { name: "Straight", exact: true }).click();
@@ -360,23 +379,31 @@ test("supports Connect tool wiring, Straight/Elbow edge routing, Reverse, and en
     .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").last().getAttribute("d"))
     .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+/);
 
-  // 3. Reverse edge direction -> verify source updates to C --> B
+  // 3. Reverse edge direction -> verify source updates to DB --> Deny while keeping DB anchored
   await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
-  await expect.poll(() => readMarkdownDoc(page)).toContain("C --> B");
-  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"elbow"');
+  await expect.poll(() => readMarkdownDoc(page)).toContain("DB --> Deny");
 
-  // 4. Drag the `to` endpoint handle of edge 1 (currently pointing to B) onto node A -> rewires C --> A with explicit toPort
-  const toHandle = overlay.locator('[data-endpoint-edge="1"][data-endpoint-end="to"]');
-  const nodeA = overlay.locator('[data-hit-node="A"]');
+  // 4. Drag the `to` endpoint handle of edge 3 (currently pointing to Deny) onto Order -> rewires DB --> Order
+  const toHandle = overlay.locator('[data-endpoint-edge="3"][data-endpoint-end="to"]');
+  const orderNode = overlay.locator('[data-hit-node="Order"]');
   const handleBox = (await toHandle.boundingBox())!;
-  const nodeABox = (await nodeA.boundingBox())!;
+  const orderBox = (await orderNode.boundingBox())!;
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
   await page.mouse.down();
-  await page.mouse.move(nodeABox.x + nodeABox.width / 2, nodeABox.y + nodeABox.height / 2, { steps: 6 });
+  await page.mouse.move(orderBox.x + orderBox.width / 2, orderBox.y + orderBox.height / 2, { steps: 6 });
   await page.mouse.up();
-  await expect.poll(() => readMarkdownDoc(page)).toContain("C --> A");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("DB --> Order");
 
-  // 5. Switch to Preview Only -> elbow route renders identically outside Live Preview
+  // 5. Double-click Order, edit its label, then tap Deny -> exits text edit mode AND saves the new label
+  await overlay.locator('[data-hit-node="Order"]').dblclick();
+  const labelInput = visual.getByLabel("Diagram label");
+  await expect(labelInput).toBeVisible();
+  await labelInput.fill("Checkout Handler");
+  await overlay.locator('[data-hit-node="Deny"]').click();
+  await expect(labelInput).toBeHidden();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("Order[Checkout Handler]");
+
+  // 6. Switch to Preview Only -> elbow route and pinned positions render identically outside Live Preview
   await page.getByRole("button", { name: "Preview Only", exact: true }).click();
   await expect
     .poll(() =>

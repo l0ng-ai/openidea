@@ -228,5 +228,37 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
       toPort: "n",
       pathD,
     });
+
+    // Port-aware curved and elbow routing from east -> south on same row sweeps outside instead of crossing through toBox
+    const sameRowFrom = { x: 20, y: 100, width: 100, height: 40, cx: 70, cy: 120 };
+    const sameRowTo = { x: 200, y: 100, width: 100, height: 40, cx: 250, cy: 120 };
+    const curvedES = buildRoutedEdgePath(
+      sameRowFrom,
+      sameRowTo,
+      { route: "curved", fromPort: "e", toPort: "s" },
+      false,
+    );
+    expect(curvedES.control.y).toBeGreaterThan(sameRowTo.y + sameRowTo.height);
+    const elbowES = buildRoutedEdgePath(sameRowFrom, sameRowTo, { route: "elbow", fromPort: "e", toPort: "s" }, false);
+    expect(elbowES.points.some((p) => p.y > sameRowTo.y + sameRowTo.height)).toBe(true);
+  });
+
+  it("pins nodes to exact pos coordinates even when Dagre moves their base transform after adding an edge", () => {
+    const svg = parseSvgEl(buildFlowchartSvg());
+    // Simulate Dagre moving node B down by +90px in a re-rendered graph
+    const nodeB = svg.querySelector<SVGGElement>("#flowchart-B-1")!;
+    nodeB.setAttribute("transform", "translate(260, 150)");
+
+    const source = [
+      "flowchart LR",
+      "  A[API] --> B[DB]",
+      '%% openidea-layout: {"nodes":{},"pos":{"A":[60,60],"B":[260,60]}}',
+    ].join("\n");
+    applyMermaidLayoutToSvg(svg, source);
+
+    // Node B must stay anchored at (260, 60) instead of jumping down to (260, 150)
+    expect(nodeB.getAttribute("transform")).toBe("translate(260, 60)");
+    const geom = extractSvgGeometry(svg, source);
+    expect(geom.nodes.find((n) => n.id === "B")?.box).toMatchObject({ cx: 260, cy: 60 });
   });
 });

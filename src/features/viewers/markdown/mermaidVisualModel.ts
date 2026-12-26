@@ -118,6 +118,8 @@ export type MermaidEdgeLayoutEntry = [number, number] | MermaidEdgeLayout;
 
 export interface MermaidLayoutData {
   nodes: Record<string, [number, number]>;
+  /** Absolute SVG-root center coordinates pinning nodes across topology changes (connect, rewire, reverse, edge delete). */
+  pos?: Record<string, [number, number]>;
   edges?: Record<string, MermaidEdgeLayoutEntry>;
 }
 
@@ -292,6 +294,7 @@ export function parseMermaidLayout(source: string): MermaidLayoutData {
     try {
       const parsed = JSON.parse(jsonPart) as {
         nodes?: Record<string, unknown>;
+        pos?: Record<string, unknown>;
         edges?: Record<string, unknown>;
       };
       const nodes: Record<string, [number, number]> = {};
@@ -301,6 +304,13 @@ export function parseMermaidLayout(source: string): MermaidLayoutData {
           if (pt && (pt[0] !== 0 || pt[1] !== 0)) nodes[k] = pt;
         }
       }
+      const pos: Record<string, [number, number]> = {};
+      if (parsed && typeof parsed.pos === "object" && parsed.pos !== null) {
+        for (const [k, v] of Object.entries(parsed.pos)) {
+          const pt = normalizePoint(v);
+          if (pt) pos[k] = pt;
+        }
+      }
       const edges: Record<string, MermaidEdgeLayoutEntry> = {};
       if (parsed && typeof parsed.edges === "object" && parsed.edges !== null) {
         for (const [k, v] of Object.entries(parsed.edges)) {
@@ -308,7 +318,11 @@ export function parseMermaidLayout(source: string): MermaidLayoutData {
           if (entry) edges[k] = entry;
         }
       }
-      return Object.keys(edges).length > 0 ? { nodes, edges } : { nodes };
+      return {
+        nodes,
+        ...(Object.keys(pos).length > 0 ? { pos } : {}),
+        ...(Object.keys(edges).length > 0 ? { edges } : {}),
+      };
     } catch {
       return { nodes: {} };
     }
@@ -318,7 +332,11 @@ export function parseMermaidLayout(source: string): MermaidLayoutData {
 
 export function hasMermaidLayout(source: string): boolean {
   const layout = parseMermaidLayout(source);
-  return Object.keys(layout.nodes).length > 0 || (layout.edges ? Object.keys(layout.edges).length > 0 : false);
+  return (
+    Object.keys(layout.nodes).length > 0 ||
+    (layout.pos ? Object.keys(layout.pos).length > 0 : false) ||
+    (layout.edges ? Object.keys(layout.edges).length > 0 : false)
+  );
 }
 
 export function clearMermaidLayout(source: string): string {
@@ -333,6 +351,13 @@ export function writeMermaidLayout(source: string, layout: MermaidLayoutData): s
     const clean = normalizePoint(pt);
     if (clean && (clean[0] !== 0 || clean[1] !== 0)) nodes[id] = clean;
   }
+  const pos: Record<string, [number, number]> = {};
+  if (layout.pos) {
+    for (const [id, pt] of Object.entries(layout.pos)) {
+      const clean = normalizePoint(pt);
+      if (clean) pos[id] = clean;
+    }
+  }
   const edges: Record<string, MermaidEdgeLayoutEntry> = {};
   if (layout.edges) {
     for (const [idx, raw] of Object.entries(layout.edges)) {
@@ -341,10 +366,15 @@ export function writeMermaidLayout(source: string, layout: MermaidLayoutData): s
     }
   }
   const hasNodes = Object.keys(nodes).length > 0;
+  const hasPos = Object.keys(pos).length > 0;
   const hasEdges = Object.keys(edges).length > 0;
-  if (!hasNodes && !hasEdges) return clearMermaidLayout(source);
+  if (!hasNodes && !hasPos && !hasEdges) return clearMermaidLayout(source);
 
-  const payload: MermaidLayoutData = hasEdges ? { nodes, edges } : { nodes };
+  const payload: MermaidLayoutData = {
+    nodes,
+    ...(hasPos ? { pos } : {}),
+    ...(hasEdges ? { edges } : {}),
+  };
   const commentLine = `${LAYOUT_COMMENT_PREFIX} ${JSON.stringify(payload)}`;
   const lines = source.split("\n");
   const existingIdx = lines.findIndex((line) => line.trim().startsWith(LAYOUT_COMMENT_PREFIX));
@@ -984,7 +1014,13 @@ export function setFlowchartDirection(source: string, direction: FlowchartDirect
   const line = lines[model.headerLineIndex]!;
   const replaced = line.replace(/^(\s*(?:flowchart|graph))(?:\s+(?:TD|TB|LR|RL|BT))?\b/i, `$1 ${direction}`);
   lines[model.headerLineIndex] = replaced;
-  return lines.join("\n");
+  const next = lines.join("\n");
+  // Drop pinned absolute positions when the user explicitly changes diagram orientation so Dagre re-orients nodes.
+  const layout = parseMermaidLayout(next);
+  if (layout.pos && Object.keys(layout.pos).length > 0) {
+    return writeMermaidLayout(next, { nodes: layout.nodes, ...(layout.edges ? { edges: layout.edges } : {}) });
+  }
+  return next;
 }
 
 export function addFlowchartNode(
@@ -1212,7 +1248,11 @@ function remapLayoutEdges(layout: MermaidLayoutData, removedEdgeIndices: Readonl
     }
     nextEdges[String(oldIdx - shift)] = entry;
   }
-  return Object.keys(nextEdges).length > 0 ? { nodes: layout.nodes, edges: nextEdges } : { nodes: layout.nodes };
+  return {
+    nodes: layout.nodes,
+    ...(layout.pos ? { pos: layout.pos } : {}),
+    ...(Object.keys(nextEdges).length > 0 ? { edges: nextEdges } : {}),
+  };
 }
 
 export function rewireFlowchartEdge(source: string, edgeIndex: number, patch: { from?: string; to?: string }): string {
@@ -1391,7 +1431,22 @@ export function deleteFlowchartNodes(source: string, nodeIds: readonly string[])
   for (const [id, pt] of Object.entries(prevLayout.nodes)) {
     if (!targetSet.has(id)) nextNodesLayout[id] = pt;
   }
-  const nextLayout = remapLayoutEdges({ nodes: nextNodesLayout, edges: prevLayout.edges }, removedEdges);
+  let nextPosLayout: Record<string, [number, number]> | undefined;
+  if (prevLayout.pos) {
+    const filteredPos: Record<string, [number, number]> = {};
+    for (const [id, pt] of Object.entries(prevLayout.pos)) {
+      if (!targetSet.has(id)) filteredPos[id] = pt;
+    }
+    if (Object.keys(filteredPos).length > 0) nextPosLayout = filteredPos;
+  }
+  const nextLayout = remapLayoutEdges(
+    {
+      nodes: nextNodesLayout,
+      ...(nextPosLayout ? { pos: nextPosLayout } : {}),
+      ...(prevLayout.edges ? { edges: prevLayout.edges } : {}),
+    },
+    removedEdges,
+  );
   return writeMermaidLayout(remapped, nextLayout);
 }
 

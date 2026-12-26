@@ -48,6 +48,7 @@ export interface SvgEdgeGeometry {
   end: SvgPoint;
   mid: SvgPoint;
   pathD: string;
+  pathTransform?: string;
   route: EdgeRouteStyle;
   fromPort?: EdgePortSide;
   toPort?: EdgePortSide;
@@ -278,6 +279,19 @@ export function nearestPortSide(box: SvgRect, point: SvgPoint): EdgePortSide {
   return best;
 }
 
+function portNormal(side: EdgePortSide): SvgPoint {
+  switch (side) {
+    case "n":
+      return { x: 0, y: -1 };
+    case "e":
+      return { x: 1, y: 0 };
+    case "s":
+      return { x: 0, y: 1 };
+    case "w":
+      return { x: -1, y: 0 };
+  }
+}
+
 function defaultPortPair(fromBox: SvgRect, toBox: SvgRect): [EdgePortSide, EdgePortSide] {
   const dx = toBox.cx - fromBox.cx;
   const dy = toBox.cy - fromBox.cy;
@@ -329,8 +343,11 @@ export function buildRoutedEdgePath(
     const toSide = edgeLayout?.toPort ?? defaultToSide;
     const start = portPointOfBox(fromBox, fromSide);
     const end = portPointOfBox(toBox, toSide);
+    const nFrom = portNormal(fromSide);
+    const nTo = portNormal(toSide);
     const fromHoriz = fromSide === "e" || fromSide === "w";
     const toHoriz = toSide === "e" || toSide === "w";
+    const stub = 24;
     let pts: SvgPoint[];
     let control: SvgPoint;
     if (fromHoriz && toHoriz) {
@@ -344,30 +361,85 @@ export function buildRoutedEdgePath(
       pts = [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
       control = { x: midX, y: midY };
     } else if (fromHoriz) {
-      const corner = customBend ?? { x: end.x, y: start.y };
-      pts = customBend
-        ? [start, { x: corner.x, y: start.y }, { x: corner.x, y: corner.y }, { x: end.x, y: corner.y }, end]
-        : [start, { x: end.x, y: start.y }, end];
-      control = corner;
+      const directCorner = { x: end.x, y: start.y };
+      const entersOutward = (directCorner.x - start.x) * nFrom.x >= 0 && (directCorner.y - end.y) * nTo.y >= 0;
+      if (customBend) {
+        pts = [
+          start,
+          { x: customBend.x, y: start.y },
+          { x: customBend.x, y: customBend.y },
+          { x: end.x, y: customBend.y },
+          end,
+        ];
+        control = customBend;
+      } else if (entersOutward) {
+        pts = [start, directCorner, end];
+        control = directCorner;
+      } else {
+        const p1 = { x: start.x + nFrom.x * stub, y: start.y };
+        const p3 = { x: end.x, y: end.y + nTo.y * stub };
+        const p2 = { x: p1.x, y: p3.y };
+        pts = [start, p1, p2, p3, end];
+        control = p2;
+      }
     } else {
-      const corner = customBend ?? { x: start.x, y: end.y };
-      pts = customBend
-        ? [start, { x: start.x, y: corner.y }, { x: corner.x, y: corner.y }, { x: corner.x, y: end.y }, end]
-        : [start, { x: start.x, y: end.y }, end];
-      control = corner;
+      const directCorner = { x: start.x, y: end.y };
+      const entersOutward = (directCorner.y - start.y) * nFrom.y >= 0 && (directCorner.x - end.x) * nTo.x >= 0;
+      if (customBend) {
+        pts = [
+          start,
+          { x: start.x, y: customBend.y },
+          { x: customBend.x, y: customBend.y },
+          { x: customBend.x, y: end.y },
+          end,
+        ];
+        control = customBend;
+      } else if (entersOutward) {
+        pts = [start, directCorner, end];
+        control = directCorner;
+      } else {
+        const p1 = { x: start.x, y: start.y + nFrom.y * stub };
+        const p3 = { x: end.x + nTo.x * stub, y: end.y };
+        const p2 = { x: p3.x, y: p1.y };
+        pts = [start, p1, p2, p3, end];
+        control = p2;
+      }
     }
     const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
     return { d, start, end, control, mid: control, points: pts };
   }
 
   // Curved (quadratic Bézier)
-  const ctrl: SvgPoint = customBend
-    ? customBend
-    : selfLoop
-      ? { x: fromBox.cx + fromBox.width * 0.85, y: fromBox.cy - fromBox.height * 0.85 }
-      : { x: (fromBox.cx + toBox.cx) / 2, y: (fromBox.cy + toBox.cy) / 2 };
-  const start = edgeLayout?.fromPort ? portPointOfBox(fromBox, edgeLayout.fromPort) : computeRectAnchor(fromBox, ctrl);
-  const end = edgeLayout?.toPort ? portPointOfBox(toBox, edgeLayout.toPort) : computeRectAnchor(toBox, ctrl);
+  const rawStart = edgeLayout?.fromPort
+    ? portPointOfBox(fromBox, edgeLayout.fromPort)
+    : computeRectAnchor(fromBox, customBend ?? { x: toBox.cx, y: toBox.cy });
+  const rawEnd = edgeLayout?.toPort
+    ? portPointOfBox(toBox, edgeLayout.toPort)
+    : computeRectAnchor(toBox, customBend ?? { x: fromBox.cx, y: fromBox.cy });
+
+  let ctrl: SvgPoint;
+  if (customBend) {
+    ctrl = customBend;
+  } else if (selfLoop) {
+    ctrl = { x: fromBox.cx + fromBox.width * 0.85, y: fromBox.cy - fromBox.height * 0.85 };
+  } else if (edgeLayout?.fromPort || edgeLayout?.toPort) {
+    const midPt = { x: (rawStart.x + rawEnd.x) / 2, y: (rawStart.y + rawEnd.y) / 2 };
+    const nFrom = edgeLayout.fromPort ? portNormal(edgeLayout.fromPort) : { x: 0, y: 0 };
+    const nTo = edgeLayout.toPort ? portNormal(edgeLayout.toPort) : { x: 0, y: 0 };
+    const nx = nFrom.x + nTo.x;
+    const ny = nFrom.y + nTo.y;
+    if (nx !== 0 || ny !== 0) {
+      const offset = Math.max(28, Math.min(56, Math.hypot(rawEnd.x - rawStart.x, rawEnd.y - rawStart.y) * 0.25));
+      ctrl = { x: midPt.x + nx * offset, y: midPt.y + ny * offset };
+    } else {
+      ctrl = midPt;
+    }
+  } else {
+    ctrl = { x: (fromBox.cx + toBox.cx) / 2, y: (fromBox.cy + toBox.cy) / 2 };
+  }
+
+  const start = edgeLayout?.fromPort ? rawStart : computeRectAnchor(fromBox, ctrl);
+  const end = edgeLayout?.toPort ? rawEnd : computeRectAnchor(toBox, ctrl);
   const mid = quadPointAtHalf(start, ctrl, end);
   return {
     d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
@@ -415,8 +487,9 @@ function collectEdgeLabels(svg: SVGSVGElement): SVGGElement[] {
 }
 
 /**
- * Applies `%% openidea-layout:` offsets (node positions & edge bend control points)
- * to a rendered Mermaid flowchart SVG in place. Idempotent across repeated calls.
+ * Applies `%% openidea-layout:` offsets (relative node offsets, pinned absolute node positions,
+ * and custom edge routes/bends/ports) to a rendered Mermaid flowchart SVG in place.
+ * Idempotent across repeated calls.
  */
 export function applyMermaidLayoutToSvg(
   svg: SVGSVGElement,
@@ -424,14 +497,16 @@ export function applyMermaidLayoutToSvg(
   layoutOverride?: MermaidLayoutData,
 ): boolean {
   const layout = layoutOverride ?? parseMermaidLayout(source);
+  const hasPos = Boolean(layout.pos && Object.keys(layout.pos).length > 0);
   const hasOverrides =
-    Object.keys(layout.nodes).length > 0 || (layout.edges ? Object.keys(layout.edges).length > 0 : false);
+    Object.keys(layout.nodes).length > 0 || hasPos || (layout.edges ? Object.keys(layout.edges).length > 0 : false);
   const model: FlowchartModel | null = parseFlowchart(source);
   if (!model) return false;
 
   const knownNodeIds = new Set(model.nodes.map((n) => n.id));
   const nodeGroups = [...svg.querySelectorAll<SVGGElement>("g.node")];
   const nodeById = new Map<string, SVGGElement>();
+  const nodeShift = new Map<string, { dx: number; dy: number }>();
 
   for (const g of nodeGroups) {
     const id = extractSvgNodeId(g, knownNodeIds);
@@ -443,13 +518,65 @@ export function applyMermaidLayoutToSvg(
     }
     const origTransform = g.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
     const [baseX, baseY] = parseTransformTranslate(origTransform);
+    const pinned = layout.pos?.[id];
     const delta = layout.nodes[id];
-    if (delta && (delta[0] !== 0 || delta[1] !== 0)) {
-      g.setAttribute("transform", replaceTransformTranslate(origTransform, baseX + delta[0], baseY + delta[1]));
-      g.setAttribute("data-openidea-offset", `${delta[0]},${delta[1]}`);
+
+    let nextX = baseX;
+    let nextY = baseY;
+    if (pinned) {
+      const local = measureLocalBBox(g);
+      const localCx = local.x + local.width / 2;
+      const localCy = local.y + local.height / 2;
+      const [parentTx, parentTy] = g.parentElement ? getCumulativeTranslate(g.parentElement, svg) : [0, 0];
+      const extraDx = delta ? delta[0] : 0;
+      const extraDy = delta ? delta[1] : 0;
+      nextX = pinned[0] + extraDx - parentTx - localCx;
+      nextY = pinned[1] + extraDy - parentTy - localCy;
+    } else if (delta && (delta[0] !== 0 || delta[1] !== 0)) {
+      nextX = baseX + delta[0];
+      nextY = baseY + delta[1];
+    }
+
+    const shiftX = nextX - baseX;
+    const shiftY = nextY - baseY;
+    nodeShift.set(id, { dx: shiftX, dy: shiftY });
+
+    if (Math.abs(shiftX) > 0.05 || Math.abs(shiftY) > 0.05) {
+      g.setAttribute("transform", replaceTransformTranslate(origTransform, nextX, nextY));
+      g.setAttribute("data-openidea-offset", `${Math.round(shiftX)},${Math.round(shiftY)}`);
     } else {
       g.setAttribute("transform", origTransform);
       g.removeAttribute("data-openidea-offset");
+    }
+  }
+
+  // Keep subgraph cluster boxes aligned when all member nodes shifted uniformly (e.g., global Dagre origin shift under pinned `pos`).
+  const knownSubgraphs = new Set(model.subgraphs.map((s) => s.id));
+  for (const g of svg.querySelectorAll<SVGGElement>("g.cluster")) {
+    const sgId = extractSvgNodeId(g, knownSubgraphs.size > 0 ? knownSubgraphs : undefined);
+    if (!sgId) continue;
+    if (!g.hasAttribute(ORIG_TRANSFORM_ATTR)) {
+      g.setAttribute(ORIG_TRANSFORM_ATTR, g.getAttribute("transform") ?? "");
+    }
+    const origClusterTransform = g.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
+    const sgModel = model.subgraphs.find((s) => s.id === sgId);
+    const memberShifts = (sgModel?.nodeIds ?? [])
+      .map((nid) => nodeShift.get(nid))
+      .filter((s): s is { dx: number; dy: number } => Boolean(s));
+    if (
+      memberShifts.length > 0 &&
+      memberShifts.every(
+        (s) => Math.abs(s.dx - memberShifts[0]!.dx) <= 0.5 && Math.abs(s.dy - memberShifts[0]!.dy) <= 0.5,
+      ) &&
+      (Math.abs(memberShifts[0]!.dx) > 0.5 || Math.abs(memberShifts[0]!.dy) > 0.5)
+    ) {
+      const [cx, cy] = parseTransformTranslate(origClusterTransform);
+      g.setAttribute(
+        "transform",
+        replaceTransformTranslate(origClusterTransform, cx + memberShifts[0]!.dx, cy + memberShifts[0]!.dy),
+      );
+    } else {
+      g.setAttribute("transform", origClusterTransform);
     }
   }
 
@@ -485,6 +612,9 @@ export function applyMermaidLayoutToSvg(
   for (const [, g] of nodeById) {
     includeRect(getElementSvgBox(g, svg));
   }
+  for (const g of svg.querySelectorAll<SVGGElement>("g.cluster")) {
+    includeRect(getElementSvgBox(g, svg));
+  }
 
   for (let i = 0; i < edgePaths.length; i++) {
     const path = edgePaths[i]!;
@@ -492,39 +622,79 @@ export function applyMermaidLayoutToSvg(
     if (!path.hasAttribute(ORIG_PATH_ATTR)) {
       path.setAttribute(ORIG_PATH_ATTR, path.getAttribute("d") ?? "");
     }
+    if (!path.hasAttribute(ORIG_TRANSFORM_ATTR)) {
+      path.setAttribute(ORIG_TRANSFORM_ATTR, path.getAttribute("transform") ?? "");
+    }
+    const origPathD = path.getAttribute(ORIG_PATH_ATTR) ?? "";
+    const origPathTransform = path.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
+
     const edge = model.edges[i];
     if (!edge) continue;
     const fromEl = nodeById.get(edge.from);
     const toEl = nodeById.get(edge.to);
-    const fromMoved = Boolean(layout.nodes[edge.from]);
-    const toMoved = Boolean(layout.nodes[edge.to]);
+    const fromShift = nodeShift.get(edge.from) ?? { dx: 0, dy: 0 };
+    const toShift = nodeShift.get(edge.to) ?? { dx: 0, dy: 0 };
+    const fromShifted = Math.abs(fromShift.dx) > 0.5 || Math.abs(fromShift.dy) > 0.5;
+    const toShifted = Math.abs(toShift.dx) > 0.5 || Math.abs(toShift.dy) > 0.5;
+    const relativeMoved = Math.abs(fromShift.dx - toShift.dx) > 0.5 || Math.abs(fromShift.dy - toShift.dy) > 0.5;
     const customEdgeLayout = normalizeEdgeLayout(layout.edges?.[String(i)]);
 
     const labelEl = edgeLabels[i];
     if (labelEl && !labelEl.hasAttribute(ORIG_TRANSFORM_ATTR)) {
       labelEl.setAttribute(ORIG_TRANSFORM_ATTR, labelEl.getAttribute("transform") ?? "");
     }
+    const origLabelTransform = labelEl?.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
 
-    if ((fromMoved || toMoved || customEdgeLayout) && fromEl && toEl) {
+    if ((customEdgeLayout || relativeMoved) && fromEl && toEl) {
+      // Relative positions changed or custom route/ports set -> rebuild clean path between actual node boxes.
       const fromBox = getElementSvgBox(fromEl, svg);
       const toBox = getElementSvgBox(toEl, svg);
       const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, edge.from === edge.to);
       path.setAttribute("d", routed.d);
+      if (origPathTransform) path.setAttribute("transform", origPathTransform);
+      else path.removeAttribute("transform");
       for (const p of routed.points) includePoint(p);
 
       if (labelEl) {
-        const origLabelTransform = labelEl.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
         labelEl.setAttribute("transform", replaceTransformTranslate(origLabelTransform, routed.mid.x, routed.mid.y));
       }
-    } else {
-      path.setAttribute("d", path.getAttribute(ORIG_PATH_ATTR) ?? "");
+    } else if (fromShifted && toShifted) {
+      // Both endpoints shifted by the exact same translation (e.g., Dagre origin shifted under pinned `pos`):
+      // preserve Mermaid's original multi-segment Dagre curve by translating it cleanly.
+      path.setAttribute("d", origPathD);
+      const [px, py] = parseTransformTranslate(origPathTransform);
+      path.setAttribute(
+        "transform",
+        replaceTransformTranslate(origPathTransform, px + fromShift.dx, py + fromShift.dy),
+      );
+      const endpoints = parsePathEndpoints(origPathD);
+      if (endpoints) {
+        includePoint({ x: endpoints.start.x + fromShift.dx, y: endpoints.start.y + fromShift.dy });
+        includePoint({ x: endpoints.end.x + fromShift.dx, y: endpoints.end.y + fromShift.dy });
+      }
       if (labelEl) {
-        labelEl.setAttribute("transform", labelEl.getAttribute(ORIG_TRANSFORM_ATTR) ?? "");
+        const [lx, ly] = parseTransformTranslate(origLabelTransform);
+        labelEl.setAttribute(
+          "transform",
+          replaceTransformTranslate(origLabelTransform, lx + fromShift.dx, ly + fromShift.dy),
+        );
+      }
+    } else {
+      path.setAttribute("d", origPathD);
+      if (origPathTransform) path.setAttribute("transform", origPathTransform);
+      else path.removeAttribute("transform");
+      const endpoints = parsePathEndpoints(origPathD);
+      if (endpoints) {
+        includePoint(endpoints.start);
+        includePoint(endpoints.end);
+      }
+      if (labelEl) {
+        labelEl.setAttribute("transform", origLabelTransform);
       }
     }
   }
 
-  // Restore or expand viewBox so moved nodes and bends never clip.
+  // Restore or update viewBox so moved/pinned nodes and bends never clip (and discarded Dagre shifts never bloat scale).
   const origVbNums = (svg.getAttribute(ORIG_VIEWBOX_ATTR) ?? "").trim().split(/\s+/).map(Number);
   if (origVbNums.length === 4 && origVbNums.every(Number.isFinite)) {
     const origX = origVbNums[0]!;
@@ -534,6 +704,14 @@ export function applyMermaidLayoutToSvg(
     if (!hasOverrides || !Number.isFinite(minX)) {
       svg.setAttribute("viewBox", `${origX} ${origY} ${origW} ${origH}`);
       svg.style.maxWidth = svg.getAttribute(ORIG_MAX_WIDTH_ATTR) ?? "";
+    } else if (hasPos) {
+      const pad = 10;
+      const nextX = Math.floor(minX - pad);
+      const nextY = Math.floor(minY - pad);
+      const nextW = Math.max(80, Math.ceil(maxX + pad) - nextX);
+      const nextH = Math.max(60, Math.ceil(maxY + pad) - nextY);
+      svg.setAttribute("viewBox", `${nextX} ${nextY} ${nextW} ${nextH}`);
+      svg.style.maxWidth = `${nextW}px`;
     } else {
       const pad = 28;
       const nextX = Math.min(origX, Math.floor(minX - pad));
@@ -614,6 +792,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
     let control: SvgPoint;
     let mid: SvgPoint;
     let pathD = rawD;
+    let pathTransform: string | undefined;
 
     if (customEdgeLayout && fromBox && toBox) {
       const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, from === to);
@@ -623,10 +802,14 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       mid = routed.mid;
       pathD = routed.d;
     } else {
+      const [pathTx, pathTy] = getCumulativeTranslate(path, svg);
+      if (Math.abs(pathTx) > 0.05 || Math.abs(pathTy) > 0.05) {
+        pathTransform = `translate(${Number(pathTx.toFixed(1))}, ${Number(pathTy.toFixed(1))})`;
+      }
       const endpoints = parsePathEndpoints(rawD);
       if (endpoints) {
-        start = endpoints.start;
-        end = endpoints.end;
+        start = { x: endpoints.start.x + pathTx, y: endpoints.start.y + pathTy };
+        end = { x: endpoints.end.x + pathTx, y: endpoints.end.y + pathTy };
       } else if (fromBox && toBox) {
         start = { x: fromBox.cx, y: fromBox.cy };
         end = { x: toBox.cx, y: toBox.cy };
@@ -640,7 +823,9 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
           const total = path.getTotalLength();
           if (total > 0) {
             const pt = path.getPointAtLength(total / 2);
-            if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) sampled = { x: pt.x, y: pt.y };
+            if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+              sampled = { x: pt.x + pathTx, y: pt.y + pathTy };
+            }
           }
         }
       } catch {
@@ -660,6 +845,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       end,
       mid,
       pathD,
+      ...(pathTransform ? { pathTransform } : {}),
       route,
       fromPort: customEdgeLayout?.fromPort,
       toPort: customEdgeLayout?.toPort,

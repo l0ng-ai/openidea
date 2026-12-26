@@ -494,4 +494,28 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
       toPort: "w",
     });
   });
+
+  it("persists pinned node pos coordinates across edge mutations, cleans deleted nodes, and clears pos on direction change", () => {
+    const base = "flowchart LR\n  A[Client] --> B[API]\n  C[DB]";
+    const pinned = writeMermaidLayout(base, {
+      nodes: {},
+      pos: { A: [80, 60], B: [240, 60], C: [400, 140] },
+      edges: { "0": { route: "straight" } },
+    });
+    expect(hasMermaidLayout(pinned)).toBe(true);
+    expect(parseMermaidLayout(pinned).pos).toEqual({ A: [80, 60], B: [240, 60], C: [400, 140] });
+
+    // Deleting edge 0 preserves pinned pos
+    const afterEdgeDel = deleteFlowchartEdge(pinned, 0);
+    expect(parseMermaidLayout(afterEdgeDel).pos).toEqual({ A: [80, 60], B: [240, 60], C: [400, 140] });
+
+    // Deleting node C removes C from pos while keeping A and B
+    const afterNodeDel = deleteFlowchartNodes(pinned, ["C"]);
+    expect(parseMermaidLayout(afterNodeDel).pos).toEqual({ A: [80, 60], B: [240, 60] });
+
+    // Switching diagram direction clears pos so Dagre re-orients nodes
+    const reoriented = setFlowchartDirection(pinned, "TD");
+    expect(parseMermaidLayout(reoriented).pos).toBeUndefined();
+    expect(reoriented.startsWith("flowchart TD")).toBe(true);
+  });
 });

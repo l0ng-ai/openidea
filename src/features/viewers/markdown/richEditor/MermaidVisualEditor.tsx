@@ -247,7 +247,6 @@ type DragSession =
       pointerDownSvg: SvgPoint;
       startSvg: SvgPoint;
       currentSvg: SvgPoint;
-      fromTool: boolean;
     }
   | {
       kind: "rewireEdge";
@@ -330,6 +329,32 @@ function findMagneticSnapTarget(
   return best;
 }
 
+function pinCurrentNodePositions(
+  nextSource: string,
+  geom: SvgDiagramGeometry | null,
+  extraPos?: Record<string, [number, number]>,
+): string {
+  if (!geom || geom.nodes.length === 0) return nextSource;
+  const model = parseFlowchart(nextSource);
+  const validIds = model ? new Set(model.nodes.map((n) => n.id)) : null;
+  const layout = parseMermaidLayout(nextSource);
+  const pos: Record<string, [number, number]> = { ...(layout.pos ?? {}) };
+  for (const n of geom.nodes) {
+    if (validIds && !validIds.has(n.id)) continue;
+    pos[n.id] = [Math.round(n.box.cx), Math.round(n.box.cy)];
+  }
+  if (extraPos) {
+    for (const [id, pt] of Object.entries(extraPos)) {
+      pos[id] = [Math.round(pt[0]), Math.round(pt[1])];
+    }
+  }
+  return writeMermaidLayout(nextSource, {
+    nodes: {},
+    pos,
+    ...(layout.edges ? { edges: layout.edges } : {}),
+  });
+}
+
 export function MermaidVisualEditor({
   source,
   mermaidSvg,
@@ -360,12 +385,6 @@ export function MermaidVisualEditor({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<SvgPoint>({ x: 0, y: 0 });
   const [panMode, setPanMode] = useState(false);
-  const [connectMode, setConnectMode] = useState(false);
-  const [connectAnchor, setConnectAnchor] = useState<{
-    nodeId: string;
-    port?: EdgePortSide;
-    point: SvgPoint;
-  } | null>(null);
   const [snapTarget, setSnapTarget] = useState<MagneticSnapTarget | null>(null);
 
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
@@ -388,6 +407,8 @@ export function MermaidVisualEditor({
   const expandedSvgHostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragSession | null>(null);
   const inlineInputRef = useRef<HTMLTextAreaElement>(null);
+  const inlineLabelActiveRef = useRef<{ target: InlineLabelTarget; draft: string } | null>(null);
+  const justCommittedInlineLabelRef = useRef(false);
   const expandedCloseFocusRef = useRef<HTMLDivElement>(null);
 
   // Keep SVG markup object reference stable so React never remounts `<svg>` across debounce/error states.
@@ -452,7 +473,9 @@ export function MermaidVisualEditor({
       const xPct = ng && g && g.viewBox.width > 0 ? ((ng.box.cx - g.viewBox.x) / g.viewBox.width) * 100 : 50;
       const yPct = ng && g && g.viewBox.height > 0 ? ((ng.box.cy - g.viewBox.y) / g.viewBox.height) * 100 : 50;
       const initial = mermaidLabelToEditableText(node?.label ?? nodeId);
-      setInlineLabel({ kind: "node", id: nodeId, xPct, yPct, initial });
+      const nextTarget: InlineLabelTarget = { kind: "node", id: nodeId, xPct, yPct, initial };
+      inlineLabelActiveRef.current = { target: nextTarget, draft: initial };
+      setInlineLabel(nextTarget);
       setInlineLabelDraft(initial);
     },
     [geometry, source],
@@ -471,7 +494,9 @@ export function MermaidVisualEditor({
           ? ((eg.mid.y - geometry.viewBox.y) / geometry.viewBox.height) * 100
           : 50;
       const initial = mermaidLabelToEditableText(edge?.label ?? "");
-      setInlineLabel({ kind: "edge", index: edgeIndex, xPct, yPct, initial });
+      const nextTarget: InlineLabelTarget = { kind: "edge", index: edgeIndex, xPct, yPct, initial };
+      inlineLabelActiveRef.current = { target: nextTarget, draft: initial };
+      setInlineLabel(nextTarget);
       setInlineLabelDraft(initial);
     },
     [flowchart, geometry],
@@ -490,23 +515,44 @@ export function MermaidVisualEditor({
           ? ((sgg.box.y + 12 - geometry.viewBox.y) / geometry.viewBox.height) * 100
           : 20;
       const initial = mermaidLabelToEditableText(sg?.title ?? subgraphId);
-      setInlineLabel({ kind: "subgraph", id: subgraphId, xPct, yPct, initial });
+      const nextTarget: InlineLabelTarget = { kind: "subgraph", id: subgraphId, xPct, yPct, initial };
+      inlineLabelActiveRef.current = { target: nextTarget, draft: initial };
+      setInlineLabel(nextTarget);
       setInlineLabelDraft(initial);
     },
     [flowchart, geometry],
   );
 
+  const cancelInlineLabel = useCallback(() => {
+    inlineLabelActiveRef.current = null;
+    setInlineLabel(null);
+  }, []);
+
   const commitInlineLabel = useCallback(() => {
-    if (!inlineLabel) return;
-    if (inlineLabel.kind === "node") {
-      commitSource(renameFlowchartNode(source, inlineLabel.id, inlineLabelDraft));
-    } else if (inlineLabel.kind === "edge") {
-      commitSource(renameFlowchartEdge(source, inlineLabel.index, inlineLabelDraft));
+    const active = inlineLabelActiveRef.current;
+    if (!active) return;
+    inlineLabelActiveRef.current = null;
+    const { target, draft } = active;
+    if (target.kind === "node") {
+      commitSource(renameFlowchartNode(source, target.id, draft));
+    } else if (target.kind === "edge") {
+      commitSource(renameFlowchartEdge(source, target.index, draft));
     } else {
-      commitSource(renameFlowchartSubgraph(source, inlineLabel.id, inlineLabelDraft));
+      commitSource(renameFlowchartSubgraph(source, target.id, draft));
     }
     setInlineLabel(null);
-  }, [commitSource, inlineLabel, inlineLabelDraft, source]);
+  }, [commitSource, source]);
+
+  const handleContainerPointerDownCapture = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!inlineLabelActiveRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-mermaid-inline-label]")) return;
+      commitInlineLabel();
+      justCommittedInlineLabelRef.current = Boolean(target?.closest("[data-mermaid-overlay]"));
+    },
+    [commitInlineLabel],
+  );
 
   const handleAddNode = useCallback(
     (shape: FlowchartNodeShape = "rect", dropOffset?: [number, number]) => {
@@ -530,7 +576,7 @@ export function MermaidVisualEditor({
         commitSource(deleteFlowchartNodes(source, activeSelectedNodeIds));
         setSelectedNodeIds([]);
       } else if (activeSelectedEdgeIndex !== null) {
-        commitSource(deleteFlowchartEdge(source, activeSelectedEdgeIndex));
+        commitSource(pinCurrentNodePositions(deleteFlowchartEdge(source, activeSelectedEdgeIndex), geometry));
         setSelectedEdgeIndex(null);
       }
     } else if (kind.mode === "structured" && selectedItemId) {
@@ -538,7 +584,7 @@ export function MermaidVisualEditor({
       setSelectedItemId(null);
       setEditingItem(false);
     }
-  }, [activeSelectedEdgeIndex, activeSelectedNodeIds, commitSource, kind.mode, selectedItemId, source]);
+  }, [activeSelectedEdgeIndex, activeSelectedNodeIds, commitSource, geometry, kind.mode, selectedItemId, source]);
 
   const handleDuplicateSelection = useCallback(() => {
     if (kind.mode !== "flowchart" || activeSelectedNodeIds.length === 0) return;
@@ -590,37 +636,11 @@ export function MermaidVisualEditor({
 
       if (inTextInput) return;
 
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "c" &&
-        isVisualActive &&
-        kind.mode === "flowchart"
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        setConnectMode((v) => !v);
-        setConnectAnchor(null);
-        setConnectPreview(null);
-        setSnapTarget(null);
-        setPanMode(false);
-        return;
-      }
-
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         if (inlineLabel) {
-          setInlineLabel(null);
-        } else if (connectAnchor) {
-          setConnectAnchor(null);
-          setConnectPreview(null);
-          setSnapTarget(null);
-        } else if (connectMode) {
-          setConnectMode(false);
-          setConnectPreview(null);
-          setSnapTarget(null);
+          cancelInlineLabel();
         } else if (selectedNodeIds.length > 0 || selectedEdgeIndex !== null) {
           setSelectedNodeIds([]);
           setSelectedEdgeIndex(null);
@@ -642,8 +662,7 @@ export function MermaidVisualEditor({
       }
     },
     [
-      connectAnchor,
-      connectMode,
+      cancelInlineLabel,
       expanded,
       handleDeleteSelection,
       handleDuplicateSelection,
@@ -668,12 +687,31 @@ export function MermaidVisualEditor({
     setZoom((z) => Number(Math.min(3, Math.max(0.35, z + step)).toFixed(2)));
   }, []);
 
-  // Direct SVG overlay pointer handlers (node drag, connect tool/ports, edge endpoint rewire, edge bend, marquee, pan)
+  // Direct SVG overlay pointer handlers (node drag, modeless hover-port connect, edge endpoint rewire, edge bend, marquee, pan)
   const handleOverlayPointerDown = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
       if (!isVisualActive || kind.mode !== "flowchart" || !geometry) return;
       const svg = getActiveSvg();
       if (!svg) return;
+
+      // If this tap just committed & closed the inline label editor, only update selection cleanly (no drag/mutation on stale source).
+      if (justCommittedInlineLabelRef.current) {
+        justCommittedInlineLabelRef.current = false;
+        const target = e.target as Element;
+        const nodeId = target.getAttribute("data-hit-node");
+        const edgeAttr = target.getAttribute("data-hit-edge");
+        if (nodeId) {
+          setSelectedNodeIds([nodeId]);
+          setSelectedEdgeIndex(null);
+        } else if (edgeAttr !== null && !Number.isNaN(Number.parseInt(edgeAttr, 10))) {
+          setSelectedEdgeIndex(Number.parseInt(edgeAttr, 10));
+          setSelectedNodeIds([]);
+        } else {
+          setSelectedNodeIds([]);
+          setSelectedEdgeIndex(null);
+        }
+        return;
+      }
 
       if (panMode || e.button === 1) {
         e.preventDefault();
@@ -716,7 +754,7 @@ export function MermaidVisualEditor({
         }
       }
 
-      // 2. Port handle drag -> create edge with explicit side port
+      // 2. Port handle drag -> modeless Lucidchart-style connector creation with explicit side port
       const portFrom = target.getAttribute("data-port-node");
       if (portFrom) {
         const portSideAttr = target.getAttribute("data-port-side");
@@ -729,7 +767,6 @@ export function MermaidVisualEditor({
         e.preventDefault();
         e.stopPropagation();
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setConnectAnchor(null);
         dragRef.current = {
           kind: "connect",
           fromId: portFrom,
@@ -737,7 +774,6 @@ export function MermaidVisualEditor({
           pointerDownSvg: pt,
           startSvg,
           currentSvg: pt,
-          fromTool: false,
         };
         setConnectPreview({ from: startSvg, to: pt });
         return;
@@ -762,46 +798,11 @@ export function MermaidVisualEditor({
         }
       }
 
-      // 4. Node click / drag (or Connect tool click-click / drag wiring)
+      // 4. Node click / drag
       const nodeId = target.getAttribute("data-hit-node");
       if (nodeId) {
         e.preventDefault();
         e.stopPropagation();
-
-        if (connectMode) {
-          const clickedNode = geometry.nodes.find((n) => n.id === nodeId);
-          if (connectAnchor && connectAnchor.nodeId !== nodeId) {
-            // Complete click-click connection from connectAnchor -> clickedNode.
-            const withEdge = addFlowchartEdge(source, connectAnchor.nodeId, nodeId);
-            const newIdx = (parseFlowchart(withEdge)?.edges.length ?? 0) - 1;
-            commitSource(withEdge);
-            setSelectedNodeIds([]);
-            setSelectedEdgeIndex(newIdx >= 0 ? newIdx : null);
-            setConnectAnchor(null);
-            setConnectPreview(null);
-            setSnapTarget(null);
-            return;
-          }
-          // Start either a drag-connect OR a click-click anchor from this node.
-          const startSide = clickedNode ? nearestPortSide(clickedNode.box, pt) : undefined;
-          const startSvg = clickedNode && startSide ? portPointOfBox(clickedNode.box, startSide) : pt;
-          e.currentTarget.setPointerCapture?.(e.pointerId);
-          dragRef.current = {
-            kind: "connect",
-            fromId: nodeId,
-            fromPort: startSide,
-            pointerDownSvg: pt,
-            startSvg,
-            currentSvg: pt,
-            fromTool: true,
-          };
-          setSelectedNodeIds([nodeId]);
-          setSelectedEdgeIndex(null);
-          setInlineLabel(null);
-          setConnectPreview({ from: startSvg, to: pt });
-          return;
-        }
-
         let nextSelection: string[];
         if (e.shiftKey) {
           nextSelection = selectedNodeIds.includes(nodeId)
@@ -814,7 +815,6 @@ export function MermaidVisualEditor({
         }
         setSelectedNodeIds(nextSelection);
         setSelectedEdgeIndex(null);
-        setInlineLabel(null);
         dragRef.current = {
           kind: "moveNodes",
           nodeIds: nextSelection.length > 0 ? nextSelection : [nodeId],
@@ -837,67 +837,22 @@ export function MermaidVisualEditor({
           e.stopPropagation();
           setSelectedEdgeIndex(edgeIndex);
           setSelectedNodeIds([]);
-          setInlineLabel(null);
-          setConnectAnchor(null);
-          setConnectPreview(null);
-          setSnapTarget(null);
           return;
         }
       }
 
-      // 6. Empty background -> cancel connect anchor / mode or start marquee selection
-      if (connectAnchor) {
-        setConnectAnchor(null);
-        setConnectPreview(null);
-        setSnapTarget(null);
-        return;
-      }
-      if (connectMode) {
-        setConnectMode(false);
-        setConnectPreview(null);
-        setSnapTarget(null);
-        return;
-      }
+      // 6. Empty background -> clear selection & start marquee selection
       setSelectedNodeIds([]);
       setSelectedEdgeIndex(null);
-      setInlineLabel(null);
       dragRef.current = { kind: "marquee", startSvg: pt, currentSvg: pt, captured: false };
     },
-    [
-      commitSource,
-      connectAnchor,
-      connectMode,
-      geometry,
-      getActiveSvg,
-      isVisualActive,
-      kind.mode,
-      pan.x,
-      pan.y,
-      panMode,
-      selectedNodeIds,
-      source,
-    ],
+    [geometry, getActiveSvg, isVisualActive, kind.mode, pan.x, pan.y, panMode, selectedNodeIds, source],
   );
 
   const handleOverlayPointerMove = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
-      if (!geometry) return;
       const drag = dragRef.current;
-
-      // Live tracking preview during two-click Connect mode (no pointer drag active)
-      if (!drag) {
-        if (connectAnchor) {
-          const pt = clientToSvgPoint(e.currentTarget, e.clientX, e.clientY, geometry.viewBox);
-          const snap = findMagneticSnapTarget(pt, geometry, connectAnchor.nodeId);
-          setSnapTarget(snap);
-          const anchorNode = geometry.nodes.find((n) => n.id === connectAnchor.nodeId);
-          const fromPt = anchorNode
-            ? portPointOfBox(anchorNode.box, nearestPortSide(anchorNode.box, snap ? snap.point : pt))
-            : connectAnchor.point;
-          setConnectPreview({ from: fromPt, to: snap ? snap.point : pt });
-        }
-        return;
-      }
+      if (!drag || !geometry) return;
 
       const svg = getActiveSvg();
 
@@ -927,13 +882,19 @@ export function MermaidVisualEditor({
 
         // Live 60fps DOM preview without re-running Mermaid.
         if (svg) {
-          const previewLayout = {
+          const previewLayout: ReturnType<typeof parseMermaidLayout> = {
             nodes: { ...drag.initialLayout.nodes },
+            ...(drag.initialLayout.pos ? { pos: { ...drag.initialLayout.pos } } : {}),
             ...(drag.initialLayout.edges ? { edges: { ...drag.initialLayout.edges } } : {}),
           };
           for (const id of drag.nodeIds) {
-            const prev = drag.initialLayout.nodes[id] ?? [0, 0];
-            previewLayout.nodes[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+            if (previewLayout.pos?.[id]) {
+              const prev = drag.initialLayout.pos![id]!;
+              previewLayout.pos[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+            } else {
+              const prev = drag.initialLayout.nodes[id] ?? [0, 0];
+              previewLayout.nodes[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+            }
           }
           applyMermaidLayoutToSvg(svg, source, previewLayout);
         }
@@ -974,8 +935,9 @@ export function MermaidVisualEditor({
         drag.moved = true;
         if (svg) {
           const prevEdge = normalizeEdgeLayout(drag.initialLayout.edges?.[String(drag.edgeIndex)]);
-          const previewLayout = {
+          const previewLayout: ReturnType<typeof parseMermaidLayout> = {
             nodes: { ...drag.initialLayout.nodes },
+            ...(drag.initialLayout.pos ? { pos: { ...drag.initialLayout.pos } } : {}),
             edges: {
               ...(drag.initialLayout.edges ?? {}),
               [String(drag.edgeIndex)]: {
@@ -1005,7 +967,7 @@ export function MermaidVisualEditor({
         }
       }
     },
-    [connectAnchor, flowchart, geometry, getActiveSvg, source],
+    [flowchart, geometry, getActiveSvg, source],
   );
 
   const handleOverlayPointerUp = useCallback(
@@ -1032,13 +994,19 @@ export function MermaidVisualEditor({
             return;
           }
         }
-        const nextLayout = {
+        const nextLayout: ReturnType<typeof parseMermaidLayout> = {
           nodes: { ...drag.initialLayout.nodes },
+          ...(drag.initialLayout.pos ? { pos: { ...drag.initialLayout.pos } } : {}),
           ...(drag.initialLayout.edges ? { edges: { ...drag.initialLayout.edges } } : {}),
         };
         for (const id of drag.nodeIds) {
-          const prev = drag.initialLayout.nodes[id] ?? [0, 0];
-          nextLayout.nodes[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+          if (nextLayout.pos?.[id]) {
+            const prev = drag.initialLayout.pos![id]!;
+            nextLayout.pos[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+          } else {
+            const prev = drag.initialLayout.nodes[id] ?? [0, 0];
+            nextLayout.nodes[id] = [prev[0] + drag.lastDx, prev[1] + drag.lastDy];
+          }
         }
         commitSource(writeMermaidLayout(source, nextLayout));
         return;
@@ -1046,20 +1014,12 @@ export function MermaidVisualEditor({
 
       if (drag.kind === "connect") {
         const dist = Math.hypot(pt.x - drag.pointerDownSvg.x, pt.y - drag.pointerDownSvg.y);
-        if (dist < 8) {
-          if (drag.fromTool) {
-            // Short click on a node in Connect mode anchors it for two-click wiring.
-            setConnectAnchor({ nodeId: drag.fromId, port: drag.fromPort, point: drag.startSvg });
-            setConnectPreview({ from: drag.startSvg, to: drag.startSvg });
-          }
-          return;
-        }
+        if (dist < 8) return;
         const snap = findMagneticSnapTarget(pt, geometry, drag.fromId);
         if (snap) {
           let nextSrc = addFlowchartEdge(source, drag.fromId, snap.nodeId);
           const newIdx = (parseFlowchart(nextSrc)?.edges.length ?? 0) - 1;
-          // Persist explicit side ports when dragged from a specific N/E/S/W port handle.
-          if (!drag.fromTool && drag.fromPort && newIdx >= 0) {
+          if (drag.fromPort && newIdx >= 0) {
             const layout = parseMermaidLayout(nextSrc);
             nextSrc = writeMermaidLayout(nextSrc, {
               ...layout,
@@ -1069,14 +1029,16 @@ export function MermaidVisualEditor({
               },
             });
           }
+          // Pin all existing nodes so Mermaid's Dagre pass does not jump them when the new edge is added.
+          nextSrc = pinCurrentNodePositions(nextSrc, geometry);
           commitSource(nextSrc);
           setSelectedNodeIds([]);
           setSelectedEdgeIndex(newIdx >= 0 ? newIdx : null);
         } else {
-          // Drop on empty canvas -> spawn connected child node.
+          // Drop on empty canvas -> spawn connected child node right where the user released while keeping existing nodes anchored.
           const { source: withNode, nodeId } = addFlowchartNode(source, { label: tx("New node") });
           const withEdge = addFlowchartEdge(withNode, drag.fromId, nodeId);
-          commitSource(withEdge);
+          commitSource(pinCurrentNodePositions(withEdge, geometry, { [nodeId]: [pt.x, pt.y] }));
           setSelectedNodeIds([nodeId]);
           setSelectedEdgeIndex(null);
         }
@@ -1116,6 +1078,9 @@ export function MermaidVisualEditor({
             [String(drag.edgeIndex)]: nextEdgeLayout,
           },
         });
+        if (snap.nodeId !== currentEndpointNode) {
+          nextSrc = pinCurrentNodePositions(nextSrc, geometry);
+        }
         commitSource(nextSrc);
         setSelectedEdgeIndex(drag.edgeIndex);
         return;
@@ -1123,8 +1088,9 @@ export function MermaidVisualEditor({
 
       if (drag.kind === "bendEdge" && drag.moved) {
         const prevEdge = normalizeEdgeLayout(drag.initialLayout.edges?.[String(drag.edgeIndex)]);
-        const nextLayout = {
+        const nextLayout: ReturnType<typeof parseMermaidLayout> = {
           nodes: { ...drag.initialLayout.nodes },
+          ...(drag.initialLayout.pos ? { pos: { ...drag.initialLayout.pos } } : {}),
           edges: {
             ...(drag.initialLayout.edges ?? {}),
             [String(drag.edgeIndex)]: {
@@ -1350,31 +1316,10 @@ export function MermaidVisualEditor({
 
           <div className={styles.inspectorSection}>
             {selectedNodeIds.length === 1 && (
-              <>
-                <button
-                  type="button"
-                  className={clsx(
-                    styles.toolBtn,
-                    connectMode && connectAnchor?.nodeId === primaryNode.id && styles.toolBtnActive,
-                  )}
-                  onClick={() => {
-                    const nodeGeom = geometry?.nodes.find((n) => n.id === primaryNode.id);
-                    setConnectMode(true);
-                    setPanMode(false);
-                    if (nodeGeom) {
-                      const pt = { x: nodeGeom.box.cx, y: nodeGeom.box.cy };
-                      setConnectAnchor({ nodeId: primaryNode.id, point: pt });
-                    }
-                  }}
-                >
-                  <Icon name="arrow-right" size={12} />
-                  <span>{tx("Connect")}</span>
-                </button>
-                <button type="button" className={styles.toolBtn} onClick={() => openInlineLabelForNode(primaryNode.id)}>
-                  <Icon name="edit" size={12} />
-                  <span>{tx("Rename")}</span>
-                </button>
-              </>
+              <button type="button" className={styles.toolBtn} onClick={() => openInlineLabelForNode(primaryNode.id)}>
+                <Icon name="edit" size={12} />
+                <span>{tx("Rename")}</span>
+              </button>
             )}
             <button type="button" className={styles.toolBtn} onClick={handleDuplicateSelection}>
               <Icon name="copy" size={12} />
@@ -1524,7 +1469,9 @@ export function MermaidVisualEditor({
             <button
               type="button"
               className={styles.toolBtn}
-              onClick={() => commitSource(reverseFlowchartEdge(source, selectedEdge.index))}
+              onClick={() =>
+                commitSource(pinCurrentNodePositions(reverseFlowchartEdge(source, selectedEdge.index), geometry))
+              }
             >
               <Icon name="swap-panels" size={12} />
               <span>{tx("Reverse")}</span>
@@ -1722,22 +1669,6 @@ export function MermaidVisualEditor({
             <Icon name="plus" size={12} />
             <span>{tx("Add node")}</span>
           </button>
-          <button
-            type="button"
-            className={clsx(styles.toolBtn, connectMode && styles.toolBtnActive)}
-            aria-pressed={connectMode}
-            title={tx("Connect nodes (C)")}
-            onClick={() => {
-              setConnectMode((v) => !v);
-              setConnectAnchor(null);
-              setConnectPreview(null);
-              setSnapTarget(null);
-              setPanMode(false);
-            }}
-          >
-            <Icon name="arrow-right" size={12} />
-            <span>{tx("Connect")}</span>
-          </button>
           <button type="button" className={styles.toolBtn} onClick={handleWrapSubgraph}>
             <Icon name="layers" size={12} />
             <span>{tx("Subgraph")}</span>
@@ -1859,6 +1790,7 @@ export function MermaidVisualEditor({
             type="button"
             className={clsx(styles.toolBtn, styles.toolBtnPrimary)}
             onClick={() => {
+              commitInlineLabel();
               setExpanded(false);
               expandedCloseFocusRef.current?.focus();
             }}
@@ -1882,7 +1814,10 @@ export function MermaidVisualEditor({
             className={styles.iconBtn}
             aria-label={tx("Expand diagram")}
             title={tx("Expand diagram")}
-            onClick={() => setExpanded(true)}
+            onClick={() => {
+              commitInlineLabel();
+              setExpanded(true);
+            }}
           >
             <Icon name="fullscreen" size={12} />
           </button>
@@ -1890,14 +1825,12 @@ export function MermaidVisualEditor({
             type="button"
             className={clsx(styles.toolBtn, styles.toolBtnPrimary)}
             onClick={() => {
+              commitInlineLabel();
               setInlineEditing(false);
-              setConnectMode(false);
-              setConnectAnchor(null);
               setConnectPreview(null);
               setSnapTarget(null);
               setSelectedNodeIds([]);
               setSelectedEdgeIndex(null);
-              setInlineLabel(null);
             }}
           >
             <span>{tx("Done")}</span>
@@ -1963,10 +1896,9 @@ export function MermaidVisualEditor({
             />
             {showOverlay && geometry && (
               <svg
-                className={clsx(styles.overlaySvg, connectMode && styles.overlaySvgConnect)}
+                className={styles.overlaySvg}
                 viewBox={`${geometry.viewBox.x} ${geometry.viewBox.y} ${geometry.viewBox.width} ${geometry.viewBox.height}`}
                 data-mermaid-overlay=""
-                data-connect-mode={connectMode ? "true" : undefined}
                 onPointerDown={handleOverlayPointerDown}
                 onPointerMove={handleOverlayPointerMove}
                 onPointerUp={handleOverlayPointerUp}
@@ -2003,15 +1935,20 @@ export function MermaidVisualEditor({
 
                 {/* Edge hit targets */}
                 {geometry.edges.map((edge) => (
-                  <path key={edge.index} d={edge.pathD} className={styles.edgeHit} data-hit-edge={String(edge.index)} />
+                  <path
+                    key={edge.index}
+                    d={edge.pathD}
+                    transform={edge.pathTransform}
+                    className={styles.edgeHit}
+                    data-hit-edge={String(edge.index)}
+                  />
                 ))}
 
-                {/* Node hit boxes + magnetic snap halo + generous 4-side ports */}
+                {/* Node hit boxes + magnetic snap halo + Lucidchart-style modeless 4-side hover ports */}
                 {geometry.nodes.map((node) => {
                   const isSelected = activeSelectedNodeIds.includes(node.id);
-                  const isConnectSource = connectAnchor?.nodeId === node.id;
                   const isSnapTarget = snapTarget?.nodeId === node.id;
-                  const showPorts = isSelected || hoveredNodeId === node.id || connectMode || isSnapTarget;
+                  const showPorts = isSelected || hoveredNodeId === node.id || isSnapTarget;
                   const ports: Array<{ side: EdgePortSide; x: number; y: number }> = [
                     { side: "n", x: node.box.cx, y: node.box.y },
                     { side: "e", x: node.box.x + node.box.width, y: node.box.cy },
@@ -2033,7 +1970,7 @@ export function MermaidVisualEditor({
                         data-hit-node={node.id}
                         className={clsx(
                           styles.nodeHit,
-                          (isSelected || isConnectSource) && styles.nodeHitSelected,
+                          isSelected && styles.nodeHitSelected,
                           isSnapTarget && styles.nodeHitConnectTarget,
                         )}
                       />
@@ -2045,7 +1982,7 @@ export function MermaidVisualEditor({
                               <circle
                                 cx={p.x}
                                 cy={p.y}
-                                r={10}
+                                r={11}
                                 className={styles.portHitArea}
                                 data-port-node={node.id}
                                 data-port-side={p.side}
@@ -2070,7 +2007,7 @@ export function MermaidVisualEditor({
                   if (selectedEdgeIndex !== edge.index) return null;
                   return (
                     <g key={`selected-edge-${edge.index}`}>
-                      <path d={edge.pathD} className={styles.edgeSelectedPath} />
+                      <path d={edge.pathD} transform={edge.pathTransform} className={styles.edgeSelectedPath} />
                       <circle
                         cx={edge.start.x}
                         cy={edge.start.y}
@@ -2146,9 +2083,10 @@ export function MermaidVisualEditor({
               </svg>
             )}
 
-            {/* Inline double-click multi-line label editor (Enter = newline, Cmd/Ctrl+Enter or blur = commit, Esc = cancel) */}
+            {/* Inline double-click multi-line label editor (Enter = newline, tap-away / Cmd+Enter / blur = commit, Esc = cancel) */}
             {inlineLabel && (
               <form
+                data-mermaid-inline-label=""
                 className={styles.inlineLabelForm}
                 style={{ left: `${inlineLabel.xPct}%`, top: `${inlineLabel.yPct}%` }}
                 onSubmit={(e) => {
@@ -2162,13 +2100,19 @@ export function MermaidVisualEditor({
                   aria-label={tx("Diagram label")}
                   rows={Math.max(1, Math.min(8, inlineLabelDraft.split("\n").length))}
                   value={inlineLabelDraft}
-                  onChange={(e) => setInlineLabelDraft(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setInlineLabelDraft(nextVal);
+                    if (inlineLabelActiveRef.current) {
+                      inlineLabelActiveRef.current.draft = nextVal;
+                    }
+                  }}
                   onBlur={commitInlineLabel}
                   onKeyDown={(e) => {
                     e.stopPropagation();
                     if (e.key === "Escape") {
                       e.preventDefault();
-                      setInlineLabel(null);
+                      cancelInlineLabel();
                     } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
                       commitInlineLabel();
@@ -2194,6 +2138,7 @@ export function MermaidVisualEditor({
       data-mermaid-visual-editor=""
       data-mermaid-kind={kind.subtype}
       data-edit-mode={expanded ? "expanded" : inlineEditing ? "inline" : "reading"}
+      onPointerDownCapture={handleContainerPointerDownCapture}
       onKeyDown={handleKeyDown}
     >
       {/* Reading state hover quick-pill */}
@@ -2247,6 +2192,7 @@ export function MermaidVisualEditor({
             className={styles.expandedBackdrop}
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) {
+                commitInlineLabel();
                 setExpanded(false);
                 expandedCloseFocusRef.current?.focus();
               }
@@ -2259,6 +2205,7 @@ export function MermaidVisualEditor({
               aria-label={tx("Mermaid visual editor")}
               data-mermaid-expanded-dialog=""
               tabIndex={-1}
+              onPointerDownCapture={handleContainerPointerDownCapture}
               onKeyDown={handleKeyDown}
             >
               {renderToolbar(true)}
@@ -2266,22 +2213,6 @@ export function MermaidVisualEditor({
                 {kind.mode === "flowchart" && editable && (
                   <div className={styles.paletteRail} role="region" aria-label={tx("Shapes")}>
                     <span className={styles.paletteTitle}>{tx("Shapes")}</span>
-                    <button
-                      type="button"
-                      className={clsx(styles.shapeBtn, connectMode && styles.toolBtnActive)}
-                      aria-label={tx("Connect")}
-                      aria-pressed={connectMode}
-                      title={tx("Connect nodes (C)")}
-                      onClick={() => {
-                        setConnectMode((v) => !v);
-                        setConnectAnchor(null);
-                        setConnectPreview(null);
-                        setSnapTarget(null);
-                        setPanMode(false);
-                      }}
-                    >
-                      <Icon name="arrow-right" size={14} />
-                    </button>
                     {FLOWCHART_SHAPES.map((shape) => (
                       <button
                         key={shape}
