@@ -2591,10 +2591,13 @@ pub(crate) async fn run_menu_build(
         }
         // Fast path (#2476): an unchanged single-project Maven build skips
         // Maven entirely. Previous diagnostics stay: nothing changed, so they
-        // are still accurate.
+        // are still accurate. They also stay when Maven runs only for the projects outside the
+        // root: it says nothing about a file it doesn't compile again.
+        let mut unchanged = false;
         if single && kind == BuildKind::Build {
             let model = with_profiles(load(&alone()), &cache);
-            if compile::menu_up_to_date(&cache, &root, &model, file.as_deref(), &token) {
+            unchanged = compile::menu_up_to_date(&cache, &root, &model, file.as_deref(), &token);
+            if unchanged && !compile::builds_outside(&root, &model, file.as_deref()) {
                 let started = std::time::Instant::now();
                 let plan = prepare_plan(
                     compile::plan(
@@ -2631,8 +2634,9 @@ pub(crate) async fn run_menu_build(
         }
         let mut launch_caches = Vec::new();
         let modified = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-        // The files of modules left out whose problems stay.
+        // The files whose problems stay.
         let mut kept = Vec::new();
+        let mut outside = false;
         let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
@@ -2685,6 +2689,7 @@ pub(crate) async fn run_menu_build(
         } else {
             let model = with_profiles(load(&alone()), &cache);
             launch_caches.push(cache.clone());
+            outside = compile::builds_outside(&root, &model, file.as_deref());
             let mut narrowing = compile::Narrowing { cache: &cache, unchanged: HashSet::new() };
             let plan = compile::plan(
                 &root,
@@ -2695,7 +2700,8 @@ pub(crate) async fn run_menu_build(
                 Some(&mut narrowing),
                 &token,
             );
-            kept = clear_except(&narrowing.unchanged).into_iter().map(|f| (modified(&f), f)).collect();
+            let files = if unchanged { reported.paths() } else { clear_except(&narrowing.unchanged) };
+            kept = files.into_iter().map(|f| (modified(&f), f)).collect();
             match plan {
                 Ok(plan) => with_android(
                     prepare_plan(plan, &root, &settings, &docker_dir)?,
@@ -2799,6 +2805,11 @@ pub(crate) async fn run_menu_build(
             }
         }
         let result = result?;
+        // Errors in unchanged files come from elsewhere (a missing dependency), so the next build
+        // must clear them although nothing changed.
+        if !result.success && outside {
+            compile::forget_menu_builds(&cache);
+        }
         // One of them edited meanwhile must not be recorded as built.
         let recordable = kept.iter().all(|(before, file)| modified(file) == *before);
         if result.success && single && kind == BuildKind::Build && recordable {

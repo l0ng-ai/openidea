@@ -301,25 +301,7 @@ pub fn menu_fingerprint(
         return Ok(None);
     }
     let Some(m) = &model.maven else { return Ok(None) };
-    let projects: Vec<&maven::MavenProject> = match file {
-        Some(file) => {
-            // The innermost linked project owning the file, as in single-file compilation.
-            let rel = rel_str(root, file);
-            let module = m
-                .projects
-                .iter()
-                .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
-                .max_by_key(|p| p.dir.len());
-            match module {
-                Some(project) if project.packaging != "pom" => {
-                    maven_launch_projects(root, m, &subdir(root, &project.dir), true)
-                }
-                _ => return Ok(None),
-            }
-        }
-        // A project build walks every linked project.
-        None => m.projects.iter().collect(),
-    };
+    let projects = menu_projects(root, m, file);
     if projects.is_empty() {
         return Ok(None);
     }
@@ -329,6 +311,32 @@ pub fn menu_fingerprint(
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
         .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint { version: 2, parameters, files: scan_all(root, inputs, cancel)? }))
+}
+
+/// The Maven projects a menu build of `file` covers.
+fn menu_projects<'a>(root: &Path, m: &'a maven::MavenModel, file: Option<&Path>) -> Vec<&'a maven::MavenProject> {
+    // A project build walks every linked project.
+    let Some(file) = file else { return m.projects.iter().collect() };
+    // The innermost linked project owning the file, as in single-file compilation.
+    let rel = rel_str(root, file);
+    let module = m
+        .projects
+        .iter()
+        .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
+        .max_by_key(|p| p.dir.len());
+    match module {
+        Some(project) if project.packaging != "pom" => {
+            maven_launch_projects(root, m, &subdir(root, &project.dir), true)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a menu build of `file` covers a Maven project outside the root. Maven decides about
+/// these: their files aren't hashed and their class files aren't compared.
+pub fn builds_outside(root: &Path, model: &BuildModel, file: Option<&Path>) -> bool {
+    let projects = model.maven.as_ref().map(|m| menu_projects(root, m, file));
+    projects.unwrap_or_default().iter().any(|p| Path::new(&p.dir).is_absolute())
 }
 
 /// Input fingerprint of one Maven module's menu build (#4078): its POM chain,
