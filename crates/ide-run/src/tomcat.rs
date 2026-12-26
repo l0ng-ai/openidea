@@ -1489,6 +1489,20 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         if wants_attach_listener(&opts, cfg!(windows)) {
             opts.push_str(" -XX:+StartAttachListener");
         }
+        if config.extras.params.get("enhancedClassRedefinition").is_some_and(|v| v == "true") {
+            let java = config
+                .env
+                .get("JAVA_HOME")
+                .or_else(|| config.env.get("JRE_HOME"))
+                .map(|home| Path::new(home).join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }));
+            match crate::java_hotswap::enhanced_redefinition(java.as_deref()) {
+                Ok(option) => {
+                    opts.push(' ');
+                    opts.push_str(option);
+                }
+                Err(note) => tracing::info!("{note}"),
+            }
+        }
         let jdwp_port = parse_optional_port(&config.extras.params, "debugPort", "Debug port")?.unwrap_or(0);
         opts.push_str(&format!(" -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:{jdwp_port}"));
     }
@@ -2445,13 +2459,20 @@ mod tests {
         let script = if cfg!(windows) { "catalina.bat" } else { "catalina.sh" };
         assert!(stop.contains(script));
 
-        fs::create_dir_all(root.join("JDK Home")).unwrap();
+        fs::create_dir_all(root.join("JDK Home/bin")).unwrap();
+        fs::write(root.join("JDK Home/release"), "JAVA_VERSION=\"21\"\nIMPLEMENTOR=\"JetBrains s.r.o.\"\n").unwrap();
         c.extras.params.insert("jre".into(), "JDK Home".into());
+        c.extras.params.insert("enhancedClassRedefinition".into(), "true".into());
         prepare(root, &cache, &mut c).unwrap();
         let jre = ide_core::canonicalize(root.join("JDK Home")).unwrap();
         for key in ["JAVA_HOME", "JRE_HOME"] {
             assert_eq!(c.env[key], jre.to_string_lossy());
         }
+        assert!(c.env["CATALINA_OPTS"].contains("-XX:+AllowEnhancedClassRedefinition"));
+        fs::write(root.join("JDK Home/release"), "JAVA_VERSION=\"21\"\nIMPLEMENTOR=\"Eclipse Adoptium\"\n").unwrap();
+        c.env.remove("CATALINA_OPTS");
+        prepare(root, &cache, &mut c).unwrap();
+        assert!(!c.env["CATALINA_OPTS"].contains("-XX:+AllowEnhancedClassRedefinition"));
         assert!(!c.command.contains(r"\\?\"));
         assert!(c.args.iter().all(|arg| !arg.contains(r"\\?\")));
         assert!(!c.extras.stop_command.as_ref().unwrap().contains(r"\\?\"));

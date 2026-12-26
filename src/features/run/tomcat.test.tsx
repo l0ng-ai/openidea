@@ -593,6 +593,15 @@ describe("Tomcat launch build progress and startup detection", () => {
     ).toBe(false);
   });
 
+  it("offers Enhanced class redefinition for Debug without changing the run command", () => {
+    expect(tomcatType.fields.find((field) => field.key === "enhancedClassRedefinition")).toMatchObject({
+      control: "checkbox",
+    });
+    expect(tomcatType.commandLine({ enhancedClassRedefinition: "true" })).toEqual(
+      tomcatType.commandLine({ enhancedClassRedefinition: "false" }),
+    );
+  });
+
   it("trims browserUrl and normalizes trailing slashes on contextPath", () => {
     const c = {
       ...newConfigOfType(tomcatType, []),
