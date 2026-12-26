@@ -170,7 +170,12 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
         }
 
         update(update: ViewUpdate) {
-          if (update.docChanged) this.schedule();
+          if (!update.docChanged) return;
+          const value = update.state.field(stubMarksField);
+          // With no counterpart and no markers, editing cannot change the match; counterpart
+          // changes reach the backend through the editor and file events.
+          if (!value.counterpart && value.marks.length === 0) return;
+          this.schedule();
         }
 
         schedule(delay = 500) {
@@ -181,11 +186,17 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
         async refresh() {
           const generation = ++this.generation;
           const current = this.view.state.doc;
+          // An edit during the request makes the answer stale; with no counterpart and no
+          // markers the edit's own update is skipped, so ask again for the new text.
+          const stale = () => {
+            if (generation === this.generation && this.view.state.doc !== current) this.schedule();
+            return generation !== this.generation || this.view.state.doc !== current;
+          };
           try {
             await whenSynced(this.view);
-            if (generation !== this.generation || this.view.state.doc !== current) return;
+            if (stale()) return;
             const found = await pythonStubLinks(ctx.doc);
-            if (generation !== this.generation || this.view.state.doc !== current) return;
+            if (stale()) return;
             const seen = new Set<number>();
             const marks: StubMark[] = [];
             for (const link of found.links) {
