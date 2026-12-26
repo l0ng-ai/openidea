@@ -57,7 +57,7 @@ describe("pythonFactsOf", () => {
 
   it("requests again when an edit replaces the text", async () => {
     const before = Text.of(["x = 1"]);
-    const after = before.replace(0, before.length, "x = 2");
+    const after = before.replace(0, before.length, Text.of(["x = 2"]));
     const first = factsOf();
     const second = factsOf();
     ipc.docPythonFacts.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
