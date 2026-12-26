@@ -31,6 +31,7 @@ mod distribution;
 #[cfg(unix)]
 mod docker_run_targets_real;
 mod external_log;
+mod external_vcs_roots;
 mod file_language;
 mod folder_moved;
 mod go_fix;
