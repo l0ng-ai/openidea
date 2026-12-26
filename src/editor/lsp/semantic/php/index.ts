@@ -11,6 +11,7 @@ import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -97,7 +98,9 @@ const phpSemantics: LanguageSemantics = {
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
     ...phpInvertIfIntentions(view),
+    ...phpUnnecessaryStopStatementIntentions(view),
   ],
+  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
   generate: phpGenerateEntries,
 };
 
