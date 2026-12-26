@@ -103,8 +103,20 @@ pub struct ProjectViewNativeNode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProjectViewProjectionNode {
-    ExistingNode { id: String, parent: Option<String> },
-    VirtualFolder { id: String, parent: Option<String>, label: String, icon: Option<String> },
+    ExistingNode {
+        id: String,
+        parent: Option<String>,
+    },
+    VirtualFolder {
+        id: String,
+        parent: Option<String>,
+        label: String,
+        icon: Option<String>,
+    },
+    /// A folder whose children take its place.
+    InlineFolder {
+        path: String,
+    },
 }
 
 /// A failed host call, as the plugin sees it (WIT `types.error`).
