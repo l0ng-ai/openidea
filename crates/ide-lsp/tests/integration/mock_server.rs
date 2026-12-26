@@ -595,6 +595,27 @@ async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
     }
 }
 
+/// A server that announces `java-analyzer/gradleReload` is re-imported through the explicit
+/// reload request with the build roots, not through build-file change events.
+#[tokio::test(flavor = "multi_thread")]
+async fn project_reload_reruns_gradle_on_a_server_that_announces_the_reload() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/gradleReload": true });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let pom = h.root.join("pom.xml");
+    std::fs::write(&pom, "<project/>").unwrap();
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+
+    h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+    let reloads = || s.requested("java-analyzer/gradleReload");
+    eventually(|| reloads().len() == 1).await;
+    assert_eq!(reloads()[0]["roots"], json!([h.root.to_string_lossy()]));
+    assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
