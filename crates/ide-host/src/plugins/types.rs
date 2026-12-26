@@ -26,7 +26,7 @@ pub enum PickerAction {
 pub enum PluginProgram {
     Ready { path: ide_core::IpcPath },
     Unavailable { path: ide_core::IpcPath },
-    Changed { path: ide_core::IpcPath, revision: String },
+    Changed { path: ide_core::IpcPath, revision: String, change: ide_plugin::ProgramChange },
 }
 
 /// A line a view's `process` body printed.
