@@ -15,6 +15,7 @@ import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
 import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions } from "./traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
+import { phpShortListIntentions } from "./shortList";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -100,6 +101,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpReplaceQuotesIntentions(view),
     ...phpShortArrayIntentions(view),
     ...phpTraditionalArrayLiteralIntentions(view),
+    ...phpShortListIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
     ...phpPropertyIntentions(view),
