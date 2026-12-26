@@ -655,8 +655,10 @@ impl Host {
         {
             let settings = settings.clone();
             let data_dir = self.local_data_dir.clone();
+            let root = root.to_path_buf();
             lsp.set_servers_hook(Box::new(move |language, defined| {
-                let mut servers = ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective());
+                let mut servers =
+                    ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective(), &root);
                 if language.as_str() == "css" && ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit").is_none() {
                     ide_sdk::apply::drop_css_modules_route(&mut servers);
                 }
@@ -1008,6 +1010,7 @@ impl Host {
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
                         || ts_config_changed(changed.iter().chain(&batch.removed))
                         || cargo_manifest_changed(changed.iter().chain(&batch.removed))
+                        || pre_commit_config_changed(&root, changed.iter().chain(&batch.removed))
                     {
                         lsp.reconfigure_soon();
                     }
@@ -3838,6 +3841,7 @@ fn content_root_watcher(
             if composer_changed(&root, changed.iter().chain(&batch.removed))
                 || ts_config_changed(changed.iter().chain(&batch.removed))
                 || cargo_manifest_changed(changed.iter().chain(&batch.removed))
+                || pre_commit_config_changed(&root, changed.iter().chain(&batch.removed))
             {
                 lsp.reconfigure_soon();
             }
@@ -3889,6 +3893,12 @@ fn cargo_manifest_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> b
 fn composer_changed<'a>(root: &Path, mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
     let composer = root.join("composer.json");
     paths.any(|p| *p == composer)
+}
+
+/// The `.pre-commit-config.yaml` of `root` changed: a Ruff hook may name the project's config.
+fn pre_commit_config_changed<'a>(root: &Path, mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    let config = root.join(".pre-commit-config.yaml");
+    paths.any(|p| *p == config)
 }
 
 /// Where agent tasks create their worktrees: next to the project, `<parent>/<name>.worktrees`,
@@ -5760,7 +5770,7 @@ mod agent_worktree_tests {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::{cargo_manifest_changed, composer_changed, ts_config_changed};
+    use super::{cargo_manifest_changed, composer_changed, pre_commit_config_changed, ts_config_changed};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -5790,6 +5800,18 @@ mod composer_tests {
         };
         assert!(changed(&["src/a.php", "composer.json"]));
         assert!(!changed(&["composer.lock", "vendor/acme/lib/composer.json", "packages/b/composer.json"]));
+        assert!(!changed(&[]));
+    }
+
+    #[test]
+    fn only_the_roots_own_pre_commit_config_counts() {
+        let root = Path::new("/work/app");
+        let changed = |paths: &[&str]| {
+            let paths: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+            pre_commit_config_changed(root, paths.iter())
+        };
+        assert!(changed(&["src/a.py", ".pre-commit-config.yaml"]));
+        assert!(!changed(&["pre-commit/pyproject.toml", "packages/b/.pre-commit-config.yaml"]));
         assert!(!changed(&[]));
     }
 }

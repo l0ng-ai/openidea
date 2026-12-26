@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod pre_commit;
 mod terminal;
 pub use terminal::apply_terminal_sdks;
 
@@ -45,9 +46,12 @@ pub fn toml_has_table(file: &Path, table: &str) -> bool {
 
 /// The Ruff configuration file selected by `languages.ruff.configurationDirectory`.
 /// A file can be chosen directly; a directory resolves `ruff.toml`, `.ruff.toml`,
-/// then a `pyproject.toml` containing `[tool.ruff]`.
+/// then a `pyproject.toml` containing `[tool.ruff]`. Without that setting, the
+/// `--config` path of a project's Ruff pre-commit hook is used when it exists.
 pub fn ruff_configuration(root: &Path, configured: &str) -> IdeResult<Option<PathBuf>> {
-    let Some(path) = setting_path(root, configured) else { return Ok(None) };
+    let Some(path) = setting_path(root, configured) else {
+        return Ok(pre_commit::ruff_configuration(root));
+    };
     if path.is_file() {
         return Ok(Some(path));
     }
@@ -2137,7 +2141,12 @@ pub fn configure_tsconfig_plugins(cfg: &mut LanguageServerConfig, server_root: &
 
 /// The servers `language` uses after Settings › Language Servers: the
 /// definition's ones that aren't disabled, then the ones defined in settings for it.
-pub fn language_servers(language: &str, defined: &[LanguageServerConfig], s: &Settings) -> Vec<LanguageServerConfig> {
+pub fn language_servers(
+    language: &str,
+    defined: &[LanguageServerConfig],
+    s: &Settings,
+    root: &Path,
+) -> Vec<LanguageServerConfig> {
     let enabled = |name: &str| s.language_servers.get(name).is_none_or(|ls| ls.enabled);
     let mut out: Vec<LanguageServerConfig> = defined.iter().filter(|c| enabled(&c.name)).cloned().collect();
     for (name, ls) in &s.language_servers {
@@ -2145,9 +2154,16 @@ pub fn language_servers(language: &str, defined: &[LanguageServerConfig], s: &Se
             out.push(custom_server(name, ls));
         }
     }
-    if non_empty(&s.languages.ruff.configuration_directory).is_some() {
+    let configured = non_empty(&s.languages.ruff.configuration_directory).is_some();
+    let pre_commit =
+        !configured && out.iter().any(|cfg| cfg.name == "ruff") && matches!(ruff_configuration(root, ""), Ok(Some(_)));
+    if configured || pre_commit {
         for cfg in out.iter_mut().filter(|cfg| cfg.name == "ruff") {
             cfg.require_root_marker = false;
+            if pre_commit {
+                // The project root is the workspace, not the folder of the referenced config.
+                cfg.root_markers.clear();
+            }
         }
     }
     out

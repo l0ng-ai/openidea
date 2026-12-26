@@ -202,7 +202,7 @@ mod tests {
         // Existing global/project enable switches use the ordinary lifecycle.
         let mut s = Settings::default();
         s.language_servers.entry(SERVER.into()).or_default().enabled = false;
-        assert!(language_servers("astro", &[config()], &s).is_empty());
+        assert!(language_servers("astro", &[config()], &s, t).is_empty());
     }
 
     #[test]
