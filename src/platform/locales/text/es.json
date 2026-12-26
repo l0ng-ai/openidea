@@ -4613,6 +4613,7 @@
   "Variables are available while suspended.": "Las variables están disponibles mientras está en suspensión.",
   "Verified": "Verificado",
   "Press Enter to evaluate": "Presione Enter para evaluar",
+  "This result is from an earlier stop, another frame or another session.": "Este resultado es de una parada anterior, de otro marco o de otra sesión.",
   "Evaluation is available while the program is suspended": "La evaluación está disponible mientras el programa está suspendido",
   "unknown type": "tipo desconocido",
   "Dev plugin loaded": "Plugin de desarrollo cargado",

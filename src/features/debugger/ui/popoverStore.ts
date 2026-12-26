@@ -96,6 +96,7 @@ export function closeMarkObjectDialog() {
   useOverlays.setState({ markObject: null });
 }
 
+/** Opens the dialog, or brings the open one up for `expression` (none: what was typed stays). */
 export function openEvaluateDialog(expression = "") {
   useOverlays.setState({ evaluate: { expression } });
 }

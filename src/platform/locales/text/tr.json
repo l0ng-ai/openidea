@@ -7211,6 +7211,7 @@
   "Variables are available while suspended.": "Değişkenler program duraklatılmışken kullanılabilir.",
   "Verified": "Doğrulandı",
   "Press Enter to evaluate": "Değerlendirmek için Enter'a basın",
+  "This result is from an earlier stop, another frame or another session.": "Bu sonuç önceki bir duraklamadan, başka bir yığın çerçevesinden veya başka bir oturumdan.",
   "Evaluation is available while the program is suspended": "Değerlendirme program duraklatılmışken kullanılabilir",
   "unknown type": "bilinmeyen tür",
   "Dev plugin loaded": "Geliştirme eklentisi yüklendi",

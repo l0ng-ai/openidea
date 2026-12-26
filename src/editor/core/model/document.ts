@@ -823,7 +823,7 @@ export class DocModel {
   applySettings() {
     const editor = this.settings();
     const indent = this.effectiveIndent();
-    this.setMeta({ indent: { tabSize: indent.tabSize, insertSpaces: indent.insertSpaces } });
+    this.setMeta({ indent });
     const effects = [
       compartments.indent.reconfigure(indentExtension(indent, this.formatIndent())),
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),

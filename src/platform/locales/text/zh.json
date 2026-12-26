@@ -12938,6 +12938,7 @@
   "This project is untrusted. Workspace automations stay paused until you trust the project.": "当前项目尚未受信任。在你信任该项目之前，工作区自动化将保持暂停。",
   "This repository is a shallow clone.": "此仓库是浅克隆。",
   "This repository uses {format} signing.": "此仓库使用 {format} 签名。",
+  "This result is from an earlier stop, another frame or another session.": "此结果来自较早的暂停、其他帧或其他会话。",
   "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "此版本的服务器在回收站不可用时可能会直接永久删除。更新服务器后会先询问。",
   "This setting": "此设置",
   "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.": "此操作可用时，该快捷键优先于 Ctrl/Command+鼠标滚轮字体缩放。",

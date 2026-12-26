@@ -5746,6 +5746,7 @@
   "Variables are available while suspended.": "變數僅在掛起時可用。",
   "Verified": "已驗證",
   "Press Enter to evaluate": "按 Enter 鍵求值",
+  "This result is from an earlier stop, another frame or another session.": "此結果來自先前的暫停、其他幀或其他工作階段。",
   "Evaluation is available while the program is suspended": "求值僅在程式掛起時可用",
   "unknown type": "未知型別",
   "Dev plugin loaded": "已載入開發外掛",

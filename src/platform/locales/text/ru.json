@@ -6149,6 +6149,7 @@
   "Variables are available while suspended.": "Переменные доступны во время приостановки.",
   "Verified": "Проверено",
   "Press Enter to evaluate": "Нажмите Enter для вычисления",
+  "This result is from an earlier stop, another frame or another session.": "Этот результат относится к предыдущей остановке, другому кадру или другой сессии.",
   "Evaluation is available while the program is suspended": "Вычисление доступно, пока программа приостановлена",
   "unknown type": "неизвестный тип",
   "Dev plugin loaded": "Dev-плагин загружен",

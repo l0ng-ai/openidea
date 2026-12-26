@@ -4564,6 +4564,7 @@
   "Variables are available while suspended.": "Zmienne są dostępne w stanie wstrzymania.",
   "Verified": "Zweryfikowano",
   "Press Enter to evaluate": "Naciśnij Enter, aby obliczyć wartość",
+  "This result is from an earlier stop, another frame or another session.": "Ten wynik pochodzi z wcześniejszego zatrzymania, innej ramki lub innej sesji.",
   "Evaluation is available while the program is suspended": "Obliczanie wartości jest dostępne, gdy program jest wstrzymany",
   "unknown type": "nieznany typ",
   "Dev plugin loaded": "Wtyczka deweloperska została załadowana",

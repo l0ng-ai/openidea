@@ -7201,6 +7201,7 @@
   "This project is untrusted. Workspace automations stay paused until you trust the project.": "This project is untrusted. Workspace automations stay paused until you trust the project.",
   "This repository is a shallow clone.": "This repository is a shallow clone.",
   "This repository uses {format} signing.": "This repository uses {format} signing.",
+  "This result is from an earlier stop, another frame or another session.": "This result is from an earlier stop, another frame or another session.",
   "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.",
   "This setting": "This setting",
   "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.": "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.",
