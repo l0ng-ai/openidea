@@ -266,6 +266,21 @@ class FormController {
     );
   });
 
+  it("keeps form media parameters in the header and renders form fields for a mixed-case type", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", consumes = "Application/X-WWW-Form-Urlencoded; charset=UTF-8")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    const endpoint = controller!.endpoints[0]!;
+    const host = "http://localhost";
+    const header =
+      "### FormController.submit\nPOST http://localhost/form\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n";
+    expect(renderRequest(endpoint, { host, body: { name: "", age: 0 } })).toBe(header + "name=&age=\n");
+    expect(renderRequest(endpoint, { host })).toBe(header + "\n");
+  });
+
   it("emits consumes and produces once when the method also binds those headers", () => {
     const [controller] = springControllers(`
 @RestController
