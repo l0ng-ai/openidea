@@ -104,9 +104,9 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
-  /** Gutter extensions shared by the Find in Files dialog and Find tool window. */
+  /** Gutter extensions shared by Find in Files, Find and Find Usages. */
   findPreviewGutter?: Extension;
-  /** Extensions for the source editor in the Find in Files dialog. */
+  /** Extensions for the source editors in the Find in Files dialog and Find Usages. */
   findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
