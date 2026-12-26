@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { normalizeBinding, PRESETS } from "../keymap";
 
 const SHORTCUTS = {
+  "agents.review.nextChange": "Alt+Shift+PageDown",
+  "agents.review.previousChange": "Alt+Shift+PageUp",
   "agents.review.undoChange": "Alt+Shift+Backspace",
   "agents.review.keepChange": "Alt+Shift+K",
   "agents.review.keepFile": "Alt+Shift+S",
@@ -12,7 +14,7 @@ describe("agent review shortcuts", () => {
     const keymap = PRESETS[preset]!;
     for (const [action, key] of Object.entries(SHORTCUTS)) {
       // Option+Shift with a letter types a character on many layouts, and Keep cannot be undone.
-      if (action !== "agents.review.undoChange" && preset.endsWith("macos")) {
+      if (action.startsWith("agents.review.keep") && preset.endsWith("macos")) {
         expect(keymap[action] ?? [], action).toEqual([]);
         continue;
       }

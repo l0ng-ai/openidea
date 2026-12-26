@@ -9773,5 +9773,18 @@
   "APK built": "APK built",
   "App Bundle built": "App Bundle built",
   "Clean Project": "Clean Project",
-  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant."
+  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant.",
+  "Next Agent Change": "Next Agent Change",
+  "Previous Agent Change": "Previous Agent Change",
+  "Next File with Agent Changes": "Next File with Agent Changes",
+  "Couldn't open the next file with agent changes": "Couldn't open the next file with agent changes",
+  "Previous File with Agent Changes": "Previous File with Agent Changes",
+  "Agent changes": "Agent changes",
+  "{0} of {1} File": "{0} of {1} File",
+  "{0} of {1} Files": "{0} of {1} Files",
+  "Undo All": "Undo All",
+  "Keep All": "Keep All",
+  "Undo File": "Undo File",
+  "Keep File": "Keep File",
+  "More Agent Review Actions": "More Agent Review Actions"
 }
