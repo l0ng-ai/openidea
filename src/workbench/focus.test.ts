@@ -1,10 +1,14 @@
+import { createElement } from "react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
+import { Dialog } from "@/ui";
 import { installFocusScopeTracking } from "@/ui/focusScope";
 import { EDITOR_AREA_SELECTOR, focusEditor, installFocusTracking, notifyFocusElement, onFocusElement } from "./focus";
 
 describe("focus after popups", () => {
   afterEach(() => {
+    cleanup();
     document.body.innerHTML = "";
     setContext("popupOpen", false);
     vi.useRealTimers();
@@ -14,6 +18,15 @@ describe("focus after popups", () => {
     document.body.innerHTML = `<div data-editor-area><div class="cm-content" tabindex="0"></div></div><button id="other">x</button>`;
     return document.querySelector<HTMLElement>(`${EDITOR_AREA_SELECTOR} .cm-content`)!;
   }
+
+  const dialogWith = (label: string, modeless: boolean | "window") =>
+    createElement(Dialog, {
+      open: true,
+      title: label,
+      modeless,
+      onClose: () => {},
+      children: createElement("input", { "aria-label": label, "data-autofocus": "" }),
+    });
 
   it("waits for the restored editor to become visible before focusing it", () => {
     vi.useFakeTimers();
@@ -38,6 +51,45 @@ describe("focus after popups", () => {
     expect(document.activeElement).toBe(editor);
     dispose();
   });
+
+  // A hidden one, which jsdom focuses all the same, is in e2e/evaluateBesideEditor.spec.ts.
+  it.each(["window", false] as const)(
+    "returns focus to the editor when a dialog (modeless: %s) closes and what it was opened from can't take it",
+    (modeless) => {
+      vi.useFakeTimers();
+      for (const lose of [(el: HTMLElement) => el.remove(), (el: HTMLElement) => el.setAttribute("disabled", "")]) {
+        const editor = setup();
+        const dispose = installFocusTracking(() => {});
+        const opener = document.querySelector<HTMLElement>("#other")!;
+        opener.focus();
+        const { unmount } = render(dialogWith("expression", modeless));
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("expression");
+        lose(opener);
+        unmount();
+        vi.runAllTimers();
+        expect(document.activeElement).toBe(editor);
+        dispose();
+      }
+    },
+  );
+
+  it.each([false, true, "window"] as const)(
+    "closing a dialog opened over another (modeless: %s) returns to that one, not to the editor",
+    (under) => {
+      vi.useFakeTimers();
+      setup();
+      const dispose = installFocusTracking(() => {});
+      render(dialogWith("under", under));
+      const field = document.querySelector<HTMLElement>('[aria-label="under"]')!;
+      field.focus();
+      const { unmount } = render(dialogWith("over", "window"));
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("over");
+      unmount();
+      vi.runAllTimers();
+      expect(document.activeElement).toBe(field);
+      dispose();
+    },
+  );
 
   it("leaves the caret to the next editor when focus moves between editors", () => {
     document.body.innerHTML = `<div class="cm-content" contenteditable="true" tabindex="0">first</div><div class="cm-content" contenteditable="true" tabindex="0">second</div>`;

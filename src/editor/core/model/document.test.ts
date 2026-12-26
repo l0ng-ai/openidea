@@ -77,6 +77,17 @@ function setup(files: Record<string, string>, settings = {}) {
 
 afterEach(() => useDocMeta.setState({}, true));
 
+it("keeps an indent narrower than the tab size when settings are applied again", async () => {
+  const codeStyle = { languages: { typescript: { tabSize: 4, indent: 2 } }, detectIndents: false, editorconfig: false };
+  const { manager } = setup({ "/p/a.ts": "let a;\n" }, { editor: { codeStyle } });
+  const model = await manager.acquire("/p/a.ts");
+  const indent = { tabSize: 4, insertSpaces: true, indentSize: 2 };
+  expect(model.effectiveIndent()).toEqual(indent);
+  manager.applySettings();
+  expect(useDocMeta.getState()["/p/a.ts"]?.indent).toEqual(indent);
+  manager.stop();
+});
+
 describe("plugin syntax provider retry (#11157)", () => {
   it("re-asks the backend when a plugin language's provider answered empty, and stops once it answers", async () => {
     vi.useFakeTimers();

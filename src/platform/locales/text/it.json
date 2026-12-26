@@ -4444,6 +4444,7 @@
   "Evaluate watches while the program runs": "Valuta le espressioni osservate durante l'esecuzione del programma",
   "Evaluates JSX expressions and workspace imports inside a sandboxed frame. Disabled in Restricted Mode.": "Valuta le espressioni JSX e gli import del workspace in un frame sandbox. Disabilitata in modalità con restrizioni.",
   "Evaluates the sbt projects and their source roots": "Valuta i progetti sbt e le loro radici dei sorgenti",
+  "This result is from an earlier stop, another frame or another session.": "Questo risultato proviene da un arresto precedente, da un altro frame o da un'altra sessione.",
   "Evaluation is available while the program is suspended": "La valutazione è disponibile mentre il programma è sospeso",
   "Evaluation result": "Risultato della valutazione",
   "Even pacing": "Ritmo uniforme",
