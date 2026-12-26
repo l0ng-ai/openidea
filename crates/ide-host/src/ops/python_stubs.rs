@@ -35,9 +35,35 @@ pub struct PythonStubLinks {
     pub candidates: Vec<ide_core::IpcPath>,
 }
 
+/// Stub folders resolved per project root, reused while the pyright settings are unchanged.
+const MAX_CACHED_STUB_PATHS: usize = 64;
+
+/// Modification time and length of `pyrightconfig.json` and `pyproject.toml`, in that order.
+type StubStamp = [Option<(std::time::SystemTime, u64)>; 2];
+
+static STUB_PATHS: LazyLock<Mutex<HashMap<PathBuf, (StubStamp, PathBuf)>>> = LazyLock::new(Default::default);
+
+/// Modification time and length of `pyrightconfig.json` and `pyproject.toml`; `None` when a
+/// file is missing or unreadable, which is normal.
+fn stub_stamp(root: &Path) -> StubStamp {
+    ["pyrightconfig.json", "pyproject.toml"].map(|name| {
+        let meta = std::fs::metadata(root.join(name)).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    })
+}
+
 /// The stub folder basedpyright reads: `stubPath` from `pyrightconfig.json` or the
 /// `[tool.basedpyright]` / `[tool.pyright]` table of `pyproject.toml`, else `typings`.
+/// The answer is reused while `pyrightconfig.json` and `pyproject.toml` are unchanged
+/// (modification time and length); the gutter's per-edit request calls this for every
+/// open Python file.
 pub(crate) fn stub_path(root: &Path) -> PathBuf {
+    let stamp = stub_stamp(root);
+    if let Some((cached_stamp, path)) = STUB_PATHS.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
+        if *cached_stamp == stamp {
+            return path.clone();
+        }
+    }
     let json = || {
         let text = std::fs::read_to_string(root.join("pyrightconfig.json")).ok()?;
         serde_json::from_str::<serde_json::Value>(&text).ok()?.get("stubPath")?.as_str().map(str::to_owned)
@@ -47,7 +73,13 @@ pub(crate) fn stub_path(root: &Path) -> PathBuf {
         let tool = text.parse::<toml::Table>().ok()?.remove("tool")?;
         ["basedpyright", "pyright"].iter().find_map(|t| tool.get(t)?.get("stubPath")?.as_str().map(str::to_owned))
     };
-    root.join(json().or_else(toml).unwrap_or_else(|| "typings".to_owned()))
+    let path = root.join(json().or_else(toml).unwrap_or_else(|| "typings".to_owned()));
+    let mut cache = STUB_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHED_STUB_PATHS && !cache.contains_key(root) {
+        cache.clear();
+    }
+    cache.insert(root.to_path_buf(), (stamp, path.clone()));
+    path
 }
 
 /// The `site-packages` folders of a virtualenv (`lib/python3.x/site-packages`, `Lib/site-packages`).
@@ -268,6 +300,26 @@ mod tests {
         assert_eq!(stub_path(dir.path()), dir.path().join("stubs"));
         std::fs::write(dir.path().join("pyrightconfig.json"), r#"{"stubPath": "types"}"#).unwrap();
         assert_eq!(stub_path(dir.path()), dir.path().join("types"));
+    }
+
+    #[test]
+    fn stub_path_is_reused_until_the_pyright_settings_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pyproject = root.join("pyproject.toml");
+        let pyright = root.join("pyrightconfig.json");
+        std::fs::write(&pyproject, "[tool.basedpyright]\nstubPath = \"stubs\"\n").unwrap();
+        assert_eq!(stub_path(root), root.join("stubs"));
+        assert_eq!(stub_path(root), root.join("stubs"), "unchanged files reuse the cached path");
+        // Different lengths change the stamp even when the timestamp is too coarse to notice.
+        std::fs::write(&pyproject, "[tool.basedpyright]\nstubPath = \"stubs-v2\"\n").unwrap();
+        assert_eq!(stub_path(root), root.join("stubs-v2"));
+        std::fs::write(&pyright, r#"{"stubPath": "types"}"#).unwrap();
+        assert_eq!(stub_path(root), root.join("types"));
+        std::fs::write(&pyright, r#"{"stubPath": "types-v2"}"#).unwrap();
+        assert_eq!(stub_path(root), root.join("types-v2"));
+        std::fs::remove_file(&pyright).unwrap();
+        assert_eq!(stub_path(root), root.join("stubs-v2"));
     }
 
     #[test]
