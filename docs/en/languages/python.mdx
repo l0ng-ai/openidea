@@ -300,6 +300,20 @@ With the caret in the assignment, `⌥⏎` / `Alt+Enter` offers **Replace assign
 
 A decorator written exactly as `@classmethod` or `@staticmethod` on a function outside any class is reported as a warning **Decorator @classmethod on a method outside the class** (or `@staticmethod`). A function counts as outside a class when its nearest enclosing class or function is not a class: module-level functions, functions inside a module-level `if`, `try` or `with` block, and functions nested in another function or method. Methods in a class body — including inside class-level `if` or `try` blocks and nested classes — and decorators on classes are left alone. Only the exact decorator text is matched: `@classmethod()`, `@builtins.classmethod`, aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. With the caret on the reported decorator, `⌥⏎` / `Alt+Enter` offers **Remove decorator**, which deletes the decorator's line without leaving a blank line or removing comments on the following line; the fix is offered only when the decorator occupies a line of its own. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDecorator` suppresses it.
 
+### Default argument is mutable
+
+A function parameter whose default value is syntactically mutable is reported as a warning **Default argument value is mutable** on the default value:
+
+- list, dictionary and set literals such as `[]`, `{}` and `{1, 2}`, including parenthesized ones such as `([])`;
+- list, dictionary and set comprehensions such as `[x for x in xs]`, `{x: y for x in xs}` and `{x for x in xs}`;
+- bare `list()`, `dict()` and `set()` calls without arguments when the file does not bind or import those names.
+
+Immutable defaults such as `()`, numbers, strings, `None`, `True`, `False`, `tuple()` and `frozenset()`, custom mutable types and aliases such as `MyList()`, `collections.defaultdict()` or `List()`, lambda parameters, calls with arguments (`list(x)`, `dict(a=1)`), attribute calls (`builtins.list()`), generator expressions, and defaults containing comments or syntax errors are left alone. Because the check reads only the syntax tree, it does not resolve types and does not report mutable values coming from a function, a subclass or an alias, where PyCharm's inspection may infer the type. Names bound anywhere in the file, including by imports, are not treated as the builtins.
+
+With the caret on the reported default value or its parameter, `⌥⏎` / `Alt+Enter` offers **Replace mutable default argument**. It replaces the parameter through its default with `name=None` — an annotation on the parameter is dropped, so `def f(x: list = [])` becomes `def f(x=None)` — and inserts `if name is None: name = <default value>` at the top of the function body, preserving the default text. The guard goes after a leading docstring and after leading `super().__init__()` or `__init__()` calls; a `pass` placeholder is replaced, and a simple one-line suite such as `def f(x=[]): return x` is expanded. No fix is offered when the body or indentation cannot be rewritten safely, such as a multi-statement or commented one-line suite, a missing body or a body with syntax errors. The function's one-line form is still reported.
+
+The inspection is on by default, reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDefaultArgument` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

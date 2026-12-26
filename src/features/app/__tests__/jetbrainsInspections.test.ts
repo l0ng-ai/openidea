@@ -404,5 +404,15 @@ it("carries the decorator outside class inspection over", () => {
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:python-decorator-outside-class": { enabled: true, severity: "warning" },
   });
+});
+
+it("carries the mutable default argument inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyDefaultArgumentInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-default-argument": { enabled: true, severity: "warning" },
+  });
   expect(result.unmapped).toEqual([]);
 });
