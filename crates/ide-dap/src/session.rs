@@ -829,6 +829,15 @@ pub(crate) async fn wait_for_debuggee(s: &Arc<Session>, terminate: bool) {
     {
         use std::time::Instant;
         remember_debuggee(s).await;
+        // A console program can run its signal handlers if asked nicely first: send
+        // Ctrl+C the way Run does (`windows_console::interrupt`), and the loop below
+        // forces the job only when the program ignores it or the wait runs out.
+        if let Some(job) = s.job.lock().as_ref()
+            && let Ok(pid) = u32::try_from(pid)
+            && pid > 0
+        {
+            let _ = ide_run::interrupt(job, pid);
+        }
         let deadline = Instant::now() + DEBUGGEE_EXIT_WAIT;
         let mut killed: Option<Instant> = None;
         // The captured tree is the oracle when it was captured; otherwise the job (every

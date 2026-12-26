@@ -32,7 +32,7 @@ pub fn run_interrupt_helper() -> Option<i32> {
     Some(if sent { 0 } else { 1 })
 }
 
-pub(crate) fn interrupt(job: &ide_core::process::Job, pid: u32) -> bool {
+pub fn interrupt(job: &ide_core::process::Job, pid: u32) -> bool {
     // Pin the process object until the helper has attached. A launcher may already
     // have exited and left its job alive, in which case its old PID is not a target.
     // SAFETY: a successful OpenProcess returns an owned handle.
