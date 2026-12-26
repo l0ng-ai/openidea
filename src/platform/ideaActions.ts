@@ -270,6 +270,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   CompareFileWithEditor: "diff.compareFileWithEditor",
   "ChangesView.ShelveSilently": "vcs.shelveSilently",
   "ChangesView.UnshelveSilently": "vcs.unshelveSilently",
+  "Console.Jdbc.Cancel": "db.cancelRunningStatements",
   ShowUmlDiagram: "db.showDiagram",
   ShowUmlDiagramPopup: "db.showDiagramPopup",
   ToggleTableViewColoringModeOffAction: "db.tableColorMappingOff",

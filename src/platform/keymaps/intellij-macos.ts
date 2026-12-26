@@ -568,6 +568,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Meta+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
   // Git Log / File History, outside popups.

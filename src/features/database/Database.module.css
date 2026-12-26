@@ -292,6 +292,11 @@
 .sourceTinted {
   background: color-mix(in srgb, var(--db-source-tint) var(--tint-strength, 22%), transparent);
 }
+/* Red only while a statement runs: disabled, the icon has its neighbours' grey, as in IDEA. */
+.cancelStatements:disabled rect {
+  fill: none;
+  stroke: var(--icon-color);
+}
 .spacer {
   flex: 1;
 }

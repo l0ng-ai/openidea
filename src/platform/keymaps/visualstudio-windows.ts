@@ -149,6 +149,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "run.run": ["Ctrl+F5"],
   "run.runContext": ["Ctrl+Alt+F5"],
   "run.stop": ["Shift+F5"],
+  "db.cancelRunningStatements": ["Shift+F5"],
   "toolwindow.build": ["Alt+0"],
   "toolwindow.commit": [],
   "toolwindow.database": ["Ctrl+Alt+3"],

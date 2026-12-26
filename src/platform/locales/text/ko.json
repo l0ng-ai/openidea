@@ -389,7 +389,7 @@
   "Calls on the current line": "현재 줄의 호출",
   "Cancel": "취소",
   "Cancel Exclusion": "제외 취소",
-  "Cancel Running Statement": "실행 중인 문 취소",
+  "Cancel Running Statements": "실행 중인 문 취소",
   "Cannot add a field watchpoint": "필드 감시점을 추가할 수 없습니다",
   "Cannot annotate": "어노테이션을 추가할 수 없습니다",
   "Cannot change line separators": "줄 구분 기호를 변경할 수 없습니다",

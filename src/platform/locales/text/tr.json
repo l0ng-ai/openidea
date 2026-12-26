@@ -3092,7 +3092,7 @@
   "Call tree": "Çağrı ağacı",
   "Calls on the current line": "Geçerli satırdaki çağrılar",
   "Cancel Exclusion": "Hariç Tutmayı İptal Et",
-  "Cancel Running Statement": "Çalışan İfadeyi İptal Et",
+  "Cancel Running Statements": "Çalışan İfadeleri İptal Et",
   "Cannot add a field watchpoint": "Alan izleme noktası eklenemiyor",
   "Cannot annotate": "Açıklama eklenemiyor",
   "Cannot change line separators": "Satır sonu karakterleri değiştirilemiyor",
