@@ -93,6 +93,7 @@ import {
   annotateLabel,
   existsOnDisk,
   installVcsStore,
+  lostRoots,
   trackOtherVcsRoots,
   onConflictsChanged,
   onConflictsCleared,
@@ -364,9 +365,9 @@ export function installUnavailableReposNotice(): () => void {
       });
     }
   };
-  sync(useVcs.getState().unavailableRoots);
+  sync(lostRoots(useVcs.getState()));
   const unsub = useVcs.subscribe((s, prev) => {
-    if (s.unavailableRoots !== prev.unavailableRoots) sync(s.unavailableRoots);
+    if (s.unavailableRoots !== prev.unavailableRoots || s.deletedRoots !== prev.deletedRoots) sync(lostRoots(s));
   });
   return () => {
     unsub();
