@@ -20,6 +20,7 @@ import { usePaneFind } from "@/editor/core/view/paneFind";
 import { diagnosticMarks, diagnosticsExtension, toLintDiagnostics, type ProblemMark } from "@/editor/lsp/diagnostics";
 import { formatAsFile, snapshotImportsCleanup } from "@/editor/lsp/format";
 import { hoverExtension } from "@/editor/lsp/hover";
+import { optimizeSnapshotImports } from "@/editor/lsp/actions";
 import { lspTheme } from "@/editor/lsp/theme";
 import { javaUnresolvedTypeClass } from "@/editor/lsp/unresolvedTypes";
 import { executeAction } from "@/platform/actions";
@@ -30,7 +31,7 @@ import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/i
 import { hasInvokeRoute } from "@/platform/tauriCore";
 import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
-import { editorService, type EditorInput } from "@/workbench/contributions";
+import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
 import {
@@ -64,7 +65,7 @@ import {
   type MergeControls,
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
-import { deduplicateJavaImports, resolveJavaImportConflicts } from "./mergeJavaImports";
+import { optimizeJavaImportsLocal, resolveJavaImportConflicts } from "./mergeJavaImports";
 import { openDiffOverEditor } from "./diffInput";
 import {
   clearFocusedMergeEditor,
@@ -580,7 +581,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
         mergeResultDiagnostics(path, supportsImportResolve),
-        supportsImportResolve ? snapshotImportsCleanup.of(deduplicateJavaImports) : [],
+        supportsImportResolve ? snapshotImportsCleanup.of(optimizeJavaImportsLocal) : [],
         lang,
         resultMarks(words),
         mergeStripe("result"),
@@ -889,6 +890,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return paneRef.current === "result";
       case "resolveImportConflicts":
         return supportsImportResolve;
+      case "optimizeImports":
+        return paneRef.current === "result" && /\.java$/i.test(path);
       default:
         return true;
     }
@@ -930,6 +933,23 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return setAutoApplyNonConflicting(!autoApply);
       case "resolveImportConflicts":
         return setResolveImportConflicts(!resolveImports);
+      case "optimizeImports": {
+        const view = resultView.current;
+        if (!view) return;
+        if (summarize(view.state).conflicts > 0) {
+          const spec = optimizeJavaImportsLocal(view.state);
+          if (spec) view.dispatch({ ...spec, userEvent: "input.format" });
+          notifications().notify({
+            level: "info",
+            title: tx("Optimize Imports"),
+            body: tx(
+              "The imports were sorted and deduplicated. Unused imports are not removed while conflicts remain.",
+            ),
+          });
+          return;
+        }
+        return optimizeSnapshotImports(view, path);
+      }
       case "accept":
       case "resolveUsingYours":
       case "resolveUsingTheirs":

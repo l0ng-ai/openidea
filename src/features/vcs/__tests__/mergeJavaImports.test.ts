@@ -1,7 +1,7 @@
 import { history } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { deduplicateJavaImports, resolveJavaImportConflicts } from "../mergeJavaImports";
+import { deduplicateJavaImports, optimizeJavaImportsLocal, resolveJavaImportConflicts } from "../mergeJavaImports";
 import { mergeField, mergeHistory, revertResolved, startMerge, summarize, unresolved } from "../mergeModel";
 
 function createMergeState(left: string, base: string, right: string) {
@@ -27,6 +27,50 @@ function createMergeState(left: string, base: string, right: string) {
     revert: () => dispatch(revertResolved(state)),
   };
 }
+
+describe("optimizeJavaImportsLocal (#13766)", () => {
+  it("sorts imports into groups and removes duplicates without touching the class body", () => {
+    const doc = [
+      "package app;",
+      "",
+      "import java.util.List;",
+      "import com.B;",
+      "import static java.util.Collections.emptyList;",
+      "import javax.swing.JPanel;",
+      "import java.util.List;",
+      "import com.A;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+    const state = EditorState.create({ doc });
+    const spec = optimizeJavaImportsLocal(state);
+    expect(spec).not.toBeNull();
+    expect(state.update(spec!).state.doc.toString()).toBe(
+      [
+        "package app;",
+        "",
+        "import com.A;",
+        "import com.B;",
+        "",
+        "import javax.swing.JPanel;",
+        "",
+        "import java.util.List;",
+        "",
+        "import static java.util.Collections.emptyList;",
+        "",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("leaves a comment inside the import block in place", () => {
+    const doc = ["import b.B;", "// keep this", "import a.A;", "class App {}", ""].join("\n");
+    const state = EditorState.create({ doc });
+    expect(optimizeJavaImportsLocal(state)).toBeNull();
+  });
+});
 
 describe("resolveJavaImportConflicts (#8326)", () => {
   it("resolves two branches adding different imports to their deduplicated union and updates conflict count", () => {

@@ -165,6 +165,65 @@ export function resolveJavaImportConflicts(state: EditorState, ours: string, the
   });
 }
 
+function importSortKey(statement: string): string {
+  return normalizeImport(statement)
+    .replace(/^import\s+(?:static\s+)?/, "")
+    .replace(/;$/, "");
+}
+
+function importGroup(statement: string): number {
+  if (/^import\s+static\s/.test(statement)) return 3;
+  const name = importSortKey(statement);
+  if (name.startsWith("javax.")) return 1;
+  if (name.startsWith("java.")) return 2;
+  return 0;
+}
+
+/** Sorts and groups the import block (others, javax, java, static), returning null without plain imports. */
+function sortJavaImports(state: EditorState): TransactionSpec | null {
+  const layout = analyzeJavaImports(state.doc.toString());
+  if (!layout.imports.length) return null;
+  const first = layout.imports[0]!;
+  const last = layout.imports[layout.imports.length - 1]!;
+  if (first.from < layout.regionStart || last.to > layout.regionEnd) return null;
+  const inBlock = layout.nodes.filter((node) => node.to > first.from && node.from < last.to);
+  if (inBlock.some((node) => node.name !== "ImportDeclaration" || node.isError)) return null;
+  let cursor = first.from;
+  for (const node of inBlock) {
+    if (/\S/.test(layout.source.slice(cursor, node.from))) return null;
+    cursor = node.to;
+  }
+  if (/\S/.test(layout.source.slice(cursor, last.to))) return null;
+
+  const seen = new Set<string>();
+  const groups = new Map<number, string[]>();
+  for (const node of inBlock) {
+    const statement = layout.source.slice(node.from, node.to).trim();
+    const normalized = normalizeImport(statement);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const group = importGroup(statement);
+    const list = groups.get(group) ?? [];
+    list.push(statement);
+    groups.set(group, list);
+  }
+  const lineBreak = state.lineBreak;
+  const blocks = [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, imports]) => imports.sort((a, b) => importSortKey(a).localeCompare(importSortKey(b))).join(lineBreak));
+  const insert = blocks.join(`${lineBreak}${lineBreak}`);
+  if (layout.source.slice(first.from, last.to) === insert) return null;
+  return { changes: { from: first.from, to: last.to, insert } };
+}
+
+/**
+ * Sorts, groups and deduplicates Java imports in the merge result without touching non-import
+ * code; with unresolved conflicts this is the safe subset of Optimize Imports.
+ */
+export function optimizeJavaImportsLocal(state: EditorState): TransactionSpec | null {
+  return sortJavaImports(state) ?? deduplicateJavaImports(state);
+}
+
 /**
  * Removes duplicate Java import statements in the file's import block, keeping the first
  * occurrence of each normalized statement. Works even when the class body below has syntax errors

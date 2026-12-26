@@ -12645,6 +12645,7 @@
   "The host set in the “{setting}” setting, on any port. Remove it to leave it unapproved.": "「{setting}」设置中的主机，任意端口。移除后保持未批准。",
   "The host’s idle timeout is unavailable.": "无法获取主机的空闲超时。",
   "The image's default": "镜像的默认值",
+  "The imports were sorted and deduplicated. Unused imports are not removed while conflicts remain.": "已对导入进行排序和去重；仍有冲突时不会移除未使用的导入。",
   "The initial commit will be undone and its changes will stay staged.": "初始提交将被撤销，其更改会保留在暂存区。",
   "The installed jdtls needs JDK {version} or newer.": "当前安装的 jdtls 需要 JDK {version} 或更高版本。",
   "The installed jdtls needs JDK {version} or newer; the selected JDK {selected} is too old for it.": "当前安装的 jdtls 需要 JDK {version} 或更高版本，所选的 JDK {selected} 版本过旧。",

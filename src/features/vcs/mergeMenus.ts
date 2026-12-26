@@ -24,6 +24,8 @@ export function showResultMenu(e: React.MouseEvent, view: EditorView) {
     { kind: "action", action: "merge.paste" },
     { kind: "action", action: "merge.selectAll" },
     { kind: "separator" },
+    { kind: "action", action: "merge.optimizeImports" },
+    { kind: "separator" },
     { kind: "action", action: "editor.toggleSoftWrap" },
   ]);
 }
