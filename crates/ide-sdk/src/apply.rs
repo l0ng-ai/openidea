@@ -1488,6 +1488,15 @@ pub fn tool_command(root: &Path, s: &Settings, command: &str) -> Option<PathBuf>
     custom.or_else(|| flutter_sdk_tool(root, s, command))
 }
 
+/// The Ruff language server executable: Tools › Tools path, else the Ruff formatter page's path.
+fn ruff_server_command(root: &Path, s: &Settings) -> Option<PathBuf> {
+    if s.tool_path("ruff").is_some() {
+        tool_command(root, s, "ruff")
+    } else {
+        setting_path(root, &s.languages.ruff.path)
+    }
+}
+
 /// `flutter` / `dart` of the Flutter SDK in Settings › Languages & Frameworks › Flutter, else
 /// `None` (the search path). Dart is the SDK's own (`bin/cache/dart-sdk`), else its `bin/dart`
 /// wrapper, which downloads it on first use.
@@ -1595,7 +1604,12 @@ pub fn configure_server_with_trust(
     let trusted = trust.is_trusted();
     let ts_root = trust.ts_root(root);
     let mut path_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(custom) = tool_command(root, s, &cfg.command) {
+    let custom = if cfg.name == "ruff" && cfg.command == "ruff" {
+        ruff_server_command(root, s)
+    } else {
+        tool_command(root, s, &cfg.command)
+    };
+    if let Some(custom) = custom {
         // An executable chosen from a Node.js installation (`~/.nvm/versions/node/v26/bin/tsc`,
         // its `npx`) runs on that Node: its `#!/usr/bin/env node` finds the `node` beside it.
         if let Some(bin) = custom.parent().filter(|bin| bin.join(exe("node")).is_file()) {
@@ -2180,9 +2194,20 @@ pub fn server_command_paths<'a>(
     servers
         .into_iter()
         .filter_map(|server| {
-            let command = s.language_servers.get(&server.name)?.command.trim();
-            let path = command.contains(['/', '\\']).then(|| setting_path(root, command))??;
-            Some((server.command.clone(), path))
+            let configured = s.language_servers.get(&server.name).map_or("", |ls| ls.command.trim());
+            if configured.contains(['/', '\\']) {
+                let path = setting_path(root, configured)?;
+                return Some((server.command.clone(), path));
+            }
+            // The Ruff server follows the Ruff formatter page's path when Tools › Tools leaves it empty.
+            if server.name == "ruff"
+                && (configured.is_empty() || configured == server.command)
+                && s.tool_path("ruff").is_none()
+                && let Some(path) = setting_path(root, &s.languages.ruff.path)
+            {
+                return Some((server.command.clone(), path));
+            }
+            None
         })
         .collect()
 }
