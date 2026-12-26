@@ -16396,5 +16396,8 @@
   "Redundant closing tag": "多余的结束标签",
   "Closing tag is redundant": "结束标签是多余的",
   "Reports closing tags of HTML void elements, such as </br> after <br> or </img> after <img>, that never take a closing tag. The closing tag must directly follow its element, with only whitespace between; standalone closing tags, closing tags whose element is not right before them, non-void elements, custom elements, namespaced names and content inside SVG or MathML are left alone. Alt+Enter removes the extra closing tag. The check reads only the syntax tree.": "报告 HTML 空元素（如 <br> 后的 </br>、<img> 后的 </img>）多余的结束标签：这类元素从来不需要结束标签。结束标签必须紧跟对应元素，中间只能有空白；孤立的结束标签、前面没有紧邻对应元素的结束标签、非空元素、自定义元素、带命名空间前缀的名称以及 SVG 或 MathML 内容中的结束标签不作提示。按 Alt+Enter 可移除多余的结束标签。该检查只读取语法树。",
-  "Remove extra closing tag": "移除多余的结束标签"
+  "Remove extra closing tag": "移除多余的结束标签",
+  "Missing required 'title' element": "缺少必需的 'title' 元素",
+  "Reports an HTML <head> element that has no direct <title> child. Tag names are matched ignoring case, and a title nested inside another element does not count. Custom elements (tag names with a hyphen) and files in other languages are left alone; a self-closing <head/> is reported too, since browsers treat it as an open head. Alt+Enter adds <title></title> before </head>, on its own line one indent step deeper than the head when the closing tag is alone on its line, and expands <head/> to <head><title></title></head>; a head with no closing tag gets no quick fix. The check reads only the syntax tree.": "报告没有直接子元素 <title> 的 HTML <head> 元素。标签名不区分大小写，嵌套在其他元素中的 title 不计入。自定义元素（标签名含连字符）和其他语言的文件不作提示；自闭合的 <head/> 也会报告，因为浏览器会把它当作未闭合的 head。按 Alt+Enter 会在 </head> 前添加 <title></title>：当结束标签独占一行时，新行比 head 缩进一级；对于 <head/> 则展开为 <head><title></title></head>；没有结束标签的 head 不提供快速修复。该检查只读取语法树。",
+  "Add 'title'": "添加 'title'"
 }
