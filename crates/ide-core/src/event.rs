@@ -811,6 +811,21 @@ pub enum DebugEvent {
     BreakpointsChanged {
         path: crate::IpcPath,
     },
+    /// The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+    /// `index` is its place in the list last sent.
+    FunctionBreakpointChanged {
+        index: u32,
+        name: String,
+        verified: bool,
+        message: Option<String>,
+    },
+    /// The same for a field watchpoint.
+    DataBreakpointChanged {
+        index: u32,
+        data_id: String,
+        verified: bool,
+        message: Option<String>,
+    },
     Terminated,
     Exited {
         code: i32,
