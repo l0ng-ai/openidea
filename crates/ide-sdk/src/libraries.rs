@@ -2273,8 +2273,8 @@ mod python_tests {
             "3.12.3",
         );
         let python = fake_python(&venv.join("bin"), &log, &body);
-        let group_a = python_libraries(&python, Some(&root_a), &[root_a.clone()]).unwrap();
-        let group_b = python_libraries(&python, Some(&root_b), &[root_b.clone()]).unwrap();
+        let group_a = python_libraries(&python, Some(&root_a), std::slice::from_ref(&root_a)).unwrap();
+        let group_b = python_libraries(&python, Some(&root_b), std::slice::from_ref(&root_b)).unwrap();
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(calls.lines().count(), 1, "{calls}");
         assert_eq!(group_a.name, "Python 3.12 (backend)");
