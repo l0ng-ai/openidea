@@ -145,7 +145,9 @@ pub(super) fn path_line_col(s: &str) -> Option<(&str, u32, Option<u32>, &str)> {
 }
 
 fn looks_like_source_path(p: &str) -> bool {
-    !p.is_empty() && !p.contains(' ') && p.rsplit(['/', '\\']).next().is_some_and(|name| name.contains('.'))
+    // Reject leading prose, but allow spaces after a path separator (e.g. C:\Users\Jane Doe).
+    let first = p.split(['/', '\\']).next().unwrap_or_default();
+    !first.contains(' ') && p.rsplit(['/', '\\']).next().is_some_and(|name| name.contains('.'))
 }
 
 /// `[12,5] msg` (Maven) → (12, 5, msg).
@@ -649,6 +651,26 @@ mod tests {
         assert_eq!(pos(&out[1]), (Severity::Error, "/p/src/K t.kt", 4, Some(9)));
         assert_eq!(pos(&out[2]), (Severity::Warning, "/p/src/K.kt", 2, Some(3)));
         assert_eq!(out[2].text, "Variable 'y' is never used");
+    }
+
+    #[test]
+    fn compiler_paths_with_spaces_keep_their_locations() {
+        let javac = parse(
+            Format::Gradle,
+            "/work/my project/src/Example.java:1: error: cannot find symbol\nclass Example { Missing field; }\n                ^\n",
+        );
+        assert_eq!(javac.len(), 1);
+        assert_eq!(pos(&javac[0]), (Severity::Error, "/work/my project/src/Example.java", 1, Some(17)));
+
+        let maven = parse(Format::Maven, "[WARNING] C:\\Users\\Jane Doe\\A.java:[3,8] unchecked conversion\n");
+        assert_eq!(maven.len(), 1);
+        assert_eq!(pos(&maven[0]), (Severity::Warning, "C:\\Users\\Jane Doe\\A.java", 3, Some(8)));
+        assert!(parse(Format::Maven, "[ERROR] Failed to compile src/A.java:[3,8] error\n").is_empty());
+
+        let kotlin = parse(Format::Gradle, "e: src/my module/A.kt:4:9 Unresolved reference 'x'.\n");
+        assert_eq!(pos(&kotlin[0]), (Severity::Error, "src/my module/A.kt", 4, Some(9)));
+        let ts = parse(Format::Tsc, "src/my module/A.ts(2,7): error TS2304: Cannot find name 'x'.\n");
+        assert_eq!(pos(&ts[0]), (Severity::Error, "src/my module/A.ts", 2, Some(7)));
     }
 
     #[test]

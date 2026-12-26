@@ -392,6 +392,7 @@ pub fn structure_compile_file_plan(
         &src_roots,
         release,
         jdk.map(|j| j.major).is_some_and(|m| m >= 23),
+        &roots.javac_options,
         file,
         env,
     )?;
@@ -1816,6 +1817,25 @@ mod tests {
         write(&record, "/elsewhere\nc.jar");
         layout(&["a.jar"]).run(&CancellationToken::new()).unwrap();
         assert!(project.join("c.jar").is_file());
+    }
+
+    #[test]
+    fn recompile_applies_project_options_after_javac_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("src/A.java");
+        write(&file, "class A {}");
+        let roots = StructureRoots {
+            sources: vec![root.join("src")],
+            javac_options: vec!["-proc:none".into(), "-parameters".into()],
+            ..Default::default()
+        };
+        let jdk = StructureJdk { home: PathBuf::from("/jdk"), major: 23 };
+        let plan =
+            structure_compile_file_plan(root, &Default::default(), &roots, Some(&jdk), "21", &file, "UTF-8").unwrap();
+        let args = &plan.steps[0].args;
+        assert!(args.windows(3).any(|w| w == ["-proc:full", "-proc:none", "-parameters"]), "{args:?}");
+        assert_eq!(Path::new(args.last().unwrap()), file);
     }
 
     #[test]

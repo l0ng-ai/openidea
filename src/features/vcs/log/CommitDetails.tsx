@@ -702,14 +702,15 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 export function changesMenu(changes: LogChange[], source?: { commit: Commit; total: number }): MenuItem[] {
   const one = changes.length === 1 ? changes[0]! : null;
   const edit = source ? { arg: { commit: source.commit, changes }, disabled: changes.length >= source.total } : null;
-  const pluginPaths = [
-    ...new Set(
-      changes
-        .filter((change) => change.after !== null)
-        .map((change) => absolutePath(change.path, change.repo ?? undefined)),
-    ),
-  ];
-  const contributed = pluginPaths.length ? menuGroupItems("gitLogChanges", { paths: pluginPaths }) : [];
+  // A file listed more than once (against each parent of a merge) is offered once.
+  const byPath = new Map<string, string | null>();
+  for (const change of changes) {
+    const path = absolutePath(change.path, change.repo ?? undefined);
+    if (!byPath.has(path)) byPath.set(path, change.after);
+  }
+  const revisions = [...byPath].map(([path, revision]) => ({ path, revision }));
+  const paths = revisions.filter((file) => file.revision !== null).map((file) => file.path);
+  const contributed = paths.length ? menuGroupItems("gitLogChanges", { paths, revisions }) : [];
   return [
     { kind: "action", action: "vcs.log.changes.showDiff", arg: changes },
     { kind: "action", action: "vcs.log.changes.compareWithLocal", arg: changes, disabled: !one?.after || one.readOnly },

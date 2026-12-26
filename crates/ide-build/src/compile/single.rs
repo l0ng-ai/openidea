@@ -69,6 +69,7 @@ pub(super) fn build_javac_step(
     sources: &[PathBuf],
     release: Vec<String>,
     proc_full: bool,
+    extra: &[String],
     file: &Path,
     env: BTreeMap<String, String>,
 ) -> IdeResult<BuildStep> {
@@ -96,6 +97,7 @@ pub(super) fn build_javac_step(
         // (Lombok on the classpath, #13939).
         step.args.push("-proc:full".into());
     }
+    step.args.extend(extra.iter().cloned());
     step.args.push(file.to_string_lossy().into_owned());
     step.env = env;
     step.mkdirs = vec![out_dir.to_path_buf()];
@@ -629,6 +631,7 @@ pub fn javac_step(target: &SingleFileTarget, file: &Path, classpath: &str, javac
         &sources,
         release,
         java_home_major(&target.top.env).is_some_and(|m| m >= 23),
+        &[],
         file,
         target.top.env.clone(),
     )
@@ -874,6 +877,7 @@ pub fn gradle_compile_file_plan(
         &sources,
         release,
         java_home_major(&gradle.env).is_some_and(|m| m >= 23),
+        &[],
         file,
         gradle.env.clone(),
     )?;
