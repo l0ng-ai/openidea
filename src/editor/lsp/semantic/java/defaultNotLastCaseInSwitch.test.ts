@@ -285,6 +285,8 @@ describe("defaultNotLastCaseInSwitches", () => {
     ["the default branch ends in a block", "switch (x) { default: { a(); break; } case 1: b(); break; }"],
     ["the last branch ends in a block", "switch (x) { default: a(); break; case 1: { b(); break; } }"],
     ["the default branch assigns to a variable named yield", "switch (x) { default: yield = 2; case 1: b(); break; }"],
+    ["a line comment ends the last branch", "switch (x) { default: a(); break; case 1: b(); break; // c\n}"],
+    ["a line comment ends the default branch", "switch (x) {\n  default: a(); break; // c\n  case 1: b(); break; }"],
   ])("reports %s without a move", (_, code) => {
     const found = findings(code);
     expect(found).toHaveLength(1);

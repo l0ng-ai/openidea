@@ -263,7 +263,13 @@ function moveOf(
   const at = contentEndBefore(doc, close.from, block.from);
   // The insertion point must come after the removed range.
   if (at < nextFrom) return null;
-  return { from, to: nextFrom, at, insert: whitespaceBefore(doc, from, block.from) + moved };
+  const insert = whitespaceBefore(doc, from, block.from) + moved;
+  // On one line with a trailing `// comment`, the moved branch would become part of it.
+  if (block.resolve(at, -1).name === "LineComment" && !/^[^\S\n]*\n/.test(insert)) return null;
+  // So would the `}` after a moved branch that ends with one.
+  if (block.resolve(from + moved.length, -1).name === "LineComment" && !/\n/.test(doc.sliceString(at, close.from)))
+    return null;
+  return { from, to: nextFrom, at, insert };
 }
 
 function endsWithSemicolon(node: SyntaxNode, doc: Text): boolean {
