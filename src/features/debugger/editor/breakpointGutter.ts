@@ -12,8 +12,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import { lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
-import { GUTTER_DRAGGABLE } from "@/editor/core/cm/gutterDrag";
+import { GUTTER_DRAGGABLE, lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
 import { followClosedFiles } from "@/editor/core/markedFiles";
 import { sameLineMark, type LineMark } from "@/platform/lineMark";
 import {
