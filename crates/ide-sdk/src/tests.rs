@@ -145,6 +145,59 @@ fn working_python(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A fake interpreter that counts each run in `counter`, then runs `body`.
+#[cfg(unix)]
+fn counting_python(path: &Path, counter: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\necho run >> '{}'\n{body}", counter.display())).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_venvs_interpreter_is_probed_once_while_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    counting_python(&python, &counter, "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\necho 3.12.1\n");
+    let first = crate::python_interpreter_sdk(&python, None).unwrap();
+    let second = crate::python_interpreter_sdk(&python, None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    assert_eq!(second.version, first.version);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_an_interpreter_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = tmp.path().join("python");
+    let counter = tmp.path().join("runs");
+    let strict = "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\n";
+    counting_python(&python, &counter, &format!("{strict}echo 3.12.1\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.12.1"));
+    // A longer script changes the file's length fingerprint even if the clock did not move.
+    counting_python(&python, &counter, &format!("{strict}echo 3.13.0\n# upgraded\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.13.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_a_venvs_pyvenv_cfg_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    // Only pyvenv.cfg names the version, so the cached answer follows the file.
+    counting_python(&python, &counter, "exit 1\n");
+    let first = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "version = 3.11.0\n# rebuilt\n").unwrap();
+    let second = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(second.version.as_deref(), Some("3.11.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
 #[test]
 #[cfg(unix)]
 fn picked_venv_folders_and_executables_are_validated_without_resolving_symlinks() {
@@ -404,6 +457,14 @@ fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
     let options = configured(&s).unwrap();
     assert_eq!(options["jdkHome"], "/opt/jdk21");
     assert_eq!(options["maven"]["localRepository"], repo.to_string_lossy().as_ref());
+}
+
+#[test]
+fn java_analyzer_settings_that_are_no_object_stay_as_they_are() {
+    let mut cfg = server("java-analyzer");
+    cfg.settings = Some(serde_json::json!([]));
+    crate::apply::configure_java_analyzer_exclusions(&mut cfg, vec!["/copies".into()]);
+    assert_eq!(cfg.settings, Some(serde_json::json!([])));
 }
 
 #[test]
@@ -1741,6 +1802,49 @@ fn a_server_path_to_a_jar_runs_with_java_jar() {
 }
 
 #[test]
+fn ruff_server_uses_the_formatter_path_with_tools_path_precedence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Settings::default();
+
+    // Empty settings keep the definition's command.
+    let mut cfg = server("ruff");
+    configure_server(&mut cfg, root, root, &s);
+    assert_eq!(cfg.command, "ruff");
+
+    // A project-relative formatter path resolves against the project root.
+    s.languages.ruff.path = "tools/ruff".into();
+    let mut relative = server("ruff");
+    configure_server(&mut relative, root, root, &s);
+    assert_eq!(Path::new(&relative.command), root.join("tools/ruff"));
+
+    // An absolute formatter path stays as written.
+    let absolute = root.join("opt/ruff");
+    s.languages.ruff.path = absolute.to_string_lossy().into_owned();
+    let mut absolute_cfg = server("ruff");
+    configure_server(&mut absolute_cfg, root, root, &s);
+    assert_eq!(Path::new(&absolute_cfg.command), absolute);
+
+    // A blank formatter path is empty.
+    s.languages.ruff.path = "  ".into();
+    let mut blank = server("ruff");
+    configure_server(&mut blank, root, root, &s);
+    assert_eq!(blank.command, "ruff");
+
+    // Tools › Tools path wins when both are set.
+    s.languages.ruff.path = "tools/ruff".into();
+    s.tools.insert("ruff".into(), ide_core::settings::ToolSettings { path: "tools/general-ruff".into() });
+    let mut general = server("ruff");
+    configure_server(&mut general, root, root, &s);
+    assert_eq!(Path::new(&general.command), root.join("tools/general-ruff"));
+
+    // An explicit Language Servers command keeps winning over both.
+    let mut explicit = LanguageServerConfig { command: "/opt/ruff-nightly".into(), ..server("ruff") };
+    configure_server(&mut explicit, root, root, &s);
+    assert_eq!(explicit.command, "/opt/ruff-nightly");
+}
+
+#[test]
 fn ruff_configuration_directory_resolves_files_and_validates_pyproject() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -2531,6 +2635,28 @@ fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
         assert_eq!(args, ["pip", sub, "--python", python.to_str().unwrap()]);
     }
     assert!(installer_with(&python, None, []).is_err());
+}
+
+#[test]
+fn uv_in_the_base_conda_env_is_found_off_path() {
+    use crate::python::{Installer, base_scripts_dir, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    // On Windows the interpreter is in the environment's folder, above its `Scripts`.
+    let env = tmp.path().join("envs/comfyenv");
+    let scripts = env.join(bin_dir());
+    let home = if cfg!(windows) { env } else { scripts.clone() };
+    std::fs::create_dir_all(&scripts).unwrap();
+    let uv = scripts.join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+    let python = fake_venv(tmp.path(), ".venv");
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), format!("home = {}\nuv = 0.13.15\n", home.display())).unwrap();
+
+    let found = installer_with(&python, None, base_scripts_dir(&python));
+    assert!(matches!(found, Ok(Installer::Uv(found)) if found == uv));
+    // The environment's own interpreter.
+    assert_eq!(base_scripts_dir(&home.join(exe("python"))), Some(scripts));
 }
 
 #[test]
@@ -4745,6 +4871,44 @@ fn server_command_paths_report_executables_set_for_built_in_servers() {
             ("jdtls".to_owned(), root.join("bin/jdtls")),
         ]
     );
+}
+
+#[test]
+fn server_command_paths_include_the_ruff_formatter_path() {
+    let servers = [server("ruff")];
+    let root = Path::new("/work");
+    let mut s = Settings::default();
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+
+    s.languages.ruff.path = "tools/ruff".into();
+    assert_eq!(server_command_paths(&servers, root, &s), [("ruff".to_owned(), root.join("tools/ruff"))]);
+
+    // Tools › Tools path wins over the formatter page.
+    s.tools.insert("ruff".into(), ide_core::settings::ToolSettings { path: "/opt/ruff".into() });
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+    s.tools.remove("ruff");
+
+    // An explicit Language Servers command wins when it names a path.
+    s.language_servers.insert(
+        "ruff".into(),
+        ide_core::settings::LanguageServerSettings { command: "/opt/ruff-server".into(), ..Default::default() },
+    );
+    assert_eq!(
+        server_command_paths(&servers, root, &s),
+        [("ruff".to_owned(), Path::new("/opt/ruff-server").to_path_buf())]
+    );
+
+    // A different command name is not replaced by the formatter path.
+    s.language_servers.insert(
+        "ruff".into(),
+        ide_core::settings::LanguageServerSettings { command: "ruff-nightly".into(), ..Default::default() },
+    );
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+
+    // Blank formatter path contributes nothing.
+    s.language_servers.clear();
+    s.languages.ruff.path = " ".into();
+    assert!(server_command_paths(&servers, root, &s).is_empty());
 }
 
 #[test]

@@ -1427,3 +1427,6 @@ export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: numb
 
 /** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
 export const settleWorkspaceEdit = StateEffect.define<number>();
+
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";
