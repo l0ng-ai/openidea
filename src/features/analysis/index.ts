@@ -23,6 +23,7 @@ import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
@@ -243,6 +244,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-division-by-zero",
       extensions: pythonDivisionByZeroExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-alt-attribute",
+      extensions: htmlRequiredAltAttributeExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
