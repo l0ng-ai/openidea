@@ -2953,6 +2953,8 @@
   "Shelf": "擱置",
   "Shell integration": "Shell 整合",
   "Shell path": "Shell 路徑",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "這些註解來自淺層複製，可能顯示錯誤的提交和作者。",
+  "Fetch Full History": "取得完整歷史記錄",
   "Shallow clone with a history truncated to": "淺層複製，歷史記錄截斷為",
   "Shelve Changes": "擱置更改",
   "Shelve Changes…": "擱置更改…",

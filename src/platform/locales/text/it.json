@@ -12921,6 +12921,7 @@
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "Questo progetto viene compilato da Maven o Gradle: compila e distribuisci gli artefatti che definiscono.",
   "This project is untrusted. Workspace automations stay paused until you trust the project.": "Questo progetto non è attendibile. Le automazioni del workspace restano in pausa finché non lo consideri attendibile.",
   "This repository is a shallow clone.": "Questo repository è un clone superficiale.",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Queste annotazioni provengono da un clone superficiale e possono mostrare commit e autore errati.",
   "This repository uses {format} signing.": "Questo repository usa la firma {format}.",
   "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "La versione di questo server potrebbe eliminare definitivamente se il cestino non è disponibile. Aggiorna il server perché chieda prima.",
   "This setting": "Questa impostazione",

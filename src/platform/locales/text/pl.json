@@ -2010,6 +2010,8 @@
   "Shelf": "Półka (Shelf)",
   "Shell integration": "Integracja powłoki",
   "Shell path": "Ścieżka powłoki",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Te adnotacje pochodzą z płytkiego klonu i mogą wskazywać niewłaściwe zatwierdzenie (commit) i autora.",
+  "Fetch Full History": "Pobierz pełną historię",
   "Shallow clone with a history truncated to": "Płytkie klonowanie z historią obciętą do",
   "Shelve Changes": "Odłóż zmiany na półkę (Shelve)",
   "Shelve Changes…": "Odłóż zmiany na półkę…",

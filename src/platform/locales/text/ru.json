@@ -463,6 +463,7 @@
   "Full Git history fetched": "Полная история Git получена",
   "Could not fetch full Git history": "Не удалось получить полную историю Git",
   "This repository is a shallow clone.": "Этот репозиторий является неполным клоном (shallow clone).",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Эти аннотации получены из неполного клона (shallow clone) и могут указывать неверный коммит и автора.",
   "The remote did not provide the full history": "Удалённый репозиторий не предоставил полную историю",
   "Worktree Conflict": "Конфликт Worktree",
   "Branch '{branch}' is already checked out in a worktree at:\n{path}": "Ветка '{branch}' уже извлечена в worktree по пути:\n{path}",
