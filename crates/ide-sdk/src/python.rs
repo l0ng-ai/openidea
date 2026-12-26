@@ -7,8 +7,10 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1030,8 +1032,9 @@ pub(crate) fn install_args(requirement: &str, upgrade: bool, editable: bool) -> 
     sub
 }
 
-/// Prints the interpreter's installed distributions (PEP 503 names) and its PEP 508 marker
-/// environment, with the standard library only: uv's environments have no pip or packaging.
+/// Prints the interpreter's installed distributions (PEP 503 names), its PEP 508 marker
+/// environment and the folders it imports from (`sys.path`), with the standard library only:
+/// uv's environments have no pip or packaging.
 const ENVIRONMENT_SCRIPT: &str = r#"
 import json, os, platform, re, sys
 from importlib import metadata
@@ -1058,13 +1061,18 @@ env = {
     "python_version": ".".join(platform.python_version_tuple()[:2]),
     "sys_platform": sys.platform,
 }
-print(json.dumps({"installed": installed, "env": env}))
+site_dirs = [p for p in sys.path if p and os.path.isdir(p)]
+print(json.dumps({"installed": installed, "env": env, "site_dirs": site_dirs}))
 "#;
 
 #[derive(Deserialize)]
 pub(crate) struct Environment {
     pub installed: std::collections::HashMap<String, String>,
     pub env: std::collections::HashMap<String, String>,
+    /// The folders `sys.path` imports from; a change in their modification time invalidates the
+    /// cached snapshot.
+    #[serde(default)]
+    pub(crate) site_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -1072,6 +1080,18 @@ pub struct Unsatisfied {
     /// The version installed that misses the specifier; `None` when not installed.
     pub installed: Option<String>,
 }
+
+/// Bounded cache of successful interpreter environment snapshots, keyed by interpreter path.
+const ENVIRONMENT_CACHE_LIMIT: usize = 16;
+
+struct CachedEnvironment {
+    fingerprint: crate::discover::Fingerprint,
+    env: (Option<OsString>, Option<OsString>),
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    environment: Arc<Environment>,
+}
+
+static ENVIRONMENT_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedEnvironment>>> = LazyLock::new(Default::default);
 
 /// Which of `requirements` (PEP 508 strings) `python` doesn't satisfy, in order;
 /// `None` for satisfied ones, for ones whose marker excludes this interpreter, and
@@ -1081,6 +1101,11 @@ pub fn unsatisfied_requirements(
     requirements: &[&str],
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<Option<Unsatisfied>>> {
+    let found = cached_environment(python, cancel, || read_environment(python, cancel))?;
+    Ok(judge(&found, requirements))
+}
+
+fn read_environment(python: &Path, cancel: &CancellationToken) -> IdeResult<Environment> {
     let dir = neutral_dir().ok_or_else(|| IdeError::internal("no temporary directory"))?;
     let out =
         query_in_cancellable(python, &["-c", ENVIRONMENT_SCRIPT], dir.path(), &[], Duration::from_secs(20), cancel);
@@ -1092,7 +1117,60 @@ pub fn unsatisfied_requirements(
     let json = out.lines().rev().find(|l| l.starts_with('{')).unwrap_or("");
     let found: Environment =
         serde_json::from_str(json).map_err(|e| IdeError::internal(format!("unexpected output: {e}")))?;
-    Ok(judge(&found, requirements))
+    Ok(found)
+}
+
+/// Returns the interpreter's installed distributions and marker environment, reusing a cached
+/// snapshot while they cannot have changed. They change only when the interpreter, its
+/// `pyvenv.cfg` or base installation changes (watched by the shared
+/// [`crate::discover::fingerprint`]), when `PYTHONPATH` or `PYTHONHOME` changes, or when one of
+/// the folders `sys.path` imports from (e.g. `site-packages`, whose folder modification time
+/// changes when a package is installed, upgraded or removed) changes. Shims (pyenv/asdf) are
+/// asked every time because their answer depends on the folder, as are interpreters whose
+/// metadata cannot be read; failures and cancellations are not cached.
+fn cached_environment(
+    python: &Path,
+    cancel: &CancellationToken,
+    run: impl FnOnce() -> IdeResult<Environment>,
+) -> IdeResult<Arc<Environment>> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| !crate::discover::is_shim(python)) else {
+        return run().map(Arc::new);
+    };
+    let env = (std::env::var_os("PYTHONPATH"), std::env::var_os("PYTHONHOME"));
+    {
+        let cache = ENVIRONMENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(python)
+            && cached.fingerprint == fingerprint
+            && cached.env == env
+            && cached.dirs.iter().all(|(dir, modified)| dir_modified(dir) == *modified)
+        {
+            return Ok(Arc::clone(&cached.environment));
+        }
+    }
+    let environment = Arc::new(run()?);
+    let mut dirs: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
+    for dir in &environment.site_dirs {
+        if !dirs.iter().any(|(seen, _)| seen == dir) {
+            dirs.push((dir.clone(), dir_modified(dir)));
+        }
+    }
+    let mut cache = ENVIRONMENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= ENVIRONMENT_CACHE_LIMIT && !cache.contains_key(python) {
+        cache.clear();
+    }
+    cache.insert(
+        python.to_path_buf(),
+        CachedEnvironment { fingerprint, env, dirs, environment: Arc::clone(&environment) },
+    );
+    Ok(environment)
+}
+
+/// The folder's modification time, `None` when it cannot be read.
+fn dir_modified(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).ok().and_then(|m| m.modified().ok())
 }
 
 pub(crate) fn judge(found: &Environment, requirements: &[&str]) -> Vec<Option<Unsatisfied>> {
@@ -1267,4 +1345,132 @@ pub(crate) fn uv_config_index(file_name: &str, text: &str) -> Option<String> {
         .filter_map(toml::Value::as_str)
         .find_map(custom_index_url)
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn environment(installed: &[(&str, &str)], site_dirs: Vec<PathBuf>) -> Environment {
+        Environment {
+            installed: installed.iter().map(|(name, version)| ((*name).to_owned(), (*version).to_owned())).collect(),
+            env: HashMap::new(),
+            site_dirs,
+        }
+    }
+
+    /// A fake virtualenv at `<tmp>/venv` with an interpreter, `pyvenv.cfg` and `site-packages`.
+    fn fake_venv(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = tmp.join("venv");
+        let python = home.join(bin_dir()).join(exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\n", tmp.join("base").display())).unwrap();
+        let site = home.join("Lib").join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        (home, python, site)
+    }
+
+    #[test]
+    fn the_environment_is_reused_until_its_virtualenv_or_site_packages_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python, site) = fake_venv(tmp.path());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let probe = |version: &str| -> IdeResult<Environment> {
+            runs.set(runs.get() + 1);
+            Ok(environment(&[("requests", version)], vec![site.clone()]))
+        };
+
+        let first = cached_environment(&python, &cancel, || probe("2.31")).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(first.installed.get("requests").map(String::as_str), Some("2.31"));
+        assert_eq!(first.site_dirs, vec![site.clone()]);
+
+        // Same interpreter, virtualenv and site-packages: the snapshot is reused.
+        let reused = cached_environment(&python, &cancel, || probe("9.9.9")).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(reused.installed.get("requests").map(String::as_str), Some("2.31"));
+        assert!(Arc::ptr_eq(&first, &reused));
+
+        // Installing a package changes the site-packages folder's modification time.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::create_dir(site.join("requests-2.32.dist-info")).unwrap();
+        let installed = cached_environment(&python, &cancel, || probe("2.32")).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(installed.installed.get("requests").map(String::as_str), Some("2.32"));
+
+        // Rewriting `pyvenv.cfg` with longer content changes the interpreter's fingerprint.
+        let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+        std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+        let changed = cached_environment(&python, &cancel, || probe("2.33")).unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(changed.installed.get("requests").map(String::as_str), Some("2.33"));
+    }
+
+    #[test]
+    fn a_shim_is_asked_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let python = tmp.path().join("shims").join(exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "shim").unwrap();
+        assert!(crate::discover::is_shim(&python));
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let site = tmp.path().join("site");
+        let probe = |version: &str| -> IdeResult<Environment> {
+            runs.set(runs.get() + 1);
+            Ok(environment(&[("requests", version)], vec![site.clone()]))
+        };
+
+        let first = cached_environment(&python, &cancel, || probe("3.12")).unwrap();
+        let second = cached_environment(&python, &cancel, || probe("3.13")).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(first.installed.get("requests").map(String::as_str), Some("3.12"));
+        assert_eq!(second.installed.get("requests").map(String::as_str), Some("3.13"));
+    }
+
+    #[test]
+    fn a_failed_run_is_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python, site) = fake_venv(tmp.path());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let probe = |version: &str| -> IdeResult<Environment> {
+            runs.set(runs.get() + 1);
+            Ok(environment(&[("requests", version)], vec![site.clone()]))
+        };
+
+        let failed = cached_environment(&python, &cancel, || {
+            runs.set(runs.get() + 1);
+            Err(IdeError::unavailable("cannot check requirements"))
+        });
+        assert_eq!(failed.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Unavailable));
+        assert_eq!(runs.get(), 1);
+
+        let found = cached_environment(&python, &cancel, || probe("2.31")).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(found.installed.get("requests").map(String::as_str), Some("2.31"));
+    }
+
+    #[test]
+    fn a_cancelled_request_does_not_run_or_reuse_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python, site) = fake_venv(tmp.path());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let probe = |version: &str| -> IdeResult<Environment> {
+            runs.set(runs.get() + 1);
+            Ok(environment(&[("requests", version)], vec![site.clone()]))
+        };
+
+        cached_environment(&python, &cancel, || probe("2.31")).unwrap();
+        assert_eq!(runs.get(), 1);
+
+        cancel.cancel();
+        let cancelled = cached_environment(&python, &cancel, || probe("9.9.9"));
+        assert_eq!(cancelled.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+        assert_eq!(runs.get(), 1);
+    }
 }
