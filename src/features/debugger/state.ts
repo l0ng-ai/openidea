@@ -43,7 +43,14 @@ import { startedServer, type StartedServer } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
-import { flushSpecialBreakpoints, resetSpecialStatuses, sessionEnded, syncSpecial } from "./breakpoints/special";
+import {
+  flushSpecialBreakpoints,
+  resetSpecialStatuses,
+  sessionEnded,
+  syncSpecial,
+  updateSpecialStatus,
+  useSpecialBreakpoints,
+} from "./breakpoints/special";
 import { refreshExceptionFilters } from "./breakpoints/exceptions";
 import { flashTaskbarForBreakpoint, stopTaskbarFlash } from "./taskbarFlash";
 import { useProject } from "@/platform/project";
@@ -1985,6 +1992,12 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       break;
     case "breakpointsChanged":
       void refreshStates(event.path);
+      break;
+    case "functionBreakpointChanged":
+      updateSpecialStatus(useSpecialBreakpoints.getState().methods[event.index], event.name, event);
+      break;
+    case "dataBreakpointChanged":
+      updateSpecialStatus(useSpecialBreakpoints.getState().fields[event.index], event.dataId, event);
       break;
     case "exited": {
       patch(id, { exitCode: event.code });

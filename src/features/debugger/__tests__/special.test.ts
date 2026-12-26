@@ -17,6 +17,7 @@ import {
 } from "../breakpoints/special";
 import { consumeTemporary, breakpointsOf, loadBreakpoints, toggleTemporaryBreakpoint } from "../breakpoints/store";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
+import { handleDebugEvent, useDebug, type DebugSession } from "../state";
 
 beforeEach(() => {
   localStorage.clear();
@@ -49,6 +50,36 @@ describe("method breakpoints and field watchpoints", () => {
       { dataId: "a.A#count", path: null, accessType: "write", condition: null, hitCondition: null, enabled: true },
     ]);
     expect(toDataBreakpoints(fields, true)[0]!.enabled).toBe(false);
+  });
+
+  it("takes over a breakpoint the debugger sets once its class loads", () => {
+    const bp = toggleMethodAt("/p/A.java", 4, "a.A#total")!;
+    const wp = addFieldWatchpoint({ dataId: "a.A#total", label: "A.total" }, { path: "/p/A.java", line: 2 });
+    useSpecialBreakpoints.setState({
+      status: Object.fromEntries([bp, wp].map((b) => [b.id, { verified: false, message: null, line: b.line! }])),
+    });
+    useDebug.setState({ sessions: { 42: { id: 42, status: "running" } as DebugSession } });
+    const states = () => [bp, wp].map((b) => useSpecialBreakpoints.getState().status[b.id]!.verified);
+
+    // An overload has the same name; a disabled one was not sent.
+    const off = toggleMethodAt("/p/A.java", 9, "a.A#total")!;
+    updateSpecial(off.id, { enabled: false });
+    // Another the debugger refused keeps its reason.
+    const refused = toggleMethodAt("/p/A.java", 14, "a.A#total")!;
+    const reason = { verified: false, message: "Bad hit count", line: 14 };
+    useSpecialBreakpoints.setState((s) => ({ status: { ...s.status, [refused.id]: reason } }));
+    const set = { verified: true, message: null };
+    handleDebugEvent(42, { kind: "functionBreakpointChanged", index: 0, name: "a.A#total", ...set });
+    expect(useSpecialBreakpoints.getState().status[off.id]?.verified ?? false).toBe(false);
+    expect(useSpecialBreakpoints.getState().status[refused.id]).toEqual(reason);
+    expect(states()).toEqual([true, false]);
+    handleDebugEvent(42, { kind: "dataBreakpointChanged", index: 0, dataId: "a.A#total", ...set });
+    expect(states()).toEqual([true, true]);
+    // The list was edited since it was sent.
+    const { status } = useSpecialBreakpoints.getState();
+    handleDebugEvent(42, { kind: "functionBreakpointChanged", index: 2, name: "a.A#other", ...set });
+    expect(useSpecialBreakpoints.getState().status).toBe(status);
+    useDebug.setState({ sessions: {} });
   });
 
   it("follows edits and drops sanitized junk", () => {
