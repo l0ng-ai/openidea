@@ -628,7 +628,11 @@ describe("MermaidVisualEditor in Live Preview", () => {
     const quickInput = await waitFor(() => screen.getByLabelText("Diagram label"));
     fireEvent.change(quickInput, { target: { value: "Audit" } });
     fireEvent.keyDown(quickInput, { key: "Enter", metaKey: true });
-    await waitFor(() => expect(view.state.doc.toString()).toContain("D[Audit]"));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("D[Audit]");
+      // Quick-Add ghost preview must never stay stuck after port interaction completes.
+      expect(overlay.querySelector("[data-mermaid-quick-add-preview]")).toBeNull();
+    });
 
     // 3. Phase B — Smart Line vs Pinned Port: drag B's east port to C's interior center -> omits toPort (Smart Line)
     const hitB = overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!;

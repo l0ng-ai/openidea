@@ -379,6 +379,14 @@
   pointer-events: none;
 }
 
+.quickAddGhostPlus {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 70%, transparent);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
 .shapePrompt {
   position: absolute;
   z-index: 12;

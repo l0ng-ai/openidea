@@ -615,10 +615,22 @@ export function MermaidVisualEditor({
 
   const quickAddPreview = useMemo(() => {
     if (!hoveredPort || !geometry || connectPreview || shapePrompt || inlineLabel || contextMenu) return null;
+    const portsVisibleForNode =
+      hoveredNodeId === hoveredPort.nodeId || activeSelectedNodeIds.includes(hoveredPort.nodeId);
+    if (!portsVisibleForNode) return null;
     const srcNode = geometry.nodes.find((n) => n.id === hoveredPort.nodeId);
     if (!srcNode) return null;
     return computeQuickAddPreview(srcNode, hoveredPort.side, geometry.nodes);
-  }, [connectPreview, contextMenu, geometry, hoveredPort, inlineLabel, shapePrompt]);
+  }, [
+    activeSelectedNodeIds,
+    connectPreview,
+    contextMenu,
+    geometry,
+    hoveredNodeId,
+    hoveredPort,
+    inlineLabel,
+    shapePrompt,
+  ]);
 
   const commitSource = useCallback(
     (next: string) => {
@@ -769,6 +781,8 @@ export function MermaidVisualEditor({
       const pinned = pinCurrentNodePositions(withEdge, geometry, { [nodeId]: [dropSvg.x, dropSvg.y] });
       commitSource(pinned);
       setShapePrompt(null);
+      setHoveredPort(null);
+      setHoveredNodeId(null);
       setSelectedNodeIds([nodeId]);
       setSelectedEdgeIndex(null);
       openInlineLabelForNode(nodeId, { point: dropSvg, sourceOverride: pinned, selectAll: true });
@@ -1047,6 +1061,7 @@ export function MermaidVisualEditor({
       if (!isVisualActive || kind.mode !== "flowchart" || !geometry) return;
       const svg = getActiveSvg();
       if (!svg) return;
+      setHoveredPort(null);
 
       // If this tap just committed & closed the inline label editor, only update selection cleanly (no drag/mutation on stale source).
       if (justCommittedInlineLabelRef.current) {
@@ -2425,6 +2440,10 @@ export function MermaidVisualEditor({
                 onPointerDown={handleOverlayPointerDown}
                 onPointerMove={handleOverlayPointerMove}
                 onPointerUp={handleOverlayPointerUp}
+                onPointerLeave={() => {
+                  setHoveredNodeId(null);
+                  setHoveredPort(null);
+                }}
                 onDoubleClick={handleOverlayDoubleClick}
                 onContextMenu={handleOverlayContextMenu}
               >
@@ -2486,6 +2505,10 @@ export function MermaidVisualEditor({
                       height={quickAddPreview.box.height}
                       rx={6}
                       className={styles.quickAddGhostNode}
+                    />
+                    <path
+                      d={`M ${quickAddPreview.box.cx - 5} ${quickAddPreview.box.cy} H ${quickAddPreview.box.cx + 5} M ${quickAddPreview.box.cx} ${quickAddPreview.box.cy - 5} V ${quickAddPreview.box.cy + 5}`}
+                      className={styles.quickAddGhostPlus}
                     />
                   </g>
                 )}
