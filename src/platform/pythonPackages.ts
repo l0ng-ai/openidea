@@ -15,10 +15,13 @@ export function usePythonPackages(python: string | null) {
   useEffect(() => {
     if (!python) return;
     let live = true;
+    const listRequest = nextRequestId();
+    let list: number | undefined = listRequest;
     let check: number | undefined;
     const key = `${python}#${tick}`;
-    call(commands.sdkPythonPackages(python, false, nextRequestId()))
+    call(commands.sdkPythonPackages(python, false, listRequest))
       .then((packages) => {
+        list = undefined;
         if (!live) return;
         setResult({ key, python, packages, error: null });
         // The list shows first: this asks the package index, which can take a while.
@@ -32,11 +35,13 @@ export function usePythonPackages(python: string | null) {
           )
           .finally(() => (check = undefined));
       })
-      .catch(
-        (e: unknown) => live && setResult({ key, python, packages: null, error: String((e as Error)?.message ?? e) }),
-      );
+      .catch((e: unknown) => {
+        list = undefined;
+        if (live) setResult({ key, python, packages: null, error: String((e as Error)?.message ?? e) });
+      });
     return () => {
       live = false;
+      if (list !== undefined) void commands.cancelRequest(list);
       if (check !== undefined) void commands.cancelRequest(check);
     };
   }, [python, tick]);

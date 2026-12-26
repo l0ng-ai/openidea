@@ -1,5 +1,7 @@
 //! Metadata fingerprints for successful Maven launch builds.
 use super::*;
+use ide_core::maven_config::MavenConfig;
+use std::ffi::OsString;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -117,6 +119,10 @@ fn collect(
     plan: &BuildPlan,
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
+    let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
+    if plan.steps.iter().any(super::used_open_parent) {
+        return Ok(None);
+    }
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -134,7 +140,7 @@ fn collect(
     for step in &plan.steps {
         environment.extend(step.env.iter().map(|(key, value)| (key.to_ascii_uppercase(), value.clone())));
         for dir in step.cwd.ancestors() {
-            inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
+            inputs.extend(launcher_inputs(dir));
             if dir == root {
                 break;
             }
@@ -158,18 +164,7 @@ fn collect(
                 inputs.push(home.join("release"));
             }
         }
-        for (i, arg) in step.args.iter().enumerate() {
-            if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
-                && let Some(file) = step.args.get(i + 1)
-            {
-                inputs.push(step.cwd.join(file));
-            }
-            for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
-                if let Some(file) = arg.strip_prefix(prefix) {
-                    inputs.push(step.cwd.join(file));
-                }
-            }
-        }
+        inputs.extend(named_settings(step));
     }
     if let Some(home) = dirs::home_dir() {
         inputs.extend([home.join(".m2/settings.xml"), home.join(".m2/toolchains.xml")]);
@@ -197,7 +192,19 @@ fn collect(
     let inherited: BTreeMap<_, _> = std::env::vars_os().collect();
     let mut inherited_hash = std::hash::DefaultHasher::new();
     inherited.hash(&mut inherited_hash);
+    // The project's own environment is not in it.
+    plan.steps.iter().for_each(|step| option_vars(step).hash(&mut inherited_hash));
     Ok(Some(Collected { inputs, environment, steps, inherited_hash: inherited_hash.finish() }))
+}
+
+/// What Maven started in or below `dir` reads there, without what the Develocity extension writes
+/// to `.mvn` while it runs.
+pub(crate) fn launcher_inputs(dir: &Path) -> Vec<PathBuf> {
+    let settings = fs::read_dir(dir.join(".mvn")).into_iter().flatten().flatten();
+    let mut inputs: Vec<_> =
+        settings.filter(|entry| entry.file_name() != ".develocity").map(|entry| entry.path()).collect();
+    inputs.extend([dir.join("mvnw"), dir.join("mvnw.cmd")]);
+    inputs
 }
 
 /// Scans every input, storing project inputs relative to the project.
@@ -212,6 +219,47 @@ pub(crate) fn scan_all(
     }
     // Store project inputs relative to the project, including each file's relative path.
     Ok(files.into_iter().map(|(p, stamp)| (p.strip_prefix(root).unwrap_or(&p).to_path_buf(), stamp)).collect())
+}
+
+/// The repository Maven takes from `.mvn` or `MAVEN_OPTS`, unless the step or `MAVEN_ARGS` names one.
+pub(crate) fn named_repository(step: &BuildStep) -> Option<PathBuf> {
+    if step.args.iter().any(|arg| arg.contains("maven.repo.local")) {
+        return None;
+    }
+    // A variable only Maven knows or a second option on the line leaves no such folder.
+    let home = dirs::home_dir()?;
+    MavenConfig::local_repository_in(&step.cwd, &home, |name| option_var(step, name)).filter(|repo| repo.is_dir())
+}
+
+/// `MAVEN_OPTS` and `MAVEN_ARGS` as the step gets them.
+pub(crate) fn option_vars(step: &BuildStep) -> [Option<OsString>; 2] {
+    ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| option_var(step, name))
+}
+
+fn option_var(step: &BuildStep, name: &str) -> Option<OsString> {
+    step.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(&step.cwd, name))
+}
+
+/// The option files a Maven step reads, also above the project, and the settings and toolchains
+/// files its options or `.mvn/maven.config` name.
+pub(crate) fn named_settings(step: &BuildStep) -> Vec<PathBuf> {
+    let config = MavenConfig::file(&step.cwd);
+    let mut files = ["jvm.config", "extensions.xml"].map(|name| config.with_file_name(name)).to_vec();
+    files.push(config);
+    files.extend(MavenConfig::user_settings_in(&step.cwd));
+    for (i, arg) in step.args.iter().enumerate() {
+        if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
+            && let Some(file) = step.args.get(i + 1)
+        {
+            files.push(step.cwd.join(file));
+        }
+        for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
+            if let Some(file) = arg.strip_prefix(prefix) {
+                files.push(step.cwd.join(file));
+            }
+        }
+    }
+    files
 }
 
 /// `None` means an input cannot be resolved safely: build normally without reuse.
@@ -253,25 +301,7 @@ pub fn menu_fingerprint(
         return Ok(None);
     }
     let Some(m) = &model.maven else { return Ok(None) };
-    let projects: Vec<&maven::MavenProject> = match file {
-        Some(file) => {
-            // The innermost linked project owning the file, as in single-file compilation.
-            let rel = rel_str(root, file);
-            let module = m
-                .projects
-                .iter()
-                .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
-                .max_by_key(|p| p.dir.len());
-            match module {
-                Some(project) if project.packaging != "pom" => {
-                    maven_launch_projects(root, m, &subdir(root, &project.dir), true)
-                }
-                _ => return Ok(None),
-            }
-        }
-        // A project build walks every linked project.
-        None => m.projects.iter().collect(),
-    };
+    let projects = menu_projects(root, m, file);
     if projects.is_empty() {
         return Ok(None);
     }
@@ -281,6 +311,32 @@ pub fn menu_fingerprint(
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
         .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint { version: 2, parameters, files: scan_all(root, inputs, cancel)? }))
+}
+
+/// The Maven projects a menu build of `file` covers.
+fn menu_projects<'a>(root: &Path, m: &'a maven::MavenModel, file: Option<&Path>) -> Vec<&'a maven::MavenProject> {
+    // A project build walks every linked project.
+    let Some(file) = file else { return m.projects.iter().collect() };
+    // The innermost linked project owning the file, as in single-file compilation.
+    let rel = rel_str(root, file);
+    let module = m
+        .projects
+        .iter()
+        .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
+        .max_by_key(|p| p.dir.len());
+    match module {
+        Some(project) if project.packaging != "pom" => {
+            maven_launch_projects(root, m, &subdir(root, &project.dir), true)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a menu build of `file` covers a Maven project outside the root. Maven decides about
+/// these: their files aren't hashed and their class files aren't compared.
+pub fn builds_outside(root: &Path, model: &BuildModel, file: Option<&Path>) -> bool {
+    let projects = model.maven.as_ref().map(|m| menu_projects(root, m, file));
+    projects.unwrap_or_default().iter().any(|p| Path::new(&p.dir).is_absolute())
 }
 
 /// Input fingerprint of one Maven module's menu build (#4078): its POM chain,
@@ -309,6 +365,11 @@ impl LaunchFingerprint {
     /// Whether an input path present in the previous fingerprint disappeared from the current one.
     pub fn has_removed_input(&self, current: &Self) -> bool {
         self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
@@ -440,6 +501,16 @@ mod tests {
             fs::remove_file(root.join(rel)).unwrap();
             assert_ne!(touched, fingerprint(root, &model), "deleted {rel}");
         }
+    }
+
+    #[test]
+    fn what_the_develocity_extension_writes_does_not_invalidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let before = fingerprint(root, &model);
+        write(root, ".mvn/.develocity/develocity-workspace-id", "id");
+        assert_eq!(before, fingerprint(root, &model));
     }
 
     #[test]
@@ -615,7 +686,11 @@ mod tests {
         let mut model = crate::load(&root, &root.join("cache"), Some(repo.clone()));
         let settings = dir.path().join("custom-settings.xml");
         fs::write(&settings, "<settings/>").unwrap();
-        model.maven.as_mut().unwrap().projects[0].options = vec!["-s".into(), settings.to_string_lossy().into_owned()];
+        model.maven.as_mut().unwrap().projects[0].options = vec![
+            "-s".into(),
+            settings.to_string_lossy().into_owned(),
+            format!("-Dmaven.repo.local={}", repo.display()),
+        ];
         let get =
             || launch_fingerprint(&root, &model, &root, false, Some(repo.clone()), &CancellationToken::new()).unwrap();
         let before = get();

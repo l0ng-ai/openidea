@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   test: vi.fn(),
   needsSecret: vi.fn(),
   trust: vi.fn(),
+  saved: vi.fn(),
   list: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -28,6 +29,7 @@ vi.mock("@/platform/ipc", async (original) => {
       sshTest: mocks.test,
       sshNeedsSecret: mocks.needsSecret,
       sshTrustHost: mocks.trust,
+      sshPasswordSaved: mocks.saved,
       remoteList: mocks.list,
     },
   };
@@ -49,6 +51,7 @@ beforeEach(() => {
   mocks.needsSecret.mockResolvedValue({ status: "ok", data: true });
   mocks.test.mockResolvedValue({ status: "ok", data: "Connected" });
   mocks.trust.mockResolvedValue({ status: "ok", data: null });
+  mocks.saved.mockResolvedValue(false);
 });
 afterEach(() => {
   cleanup();
@@ -403,5 +406,50 @@ describe("SSH configuration start directory", () => {
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: " " } });
     expect(browse()).toBeDisabled();
     expect(mocks.list).not.toHaveBeenCalled();
+  });
+});
+
+describe("SSH configuration proxy", () => {
+  const deps = { backend: false, set: vi.fn(), setSecret: vi.fn(), reload: async () => {} };
+  const kind = async (name: string) => {
+    await userEvent.click(screen.getByRole("button", { name: "Proxy" }));
+    await userEvent.click(screen.getByRole("option", { name }));
+  };
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const proxy = () => validateSettings(useProject.getState().settings).ssh.configs[0]!.proxy;
+
+  it("shows the fields a proxy needs and applies them without its password", async () => {
+    mount("openSsh");
+    expect(screen.queryByLabelText("Proxy host")).toBeNull();
+    await kind("SOCKS5");
+    type("Proxy host", "proxy.test");
+    expect(screen.queryByLabelText("Proxy password")).toBeNull();
+    type("Proxy login", "me");
+    type("Proxy password", typed);
+
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText("Connected");
+    const [config, secret, password] = mocks.test.mock.calls[0]!;
+    expect(config.proxy).toEqual({ kind: "socks", host: "proxy.test", port: null, login: "me" });
+    expect([secret, password === typed]).toEqual([null, true]);
+    expect(mocks.store).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Save proxy password" }));
+    await act(async () => expect(await applySettings(deps)).toBe(true));
+    expect(proxy()).toEqual({ kind: "socks", host: "proxy.test", port: null, login: "me" });
+    expect(mocks.store).toHaveBeenCalledExactlyOnceWith("ssh-proxy:ssh-test", typed, true);
+    expect(JSON.stringify(useProject.getState().settings).includes(typed)).toBe(false);
+    expect(screen.getByLabelText("Proxy password")).toHaveValue("");
+    expect(screen.getByLabelText("Proxy password")).toHaveAttribute("placeholder", "Password already stored");
+  });
+
+  it("never stores the proxy password of a removed configuration", async () => {
+    mount();
+    await kind("HTTP");
+    type("Proxy login", "me");
+    type("Proxy password", typed);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await act(async () => expect(await applySettings(deps)).toBe(true));
+    expect(mocks.store).not.toHaveBeenCalled();
   });
 });

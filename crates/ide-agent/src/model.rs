@@ -190,7 +190,7 @@ pub struct AgentTask {
     /// Model the task runs on (its `model` setting), when known.
     pub model: Option<String>,
     pub status: AgentStatus,
-    /// Only a subagent is waiting for input; the task's own turn has ended.
+    /// The task's own turn has ended; only its subagents work or wait for input.
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub turn_ended: bool,
@@ -1529,6 +1529,9 @@ pub struct AgentTaskGroup {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
+    Review {
+        files: Vec<crate::review::AgentReviewFile>,
+    },
     TaskOrganization {
         revision: u32,
         organization: Box<AgentTaskOrganization>,

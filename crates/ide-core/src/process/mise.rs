@@ -1,8 +1,6 @@
 //! Windows mise shims can expand even a short PATH past cmd.exe's limit.
 
-use super::{
-    exceeds_windows_cmd_limit, executable_names, find_executable_in, host_var_os, host_var_os_in, npm_cmd_shim,
-};
+use super::{child_var, exceeds_windows_cmd_limit, executable_names, find_executable_in, npm_cmd_shim};
 use crate::CancellationToken;
 use crate::cli_process::{CliTool, Decoding};
 use crate::version_managers::{MISE, managers_with};
@@ -53,13 +51,7 @@ pub fn resolve_mise_shim(cmd: &Command, cancel: Option<&CancellationToken>) -> O
     if program.file_stem()?.eq_ignore_ascii_case("mise") || cancel.is_some_and(CancellationToken::is_cancelled) {
         return None;
     }
-    let var = |key: &str| match cmd.get_envs().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
-        Some((_, value)) => value.map(OsStr::to_owned),
-        None => match cmd.get_current_dir() {
-            Some(dir) => host_var_os_in(dir, key),
-            None => host_var_os(key),
-        },
-    };
+    let var = |key: &str| child_var(cmd, key);
     let binary = if program.components().count() == 1 {
         find_executable_in(program.to_str()?, &var("PATH")?, true, Some(".EXE"))?
     } else {

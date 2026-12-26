@@ -7,6 +7,7 @@ use ide_command::command;
 
 use super::Channel;
 use super::build::{load, with_profiles, workspace};
+use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
 use ide_build::compile::{self, BuildEvent};
@@ -476,7 +477,7 @@ impl ServiceBuild<'_> {
 }
 
 fn load_launch_model(scope: &workspace::Scope) -> BuildModel {
-    with_profiles(load(&scope.root, &scope.cache, &scope.settings), &scope.cache)
+    with_profiles(load(scope), &scope.cache)
 }
 
 fn is_maven_module(root: &Path, model: &BuildModel, module: &Path) -> bool {
@@ -1886,8 +1887,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
 
-        let classpath =
-            groovy_classpath(&root, &tmp.path().join("cache"), &settings, (&root, &globset::GlobSet::empty()));
+        let scope = workspace::Scope::alone(root.clone(), tmp.path().join("cache"), settings);
+        let classpath = groovy_classpath(&scope, (&root, &globset::GlobSet::empty()));
         assert_eq!(classpath.len(), 1, "{classpath:?}");
         assert!(same_entry(&classpath[0], &jar.to_string_lossy(), cfg!(windows)), "{classpath:?}");
     }
@@ -2559,9 +2560,10 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     if !valid {
         return Ok(None);
     }
-    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
-        let model = load(&root, &cache, &settings);
+        let scope = workspace::window_scope(&project);
+        let model = load(&scope);
+        let workspace::Scope { root, cache, settings, .. } = scope;
         let libraries = library_roots(&root, &model, &cache, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
@@ -2571,11 +2573,17 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
             .filter(|&top| top == parts.len() || parts[top - 1].starts_with(|c: char| c.is_ascii_uppercase()))
             .map(|top| [parts[..top].join(".")].into_iter().chain(parts[top..].iter().map(|p| p.to_string())))
             .map(|names| names.collect::<Vec<_>>().join("$"));
+        let archives: Vec<PathBuf> =
+            libraries.iter().filter_map(|path| Some(ide_vfs::split_archive_path(path)?.0)).collect();
         for class in classes {
             let entry = format!("{}.class", class.replace('.', "/"));
+            let having = library_classes::having(&project.library_classes, &archives, &entry);
             for path in &libraries {
                 let bytes = match ide_vfs::split_archive_path(path) {
-                    Some((archive, _)) => ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes),
+                    Some((archive, _)) if having.contains(&archive.as_path()) => {
+                        ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes)
+                    }
+                    Some(_) => None,
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
@@ -2639,13 +2647,9 @@ fn library_groups(
 /// The classpath groovy-language-server compiles the project's scripts against: the jars and
 /// class folders of its libraries, from the build model last loaded or synced (no build runs).
 /// The JDK is the server's own, and source archives hold no classes.
-pub(crate) fn groovy_classpath(
-    root: &Path,
-    cache: &Path,
-    settings: &Settings,
-    excludes: (&Path, &globset::GlobSet),
-) -> Vec<String> {
-    let model = load(root, cache, settings);
+pub(crate) fn groovy_classpath(scope: &workspace::Scope, excludes: (&Path, &globset::GlobSet)) -> Vec<String> {
+    let workspace::Scope { root, cache, settings, .. } = scope;
+    let model = load(scope);
     let mut seen = std::collections::HashSet::new();
     library_groups(root, &model, cache, settings, excludes)
         .into_iter()

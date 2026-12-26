@@ -145,6 +145,59 @@ fn working_python(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A fake interpreter that counts each run in `counter`, then runs `body`.
+#[cfg(unix)]
+fn counting_python(path: &Path, counter: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\necho run >> '{}'\n{body}", counter.display())).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_venvs_interpreter_is_probed_once_while_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    counting_python(&python, &counter, "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\necho 3.12.1\n");
+    let first = crate::python_interpreter_sdk(&python, None).unwrap();
+    let second = crate::python_interpreter_sdk(&python, None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    assert_eq!(second.version, first.version);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_an_interpreter_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = tmp.path().join("python");
+    let counter = tmp.path().join("runs");
+    let strict = "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\n";
+    counting_python(&python, &counter, &format!("{strict}echo 3.12.1\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.12.1"));
+    // A longer script changes the file's length fingerprint even if the clock did not move.
+    counting_python(&python, &counter, &format!("{strict}echo 3.13.0\n# upgraded\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.13.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_a_venvs_pyvenv_cfg_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    // Only pyvenv.cfg names the version, so the cached answer follows the file.
+    counting_python(&python, &counter, "exit 1\n");
+    let first = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "version = 3.11.0\n# rebuilt\n").unwrap();
+    let second = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(second.version.as_deref(), Some("3.11.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
 #[test]
 #[cfg(unix)]
 fn picked_venv_folders_and_executables_are_validated_without_resolving_symlinks() {
@@ -336,9 +389,16 @@ fn python_configurations_run_on_the_interpreters_target() {
     assert_eq!(derived.extras.target, None, "the target is derived from the interpreter");
 }
 
+/// A folder whose Maven runs don't get this machine's options: on CI `MAVEN_OPTS` names a local repository.
+pub(crate) fn folder_without_maven_options() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    ide_core::project_env::set(tmp.path(), vec![("MAVEN_OPTS".into(), None), ("MAVEN_ARGS".into(), None)]);
+    tmp
+}
+
 #[test]
 fn jdtls_vm_args() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let mut s = Settings::default();
     s.languages.java.jdtls_vm_args = " -Xmx2g  -javaagent:/opt/lombok.jar ".into();
     let mut cfg = server("jdtls");
@@ -348,7 +408,7 @@ fn jdtls_vm_args() {
 
 #[test]
 fn jdtls_honors_the_configured_maven_local_repository() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let repo = tmp.path().join("m2-repo");
     let mut s = Settings::default();
     s.languages.java.maven.local_repository = repo.to_string_lossy().into_owned();
@@ -368,7 +428,7 @@ fn jdtls_honors_the_configured_maven_local_repository() {
 
 #[test]
 fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let configured = |s: &Settings| {
         let mut cfg = server("java-analyzer");
         configure_server(&mut cfg, tmp.path(), tmp.path(), s);
@@ -400,8 +460,16 @@ fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
 }
 
 #[test]
+fn java_analyzer_settings_that_are_no_object_stay_as_they_are() {
+    let mut cfg = server("java-analyzer");
+    cfg.settings = Some(serde_json::json!([]));
+    crate::apply::configure_java_analyzer_exclusions(&mut cfg, vec!["/copies".into()]);
+    assert_eq!(cfg.settings, Some(serde_json::json!([])));
+}
+
+#[test]
 fn java_analyzer_gets_a_project_encoding_other_than_utf8() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let configured = |s: &Settings| {
         let mut cfg = server("java-analyzer");
         configure_server(&mut cfg, tmp.path(), tmp.path(), s);
@@ -518,7 +586,7 @@ fn jdtls_m2e_gets_effective_settings_with_local_repository() {
 
 #[test]
 fn maven_settings_expand_environment_variables_for_java_servers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let root = tmp.path();
     std::fs::write(
         root.join("settings.xml"),
@@ -538,12 +606,77 @@ fn maven_settings_expand_environment_variables_for_java_servers() {
 }
 
 #[test]
+fn the_repository_named_in_maven_options_reaches_libraries_and_java_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(root.join(".mvn")).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    std::fs::write(root.join("settings.xml"), "<settings><localRepository>/s</localRepository><mirrors/></settings>")
+        .unwrap();
+    let repo = tmp.path().join("repo");
+    let option = format!("-Dmaven.repo.local={}", repo.display());
+    let mut s = Settings::default();
+    s.languages.java.maven.user_settings = "settings.xml".into();
+    let configured = |name: &str, s: &Settings| {
+        let mut cfg = server(name);
+        configure_server(&mut cfg, &root, &root, s);
+        crate::maven_profiles::configure_jdtls(&mut cfg, &root, s, &[], &tmp.path().join("cache"));
+        cfg
+    };
+    let m2e_settings = |cfg: &LanguageServerConfig| {
+        let file = cfg.settings.as_ref()?.pointer("/java/configuration/maven/userSettings")?.as_str()?;
+        Some(std::fs::read_to_string(file).unwrap())
+    };
+
+    let project_env = |value: Option<&str>| {
+        ide_core::project_env::set(
+            &root,
+            vec![("MAVEN_OPTS".into(), value.map(Into::into)), ("MAVEN_ARGS".into(), None)],
+        );
+    };
+    project_env(None);
+    assert_eq!(m2e_settings(&configured("jdtls", &s)), None);
+    let options = crate::apply::maven_options(&root, &s);
+    for source in ["maven.config", "jvm.config", "MAVEN_OPTS"] {
+        match source {
+            "MAVEN_OPTS" => project_env(Some(&option)),
+            file => std::fs::write(root.join(".mvn").join(file), &option).unwrap(),
+        }
+        assert_eq!(crate::apply::maven_local_repository(&root, &s), Some(repo.clone()), "{source}");
+        let analyzer = serde_json::to_value(configured("java-analyzer", &s).initialization_options).unwrap();
+        assert_eq!(analyzer["maven"]["localRepository"], repo.to_string_lossy().as_ref(), "{source}");
+        let jdtls = configured("jdtls", &s);
+        assert_eq!(jdtls.args, [format!("--jvm-arg={option}")], "{source}");
+        let text = m2e_settings(&jdtls).unwrap();
+        assert!(text.contains(&format!("<localRepository>{}</localRepository><mirrors/>", repo.display())), "{text}");
+        assert!(!root.join(".openidea").exists(), "the copy of the settings stays out of the project");
+        // Maven reads the option itself.
+        assert_eq!(crate::apply::maven_options(&root, &s), options, "{source}");
+
+        // Settings win.
+        let mut own = s.clone();
+        own.languages.java.maven.local_repository = "own".into();
+        assert_eq!(crate::apply::maven_local_repository(&root, &own), Some(root.join("own")), "{source}");
+
+        // Gradle reads none of them.
+        std::fs::rename(root.join("pom.xml"), root.join("build.gradle")).unwrap();
+        assert_eq!(crate::apply::maven_local_repository(&root, &s), Some("/s".into()), "{source}");
+        std::fs::rename(root.join("build.gradle"), root.join("pom.xml")).unwrap();
+
+        project_env(None);
+        let _ = std::fs::remove_file(root.join(".mvn").join(source));
+    }
+    assert_eq!(m2e_settings(&configured("jdtls", &s)), None);
+    ide_core::project_env::remove(&root);
+}
+
+#[test]
 fn maven_config_settings_name_the_local_repository_and_jdtls_user_settings() {
     fn user_settings(cfg: &LanguageServerConfig) -> Option<std::path::PathBuf> {
         let opts = serde_json::to_value(cfg.initialization_options.clone()?).ok()?;
         opts.pointer("/settings/java/configuration/maven/userSettings")?.as_str().map(std::path::PathBuf::from)
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = folder_without_maven_options();
     let root = tmp.path();
     let module = root.join("app");
     std::fs::create_dir_all(root.join(".mvn")).unwrap();
@@ -621,6 +754,7 @@ fn local_repository_goes_into_every_shape_of_settings_xml() {
     for (text, expected) in [
         ("<settings>\n</settings>", format!("<settings>{element}\n</settings>")),
         ("<settings><localRepository>/old</localRepository></settings>", format!("<settings>{element}</settings>")),
+        ("<settings xmlns=\"x\" />\n", format!("<settings xmlns=\"x\">{element}</settings>\n")),
         ("<settings><localRepository /></settings>", format!("<settings>{element}</settings>")),
         (
             "<settings xmlns=\"x\"><!-- <localRepository>/c</localRepository> --></settings>",
@@ -633,7 +767,7 @@ fn local_repository_goes_into_every_shape_of_settings_xml() {
     ] {
         assert_eq!(with_local_repository(text, "/r&d").as_deref(), Some(expected.as_str()), "{text}");
     }
-    assert_eq!(with_local_repository("<settings/>", "/r"), None);
+    assert_eq!(with_local_repository("", "/r"), None);
 }
 
 #[test]
@@ -1668,6 +1802,49 @@ fn a_server_path_to_a_jar_runs_with_java_jar() {
 }
 
 #[test]
+fn ruff_server_uses_the_formatter_path_with_tools_path_precedence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Settings::default();
+
+    // Empty settings keep the definition's command.
+    let mut cfg = server("ruff");
+    configure_server(&mut cfg, root, root, &s);
+    assert_eq!(cfg.command, "ruff");
+
+    // A project-relative formatter path resolves against the project root.
+    s.languages.ruff.path = "tools/ruff".into();
+    let mut relative = server("ruff");
+    configure_server(&mut relative, root, root, &s);
+    assert_eq!(Path::new(&relative.command), root.join("tools/ruff"));
+
+    // An absolute formatter path stays as written.
+    let absolute = root.join("opt/ruff");
+    s.languages.ruff.path = absolute.to_string_lossy().into_owned();
+    let mut absolute_cfg = server("ruff");
+    configure_server(&mut absolute_cfg, root, root, &s);
+    assert_eq!(Path::new(&absolute_cfg.command), absolute);
+
+    // A blank formatter path is empty.
+    s.languages.ruff.path = "  ".into();
+    let mut blank = server("ruff");
+    configure_server(&mut blank, root, root, &s);
+    assert_eq!(blank.command, "ruff");
+
+    // Tools › Tools path wins when both are set.
+    s.languages.ruff.path = "tools/ruff".into();
+    s.tools.insert("ruff".into(), ide_core::settings::ToolSettings { path: "tools/general-ruff".into() });
+    let mut general = server("ruff");
+    configure_server(&mut general, root, root, &s);
+    assert_eq!(Path::new(&general.command), root.join("tools/general-ruff"));
+
+    // An explicit Language Servers command keeps winning over both.
+    let mut explicit = LanguageServerConfig { command: "/opt/ruff-nightly".into(), ..server("ruff") };
+    configure_server(&mut explicit, root, root, &s);
+    assert_eq!(explicit.command, "/opt/ruff-nightly");
+}
+
+#[test]
 fn ruff_configuration_directory_resolves_files_and_validates_pyproject() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -2461,6 +2638,28 @@ fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
 }
 
 #[test]
+fn uv_in_the_base_conda_env_is_found_off_path() {
+    use crate::python::{Installer, base_scripts_dir, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    // On Windows the interpreter is in the environment's folder, above its `Scripts`.
+    let env = tmp.path().join("envs/comfyenv");
+    let scripts = env.join(bin_dir());
+    let home = if cfg!(windows) { env } else { scripts.clone() };
+    std::fs::create_dir_all(&scripts).unwrap();
+    let uv = scripts.join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+    let python = fake_venv(tmp.path(), ".venv");
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), format!("home = {}\nuv = 0.13.15\n", home.display())).unwrap();
+
+    let found = installer_with(&python, None, base_scripts_dir(&python));
+    assert!(matches!(found, Ok(Installer::Uv(found)) if found == uv));
+    // The environment's own interpreter.
+    assert_eq!(base_scripts_dir(&home.join(exe("python"))), Some(scripts));
+}
+
+#[test]
 #[cfg(unix)]
 fn uv_created_venvs_use_uv_and_others_keep_pip() {
     use crate::python::{Installer, installer_with};
@@ -2810,6 +3009,28 @@ fn python_library_paths_are_parsed_and_deduplicated() {
     let roots = crate::libraries::library_roots([paths, vec![tmp.path().join("gone")]].concat());
     assert_eq!(roots.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["python3.12", "site-packages"]);
     assert!(crate::libraries::parse_python_paths("not json").is_empty());
+}
+
+#[test]
+fn python_probe_version_ignores_other_output_and_needs_a_version_line() {
+    let stdlib = r#"["/usr/lib/python3.12", null]"#;
+    let sys_path = r#"["/usr/lib/python3.12/site-packages"]"#;
+    let out = format!("Python 2.7.18\nwarning: something\n{stdlib}\n{sys_path}\nPython 3.12.3\n");
+    assert_eq!(crate::libraries::python_probe_version(&out).as_deref(), Some("3.12.3"));
+    assert_eq!(
+        crate::libraries::python_library_paths(&out, &[]),
+        [
+            std::path::PathBuf::from("/usr/lib/python3.12"),
+            std::path::PathBuf::from("/usr/lib/python3.12/site-packages"),
+        ]
+    );
+    // A later line that is not a version does not shadow the probe's own line.
+    let noisy = format!("{stdlib}\n{sys_path}\nPython 3.12.3\nPython model loaded\n");
+    assert_eq!(crate::libraries::python_probe_version(&noisy).as_deref(), Some("3.12.3"));
+    // Missing or malformed version lines make the caller fall back to `--version`.
+    for out in [format!("{stdlib}\n{sys_path}\n"), "Python \nPython 3.12\nPython 3.12.3rc1\n".to_owned()] {
+        assert_eq!(crate::libraries::python_probe_version(&out), None, "{out:?}");
+    }
 }
 
 #[test]
@@ -4650,6 +4871,44 @@ fn server_command_paths_report_executables_set_for_built_in_servers() {
             ("jdtls".to_owned(), root.join("bin/jdtls")),
         ]
     );
+}
+
+#[test]
+fn server_command_paths_include_the_ruff_formatter_path() {
+    let servers = [server("ruff")];
+    let root = Path::new("/work");
+    let mut s = Settings::default();
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+
+    s.languages.ruff.path = "tools/ruff".into();
+    assert_eq!(server_command_paths(&servers, root, &s), [("ruff".to_owned(), root.join("tools/ruff"))]);
+
+    // Tools › Tools path wins over the formatter page.
+    s.tools.insert("ruff".into(), ide_core::settings::ToolSettings { path: "/opt/ruff".into() });
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+    s.tools.remove("ruff");
+
+    // An explicit Language Servers command wins when it names a path.
+    s.language_servers.insert(
+        "ruff".into(),
+        ide_core::settings::LanguageServerSettings { command: "/opt/ruff-server".into(), ..Default::default() },
+    );
+    assert_eq!(
+        server_command_paths(&servers, root, &s),
+        [("ruff".to_owned(), Path::new("/opt/ruff-server").to_path_buf())]
+    );
+
+    // A different command name is not replaced by the formatter path.
+    s.language_servers.insert(
+        "ruff".into(),
+        ide_core::settings::LanguageServerSettings { command: "ruff-nightly".into(), ..Default::default() },
+    );
+    assert!(server_command_paths(&servers, root, &s).is_empty());
+
+    // Blank formatter path contributes nothing.
+    s.language_servers.clear();
+    s.languages.ruff.path = " ".into();
+    assert!(server_command_paths(&servers, root, &s).is_empty());
 }
 
 #[test]

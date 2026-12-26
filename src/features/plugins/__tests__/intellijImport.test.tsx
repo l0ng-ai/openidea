@@ -67,6 +67,7 @@ function backend(overrides: Partial<PluginsBackend> = {}): PluginsBackend {
     authors: ["Someone"],
     hasCode: false,
     capabilities: [],
+    gained: [],
     contributions: [{ point: "themes", count: 2 }],
     warnings: [],
     replaces: null,

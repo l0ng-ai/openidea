@@ -129,7 +129,7 @@ mod tests {
             name: name.into(),
             tables: tables
                 .iter()
-                .map(|t| TableInfo { name: (*t).into(), kind: DbTableKind::Table, comment: None })
+                .map(|t| TableInfo { name: (*t).into(), kind: DbTableKind::Table, comment: None, parent: None })
                 .collect(),
         }
     }

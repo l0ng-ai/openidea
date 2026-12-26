@@ -7,6 +7,7 @@ use ide_run::BuildPolicy;
 use ide_workspace::{SettingsStore, settings::SettingsScope};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -391,5 +392,116 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
     assert_eq!(built.system, ide_build::compile::BuildSystem::Javac);
     assert_eq!(built.errors, 1, "{:?}", built.messages);
     assert!(built.messages[0].path.as_deref().is_some_and(|p| p.ends_with("a/A.java")), "{:?}", built.messages);
+    host.shutdown().await;
+}
+
+/// Build Project keeps the warnings of a Maven project it leaves out as unchanged, until that
+/// project is built again. Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
+    let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
+    if !has_jdk || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none() {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    // `c` is linked from outside the opened folder.
+    let dirs = [root.join("a"), root.join("b"), base.join("c")];
+    let source = |name: &str, warnings: usize| {
+        let dir = dirs.iter().find(|dir| dir.ends_with(name)).unwrap();
+        let fields: String = (0..warnings).map(|i| format!("  Object o{i} = new Integer({i});\n")).collect();
+        write(dir, &format!("src/main/java/{name}/C.java"), &format!("package {name};\nclass C {{\n{fields}}}\n"));
+    };
+    for (name, dir) in ["a", "b", "c"].iter().zip(&dirs) {
+        write(
+            dir,
+            "pom.xml",
+            &format!(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version>
+                <properties><maven.compiler.source>11</maven.compiler.source><maven.compiler.target>11</maven.compiler.target>
+                <maven.compiler.showDeprecation>true</maven.compiler.showDeprecation>
+                <maven.compiler.showWarnings>true</maven.compiler.showWarnings></properties></project>"
+            ),
+        );
+        source(name, 1);
+    }
+    let global = SettingsStore::load(&base.join("config"), None);
+    for server in ["jdtls", "java-analyzer", "kmp-lsp"] {
+        global
+            .set(SettingsScope::Global, &format!("languageServers.{server}.enabled"), serde_json::json!(false))
+            .unwrap();
+    }
+    global.set(SettingsScope::Global, "languages.java.maven.delegateBuild", serde_json::json!(true)).unwrap();
+    global
+        .set(
+            SettingsScope::Global,
+            "languages.java.maven.linkedProjects",
+            serde_json::json!(dirs.each_ref().map(|dir| dir.join("pom.xml"))),
+        )
+        .unwrap();
+    let files = dirs.each_ref().map(|dir| dir.join("src/main/java").join(dir.file_name().unwrap()).join("C.java"));
+    // The warnings Problems shows in each file.
+    let shown = Arc::new(Mutex::new([0, 0, 0]));
+    let (seen, watched) = (shown.clone(), files.clone());
+    let sink = Arc::new(move |event: ide_core::IdeEvent| {
+        if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
+            && source == "build"
+            && let Some(i) = watched.iter().position(|file| *file == path.to_path_buf())
+        {
+            seen.lock().unwrap()[i] = items.len();
+        }
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    // Fixes `b` as soon as Maven runs.
+    let fix_meanwhile = Arc::new(AtomicBool::new(false));
+    // The frontend names the files of the previous result.
+    let previous = Mutex::new(Vec::new());
+    let build = |module: Option<usize>| {
+        let (host, shown, previous) = (&host, &shown, &previous);
+        let file = module.map(|i| dirs[i].clone());
+        let (fix, b) = (fix_meanwhile.clone(), files[1].clone());
+        let events = ops::Channel::new(move |e: BuildEvent| {
+            if matches!(e, BuildEvent::Step { .. }) && fix.swap(false, Ordering::Relaxed) {
+                fs::write(&b, "package b;\nclass C {}\n").unwrap();
+            }
+        });
+        async move {
+            let kind = ide_build::compile::BuildKind::Build;
+            let clear = std::mem::take(&mut *previous.lock().unwrap());
+            let built = ops::build::build_run(host, "main", kind, file, None, RequestId::next(), clear, events).await;
+            let built = built.unwrap();
+            assert!(built.success);
+            *previous.lock().unwrap() = built.messages.into_iter().filter_map(|m| m.path.map(Into::into)).collect();
+            *shown.lock().unwrap()
+        }
+    };
+    assert_eq!(build(None).await, [1, 1, 1]);
+    source("a", 2);
+    assert_eq!(build(None).await, [2, 1, 1]);
+    assert_eq!(build(None).await, [2, 1, 1], "nothing changed");
+    source("b", 0);
+    assert_eq!(build(None).await, [2, 0, 1]);
+    source("b", 1);
+    assert_eq!(build(None).await, [2, 1, 1]);
+    source("a", 1);
+    assert_eq!(build(None).await, [1, 1, 1]);
+    source("b", 0);
+    assert_eq!(build(Some(1)).await[1], 0, "Build Module");
+    source("b", 1);
+    assert_eq!(build(None).await[1], 1);
+    source("a", 2);
+    fix_meanwhile.store(true, Ordering::Relaxed);
+    assert_eq!(build(None).await[..2], [2, 1]);
+    assert_eq!(build(None).await[1], 0, "fixed while `a` was built");
+    source("c", 2);
+    assert_eq!(build(Some(2)).await[2], 2);
+    assert_eq!(build(Some(2)).await[2], 2, "Build Module, nothing changed");
+    source("c", 0);
+    assert_eq!(build(None).await[2], 0);
     host.shutdown().await;
 }

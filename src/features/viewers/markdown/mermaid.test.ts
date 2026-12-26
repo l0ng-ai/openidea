@@ -543,7 +543,8 @@ describe("mermaid in the markdown preview", () => {
     );
     expect(svg.hasAttribute("data-natural-width")).toBe(true);
     expect(svg.style.getPropertyValue("--diagram-width")).toBe("540px");
-    expect(svg.style.maxWidth).toBe("calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1))");
+    expect(svg.style.getPropertyValue("--diagram-units")).toBe("540");
+    expect(svg.style.maxWidth).toBe("calc(100% * var(--markdown-zoom-scale, 1))");
   });
 
   it("puts full-screen and download tools on a drawn diagram", async () => {

@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -141,6 +141,9 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub android: bool,
+    /// The selected build variant of an Android module that has some.
+    #[serde(skip)]
+    pub android_variant: Option<String>,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -485,6 +488,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         build: None,
         test_tasks: None,
         android: false,
+        android_variant: None,
     }
 }
 
@@ -879,6 +883,16 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
 pub(crate) fn dir_key(dir: &str) -> String {
     let hash = dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
     format!("{hash:016x}")
+}
+
+/// Where the state of the project file or folder `path` is kept: always inside `base`, also when
+/// `path` is outside the root (absolute, or through `..`).
+pub(crate) fn state_path(base: &Path, path: &str) -> PathBuf {
+    if Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(path)
+    } else {
+        base.join("_linked").join(dir_key(path))
+    }
 }
 
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.

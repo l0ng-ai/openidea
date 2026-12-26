@@ -15,6 +15,7 @@ import type {
   MarketPlugin,
   PluginIcon as PluginIconData,
   PluginInfo,
+  PluginProgram,
   PluginNetSetting,
   PluginStatus,
 } from "@/bindings";
@@ -40,7 +41,7 @@ import { useAccountAvailable } from "@/workbench/account";
 import { Reviews } from "./Reviews";
 import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
-import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -81,7 +82,7 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirmProgram } from "./permissionPrompt";
-import { confirm } from "@/workbench/messages";
+import { confirmDisableDependents, toggleCheckboxEnabled } from "./toggle";
 import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
@@ -434,31 +435,6 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   );
 }
 
-/** Asks before disabling a plugin that enabled plugins need: they stop with it. */
-async function confirmDisableDependents(plugin: PluginInfo): Promise<boolean> {
-  const needing = plugin.dependents.filter((d) => d.enabled).map((d) => d.name);
-  if (needing.length === 0) return true;
-  const names = needing.join(", ");
-  return confirm({
-    title: tx("Disable plugin"),
-    message:
-      needing.length === 1
-        ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
-        : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
-    ok: tx("Disable"),
-    icon: "warning",
-  });
-}
-
-async function toggleCheckboxEnabled(plugin: PluginInfo, nextEnabled: boolean): Promise<void> {
-  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
-  if (plugin.projectOverride != null) {
-    await setPluginProjectEnabled(plugin.id, nextEnabled);
-  } else {
-    await setPluginEnabled(plugin.id, nextEnabled);
-  }
-}
-
 async function toggleEnabled(plugin: PluginInfo): Promise<void> {
   const restart = plugin.enabled && plugin.status === "failed";
   const nextEnabled = !plugin.enabled || restart;
@@ -593,6 +569,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityApiText cap={cap} />
       <CapabilityReason cap={cap} />
       {program}
     </li>
@@ -602,31 +579,39 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
 function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap: CapabilityInfo; disabled: boolean }) {
   const project = useProject((s) => s.project);
   const [scope, setScope] = useState<"global" | "project">("global");
-  const [path, setPath] = useState("");
+  const program = cap.id.slice("process:".length);
+  const [inspection, setInspection] = useState<PluginProgram | Error | null>(null);
+  const file = cap.granted && !(inspection instanceof Error) ? inspection : null;
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   useEffect(() => {
+    if (!cap.granted || working) return;
     let live = true;
     void pluginsBackend()
-      .program(plugin.id, cap.id.slice(8), scope)
-      .then((p) => {
-        if (live) setPath(p);
+      .program(plugin.id, program, scope)
+      .then((result) => {
+        if (live) setInspection(result);
       })
-      .catch(() => {
-        if (live) setPath("");
+      .catch((e: unknown) => {
+        if (live) setInspection(e instanceof Error ? e : new Error(String(e)));
       });
     return () => {
       live = false;
     };
-  }, [plugin, cap.id, scope, working]);
-  const choose = async (reset: boolean) => {
+  }, [plugin, cap.granted, program, scope, working]);
+  const choose = async (action: "choose" | "reset" | "reapprove") => {
     setError("");
     setWorking(true);
     try {
-      const selected = reset ? null : await pluginsBackend().pickProgram();
-      if (!reset && !selected) return;
-      if (!(await confirmProgram(plugin.name, selected))) return;
-      await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      if (action === "reapprove") {
+        if (file?.kind !== "changed" || !(await confirmProgram(plugin.name, file.path))) return;
+        await pluginsBackend().reapproveProgram(plugin.id, program, scope, file.revision);
+      } else {
+        const selected = action === "reset" ? null : await pluginsBackend().pickProgram();
+        if (action === "choose" && !selected) return;
+        if (!(await confirmProgram(plugin.name, selected))) return;
+        await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      }
       await refreshPlugins();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -634,27 +619,48 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
       setWorking(false);
     }
   };
+  const path = file?.path;
+  const message = error || (cap.granted && inspection instanceof Error && inspection.message);
   return (
     <div className={styles.programPermission}>
-      {path && <span className={clsx(styles.mono, styles.programPath)}>{path}</span>}
-      <Select
+      {path &&
+        file &&
+        (file.kind === "ready" ? (
+          <span className={clsx(styles.mono, styles.programPath)}>{path}</span>
+        ) : (
+          <span className={clsx(styles.error, styles.programPath)} role="alert">
+            {file.kind === "changed" ? tx`${path} changed since you approved it.` : tx`${path} is unavailable.`}
+          </span>
+        ))}
+      <Select<"global" | "project">
         aria-label={tx("Executable scope")}
+        disabled={working}
         value={scope}
-        onChange={(value) => setScope(value as "global" | "project")}
+        onChange={(value) => {
+          if (value === scope) return;
+          setInspection(null);
+          setError("");
+          setScope(value);
+        }}
         options={[
           { value: "global", label: tx("Global") },
-          ...(project ? [{ value: "project", label: tx("Project") }] : []),
+          ...(project ? [{ value: "project" as const, label: tx("Project") }] : []),
         ]}
       />
-      <Button disabled={disabled || working} onClick={() => void choose(false)}>
+      {file?.kind === "changed" && (
+        <Button disabled={disabled || working} onClick={() => void choose("reapprove")}>
+          {tx("Approve new file")}
+        </Button>
+      )}
+      <Button disabled={disabled || working} onClick={() => void choose("choose")}>
         {tx("Choose executable…")}
       </Button>
-      <Button disabled={disabled || working} onClick={() => void choose(true)}>
+      <Button disabled={disabled || working} onClick={() => void choose("reset")}>
         {tx("Reset executable")}
       </Button>
-      {error && (
+      {message && (
         <span role="alert" className={styles.error}>
-          {error}
+          {message}
         </span>
       )}
     </div>
@@ -662,6 +668,7 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
 }
 
 function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean }) {
+  const root = useProject((s) => s.project?.root);
   if (plugin.capabilities.length === 0 && plugin.netHosts.length === 0 && plugin.netSettings.length === 0) {
     return (
       <div className={styles.muted}>
@@ -678,7 +685,7 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
           cap={c}
           program={
             c.id.startsWith("process:") ? (
-              <ProgramPermission plugin={plugin} cap={c} disabled={busy || !confirmed} />
+              <ProgramPermission key={`${plugin.id}:${root}`} plugin={plugin} cap={c} disabled={busy || !confirmed} />
             ) : (
               c.id === "java.agent" && <JavaAgentDetail plugin={plugin} cap={c} disabled={busy || !confirmed} />
             )

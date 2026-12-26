@@ -1,11 +1,12 @@
 /** Commit tool window state shared with actions (selection, message draft). */
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
+import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { useRemote } from "@/platform/remote";
 import type { ChangedFile, Commit, CommitMessages } from "@/bindings";
-import type { CheckState } from "./changes";
+import { checkOf, type CheckState } from "./changes";
 import type { CommitCheckRun } from "./commitChecks";
 import type { EarlierAmend } from "./amendTargets";
 import {
@@ -13,6 +14,7 @@ import {
   appliedCommitList,
   changelistForCommit,
   DEFAULT_LIST_ID,
+  effectiveListChecks,
   updateChangelists,
   useChangelists,
 } from "./changelists";
@@ -611,10 +613,11 @@ export function captureCommitDraft() {
     messageChangelist: list,
     excludedHunks,
     excludedHunkLines,
+    fixupTarget,
   } = useCommit.getState();
   const { root } = useVcs.getState();
   const amendInDialog = amend && dialogList !== null;
-  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, text: draftText() };
+  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, fixupTarget, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */
@@ -634,6 +637,8 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
   const current = captureCommitDraft();
   const active =
     current.root === finished.root && current.list === finished.list && current.message === finished.message;
+  // The message may stay in the field, but Commit and Rebase was offered for this commit only, as in IDEA.
+  if (current.fixupTarget === finished.fixupTarget) useCommit.setState({ fixupTarget: null });
   flushDraft();
   if (
     finished.root &&
@@ -701,21 +706,39 @@ function includedChangelist(checks = useCommit.getState().checks): string {
   );
 }
 
+/** Whether a commit takes any file with `dialogList` chosen in the Commit dialog, or without the dialog. */
+function includesFiles(dialogList: string | null): boolean {
+  const { root, status } = useVcs.getState();
+  const { checks } = useCommit.getState();
+  const lists = useChangelists.getState().state;
+  const effective = effectiveListChecks(status, root ?? "", lists, checks, dialogList);
+  const byDefault = workflowSettings().vcs.commit.includeChangesByDefault;
+  return status.some((f) => checkOf(f, effective, byDefault) !== "none");
+}
+
 /** The list of the checked files when the draft was last matched to its changelist. */
 let checkedList = DEFAULT_LIST_ID;
 
 /** Shows the draft of the list the commit takes: the one chosen in the Commit dialog, else the checked files'. */
-function syncChangelist() {
+function syncChangelist(previousList = useCommit.getState().dialogList) {
   if (useCommit.getState().committingHunk) return;
-  const { root } = useVcs.getState();
+  const { root, roots } = useVcs.getState();
   const { amend, dialogList, messageChangelist } = useCommit.getState();
   if (!root) return;
+  // Amend checked with nothing included has no message of the repositories a list chosen now commits.
+  const newlyIncluded =
+    amend &&
+    dialogList !== null &&
+    roots.length > 1 &&
+    !amendSources &&
+    !includesFiles(previousList) &&
+    includesFiles(dialogList);
   const checked = includedChangelist();
   const moved = checked !== checkedList;
   checkedList = checked;
   const list = dialogList ?? checked;
-  // Choosing a list in the dialog keeps Amend: the draft follows once Amend is off.
-  if (amend ? !moved : list === messageChangelist) return;
+  // Otherwise choosing a list in the dialog keeps Amend: the draft follows once Amend is off.
+  if (amend ? !moved && !newlyIncluded : list === messageChangelist) return;
   flushDraft();
   keptMessage = null;
   appliedMessage = null;
@@ -771,9 +794,12 @@ export function installCommitMessages(): () => void {
   const offDraft = useCommit.subscribe((s, prev) => {
     if (displayingDraft) return;
     if (s.message !== prev.message) scheduleDraft();
-    if (s.checks !== prev.checks || s.dialogList !== prev.dialogList) syncChangelist();
+    if (s.checks !== prev.checks || s.dialogList !== prev.dialogList) syncChangelist(prev.dialogList);
   });
   const target = () => useRemote.getState().session?.target ?? null;
+  // A diff window reports its checkboxes to its project window, which saves them. What it holds
+  // itself has the other changelists' files as excluded.
+  const saves = auxiliaryWindow()?.kind !== "diff";
   const offInclusion = useCommit.subscribe((s, prev) => {
     if (
       s.checks === prev.checks &&
@@ -783,7 +809,7 @@ export function installCommitMessages(): () => void {
     )
       return;
     const root = useVcs.getState().root;
-    if (root) saveCommitInclusion(root, target(), s);
+    if (root && saves) saveCommitInclusion(root, target(), s);
   });
   const initialRoot = useVcs.getState().root;
   if (initialRoot) {

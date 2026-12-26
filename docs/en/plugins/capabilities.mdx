@@ -82,6 +82,7 @@ Later:
 | `java.agent`             | High   | Run the plugin's Java agent inside the Java applications you start (see [Java agents](#java-agents))                                                                                                                                                                                             | 1.10                          |
 | `ipc:<path>`             | High   | Local Unix sockets or Windows named pipes on the project machine                                                                                                                                                                                                                                 | 1.4                           |
 | `ide.commands`           | High   | Run any IDE action or another plugin's command as if the user chose it, including running programs, committing and pushing. The plugin's own commands are exempt.                                                                                                                                | 1.4                           |
+| `plugin:<API id>`        | Varies | Call one API of another plugin (API 1.27). It comes from `apis` in `[[depends]]`, not from `[capabilities]`, and is asked for again when an update lets the API do more. While answering, the other plugin has only the capabilities the API lists under `uses`.                                 |
 
 `host::current_input_method()` (API 1.26) also uses `events.input`. It reads the invoking
 window’s current native source without subscribing to changes or switching the keyboard.
@@ -96,6 +97,8 @@ The **API** column is the oldest plugin API the manifest may admit when it decla
 
 - Declare a program name (`process:checkstyle`). On grant, the IDE resolves it to an absolute path on the `PATH` of the machine where the project is, and records the file's content hash. It checks both again right before every start; a replaced file is refused until the user approves it again.
 - In **Settings › Plugins** the user can choose a different executable for a `process:` grant, globally or for the current project. The new choice is approved and pinned the same way. The plugin keeps calling its declared program name.
+- When a user command encounters a changed file, **Allow new version** continues the command with the replacement at the same path and in the same scope. **Deny** keeps that version blocked without prompting again in this session. Background calls cannot prompt. For a plugin language server, select **Review** in the notification to approve the replacement and retry startup.
+- After an upgrade, select the scope where the executable was approved and use **Approve new file** to confirm the replacement at the same path. For remote projects, the server checks the file. If the file is missing, choose another executable or reset the choice.
 - `process:` grants are also derived from what a contribution starts: a language's `language-servers` and `debugger`, and a run detector's `command`. These are optional: refusing one keeps the rest of the plugin working.
 - Processes run in the project root of a trusted project. Plugins can only add environment variables, never replace or remove them.
 

@@ -168,15 +168,15 @@ pub(crate) fn spans_repos(cwd: &Path) -> bool {
 }
 
 /// The repositories a turn's files are in, and the folder those files are named from.
-struct TurnRepos {
-    base: PathBuf,
-    repos: Vec<Arc<Repo>>,
+pub(crate) struct TurnRepos {
+    pub base: PathBuf,
+    pub repos: Vec<Arc<Repo>>,
     /// The project holds nested repositories: each one's `HEAD` is recorded on its own.
     nested: bool,
 }
 
 impl TurnRepos {
-    fn of(cwd: &Path) -> IdeResult<Option<Self>> {
+    pub(crate) fn of(cwd: &Path) -> IdeResult<Option<Self>> {
         if let Some((base, repos)) = nested_repos(cwd)? {
             return Ok(Some(Self { base, repos, nested: true }));
         }
@@ -195,7 +195,7 @@ impl TurnRepos {
     }
 
     /// The innermost repository holding `path`.
-    fn owner(&self, path: &Path) -> Option<&Repo> {
+    pub(crate) fn owner(&self, path: &Path) -> Option<&Repo> {
         owning_repo(&self.repos, path)
     }
 
@@ -1907,9 +1907,17 @@ pub(crate) fn diff_summary_for_judge(
 pub(crate) type Stamp = Option<(u64, u128)>;
 
 pub(crate) fn stamp(path: &Path) -> Stamp {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    Some((meta.len(), modified))
+    capture_stamp(path).unwrap_or_default()
+}
+
+fn capture_stamp(path: &Path) -> Result<Stamp, ()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let modified = meta.modified().map_err(|_| ())?.duration_since(UNIX_EPOCH).map_err(|_| ())?;
+    Ok(Some((meta.len(), modified.as_nanos())))
 }
 
 /// The files already changed in `cwd` against `HEAD`, stamped so later edits to them show.
@@ -1920,6 +1928,7 @@ pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
 
 #[derive(Clone, Default)]
 pub(crate) struct CheckoutSnapshot {
+    pub unknown: BTreeSet<String>,
     pub base: Option<PathBuf>,
     pub before: BTreeMap<String, Stamp>,
     pub untracked: BTreeSet<String>,
@@ -1935,6 +1944,7 @@ pub(crate) fn snapshot_with_untracked(cwd: &Path) -> IdeResult<CheckoutSnapshot>
 const MAX_STATUS_WORKERS: usize = 4;
 
 struct RepoSnapshotRow {
+    unknown: Option<String>,
     rel: Option<(String, Stamp, bool)>,
     renamed_from: Option<String>,
 }
@@ -1949,14 +1959,16 @@ fn snapshot_repo_rows(
     let mut rows = Vec::with_capacity(entries.len());
     for status in entries {
         let rel = if nested { nested_rel(base, repo, roots, &status.path) } else { Some(status.rel_path) };
+        let stamp = capture_stamp(&status.path);
+        let unknown = stamp.is_err().then(|| rel.clone()).flatten();
         let rel_entry = rel.map(|rel| {
             let is_untracked = status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked);
-            (rel, stamp(&status.path), is_untracked)
+            (rel, stamp.unwrap_or_default(), is_untracked)
         });
         let renamed_from = status
             .renamed_from
             .and_then(|old| if nested { nested_rel(base, repo, roots, &repo.root().join(old)) } else { Some(old) });
-        rows.push(RepoSnapshotRow { rel: rel_entry, renamed_from });
+        rows.push(RepoSnapshotRow { unknown, rel: rel_entry, renamed_from });
     }
     rows
 }
@@ -2028,8 +2040,10 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
     };
     let mut before = BTreeMap::new();
     let mut untracked = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
     for rows in per_repo {
         for row in rows {
+            unknown.extend(row.unknown);
             if let Some((rel, st, is_untracked)) = row.rel {
                 if is_untracked {
                     untracked.insert(rel.clone());
@@ -2041,7 +2055,7 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
             }
         }
     }
-    Ok(CheckoutSnapshot { base: Some(at.base.clone()), before, untracked })
+    Ok(CheckoutSnapshot { base: Some(at.base.clone()), before, untracked, unknown })
 }
 
 /// The files whose state changed between two snapshots of a checkout: edited, new, deleted,
@@ -2234,7 +2248,7 @@ fn has_link_copy(copy: &Path) -> bool {
 }
 
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
-const SAVED_MAX: u64 = 8 * 1024 * 1024;
+pub(crate) const SAVED_MAX: u64 = 8 * 1024 * 1024;
 const COPY_PASS_MAX: u64 = 256 * 1024 * 1024;
 /// Untracked files a checkpoint keeps copies of. Thousands of small ones fit the byte budget but
 /// take minutes to copy, and the agent's first prompt waits for them.
@@ -2243,7 +2257,7 @@ const UNTRACKED_COPIES_MAX: usize = 5_000;
 /// has them in its snapshot, but their files are not worth a copy.
 const REGENERATED_DIRS: &[&str] = &["node_modules", ".gradle", ".next", ".venv", "__pycache__"];
 
-fn is_regenerated(rel: &str) -> bool {
+pub(crate) fn is_regenerated(rel: &str) -> bool {
     rel.rsplit_once('/').is_some_and(|(folder, _)| folder.split('/').any(|part| REGENERATED_DIRS.contains(&part)))
 }
 
@@ -2844,6 +2858,9 @@ pub(crate) fn has_saved_copy(dir: &Path, rel: &str) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnStart {
+    /// An absent stamp alone cannot prove it is safe to remove a file on Undo.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unknown: BTreeSet<String>,
     /// `HEAD` then (`None` outside a repository or before its first commit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -2975,6 +2992,7 @@ pub(crate) fn save_initial_checkpoint(
             turn: TurnStart {
                 head: snap.head.clone(),
                 heads: snap.heads.clone(),
+                unknown: snap.snapshot.unknown.clone(),
                 before: snap.snapshot.before.clone(),
                 saved: BTreeSet::new(),
                 links: BTreeSet::new(),
@@ -3001,6 +3019,7 @@ pub(crate) fn save_initial_checkpoint(
         turn: TurnStart {
             head: snap.head.clone(),
             heads: snap.heads.clone(),
+            unknown: snap.snapshot.unknown.clone(),
             before: snap.snapshot.before.clone(),
             saved: turn_saved,
             links: turn_links,
@@ -3040,6 +3059,7 @@ pub(crate) fn start_turn_cancellable(
     Ok(TurnStart {
         head: snap.head,
         heads: snap.heads,
+        unknown: snap.snapshot.unknown,
         before: snap.snapshot.before,
         saved,
         links,
@@ -3340,7 +3360,7 @@ pub(crate) fn changed_in_turn_scoped(
 }
 
 /// The entry of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
-fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
+pub(crate) fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
     if let Some(entry) = saved_at_turn_start(rel, start, dir)? {
         return Ok(entry);
     }
@@ -3349,6 +3369,21 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
         Some((repo, head)) => at_rev(repo, &path, head),
         None => Ok(None),
     }
+}
+
+/// Where `rel` was committed as the turn `start` began, if it was unchanged then: the
+/// repository, its `HEAD` and the file's path.
+pub(crate) fn committed_at_turn_start<'a>(
+    at: &'a TurnRepos,
+    rel: &str,
+    start: &'a TurnStart,
+) -> Option<(&'a Repo, &'a str, PathBuf)> {
+    if start.before.contains_key(rel) {
+        return None;
+    }
+    let path = at.base.join(rel);
+    let repo = at.owner(&path)?;
+    Some((repo, at.head_then(start, repo)?, path))
 }
 
 /// The entry of `rel` as the turn `start` began, when it was changed then (`Some(None)`: there
@@ -3368,7 +3403,7 @@ pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> I
 
 /// Whether `rel` existed as the turn `start` began, without reading its content: files a
 /// summary cannot afford to diff still need the right `Added` / `Modified` kind.
-fn existed_at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart) -> IdeResult<bool> {
+pub(crate) fn existed_at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart) -> IdeResult<bool> {
     match start.before.get(rel) {
         Some(stamp) => Ok(stamp.is_some()),
         None => {
@@ -3499,6 +3534,11 @@ const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
 /// medium files would otherwise diff them all; past this the rest are listed by kind only.
 const MAX_SUMMARY_TOTAL_BYTES: usize = 4 * MAX_SUMMARY_BYTES;
 
+/// Maximum files read from disk and baseline per turn comparison. Past this (or once
+/// [`MAX_SUMMARY_TOTAL_BYTES`] is spent), remaining paths are classified from `lstat` metadata
+/// alone so massive turns cannot stall turn completion for minutes.
+const MAX_SUMMARY_FILES: usize = 256;
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,
@@ -3534,14 +3574,38 @@ pub(crate) fn compare_turn(
     // Charged as files are diffed: a turn that rewrites hundreds of files stays bounded, and
     // the rest are listed with their kind and no counts rather than delaying the turn's end.
     let mut spent = 0usize;
+    let mut inspected = 0usize;
     for rel in changed {
         let path = base.join(rel);
+        let meta = std::fs::symlink_metadata(&path);
+        // Once the byte or file budget is exhausted, skip disk reads and git baseline lookups:
+        // reading thousands of blobs just to discard their line counts stalls turn completion.
+        if spent >= MAX_SUMMARY_TOTAL_BYTES || inspected >= MAX_SUMMARY_FILES {
+            let kind = match meta {
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => continue,
+                Ok(_) => ChangeKind::Modified,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => ChangeKind::Deleted,
+                Err(_) => continue,
+            };
+            out.push(AgentChange {
+                rel_path: rel.clone(),
+                kind,
+                added: 0,
+                removed: 0,
+                old_path: None,
+                repo: None,
+                path: IpcPath(path),
+                read_only: false,
+            });
+            continue;
+        }
         // A regular file larger than the summary budget is never read: listing it from
         // metadata alone keeps a huge file from stalling the end of the turn.
-        let large = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
+        let large = meta.is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let now = if large { Some(Some(Entry::default())) } else { on_disk(&path, rel) };
         let Some(now) = now else { continue };
+        inspected += 1;
         // The start snapshot is only read for files a summary can afford to diff; a larger
         // file keeps an existence-only baseline so it is still `Modified`, not mistaken for
         // `Added` when it already existed at the turn's start.
@@ -3578,7 +3642,8 @@ pub(crate) fn compare_turn(
         };
         let (old, new) = (then_entry.as_ref(), now.as_ref());
         let cost = [old, new].iter().flatten().map(|e| e.bytes.len()).sum::<usize>();
-        let (added, removed) = if spent + cost > MAX_SUMMARY_TOTAL_BYTES {
+        let (added, removed) = if spent.saturating_add(cost) > MAX_SUMMARY_TOTAL_BYTES {
+            spent = MAX_SUMMARY_TOTAL_BYTES;
             (0, 0)
         } else {
             spent += cost;
@@ -5792,5 +5857,80 @@ mod tests {
             changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[], &[repo_b], None).unwrap();
         assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
         assert!(scoped.1.contains("repo-b/committed.txt"));
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_file_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let total = MAX_SUMMARY_FILES + 20;
+        let mut changed = BTreeSet::new();
+        for i in 0..total {
+            let rel = format!("f{i:04}.txt");
+            if i < total - 2 {
+                std::fs::write(dir.path().join(&rel), format!("line {i}\n")).unwrap();
+            }
+            changed.insert(rel);
+        }
+        // Also include a directory entry past the budget; it must still be skipped.
+        std::fs::create_dir(dir.path().join("z_dir")).unwrap();
+        changed.insert("z_dir".into());
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let existed_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| {
+                existed_calls.set(existed_calls.get() + 1);
+                false
+            },
+        );
+
+        assert_eq!(then_calls.get(), MAX_SUMMARY_FILES);
+        assert_eq!(existed_calls.get(), 0);
+        assert_eq!(out.len(), total);
+        assert!(out.iter().all(|c| c.rel_path != "z_dir"));
+        assert_eq!(out[0].kind, ChangeKind::Added);
+        assert_eq!(out[0].added, 1);
+        assert_eq!(out[MAX_SUMMARY_FILES].kind, ChangeKind::Modified);
+        assert_eq!(out[MAX_SUMMARY_FILES].added, 0);
+        assert_eq!(out[total - 1].kind, ChangeKind::Deleted);
+        assert_eq!(out[total - 1].removed, 0);
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_byte_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunk = "a\n".repeat(450 * 1024); // ~900 KiB (< MAX_SUMMARY_BYTES = 1 MiB)
+        let mut changed = BTreeSet::new();
+        for i in 0..8 {
+            let rel = format!("big{i}.txt");
+            std::fs::write(dir.path().join(&rel), &chunk).unwrap();
+            changed.insert(rel);
+        }
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| false,
+        );
+
+        // 4 files fit in the 4 MiB budget; the 5th exceeds it and trips the budget cap,
+        // so files 6..8 skip baseline reads entirely.
+        assert_eq!(then_calls.get(), 5);
+        assert_eq!(out.len(), 8);
+        assert!(out[0].added > 0);
+        assert_eq!(out[4].added, 0);
+        assert_eq!(out[7].added, 0);
+        assert_eq!(out[7].kind, ChangeKind::Modified);
     }
 }

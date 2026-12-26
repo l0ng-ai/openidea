@@ -1,0 +1,145 @@
+/** Undo of pending hunks: in the editor as one of its own edits, elsewhere by the backend. */
+import { isolateHistory } from "@codemirror/commands";
+import type { EditorView } from "@codemirror/view";
+import type { AgentReviewFile } from "@/bindings";
+import { whenAllSynced, whenSynced, workspaceEditHistory, type EditorDocContext } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
+import { tx, useTx } from "@/platform/i18n";
+import { call, commands } from "@/platform/ipc";
+import { relativePath, useProject } from "@/platform/project";
+import { notifications } from "@/workbench/contributions";
+import { confirm } from "@/workbench/messages";
+import { holdingCaretLine, place, setReview, type ReviewHunk } from "./hunks";
+import { queuedFile } from "./store";
+import { agentWorking } from "./working";
+
+const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
+const failed = (e: unknown) =>
+  warn("Couldn't undo the agent's changes", (e as { message?: string }).message ?? String(e));
+
+function refused(): boolean {
+  if (!agentWorking()) return false;
+  warn("An agent is working in this project: stop it to undo its changes");
+  return true;
+}
+
+/**
+ * Undoes `hunk`, or every pending hunk of the file without one, as a single edit of the
+ * editor that Cmd/Ctrl+Z takes back.
+ */
+export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk?: ReviewHunk): Promise<void> {
+  const file = queuedFile(ctx.path);
+  if (!file || view.state.readOnly || refused()) return;
+  // Without the agent there was no file: only the backend can delete it.
+  if (file.newFile) return undoFiles([file]);
+  try {
+    await whenSynced(view);
+    const { doc } = view.state;
+    // What is pending now, not what was last drawn.
+    // Asked by the buffer's own path, which it is saved by: a folder replaced by a link may
+    // lead it to another file by now.
+    const answer = await call(commands.agentReviewHunks(ctx.path));
+    const inPlace = answer.path === file.path;
+    // Hunks of another text than the buffer's would replace the wrong lines.
+    const same = inPlace && view.state.doc === doc && answer.text === doc.toString();
+    if (same && !answer.exact) {
+      warn(
+        "Couldn't undo the agent's changes",
+        tx("The encoding, BOM or line endings changed, or the earlier text can't be read in full"),
+      );
+      return;
+    }
+    const fresh = same ? answer.hunks.map((h) => place(h, doc)) : [];
+    const chosen = hunk
+      ? fresh.filter(
+          (h) => h.from === hunk.from && h.to === hunk.to && h.oldText === hunk.oldText && h.newText === hunk.newText,
+        )
+      : fresh;
+    if (answer.pending || !chosen.length) {
+      if (same) view.dispatch({ effects: setReview.of(answer) });
+      warn("This change is no longer the same; review it again");
+      return;
+    }
+    const unsaved = useDocMeta.getState()[ctx.path]?.dirty;
+    holdingCaretLine(view, () =>
+      view.dispatch({
+        changes: chosen.map((h) => ({ from: h.from, to: h.to, insert: h.oldText })),
+        annotations: isolateHistory.of("full"),
+        userEvent: "input.rollback",
+      }),
+    );
+    if (unsaved) return;
+    await whenSynced(view);
+    // Written as it is: no save participant may reformat the lines beside the hunk.
+    await call(commands.docAutosave(ctx.doc));
+  } catch (e) {
+    failed(e);
+  }
+}
+
+function Confirmation({ files }: { files: readonly AgentReviewFile[] }) {
+  const tx = useTx();
+  const root = useProject((s) => s.project?.root) ?? "";
+  const made = files.filter((f) => f.newFile && !f.unconfirmed);
+  const unsure = files.filter((f) => f.newFile && f.unconfirmed);
+  const list = (of: readonly AgentReviewFile[]) => (
+    <ul>
+      {of.map((f) => (
+        <li key={f.path}>{relativePath(root, f.path)}</li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      {/* Nothing goes back when every file is only deleted. */}
+      {files.some((f) => !f.newFile) && (
+        <p>{tx("The files go back to what they held before the agent. Your changes beside them stay.")}</p>
+      )}
+      {made.length > 0 && (
+        <>
+          <p>{tx("These files the agent created will be deleted:")}</p>
+          {list(made)}
+        </>
+      )}
+      {unsure.length > 0 && (
+        <>
+          <p>{tx("OpenIDEA does not know whether the agent made these files. They will be deleted too:")}</p>
+          {list(unsure)}
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * Undoes whole files through the backend, as one operation that can be taken back. Deleting a
+ * file, and undoing `all` of the queue, are confirmed first.
+ */
+export async function undoFiles(files: readonly AgentReviewFile[], all = false): Promise<void> {
+  if (!files.length || refused()) return;
+  if (all || files.some((f) => f.newFile)) {
+    // Named by what it does: "Undo" beside "Cancel" reads as the same word in some languages.
+    const deletesOnly = files.every((f) => f.newFile);
+    const ok = !deletesOnly ? "Undo Changes" : files.length > 1 ? "Delete Files" : "Delete File";
+    const confirmed = await confirm({
+      title: tx(all ? "Undo All Agent Changes" : "Undo Agent Changes"),
+      message: <Confirmation files={files} />,
+      ok: tx(ok),
+      focusCancel: true,
+    });
+    if (!confirmed) return;
+  }
+  try {
+    await whenAllSynced();
+    // The revisions the user was asked about: a file that moved on since stops the whole edit.
+    const id = await call(commands.agentReviewUndoFiles(files.map(({ path, revision }) => ({ path, revision }))));
+    if (id == null) return;
+    notifications().notify({
+      level: "info",
+      title: "Agent changes undone",
+      actions: [{ label: "Undo", run: () => workspaceEditHistory(id).catch(failed) }],
+    });
+  } catch (e) {
+    failed(e);
+  }
+}

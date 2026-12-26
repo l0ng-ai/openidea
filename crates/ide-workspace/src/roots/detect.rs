@@ -14,7 +14,20 @@ const JVM_LANGS: &[&str] = &["java", "kotlin", "groovy", "scala"];
 const GRADLE_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
 /// Files that make a folder a Python project.
 pub const PYTHON_FILES: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "requirements.txt"];
-/// Never walked into while looking for modules (outputs, dependencies, VCS).
+/// Python tool caches and generated folders inside a module folder.
+const PYTHON_CACHE_DIRS: &[&str] = &[
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
+];
+/// Never walked into while looking for modules (outputs, dependencies, VCS). Hidden directories
+/// are skipped by the walk itself; `*.egg-info` metadata folders are checked separately.
 const SKIP_DIRS: &[&str] =
     &["node_modules", "target", "build", "dist", "out", "venv", "__pycache__", "vendor", "bower_components"];
 
@@ -30,6 +43,15 @@ const NEVER_ENV_DIRS: &[&str] = &[
     ".mvn",
     ".github",
     ".cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
     ".next",
     ".nuxt",
     "node_modules",
@@ -187,8 +209,22 @@ const ROOT_NAMES: &[&str] = &[
     ".venv",
     "venv",
     "__pycache__",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
     ".gradle",
 ];
+
+/// Generated Python package metadata (`pkg.egg-info`) is never a module.
+fn is_egg_info(name: &str) -> bool {
+    name.ends_with(".egg-info")
+}
 
 /// Whether a created / changed / removed project-relative path can change the detected roots.
 pub fn affects_roots(rel: &Path) -> bool {
@@ -196,6 +232,7 @@ pub fn affects_roots(rel: &Path) -> bool {
     let Some(name) = names.next() else { return false };
     BUILD_FILES.contains(&name)
         || ROOT_NAMES.contains(&name)
+        || is_egg_info(name)
         || matches!(
             name,
             "Assets" | "Packages" | "ProjectSettings" | "ProjectVersion.txt" | "pyvenv.cfg" | "conda-meta"
@@ -316,7 +353,7 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
         }
         dirs.sort();
         let before = out.len();
-        module_roots(root, &rel, &files, &mut out);
+        module_roots(root, &rel, &files, &dirs, &mut out);
         if depth >= MAX_DEPTH {
             continue;
         }
@@ -325,6 +362,10 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             let child = join(&rel, &name);
             // Roots are not searched for nested modules (`src/main/java` can be huge).
             if found.iter().any(|f| *f == child || f.is_empty() && name == "src") {
+                continue;
+            }
+            // `*.egg-info` metadata holds no modules of its own.
+            if is_egg_info(&name) {
                 continue;
             }
             // Skipping discovery is not an exclusion: marked hidden/conventional
@@ -352,7 +393,7 @@ fn join(rel: &str, name: &str) -> String {
 }
 
 /// Roots of the module in `rel` (whose plain files are `files`), appended to `out`.
-fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFolder>) {
+fn module_roots(root: &Path, rel: &str, files: &[String], dirs: &[String], out: &mut Vec<SourceFolder>) {
     let has = |f: &str| files.iter().any(|x| x == f);
     let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
     let mut add = |sub: &str, kind: RootKind, from: &str| {
@@ -420,6 +461,12 @@ fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFo
         add("tests", RootKind::Test, file);
         add("test", RootKind::Test, file);
         for ex in [".venv", "venv", "__pycache__"] {
+            add(ex, RootKind::Excluded, file);
+        }
+        for ex in PYTHON_CACHE_DIRS {
+            add(ex, RootKind::Excluded, file);
+        }
+        for ex in dirs.iter().filter(|name| is_egg_info(name)) {
             add(ex, RootKind::Excluded, file);
         }
     }
@@ -789,6 +836,104 @@ mod tests {
     }
 
     #[test]
+    fn python_caches_and_egg_info_are_excluded_without_hiding_business_directories() {
+        let dir = tree(&[
+            "pyproject.toml",
+            "src/app/__init__.py",
+            "tests/test_app.py",
+            "build/tool.py",
+            "dist/keep.py",
+            ".ruff_cache/0.14.14/cache.db",
+            ".pytest_cache/v/cache/nodeids",
+            ".mypy_cache/3.12/x.json",
+            ".pyre/x",
+            ".pytype/x",
+            ".tox/x",
+            ".nox/x",
+            ".hypothesis/x",
+            ".ipynb_checkpoints/x.ipynb",
+            "pkg.egg-info/PKG-INFO",
+            "pkg.egg-info/pyproject.toml",
+        ]);
+        let found = summary(&detect(dir.path()));
+        assert_eq!(
+            found,
+            vec![
+                ".hypothesis=Excluded@pyproject.toml",
+                ".ipynb_checkpoints=Excluded@pyproject.toml",
+                ".mypy_cache=Excluded@pyproject.toml",
+                ".nox=Excluded@pyproject.toml",
+                ".pyre=Excluded@pyproject.toml",
+                ".pytest_cache=Excluded@pyproject.toml",
+                ".pytype=Excluded@pyproject.toml",
+                ".ruff_cache=Excluded@pyproject.toml",
+                ".tox=Excluded@pyproject.toml",
+                "pkg.egg-info=Excluded@pyproject.toml",
+                "src=Source@pyproject.toml",
+                "tests=Test@pyproject.toml",
+            ]
+        );
+        let walk = |excludes: &[String]| {
+            let files = std::sync::Mutex::new(Vec::new());
+            ide_vfs::walk_files(dir.path(), excludes, |path| {
+                files.lock().unwrap().push(path.strip_prefix(dir.path()).unwrap().to_owned());
+            });
+            let mut files = files.into_inner().unwrap();
+            files.sort();
+            files
+        };
+        let before = walk(&[]);
+        assert_eq!(before.len(), 16);
+        let roots = super::super::ProjectRoots::compute(detect(dir.path()), &Default::default());
+        let globs = roots.excluded_globs();
+        for glob in [
+            "/.ruff_cache",
+            "/.pytest_cache",
+            "/.mypy_cache",
+            "/.pyre",
+            "/.pytype",
+            "/.tox",
+            "/.nox",
+            "/.hypothesis",
+            "/.ipynb_checkpoints",
+            "/pkg.egg-info",
+        ] {
+            assert!(globs.contains(&glob.to_owned()), "{glob}: {globs:?}");
+        }
+        for glob in ["/build", "/dist"] {
+            assert!(!globs.contains(&glob.to_owned()), "{glob}: {globs:?}");
+        }
+        let after = walk(&globs);
+        let after: Vec<String> = after.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(after.len(), 5);
+        for kept in ["build/tool.py", "dist/keep.py", "pyproject.toml", "src/app/__init__.py", "tests/test_app.py"] {
+            assert!(after.iter().any(|path| path.as_str() == kept), "{kept}: {after:?}");
+        }
+    }
+
+    #[test]
+    fn openidea_state_is_not_a_detected_root() {
+        let dir = tree(&[
+            "Cargo.toml",
+            "src/main.rs",
+            ".openidea/settings.toml",
+            ".openidea/shelf/patch.diff",
+            "member/Cargo.toml",
+            "member/src/lib.rs",
+            "member/.openidea/settings.toml",
+        ]);
+        assert_eq!(summary(&detect(dir.path())), vec!["member/src=Source@member/Cargo.toml", "src=Source@Cargo.toml"]);
+        assert!(!affects_roots(Path::new(".openidea/settings.toml")));
+        assert!(!affects_roots(Path::new("member/.openidea/settings.toml")));
+    }
+
+    #[test]
+    fn egg_info_metadata_is_not_walked_as_a_nested_module() {
+        let dir = tree(&["pkg.egg-info/PKG-INFO", "pkg.egg-info/pyproject.toml", "pkg.egg-info/setup.py"]);
+        assert!(detect(dir.path()).is_empty());
+    }
+
+    #[test]
     fn virtual_environments_are_excluded_whatever_their_name() {
         // A package in the environment's site-packages has build files of its own; as a
         // source root it would be put on PYTHONPATH and shadow the standard library.
@@ -945,10 +1090,37 @@ mod tests {
             "x/src/main",
             "target",
             "web/package.json",
+            ".ruff_cache",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".pyre",
+            ".pytype",
+            ".tox",
+            ".nox",
+            ".hypothesis",
+            ".ipynb_checkpoints",
+            "src/.ruff_cache",
+            "pkg.egg-info",
+            "py/pkg.egg-info",
         ] {
             assert!(affects_roots(Path::new(p)), "{p}");
         }
-        for p in ["src/main/java/A.java", "README.md", "docs/guide", "src/lib.rs", "web/src/index.ts"] {
+        for p in [
+            "src/main/java/A.java",
+            "README.md",
+            "docs/guide",
+            "src/lib.rs",
+            "web/src/index.ts",
+            "notes/cache.txt",
+            "egg-info/PKG-INFO",
+            "pkg_info.txt",
+            "docs/.pytest_cache_notes",
+            ".ruff_cache/0.14.14/cache.db",
+            ".pytest_cache/v/cache/nodeids",
+            "pkg.egg-info/PKG-INFO",
+            ".openidea/settings.toml",
+            "my.openidea/settings.toml",
+        ] {
             assert!(!affects_roots(Path::new(p)), "{p}");
         }
     }

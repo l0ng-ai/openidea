@@ -33,7 +33,7 @@ Unknown or ambiguous contexts are skipped, not treated as global. Macro expressi
 
 ### Surround With
 
-Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter. In markup, both also offer [Emmet](#emmet).
+Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. In Django and Jinja templates the statement wrappers are the template tags `{% if %}`, `{% for %}`, `{% with %}` and `{% block %}`, and `{{ }}` wraps an inline selection in an expression. **Surround with Live Template…** shows only the latter. In markup, both also offer [Emmet](#emmet).
 
 In HTML, XML and JSX, **T** wraps the selection in a tag. Type the tag's name, which the closing tag repeats, and its attributes, then press `⇥` / `Tab` to go past the closing tag.
 
@@ -115,6 +115,8 @@ Select a template and click **Duplicate Template** to create an editable user co
 Live templates, postfix settings and macros are stored per user on this machine, not in the project.
 
 For new-file templates (what **File › New › File…** creates), see **Settings › Editor › File and Code Templates**.
+
+The comment that `/**` + Enter creates in Java follows the **JavaDoc** templates on the **Code** tab of the same page: Class, Constructor, Field, Method and Overriding Method. To add your own tags, add lines such as `$COMMENT_PREFIX @author $USER`.
 
 ## File templates
 

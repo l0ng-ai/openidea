@@ -496,6 +496,19 @@ test("resolves Java import conflicts automatically when enabled in settings and 
   await expect(status(page)).toHaveText("1 change left, 1 conflict");
 });
 
+test("Optimize Imports in the result's menu sorts Java imports while a conflict is open", async ({ page }) => {
+  const file = (x: string) => `package demo;\n\nimport b.B;\nimport a.A;\n\nclass App {\n  int x = ${x};\n}\n`;
+  await mountMerge(page, [file("0"), file("1"), file("2")], null, false, "/project/App.java");
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+
+  await result(page).getByText("import b.B;").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Optimize Imports" }).click();
+
+  await expect.poll(() => text(result(page))).toContain("import a.A;\nimport b.B;\n");
+  await expect(page.getByText("Unused imports are removed only after all changes are resolved")).toBeVisible();
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+});
+
 test("resolves Java import conflicts on opening when remembered in localStorage", async ({ page }) => {
   const javaBase = "package demo;\n\nimport java.util.List;\n\nclass App {}\n";
   const javaOurs = "package demo;\n\nimport java.util.List;\nimport java.util.Map;\n\nclass App {}\n";
