@@ -90,9 +90,9 @@ function nodeFrom(arg: unknown): DbNode | null {
 }
 
 /** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
-function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+function cellGridOf(arg: unknown, ctx: ContextKeys): CopyReferenceTarget | null {
   if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
-  return activeCellGrid();
+  return activeCellGrid(ctx);
 }
 
 function driverOf(id: string): DbDriver {
@@ -876,14 +876,14 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "copy",
       keywords: ["qualified name"],
       keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
         if (isNode(arg)) return true;
-        const grid = cellGridOf(arg);
+        const grid = cellGridOf(arg, ctx);
         return !grid || grid.canCopyReference();
       },
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         if (!isNode(arg)) {
-          const grid = cellGridOf(arg);
+          const grid = cellGridOf(arg, ctx);
           if (grid) {
             grid.copyReference();
             return;

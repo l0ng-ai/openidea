@@ -16,6 +16,8 @@ import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
 import { installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
+import { getAction, isActionEnabled } from "@/platform/actions";
+import { activate } from "./index";
 import { ResultsContent, ResultsView } from "./ResultsView";
 import { streamExecution } from "./executeStream.fixture";
 import {
@@ -1132,6 +1134,33 @@ describe("read-only results with a reason", () => {
     expect(await screen.findByRole("note")).toHaveTextContent(
       "Read-only: the table has no primary key to identify rows.",
     );
+  });
+});
+
+describe("result grid Find Action enablement", () => {
+  it("disables Copy Reference on a query result grid from the saved context (#14203)", async () => {
+    const deactivate = activate();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const search = document.createElement("input");
+    dialog.append(search);
+    document.body.append(dialog);
+    try {
+      show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+      await act(async () => render(<ResultsView />));
+      const cell = await screen.findByRole("gridcell", { name: "Ann" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      const grid = screen.getByRole("grid");
+      act(() => grid.focus());
+      const savedContext = { ...getContext() };
+      expect(savedContext.dbCellGridFocus).toBe(true);
+      act(() => search.focus());
+      expect(getContext().dbCellGridFocus).toBe(false);
+      expect(isActionEnabled(getAction("db.copyReference")!, savedContext)).toBe(false);
+    } finally {
+      dialog.remove();
+      deactivate();
+    }
   });
 });
 

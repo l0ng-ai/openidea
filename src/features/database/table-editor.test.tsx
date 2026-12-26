@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
@@ -432,6 +432,48 @@ describe("table editor capabilities", () => {
     } finally {
       uninstallCells();
       uninstallFocus();
+    }
+  });
+
+  it("keeps table commands enabled in Find Action while its dialog has focus (#14203)", async () => {
+    backend.driver = "postgres";
+    const deactivate = activate();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const search = document.createElement("input");
+    dialog.append(search);
+    document.body.append(dialog);
+    try {
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "public", "users")} />);
+      });
+      const cell = await screen.findByRole("gridcell", { name: "Ann" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      const grid = screen.getByRole("grid");
+      act(() => grid.focus());
+      const savedContext = { ...getContext() };
+      expect(savedContext).toMatchObject({ dbTableEditorFocus: true, dbCellGridFocus: true });
+
+      act(() => search.focus());
+      expect(getContext().dbTableEditorFocus).toBe(false);
+      expect(getContext().dbCellGridFocus).toBe(false);
+      expect(isActionEnabled(getAction("db.reloadPage")!, savedContext)).toBe(true);
+      expect(isActionEnabled(getAction("db.deleteRows")!, savedContext)).toBe(true);
+
+      act(() => grid.focus());
+      backend.page.mockClear();
+      await act(async () => {
+        await executeAction("db.reloadPage");
+      });
+      await waitFor(() => expect(backend.page).toHaveBeenCalled());
+
+      await act(async () => {
+        await executeAction("db.deleteRows");
+      });
+      expect(getContext().dbTableEditorChanges).toBe(true);
+    } finally {
+      dialog.remove();
+      deactivate();
     }
   });
 
@@ -1079,6 +1121,36 @@ describe("copy column reference in the table grid", () => {
       fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith("`my db`.`order`.`user id`");
+  });
+
+  it("keeps Copy Reference enabled in Find Action after its search field takes focus", async () => {
+    backend.driver = "postgres";
+    const writeText = clipboard();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const search = document.createElement("input");
+    dialog.append(search);
+    document.body.append(dialog);
+    try {
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "public", "users")} />);
+      });
+      const cell = await screen.findByRole("gridcell", { name: "Ann" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      const grid = screen.getByRole("grid");
+      act(() => grid.focus());
+      const savedContext = { ...getContext() };
+      act(() => search.focus());
+      expect(getContext().dbCellGridFocus).toBe(false);
+      expect(isActionEnabled(getAction("db.copyReference")!, savedContext)).toBe(true);
+      act(() => grid.focus());
+      await act(async () => {
+        await executeAction("db.copyReference");
+      });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+    } finally {
+      dialog.remove();
+    }
   });
 
   it("offers Copy Reference in the grid context menu", async () => {
