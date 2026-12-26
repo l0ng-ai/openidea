@@ -52,7 +52,6 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
-import { wholePixelLetterSpacing } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
@@ -95,7 +94,7 @@ import { indentedPaste, stringClipboard } from "./stringClipboard";
 import { yamlKeySequencePaste, yamlListPaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
-import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
+import { columnWidth, hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -243,7 +242,7 @@ export function marginGuides(columns: readonly number[]): Extension {
   const line = "linear-gradient(var(--border-right-margin, var(--border)), var(--border-right-margin, var(--border)))";
   const style = [
     `background-image: ${cols.map(() => line).join(", ")}`,
-    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${c}ch) 0`).join(", ")}`,
+    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${columnWidth(c)}) 0`).join(", ")}`,
     "background-size: 1px 100%",
     "background-repeat: no-repeat",
   ].join("; ");
@@ -745,20 +744,11 @@ export const fontZoom = StateField.define<number>({
         if (z) {
           const prefs = editorPrefs();
           const editor = useProject.getState().settings?.editor;
-          const presentationSize =
-            typeof document === "undefined"
-              ? NaN
-              : Number.parseFloat(document.documentElement.style.getPropertyValue("--openidea-presentation-size"));
-          const baseSize =
-            Number.isFinite(presentationSize) && presentationSize > 0 ? presentationSize : editor?.fontSize || 13;
           const configuredSize = editor?.fontSize || 13;
           const baseLine = editor?.lineHeight || 22;
           // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
           const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / configuredSize) * 100) / 100 : 1.6;
-          const spacing = prefs.wholePixelWidth
-            ? wholePixelLetterSpacing(editor?.fontFamily, prefs.fallbackFont, baseSize + z)
-            : null;
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)${prefs.wholePixelWidth ? `; --openidea-editor-letter-spacing: ${spacing === null ? "normal" : `${spacing}px`}` : ""}`;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)`;
         }
         return attrs;
       }),

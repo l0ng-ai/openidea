@@ -494,6 +494,13 @@ describe("wholePixelLetterSpacing", () => {
     expect([measured(13), measured(14), measured(16), measured(20)]).toEqual([7.2, 8, 8.8, 11.2]);
   });
 
+  it("keeps a width reported a hair below a whole device pixel", () => {
+    const advance = 7.199999;
+    mockAdvance((text) => text.length * advance);
+    const spacing = wholePixelLetterSpacing("JetBrains Mono", "", 12, 1.25)!;
+    expect(advance + spacing).toBeCloseTo(7.2, 5);
+  });
+
   it("leaves proportional stacks alone and gives no extra spacing to exact widths", () => {
     mockAdvance((text) => text.length * (text.includes("W") ? 10 : 6));
     expect(wholePixelLetterSpacing("Inter", "", 13, 1.25)).toBeNull();

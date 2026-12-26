@@ -27,13 +27,19 @@ function fontVars(): Record<string, string> {
   const spacing = prefs.wholePixelWidth
     ? wholePixelLetterSpacing(settings?.editor?.fontFamily, prefs.fallbackFont, fontSize)
     : null;
+  const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+  // 1ch follows each editor's font size (zoom, Presentation Mode), so the spacing stays right.
+  const letterSpacing =
+    prefs.wholePixelWidth && spacing !== null
+      ? `calc(round(down, 1ch + 0.01px, 1px / ${devicePixelRatio}) - 1ch)`
+      : "0px";
   return {
     ...editorFontVars(settings),
     ...(large && { "--openidea-editor-font-size": size, "--openidea-editor-line-height": line }),
     // What a zoomed view adds its zoom to, over its own base size (`fontZoom`).
     "--openidea-presentation-size": size,
     "--openidea-presentation-line": line,
-    "--openidea-editor-letter-spacing": spacing === null ? "" : `${spacing}px`,
+    "--openidea-editor-letter-spacing": letterSpacing,
     ...fontWeightVars(prefs.fontWeight, prefs.boldFontWeight),
   };
 }

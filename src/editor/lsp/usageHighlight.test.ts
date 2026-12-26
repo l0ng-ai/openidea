@@ -82,7 +82,9 @@ describe("highlights of the element at the caret", () => {
     highlightUsages(v);
     await vi.waitFor(() => expect(lines(v)[1]!.classList.contains("cm-lsp-occurrence-tail")).toBe(true));
     // From `return` (column 4) to the right edge, the whole middle line, the last line up to `;`.
-    expect(lines(v)[1]!.style.getPropertyValue("--lsp-occurrence-from")).toBe("calc(2.5px + 4ch)");
+    expect(lines(v)[1]!.style.getPropertyValue("--lsp-occurrence-from")).toBe(
+      "calc(2.5px + calc(4 * 1ch + 4 * var(--openidea-editor-letter-spacing, 0px)))",
+    );
     expect(lines(v)[2]!.classList.contains("cm-lsp-occurrence")).toBe(true);
     const last = lines(v)[3]!.querySelector(".cm-lsp-occurrence")!;
     expect(last.textContent).toBe("        .c();");

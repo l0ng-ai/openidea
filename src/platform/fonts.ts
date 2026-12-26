@@ -405,7 +405,8 @@ export function wholePixelLetterSpacing(
     if (![zero, wide, narrow].every((v) => Number.isFinite(v) && v > 0)) return null;
     // Proportional fonts keep the browser's own metrics.
     if (Math.abs(zero - wide) > 0.01 || Math.abs(zero - narrow) > 0.01) return null;
-    const rounded = Math.floor(zero * dpr) / dpr;
+    // Chromium can report an advance a hair below a whole device pixel (e.g. 8.999996 for 9).
+    const rounded = Math.floor(zero * dpr + 0.01) / dpr;
     return Number((rounded - zero).toFixed(6));
   } finally {
     canvas.remove();

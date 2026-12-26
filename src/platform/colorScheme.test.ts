@@ -935,12 +935,14 @@ describe("color schemes", () => {
         settings: { editor: { fontSize: 13, wholePixelWidth: true } } as unknown as Settings,
       });
       dispose = installColorScheme();
-      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("-0.417187px");
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe(
+        "calc(round(down, 1ch + 0.01px, 1px / 1.25) - 1ch)",
+      );
 
       useProject.setState({
         settings: { editor: { fontSize: 13, wholePixelWidth: false } } as unknown as Settings,
       });
-      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("");
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("0px");
       expect(validateEditorExtras({ wholePixelWidth: "yes" }).wholePixelWidth).toBe(false);
     } finally {
       dispose?.();

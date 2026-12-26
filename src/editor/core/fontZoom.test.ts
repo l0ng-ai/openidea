@@ -116,17 +116,6 @@ describe("editor font zoom (active editor by default, all editors when configure
     expect(zoomOf(first)).toBe(0);
   });
 
-  it("sets whole-pixel letter spacing for zoomed text when enabled", () => {
-    useProject.setState({ settings: { editor: { fontSize: 13, wholePixelWidth: true } } } as never);
-    const view = makeView();
-    view.dispatch({ effects: setFontZoom.of(2) });
-    expect(view.dom.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("0px");
-    useProject.setState({ settings: { editor: { fontSize: 13 } } } as never);
-    const off = makeView();
-    off.dispatch({ effects: setFontZoom.of(2) });
-    expect(off.dom.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("");
-  });
-
   it("steps the zoomed line height by the configured multiplier", () => {
     useProject.setState({ settings: { editor: { fontSize: 13, lineHeight: 22, lineSpacing: 1.5 } } } as never);
     const view = makeView();
