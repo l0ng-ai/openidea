@@ -25,10 +25,10 @@ export function activate(): () => void {
     registerActions([
       {
         id: "welcome.recentProjects",
-        title: "Recent Projects…",
+        title: "Manage Projects…",
         category: "File",
-        icon: "history",
-        keywords: ["open recent", "projects"],
+        icon: "folder",
+        keywords: ["recent projects", "open recent", "projects"],
         run: showRecentProjectsPopup,
       },
       {

@@ -90,7 +90,11 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
         <span className={styles.separator} />
         {step("chevron-left", "Previous File with Agent Changes", () => void goToFile(-1, editor), paths.length < 2)}
         <span className={styles.count}>
-          {counter(tx`${file + 1} of ${paths.length} Files`, paths.length, file + 1)}
+          {counter(
+            paths.length === 1 ? tx`${file + 1} of ${paths.length} File` : tx`${file + 1} of ${paths.length} Files`,
+            paths.length,
+            file + 1,
+          )}
         </span>
         {step("chevron-right", "Next File with Agent Changes", () => void goToFile(1, editor), paths.length < 2)}
         <span className={styles.spacer} />

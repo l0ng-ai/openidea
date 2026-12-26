@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewFile, AgentReviewHunks, LineHunk } from "@/bindings";
 import { reviewExtension } from "./editor";
-import { reviewHunks } from "./hunks";
+import { reviewField, reviewHunks } from "./hunks";
 import { keepInEditor } from "./keep";
 import { goToChange, goToFile } from "./navigation";
 import { receiveReview, resetReview } from "./store";
@@ -163,6 +163,25 @@ describe("moving between the changes", () => {
     });
     await goToChange(1);
     await vi.advanceTimersByTimeAsync(400);
+    expect(caret(view)).toBe("1:4");
+  });
+
+  it("lands on the change in an editor that gets its review parts only now", async () => {
+    // Review is off and nothing waits: the editor is opened without any of it.
+    const view = mount("/p/a.ts");
+    expect(view.state.field(reviewField, false)).toBeUndefined();
+    receiveReview([file("/p/a.ts")]);
+    await goToChange(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(view)).toBe("1:4");
+  });
+
+  it("stays with a file whose changes are not drawn yet, before the next one", async () => {
+    const view = mount("/p/a.ts");
+    receiveReview([file("/p/a.ts"), file("/p/b.ts")]);
+    await goToChange(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(workbench.openFile).toHaveBeenLastCalledWith("/p/a.ts", expect.anything());
     expect(caret(view)).toBe("1:4");
   });
 

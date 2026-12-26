@@ -354,16 +354,17 @@ test("the Undo button stays at the right edge of a long line and fits a narrow e
   const editor = page.locator(".cm-editor");
   await expect(editor.locator(".cm-openidea-reviewActions button")).toHaveCount(2);
   const fits = async (keyShown?: boolean) => {
+    // Keep has no default shortcut on macOS.
     const button = (word: string) => ({
       word,
       inside: true,
       covers: false,
       whole: true,
-      ...(keyShown === undefined ? {} : { keyShown }),
+      ...(keyShown === undefined || (keyShown && word === "Keep") ? {} : { keyShown }),
     });
     // Polled as a whole: the row follows a resize on the editor's next measure.
     await expect.poll(() => buttonLayout(editor)).toMatchObject([button("Undo"), button("Keep")]);
-    for (const { tooltip } of await buttonLayout(editor)) expect(tooltip).toBeTruthy();
+    expect((await buttonLayout(editor))[0]!.tooltip).toBeTruthy();
     // Keep, the last one, stays clear of the overview lane at the edge.
     expect((await buttonLayout(editor))[1]!.fromRight).toBeLessThan(24);
   };
@@ -880,6 +881,8 @@ test("the bar does not cover the first line of a file shown from its top", async
   await stubDesktop(page);
   await queueFiles(page, { "/dev/acme-api/top.txt": { text: `${lines.join("\n")}\n`, hunks: [valueHunk(3)] } });
   await expect(bar(page)).toBeVisible();
+  await expect(bar(page)).toContainText("1 of 1 File");
+  await expect(bar(page)).not.toContainText("Files");
   await expect(page.locator(".cm-openidea-reviewRemovedRow")).toHaveCount(1);
   await page.waitForTimeout(300);
   expect(await page.locator(".cm-scroller").evaluate((el) => el.scrollTop)).toBe(0);

@@ -2,6 +2,7 @@
 import { activeEditor } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
+import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
 import { hunkAtCaret, reviewHunks } from "./hunks";
 import { keepFiles, keepInEditor } from "./keep";
 import { goToChange, goToFile } from "./navigation";
@@ -10,8 +11,31 @@ import { undoFiles, undoInEditor } from "./undo";
 
 const queued = () => [...useReview.getState().files.values()];
 
+const MOVES = new Set(["nextChange", "previousChange", "nextFile", "previousFile"].map((id) => `agents.review.${id}`));
+
+/**
+ * The moves' keys stay with a program in a terminal embedded elsewhere (a run console), which
+ * publishes no `terminalFocus`.
+ */
+const claimInTerminal = () =>
+  registerKeyClaim(
+    (e, stroke) =>
+      !!((e.composedPath()[0] ?? e.target) as Element | null)?.closest?.(".xterm") &&
+      effectiveBindings().some(([binding, id]) => binding.split(" ")[0] === stroke && MOVES.has(id)),
+  );
+
 export function registerReviewActions(): () => void {
-  const sync = () => setContext("agentReviewQueue", useReview.getState().files.size > 0);
+  // Only while something waits: with nothing to move between, no key is looked at.
+  let release: (() => void) | undefined;
+  const sync = () => {
+    const waiting = useReview.getState().files.size > 0;
+    setContext("agentReviewQueue", waiting);
+    if (waiting) release ??= claimInTerminal();
+    else {
+      release?.();
+      release = undefined;
+    }
+  };
   sync();
   const unsubscribe = useReview.subscribe(sync);
   const step = (id: string, title: string, run: () => Promise<void>) => ({
@@ -20,7 +44,7 @@ export function registerReviewActions(): () => void {
     category: "Agents",
     when: "agentReviewQueue",
     // In a terminal every key is the program's.
-    keyWhen: "!terminalFocus && !embeddedTerminalFocus",
+    keyWhen: "!terminalFocus",
     run,
   });
   const unregister = registerActions([
@@ -92,6 +116,7 @@ export function registerReviewActions(): () => void {
   return () => {
     unregister();
     unsubscribe();
+    release?.();
     clearContext("agentReviewQueue");
   };
 }

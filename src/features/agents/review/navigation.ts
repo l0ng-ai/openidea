@@ -115,6 +115,10 @@ export async function goToChange(direction: 1 | -1, editor: Reviewing | null = a
         : hunks.findLastIndex((h) => h.from < head);
     if (hunks[index]) return jump(editor.view, targetOf(state, hunks[index]));
   }
+  // Its own changes come first, also while the editor has not been told of them yet.
+  const file = path ? useReview.getState().files.get(path) : undefined;
+  if (editor && file && file.hunks > 0 && editor.view.state.field(reviewField, false)?.revision !== file.revision)
+    return openAt(file.path, direction > 0 ? "first" : "last");
   const next = adjacent(path, direction);
   if (next) return openAt(next, direction > 0 ? "first" : "last");
   // The only file: round to its other end.

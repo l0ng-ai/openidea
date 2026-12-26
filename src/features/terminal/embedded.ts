@@ -15,7 +15,6 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import "./xtermInput.css";
 import type { EmbeddedTerminal, EmbeddedTerminalOptions } from "@/workbench/contributions";
-import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
 import { terminalKeyAction } from "./keys";
 import { useProject } from "@/platform/project";
@@ -121,11 +120,6 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
   const removePaste = installTerminalPaste(host, (text) => pasteIntoTerminal(term, text));
   const removeDrop = installTerminalDrop(host, (text) => pasteIntoTerminal(term, text));
   term.open(host);
-  // Not `terminalFocus`, whose actions act on the Terminal tool window's sessions.
-  const focusIn = () => setContext("embeddedTerminalFocus", true);
-  const focusOut = () => setContext("embeddedTerminalFocus", false);
-  host.addEventListener("focusin", focusIn);
-  host.addEventListener("focusout", focusOut);
   installDomRowCache(term);
   if (opts["aria-label"]) term.textarea?.setAttribute("aria-label", opts["aria-label"]);
   // The same WKWebView input-method fixes as the terminal sessions.
@@ -172,10 +166,6 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
       fitter.cancel();
       processResize.cancel();
       observer.disconnect();
-      // Removing a focused element fires no `focusout`.
-      if (host.contains(document.activeElement)) focusOut();
-      host.removeEventListener("focusin", focusIn);
-      host.removeEventListener("focusout", focusOut);
       removePaste();
       removeDrop();
       for (const d of disposables) d.dispose();

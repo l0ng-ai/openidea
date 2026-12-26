@@ -11,6 +11,7 @@ import {
 } from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import { javaMissortedModifiersFixes, javaMissortedModifiersIntentions } from "./missortedModifiers";
 import {
   javaMultipleVariablesInDeclarationFixes,
   javaMultipleVariablesInDeclarationIntentions,
@@ -148,6 +149,7 @@ const javaSemantics: LanguageSemantics = {
     ...javaSwapIfStatementsIntentions(view),
     ...javaMultipleVariablesInDeclarationIntentions(view),
     ...javaDefaultNotLastCaseInSwitchIntentions(view),
+    ...javaMissortedModifiersIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
@@ -155,6 +157,7 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
     ...javaMultipleVariablesInDeclarationFixes(view, from, to),
     ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
+    ...javaMissortedModifiersFixes(view, from, to),
   ],
 };
 
