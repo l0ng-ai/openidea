@@ -3135,6 +3135,23 @@ impl secrets::Host for StoreData {
 }
 
 impl StoreData {
+    fn with_process_review<T>(&mut self, call: impl FnOnce(&Self, Option<&crate::ProcessReview<'_>>) -> T) -> T {
+        let Some(client) = self.invocation.client.as_deref().filter(|_| self.user_invoked && self.interactive) else {
+            return call(self, None);
+        };
+        let review = crate::ProcessReview {
+            subject: &self.subject,
+            client,
+            cancel: &self.cancel.token(),
+            waited: Default::default(),
+        };
+        let result = call(self, Some(&review));
+        // User decision time is outside the command budget, just like approve-program.
+        self.deadline += review.waited.get();
+        self.call_started += review.waited.get();
+        result
+    }
+
     /// The `command` of `process.run-command` / `process.start`, checked: the
     /// program is the one the user approved, the sizes stay in the limits.
     fn command(&self, cmd: process::Command) -> Result<ProcessCommand, wit::Error> {
@@ -3238,8 +3255,11 @@ impl process::Host for StoreData {
         let cwd = self.cwd_of(cwd)?;
         let token = self.cancel.token();
         let timeout = self.io_timeout();
-        let outcome =
-            self.trace_host("process.run", |this| this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout));
+        let outcome = self.trace_host("process.run", |this| {
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3260,7 +3280,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let outcome = self.trace_host("process.run-command", |this| {
-            this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout)
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
         });
         if outcome.is_err() {
             self.grant_io_error_grace();
@@ -3276,7 +3298,9 @@ impl process::Host for StoreData {
         };
         let cwd = self.cwd_of(cwd)?;
         let id = match self.trace_host("process.start", |this| {
-            this.host.start_process(cmd, cwd.as_deref(), this.invocation.client.as_deref())
+            this.with_process_review(|s, review| {
+                s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), None, review)
+            })
         }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
@@ -3299,7 +3323,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let opts = options.map(to_process_options);
-        let outcome = self.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts);
+        let outcome = self.with_process_review(|s, review| {
+            s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts, review)
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3319,7 +3345,9 @@ impl process::Host for StoreData {
         };
         let cwd = self.cwd_of(cwd)?;
         let opts = options.map(to_process_options);
-        let id = match self.host.start_process_stream(cmd, cwd.as_deref(), self.invocation.client.as_deref(), opts) {
+        let id = match self.with_process_review(|s, review| {
+            s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), opts, review)
+        }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
         };
@@ -3431,16 +3459,18 @@ impl StoreData {
             Err(e) => return Ok(Err(e)),
         };
         Ok(self
-            .host
-            .open_terminal_session(
-                self.invocation.client.as_deref().unwrap(),
-                key,
-                title,
-                cmd,
-                cwd,
-                &self.cancel.token(),
-                self.remaining(),
-            )
+            .with_process_review(|s, review| {
+                s.host.open_terminal_session(
+                    s.invocation.client.as_deref().unwrap(),
+                    key,
+                    title,
+                    cmd,
+                    cwd,
+                    &s.cancel.token(),
+                    s.remaining(),
+                    review,
+                )
+            })
             .map_err(to_wit))
     }
 }
@@ -3897,7 +3927,11 @@ impl views::Host for StoreData {
         let cwd = self.invocation.workspace_root.clone();
         let client = self.invocation.client.clone();
         let title = clip(title, crate::runtime::MAX_TITLE);
-        Ok(self.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref()).map_err(to_wit))
+        Ok(self
+            .with_process_review(|s, review| {
+                s.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref(), review)
+            })
+            .map_err(to_wit))
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
@@ -3921,7 +3955,7 @@ impl views::Host for StoreData {
                 .map(|t| crate::ServiceLogToggle { id: t.id, label: t.label, args: t.args })
                 .collect(),
         };
-        Ok(self.host.open_log_tab(&client, key, title, log).map_err(to_wit))
+        Ok(self.with_process_review(|s, review| s.host.open_log_tab(&client, key, title, log, review)).map_err(to_wit))
     }
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
