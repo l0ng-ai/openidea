@@ -1580,22 +1580,22 @@ async function startRunIn(
         return getSession(sessionId) ?? null;
       }
       launch = resolved;
-      if (options.resolved) {
-        // Stop during a download gives up the launch.
-        const request = { id: nextRequestId(), controller: new AbortController() };
-        rt.resolveRequest = request;
-        const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
-        try {
-          launch = await options.resolved(launch);
-        } catch (e) {
-          // As for a device below: the tab may already have a newer run.
-          if (replaced()) return getSession(sessionId) ?? null;
-          throw e;
-        } finally {
-          if (rt.resolveRequest === request) delete rt.resolveRequest;
-        }
+    }
+    if (options.resolved) {
+      // Stop during a download gives up the launch.
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
+      try {
+        launch = await options.resolved(launch);
+      } catch (e) {
+        // As for a device below: the tab may already have a newer run.
         if (replaced()) return getSession(sessionId) ?? null;
+        throw e;
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
       }
+      if (replaced()) return getSession(sessionId) ?? null;
     }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
     const prepare = options.typePrepared

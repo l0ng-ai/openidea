@@ -177,6 +177,15 @@ describe("an executor's resolved hook", () => {
     expect(ipc.runStart.mock.calls[0]![0].args).toEqual(["-javaagent:a.jar", "-cp", "/p/target/classes", "Main"]);
   });
 
+  it("gets the command of a JAR Application, which has nothing to resolve", async () => {
+    ipc.runStart.mockResolvedValue({ status: "ok", data: 42 });
+    const jar = { ...config, kind: "jar-application", args: ["-jar", "app.jar"] };
+    const resolved = async (launch: RunConfig) => ({ ...launch, args: ["-javaagent:a.jar", ...launch.args] });
+    await startRun(jar, undefined, undefined, { launch: jar, resolved });
+    expect(ipc.javaResolveLaunch).not.toHaveBeenCalled();
+    expect(ipc.runStart.mock.calls[0]![0].args).toEqual(["-javaagent:a.jar", "-jar", "app.jar"]);
+  });
+
   it("keeps a Gradle module's application out of Gradle", async () => {
     const projects = [{ path: ":", name: "app", dir: "", buildFile: null, tasks: [] }];
     const gradle = { dir: "", projects, command: "/p/gradlew", env: {} } as unknown as GradleModel;
