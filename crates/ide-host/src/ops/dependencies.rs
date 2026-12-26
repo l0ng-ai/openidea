@@ -1,4 +1,5 @@
 //! Repository version lookups for manifest inspections and completion.
+use super::build::workspace::pom_scope;
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, RequestId};
@@ -222,8 +223,9 @@ impl DependencyVersionSource for ExternalMaven {
     }
 }
 
-pub(crate) fn gradle_project_files(project: &crate::Project, path: &Path) -> (String, String) {
-    let root = &project.root;
+/// The folder, settings and build scripts of the build that declares the catalog `path`: the nearest one
+/// around it, else the window's.
+pub(crate) fn gradle_project_files(project: &crate::Project, path: &Path) -> (PathBuf, String, String) {
     let read = |dir: &Path, names: &[&str]| -> String {
         for name in names {
             if let Ok(text) = project.text_of(&dir.join(name))
@@ -234,20 +236,25 @@ pub(crate) fn gradle_project_files(project: &crate::Project, path: &Path) -> (St
         }
         String::new()
     };
-    let mut settings_dir = root.clone();
-    let mut current = path.parent().unwrap_or(root).to_path_buf();
-    while current.starts_with(root) {
-        if !read(&current, &["settings.gradle.kts", "settings.gradle"]).is_empty() {
-            settings_dir = current;
-            break;
+    let settings = |dir: &Path| read(dir, &["settings.gradle.kts", "settings.gradle"]);
+    let nearest = |root: &Path| {
+        path.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).find(|dir| {
+            let text = settings(dir);
+            !text.is_empty() && is_declared_gradle_catalog(&text, path)
+        })
+    };
+    let mut root = project.root.clone();
+    let mut settings_dir = nearest(&root).unwrap_or(&project.root);
+    // A project next to the window's folder, unless the window's settings name the file.
+    if !path.starts_with(&root) && !names_outside(&settings(&root), &root, path) {
+        let member = pom_scope(project, path).root;
+        if let Some(dir) = nearest(&member) {
+            settings_dir = dir;
+            root = member;
         }
-        if current == *root {
-            break;
-        }
-        let Some(parent) = current.parent() else { break };
-        current = parent.to_path_buf();
     }
-    let settings_text = read(&settings_dir, &["settings.gradle.kts", "settings.gradle"]);
+    let root = &root;
+    let settings_text = settings(settings_dir);
     let mut build_text = String::new();
     let mut current = path.parent().map(Path::to_path_buf);
     while let Some(dir) = current {
@@ -270,7 +277,17 @@ pub(crate) fn gradle_project_files(project: &crate::Project, path: &Path) -> (St
             build_text.push_str(&text);
         }
     }
-    (settings_text, build_text)
+    (settings_dir.to_path_buf(), settings_text, build_text)
+}
+
+/// Whether the settings in `root` hold the path of `path`, a file outside that folder.
+fn names_outside(settings_text: &str, root: &Path, path: &Path) -> bool {
+    let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let relative = root.ancestors().enumerate().find_map(|(up, dir)| {
+        let rest = path.strip_prefix(dir).ok()?;
+        Some("../".repeat(up) + &slashes(rest))
+    });
+    relative.is_some_and(|file| settings_text.contains(&file)) || settings_text.contains(&slashes(path))
 }
 
 pub(crate) fn is_declared_gradle_catalog(settings_text: &str, path: &Path) -> bool {
@@ -419,6 +436,9 @@ impl DependencyVersionSource for GoModules {
     }
 }
 
+#[cfg(test)]
+mod catalog_tests;
+
 #[cfg(all(test, unix))]
 #[path = "dependencies/go_tests.rs"]
 mod go_tests;
@@ -487,14 +507,14 @@ pub async fn dependency_versions(
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
             {
-                let (settings_text, build_text) = gradle_project_files(&project, &snap.path);
+                let (dir, settings_text, build_text) = gradle_project_files(&project, &snap.path);
                 if !is_declared_gradle_catalog(&settings_text, &snap.path) {
                     return Ok(Vec::new());
                 }
-                let settings = project.settings.effective();
-                let maven_repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+                let scope = pom_scope(&project, &dir);
+                let maven_repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
                     .or_else(ide_sdk::apply::default_maven_repository);
-                let gradle_home = ide_sdk::apply::gradle_user_home(&project.root, &settings);
+                let gradle_home = ide_sdk::apply::gradle_user_home(&scope.root, &scope.settings);
                 let repositories = gradle::repository_set(&settings_text, &build_text);
                 let mut out = Vec::new();
                 for dependency in gradle::dependencies(&snap.text) {
