@@ -680,6 +680,17 @@ describe("editable JavaDoc code templates", () => {
     );
   });
 
+  it("fills in variables in every spelling", () => {
+    saveCodeTemplate(
+      "JavaDoc Field",
+      "$COMMENT_PREFIX @a $YEAR$\n$COMMENT_PREFIX @b ${YEAR}\n$COMMENT_PREFIX @c $YEAR-x\n",
+    );
+    const year = new Date().getFullYear();
+    expect(enter("/**|\nint count;", "java", java().extension).text).toBe(
+      `/**\n * |\n * @a ${year}\n * @b ${year}\n * @c ${year}-x\n */\nint count;`,
+    );
+  });
+
   it("chooses overriding-method and field templates", () => {
     saveCodeTemplate("JavaDoc Overriding Method", "$COMMENT_PREFIX @since 1.0\n");
     saveCodeTemplate("JavaDoc Field", "$COMMENT_PREFIX @see Foo\n");

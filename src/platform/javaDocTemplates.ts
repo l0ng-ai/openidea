@@ -141,13 +141,16 @@ function evaluateCondition(expression: string, variables: JavaDocTemplateVariabl
   return variable ? truthy(variables[variable[1]!]) : false;
 }
 
+/** `$NAME$` as in the other templates, `${NAME}` or `$NAME`. */
+const VARIABLE = /\$(\w+)\$(?!\w)|\$\{(\w+)\}|\$(\w+)/g;
+
 function renderNodes(nodes: readonly TemplateNode[], variables: JavaDocTemplateVariables): string[] {
   const out: string[] = [];
   for (const node of nodes) {
     if (node.kind === "text") {
       out.push(
-        node.text.replace(/\$\{(\w+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
-          const value = variables[braced ?? bare!];
+        node.text.replace(VARIABLE, (whole, closed?: string, braced?: string, bare?: string) => {
+          const value = variables[closed ?? braced ?? bare!];
           if (value === undefined) return whole;
           return typeof value === "string" ? value : value.join(", ");
         }),
@@ -176,16 +179,23 @@ export function renderJavaDocTemplate(body: string, variables: JavaDocTemplateVa
     .filter((line, index, lines) => line !== "" || (index > 0 && index < lines.length - 1));
 }
 
-let codeTemplateSource: (() => readonly { name: string; body: string }[]) | null = null;
+interface JavaDocTemplateSource {
+  templates: () => readonly { name: string; body: string }[];
+  user: () => string;
+}
+
+let source: JavaDocTemplateSource | null = null;
 
 /** Connects Settings › File and Code Templates (the open scheme) to the editor. */
-export function registerJavaDocTemplateSource(source: () => readonly { name: string; body: string }[]) {
-  codeTemplateSource = source;
+export function registerJavaDocTemplateSource(next: JavaDocTemplateSource) {
+  source = next;
 }
+
+export const javaDocTemplateUser = (): string => source?.user() ?? "";
 
 export function javaDocTemplate(name: string): string | undefined {
   return (
-    codeTemplateSource?.().find((template) => template.name === name)?.body ??
+    source?.templates().find((template) => template.name === name)?.body ??
     JAVADOC_CODE_TEMPLATES.find((template) => template.name === name)?.body
   );
 }

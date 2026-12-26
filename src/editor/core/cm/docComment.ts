@@ -11,7 +11,12 @@ import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView, type Command } from "@codemirror/view";
 import { DOC_PAIRED_ELEMENTS } from "./docCommentTags";
-import { JAVA_DOC_TEMPLATE_NAMES, javaDocTemplate, renderJavaDocTemplate } from "@/platform/javaDocTemplates";
+import {
+  JAVA_DOC_TEMPLATE_NAMES,
+  javaDocTemplate,
+  javaDocTemplateUser,
+  renderJavaDocTemplate,
+} from "@/platform/javaDocTemplates";
 import { useProject } from "@/platform/project";
 
 /** `@param` / `@return` lines for the PHP function declared in `text` (the code below the `/**`). */
@@ -322,9 +327,6 @@ export function javaDocCommentLines(text: string): string[] {
   const now = new Date();
   const pad = (value: number) => String(value).padStart(2, "0");
   const project = useProject.getState().project;
-  const userFromRoot = /^(?:\/(?:Users|home)\/|[A-Za-z]:\/Users\/)([^/]+)/.exec(
-    (project?.root ?? "").replace(/\\/g, "/"),
-  )?.[1];
   return renderJavaDocTemplate(template, {
     RECORD_COMPONENTS: declaration.recordComponents,
     TYPE_PARAMS: declaration.typeParams,
@@ -332,7 +334,7 @@ export function javaDocCommentLines(text: string): string[] {
     PARAMS_INHERITED: [],
     THROWS: declaration.throws,
     RETURN_TYPE: declaration.returnType,
-    USER: userFromRoot ?? "",
+    USER: javaDocTemplateUser(),
     PROJECT_NAME: project?.name ?? "",
     DATE: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
     TIME: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
