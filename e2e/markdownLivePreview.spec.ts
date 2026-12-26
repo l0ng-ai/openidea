@@ -528,3 +528,114 @@ test("switches Markdown layout from an inactive split while a non-text tab is ac
   await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
 });
+
+test("drags table column borders to resize across Preview Only, Split, and Live Preview and resets on double-click", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Engine Comparison",
+    "",
+    "| Dimension | Option A: Dedicated Engine | Option B: Native Cloud Tables |",
+    "| --- | --- | --- |",
+    "| **Query Latency** | **10–30 ms** dedicated (100% hot in worker RAM) | ~100–300 ms (and `< 10 ms` behind API cache) |",
+    "| **Co-location & Ops** | Runs 1 FE + 1 BE + 200 GiB PVC (isolated DB) | **Zero DB ops**; co-located with `ClusterState`, `EventTelemetry.PartitionUsageByDirectory` (tombstones!), and `MetricsStore.AccountSummaryV3` |",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measureCols = (rootSelector: string) =>
+    page
+      .locator(rootSelector)
+      .locator("table")
+      .first()
+      .evaluate((table: HTMLTableElement) => {
+        const cells = [...table.rows[0]!.cells];
+        return {
+          widths: cells.map((c) => Math.round(c.getBoundingClientRect().width)),
+          rights: cells.map((c) => c.getBoundingClientRect().right),
+          midY: table.getBoundingClientRect().top + table.getBoundingClientRect().height / 2,
+          resized: table.dataset.colResized ?? null,
+        };
+      });
+
+  // 1) Preview Only: drag divider between Option A (col 1) and Option B (col 2) rightward by 120px.
+  const previewSelector = '[role="document"][aria-label="Markdown preview"]';
+  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  await previewBtn.click();
+  await expect(previewBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".cm-content")).toBeHidden();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(1);
+  // Wait for Preview Only's post-switch block-width settle so measurements use full pane width.
+  await expect
+    .poll(async () => (await measureCols(previewSelector)).widths.reduce((a, b) => a + b, 0))
+    .toBeGreaterThan(800);
+
+  const initial = await measureCols(previewSelector);
+  expect(initial.resized).toBeNull();
+  expect(initial.widths[2]!).toBeGreaterThan(initial.widths[1]! + 100);
+
+  await page.mouse.move(initial.rights[1]!, initial.midY);
+  const previewHandle = page.locator("[data-table-col-handle]").first();
+  await expect(previewHandle).toBeVisible();
+  await page.mouse.down();
+  await page.mouse.move(initial.rights[1]! + 120, initial.midY, { steps: 6 });
+  await page.mouse.up();
+
+  const afterPreviewDrag = await measureCols(previewSelector);
+  expect(afterPreviewDrag.resized).toBe("fill");
+  expect(Math.abs(afterPreviewDrag.widths[0]! - initial.widths[0]!)).toBeLessThanOrEqual(3);
+  expect(afterPreviewDrag.widths[1]!).toBeGreaterThan(initial.widths[1]! + 100);
+  expect(afterPreviewDrag.widths[2]!).toBeLessThan(initial.widths[2]! - 100);
+
+  // 2) Switching to Live Preview keeps the same custom proportions and leaves the `.md` source untouched.
+  const liveSelector = '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]';
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator(liveSelector).locator("table")).toHaveCount(1);
+
+  const inLive = await measureCols(liveSelector);
+  expect(inLive.resized).toBe("fill");
+  expect(Math.abs(inLive.widths[1]! - afterPreviewDrag.widths[1]!)).toBeLessThanOrEqual(4);
+  expect(Math.abs(inLive.widths[2]! - afterPreviewDrag.widths[2]!)).toBeLessThanOrEqual(4);
+
+  const docAfterResize = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(docAfterResize).toBe(sample);
+
+  // 3) Pressing Escape mid-drag in Live Preview cancels and reverts widths.
+  await page.mouse.move(inLive.rights[1]!, inLive.midY);
+  await page.mouse.down();
+  await page.mouse.move(inLive.rights[1]! - 80, inLive.midY, { steps: 4 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+
+  const afterEscape = await measureCols(liveSelector);
+  expect(Math.abs(afterEscape.widths[1]! - inLive.widths[1]!)).toBeLessThanOrEqual(3);
+
+  // 4) Dragging in Live Preview updates widths and syncs proportionally to Editor and Preview split.
+  await page.mouse.move(afterEscape.rights[1]!, afterEscape.midY);
+  await page.mouse.down();
+  await page.mouse.move(afterEscape.rights[1]! - 60, afterEscape.midY, { steps: 5 });
+  await page.mouse.up();
+
+  const afterLiveDrag = await measureCols(liveSelector);
+  expect(afterLiveDrag.widths[1]!).toBeLessThan(afterEscape.widths[1]! - 40);
+  const liveTotal = afterLiveDrag.widths.reduce((a, b) => a + b, 0);
+  const liveCol1Ratio = afterLiveDrag.widths[1]! / liveTotal;
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(1);
+  const inSplit = await measureCols(previewSelector);
+  expect(inSplit.resized).toBe("fill");
+  const splitTotal = inSplit.widths.reduce((a, b) => a + b, 0);
+  expect(Math.abs(inSplit.widths[1]! / splitTotal - liveCol1Ratio)).toBeLessThan(0.02);
+
+  // 5) Double-clicking the column divider resets the table back to automatic layout.
+  await page.mouse.move(inSplit.rights[1]!, inSplit.midY);
+  await page.mouse.dblclick(inSplit.rights[1]!, inSplit.midY);
+  const afterReset = await measureCols(previewSelector);
+  expect(afterReset.resized).toBeNull();
+});

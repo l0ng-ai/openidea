@@ -94,11 +94,43 @@
   overflow-x: auto;
   border-collapse: collapse;
 }
+.prose :global(:is([data-line], .tableWrapper):has(> table[data-col-resized])) {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-bottom: 1em;
+}
+.prose :global(:is([data-line], .tableWrapper) > table[data-col-resized]:last-child) {
+  margin-bottom: 0;
+}
+.prose :global(table[data-col-resized="fill"]) {
+  display: table;
+  width: 100%;
+  max-width: none;
+  min-width: var(--md-table-min-width, 0px);
+  table-layout: fixed;
+}
+.prose :global(table[data-col-resized="px"]) {
+  display: table;
+  width: var(--md-table-width);
+  max-width: none;
+  table-layout: fixed;
+}
+.prose :global(table[data-col-resized] col[data-md-col]) {
+  width: var(--md-col-width) !important;
+}
 .prose :global(th),
 .prose :global(td) {
   padding: 4px 10px;
   border: 1px solid var(--border-strong);
   vertical-align: top;
+  overflow-wrap: break-word;
+}
+.prose :global(table[data-col-resized] :is(th, td)) {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.prose :global(table[data-col-resized] :is(th, td) [data-md-nowrap]) {
+  white-space: normal;
   overflow-wrap: break-word;
 }
 .prose :global(th) {
@@ -118,6 +150,32 @@
 }
 .prose :global(:is(th, td):has([data-md-breakable])) {
   min-width: 12ch;
+}
+.tableColHandle {
+  position: absolute;
+  width: 11px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tableColHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.tableColHandle[data-dragging="true"]::after,
+.tableColHandle:focus-visible::after {
+  background: var(--accent);
+}
+.tableColHandle:focus-visible {
+  outline: none;
 }
 .prose :global(hr) {
   border: none;
