@@ -2,7 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const files = vi.hoisted(() => ({ current: {} as Record<string, string> }));
+const files = vi.hoisted(() => ({ current: {} as Record<string, string>, delay: null as Promise<void> | null }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
@@ -11,7 +11,9 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       fsReadText: async (path: string) => {
-        if (path in files.current) return files.current[path];
+        const { current, delay } = files;
+        await delay;
+        if (path in current) return current[path];
         throw new Error("notFound");
       },
     },
@@ -21,6 +23,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { _emitEditorEvent, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor } from "@/editor/lsp/diagnostics";
 import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
 import { parseCatalog, unresolvedReferences } from "./versionCatalog";
 
@@ -107,6 +110,7 @@ describe("in the editor", () => {
 
   beforeEach(() => {
     files.current = {};
+    files.delay = null;
     useProject.setState({ project: { root: "/p" } as never });
   });
   afterEach(() => {
@@ -163,6 +167,36 @@ describe("in the editor", () => {
     files.current = {};
     _emitEditorEvent({ type: "docChanged", path: "/p/settings.gradle.kts" } as never);
     await vi.waitFor(() => expect(messages()).toHaveLength(1));
+  });
+
+  it("ignores settings read before the script changed that arrive after the new ones", async () => {
+    const oldRead = deferred<void>();
+    files.delay = oldRead.promise;
+    files.current = { "/p/settings.gradle.kts": 'versionCatalogs { create("libs") { version("core", "2") } }' };
+    mount(TEXT);
+    files.delay = null;
+    files.current = {};
+    _emitEditorEvent({ type: "docChanged", path: "/p/settings.gradle.kts" } as never);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    oldRead.resolve();
+    await settle();
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("ignores them too when a second editor of the file has the new ones", async () => {
+    const oldRead = deferred<void>();
+    files.delay = oldRead.promise;
+    files.current = { "/p/settings.gradle.kts": 'versionCatalogs { create("libs") { version("core", "2") } }' };
+    const first = mount(TEXT);
+    files.delay = null;
+    files.current = {};
+    _emitEditorEvent({ type: "docChanged", path: "/p/settings.gradle.kts" } as never);
+    mount(TEXT);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    oldRead.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    first.destroy();
+    expect(messages()).toHaveLength(1);
   });
 
   it("reads the project's settings for a catalog that lies in an included build", async () => {
