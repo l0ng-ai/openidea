@@ -2894,21 +2894,28 @@ mod metric_tests {
         std::fs::write(&above, "*.tmp\n").unwrap();
         assert_eq!(open().try_fast_start(), Err("ignore files changed"));
         let index = open();
-        std::thread::scope(|s| {
+        let (scheduled, created) = std::thread::scope(|s| {
+            // The write takes this lock first, so holding it keeps the write after the new file.
+            let held = index.pending_dirs.lock();
             s.spawn(|| index.run(true));
-            let idle = index.wait_idle(Duration::from_secs(30));
-            // A coarse file time can lag the walk's clock. If the write wins this race on a slow
-            // machine, the test still passes: it can miss a lost time, never fail by accident.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while index.snapshot_due.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let scheduled = index.snapshot_due.lock().is_some();
+            // A coarse file time can lag the walk's clock.
             std::thread::sleep(Duration::from_millis(20));
             let created = std::fs::write(root.join("b/new.rs"), "fn new() {}\n");
+            drop(held);
             let deadline = Instant::now() + Duration::from_secs(10);
             while index.snapshot_due.lock().is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             index.cancel();
-            assert!(idle);
-            created.unwrap();
+            (scheduled, created)
         });
+        assert!(scheduled, "no write scheduled");
+        created.unwrap();
         let store = index.store.as_ref().unwrap();
         let snapshot = store.load_snapshot().unwrap();
         let rules = mtime_of(&std::fs::metadata(&above).unwrap());
