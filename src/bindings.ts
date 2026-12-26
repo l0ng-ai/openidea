@@ -3401,7 +3401,7 @@ export const commands = {
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
 	sshSetSecret: (id: string, secret: string | null, save: boolean) => __TAURI_INVOKE<void>("ssh_set_secret", { id, secret, save }),
 	/**  Test Connection: connects with `config` as edited (not necessarily saved). */
-	sshTest: (config: SshConfiguration, secret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret })),
+	sshTest: (config: SshConfiguration, secret: string | null, proxyPassword: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret, proxyPassword })),
 	/**  Trusts the host key that failed the last connection of configuration `id`. */
 	sshTrustHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("ssh_trust_host", { id })),
 	/**  Languages Search Structurally supports (those with a bundled grammar). */
@@ -23109,7 +23109,28 @@ export type SshConfiguration = {
 	saveSecret?: boolean,
 	/**  Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory. */
 	startDirectory?: string,
+	/**  The proxy the connection is made through. */
+	proxy?: SshProxy,
 };
+
+/**  The proxy of an SSH configuration. Its password is a saved password, never part of the settings. */
+export type SshProxy = {
+	kind?: SshProxyKind,
+	host?: string,
+	/**  `None`: 80 for HTTP, 1080 for SOCKS5. */
+	port?: number | null,
+	/**  Empty: no authentication. */
+	login?: string,
+};
+
+/**  The kind of proxy an SSH connection goes through. */
+export type SshProxyKind = 
+/**  A direct connection. */
+"none" | 
+/**  The `CONNECT` method of an HTTP proxy. */
+"http" | 
+/**  SOCKS5; the proxy resolves host names. */
+"socks";
 
 /**  Tools › SSH Configurations. */
 export type SshSettings = {
