@@ -11,9 +11,9 @@
 //!   inputs, or a missing generated root.
 //! - **Outputs.** Supported Maven and Gradle projects compile into the output folders reported by
 //!   the build tool, so the tools that read them see the IDE's builds. Gradle's classes and
-//!   processed resources remain separate; Maven's are combined. Projects whose folders or build
-//!   steps cannot be shared are delegated to the build tool. Projects of the build resolve to
-//!   those folders, never to jars.
+//!   processed resources remain separate; Maven's are combined. Maven's unsupported layouts still
+//!   use their private cache outputs, while Gradle's unsafe layouts do the same. Projects of the
+//!   build resolve to those folders, never to jars.
 //!   A terminal build may clean or rewrite the shared folders: each build compares the files with
 //!   what it left there, compiles what isn't the same any more and removes the classes of sources
 //!   that are gone.
@@ -587,7 +587,7 @@ pub struct IncrementalSet<'a> {
     pub cwd: PathBuf,
     pub sources: Vec<PathBuf>,
     pub output: PathBuf,
-    /// Maven's build folder (`target`), when builds outside the IDE write `output` too.
+    /// The build tool's build folder, when builds outside the IDE write `output` too.
     pub maven_build_dir: Option<PathBuf>,
     /// The `.class` files in `output` that are copies of resources.
     pub resource_classes: BTreeSet<PathBuf>,
@@ -2177,7 +2177,7 @@ impl JavaBuild<'_> {
     fn clean(&self, top: Reactor, dir: &Path, project: &ProjectModel, test: bool) -> IdeResult<()> {
         let set = project.set(test);
         let state = state_path(dir, project, test, "compile");
-        if self.is_maven_output(top, set) {
+        if self.is_build_output(top, set) {
             // The compilation from scratch removes the other classes of the set's sources.
             for record in incremental::load_state(&state).unwrap_or_default().classes.values() {
                 let _ = std::fs::remove_file(&record.file);
@@ -2190,9 +2190,20 @@ impl JavaBuild<'_> {
         Ok(())
     }
 
-    /// Whether the set uses Maven's declared output folder, which all supported Maven models do.
-    fn is_maven_output(&self, top: Reactor, _set: &SourceSet) -> bool {
-        matches!(top, Reactor::Maven(_))
+    /// Whether the set uses the build tool's declared output folder. Unsafe Gradle layouts use
+    /// the private cache output and must not remove classes another task owns.
+    fn is_build_output(&self, top: Reactor, set: &SourceSet) -> bool {
+        matches!(top, Reactor::Maven(_)) || !set.output.starts_with(self.cache)
+    }
+
+    fn build_output_dir(&self, top: Reactor, set: &SourceSet) -> Option<PathBuf> {
+        self.is_build_output(top, set).then(|| {
+            if set.build_dir.as_os_str().is_empty() {
+                set.output.parent().unwrap_or(&set.output).to_path_buf()
+            } else {
+                set.build_dir.clone()
+            }
+        })
     }
 
     /// Compiles `projects` in dependency order, running independent source sets concurrently.
@@ -2392,7 +2403,7 @@ impl JavaBuild<'_> {
             cwd: project.dir.clone(),
             sources,
             output: set.output.clone(),
-            maven_build_dir: set.output.parent().filter(|_| self.is_maven_output(top, set)).map(Path::to_path_buf),
+            maven_build_dir: self.build_output_dir(top, set),
             resource_classes: resource_classes(dir, project, test),
             options,
             libraries,

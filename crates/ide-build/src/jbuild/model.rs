@@ -45,6 +45,10 @@ pub struct SourceSet {
     /// Maven omits this field because its resources are combined with `output`.
     #[serde(default)]
     pub resource_output: PathBuf,
+    /// The build tool's build directory, when it is different from the output's parent.
+    /// Gradle needs this to clean shared output without deleting classes another task owns.
+    #[serde(default)]
+    pub build_dir: PathBuf,
     pub classpath: Vec<PathBuf>,
     pub runtime_classpath: Vec<PathBuf>,
     #[serde(default)]
@@ -184,7 +188,7 @@ pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     }
 }
 
-/// The outputs of the projects that don't compile into the build tool's own folders,
+/// Private outputs for projects whose build-tool folders cannot be shared,
 /// `<out>/<groupId>.<artifactId>/classes` (`-Dopenidea.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")
@@ -197,9 +201,7 @@ pub(super) struct PrepareRecord {
     pub model: ReactorModel,
 }
 
-// Bump when the recorded application output layout changes. Version 2 invalidates models that
-// redirected Gradle classes/resources into the old cache-only output tree.
-const MODEL_VERSION: u32 = 2;
+const MODEL_VERSION: u32 = 1;
 
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
 /// linked projects' effective POMs and generator inputs (`proto`, `antlr4`, `avro`…),

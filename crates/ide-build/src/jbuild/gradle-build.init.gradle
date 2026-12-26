@@ -1,4 +1,6 @@
-// OpenIDEA's Java build of a Gradle build (ide_build::jbuild). The task
+// OpenIDEA's Java build of a Gradle build (ide_build::jbuild). Safe source sets keep Gradle's
+// declared output folders; layouts that overlap or contain inputs use private cache folders so
+// resident javac can still build them incrementally without deleting foreign classes. The task
 // `openideaBuildModel` (-Popenidea.build.model=<file>) runs what generates sources, processes the
 // resources and writes, as JSON, each source set's roots, declared classes/resources outputs,
 // classpaths and how JavaCompile compiles it. The resident javac then writes to those same
@@ -14,6 +16,10 @@ if (outRoot == null || gradle.parent != null) return
 
 // The project's name in the build: unique, unlike `name`.
 def nameOf = { Project p -> p == p.rootProject ? p.name : p.path.substring(1).replace(':', '.') }
+def outputOf = { Project p, String set ->
+    def folder = p.group ? "${p.group}.${nameOf(p)}" : nameOf(p)
+    new File(outRoot, folder + '/' + (set == 'main' ? 'classes' : 'test-classes'))
+}
 def javaSets = { Project p ->
     def sets = p.extensions.findByName('sourceSets')
     sets == null ? [] : ['main', 'test'].collect { sets.findByName(it) }.findAll { it != null }
@@ -21,6 +27,34 @@ def javaSets = { Project p ->
 
 gradle.projectsEvaluated {
     def root = gradle.rootProject
+    def unsafe = [:]
+    def actualOutputs = { Project p ->
+        javaSets(p).collectMany { ss ->
+            def classes = ss.java.hasProperty('destinationDirectory')
+                ? ss.java.destinationDirectory.get().asFile
+                : ss.java.outputDir
+            def resources = ss.output.resourcesDir ?: classes
+            [classes.canonicalFile, resources.canonicalFile]
+        }
+    }
+    root.allprojects.each { p ->
+        def outputs = actualOutputs(p).collect { it.toPath() }
+        def inputs = (javaSets(p).collectMany { ss -> ss.java.srcDirs + ss.resources.srcDirs } + [p.projectDir])
+            .collect { it.canonicalFile.toPath() }
+        def overlaps = outputs.withIndex().any { a, i ->
+            outputs.drop(i + 1).any { b -> a == b || a.startsWith(b) || b.startsWith(a) }
+        }
+        unsafe[p.path] = overlaps || outputs.any { out -> inputs.any { input -> input.startsWith(out) } }
+        if (unsafe[p.path]) {
+            javaSets(p).each { ss ->
+                def out = outputOf(p, ss.name)
+                if (ss.java.hasProperty('destinationDirectory')) ss.java.destinationDirectory.set(out)
+                else ss.java.outputDir = out
+                ss.output.resourcesDir = out
+                p.tasks.named(ss.processResourcesTaskName).configure { destinationDir = out }
+            }
+        }
+    }
     root.tasks.register('openideaBuildModel') {
         // What compiling needs from the same project (generated sources), and the resources.
         dependsOn {
@@ -76,13 +110,15 @@ gradle.projectsEvaluated {
                             sourceRoots: [],
                             output: new File(p.buildDir, "classes/java/${name}").canonicalPath,
                             resourceOutput: new File(p.buildDir, "resources/${name}").canonicalPath,
+                            buildDir: p.buildDir.canonicalPath,
                             classpath: [],
                             runtimeClasspath: [],
                         ]
                     }
                     JavaCompile compile = p.tasks.getByName(ss.compileJavaTaskName)
                     def o = compile.options
-                    // Keep Gradle's own output layout, including custom destination directories.
+                    // Unsafe projects were redirected above; safe projects keep Gradle's own
+                    // output layout, including custom destination directories.
                     def classOutput = ss.java.hasProperty('destinationDirectory')
                         ? ss.java.destinationDirectory.get().asFile
                         : ss.java.outputDir
@@ -105,6 +141,7 @@ gradle.projectsEvaluated {
                         sourceRoots: ss.java.srcDirs.collect { it.canonicalPath },
                         output: classOutput.canonicalPath,
                         resourceOutput: resourceOutput.canonicalPath,
+                        buildDir: p.buildDir.canonicalPath,
                         classpath: classpath.findAll { !it.startsWith('!') },
                         runtimeClasspath: runtime.findAll { !it.startsWith('!') },
                         resources: ss.resources.srcDirs.collect { [directory: it.canonicalPath, filtering: false] },
@@ -133,15 +170,6 @@ gradle.projectsEvaluated {
                 }
                 def mainModel = setModel('main')
                 def testModel = setModel('test')
-                def outputs = [mainModel.output, testModel.output, mainModel.resourceOutput, testModel.resourceOutput]
-                    .findAll { it != null }
-                    .collect { new File(it).canonicalFile.toPath() }
-                def overlaps = outputs.withIndex().any { a, i -> outputs.drop(i + 1).any { b -> a == b || a.startsWith(b) || b.startsWith(a) } }
-                def inputs = (mainModel.sourceRoots + testModel.sourceRoots +
-                    (javaSets(p).collectMany { it.resources.srcDirs.collect { it.canonicalPath } }))
-                    .collect { new File(it).canonicalFile.toPath() }
-                if (overlaps || outputs.any { out -> inputs.any { input -> input.startsWith(out) } })
-                    problems << 'The IDE Java build cannot safely share this project\'s output folders'
                 // Gradle compiles tests against the main classes: they're the main output here.
                 [
                     dir: p.projectDir.canonicalPath,
@@ -161,7 +189,7 @@ gradle.projectsEvaluated {
             if (modelFile != null) {
                 def file = new File(modelFile)
                 def temporary = new File(file.parentFile, file.name + '.tmp')
-                temporary.text = JsonOutput.toJson([version: 2, projects: projects])
+                temporary.text = JsonOutput.toJson([version: 1, projects: projects])
                 temporary.renameTo(file) || { file.delete(); temporary.renameTo(file) }()
             }
         }
