@@ -116,7 +116,8 @@ pub struct MavenProject {
     #[serde(skip)]
     pub maven_system_paths: bool,
     /// The parent POMs above this one that Maven looks for in the repositories only, but which are
-    /// here: `groupId:artifactId:version` and the POM.
+    /// here, with the parents that only Maven 3 finds through `relativePath` from them:
+    /// `groupId:artifactId:version` and the POM.
     #[serde(skip)]
     pub local_parents: Vec<(String, PathBuf)>,
     /// Profile ids declared in this POM.
@@ -1122,13 +1123,25 @@ impl Resolver {
         found.into_iter().filter_map(|(coordinates, pom)| Some((coordinates, pom?))).collect()
     }
 
-    /// The parents above `pom` that only [`Resolver::local_parent`] finds, and all POMs up to them.
+    /// The parents above `pom` from the first one that only [`Resolver::local_parent`] finds, and all
+    /// POMs up to them.
     fn local_parents(&mut self, pom: &Path) -> (Vec<(String, PathBuf)>, Vec<PathBuf>) {
         let (mut found, mut chain) = (Vec::new(), Vec::new());
         let mut path = pom.to_path_buf();
         loop {
-            chain.extend(self.maven_parents(&path));
-            path = chain.last().cloned().unwrap_or(path);
+            for next in self.maven_parents(&path) {
+                if next == pom || chain.contains(&next) {
+                    return (found, chain);
+                }
+                // Maven 4 looks for the parents of such a parent in the repositories only.
+                if !found.is_empty() {
+                    let sought = self.pom_ref(&path).and_then(|p| p.parent.as_ref()).map(ParentRef::coordinates);
+                    let own = self.pom_ref(&next).and_then(RawPom::parent_coordinates);
+                    found.extend(own.filter(|own| sought.as_ref() == Some(own)).map(|own| (own, next.clone())));
+                }
+                chain.push(next.clone());
+                path = next;
+            }
             let Some(parent) = self.pom_ref(&path).and_then(|p| p.parent.clone()) else { break };
             let Some(next) = self.local_parent(path.parent().unwrap_or(Path::new("")), &parent) else { break };
             path = crate::gradle::normalize(&next);

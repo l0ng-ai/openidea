@@ -2557,6 +2557,23 @@ mod tests {
         write(&root, "mid/pom.xml", &pom("top:1", "mid", "1", ""));
         write(&root, "top/pom.xml", &pom("", "top", "1", ""));
         assert_eq!(offered(&root, "app"), ["g:mid:1//mid/pom.xml//", "g:top:1//top/pom.xml//g:mid:1"]);
+        // Maven 4 doesn't follow the `relativePath` of a parent it gets this way.
+        let relative =
+            |parent: &str, name: &str, version: &str| pom(parent, name, version, "").replace("<relativePath/>", "");
+        let modules = "<modules><module>base</module></modules>";
+        write(&root, "service/pom.xml", &pom("base:1", "service", "1", ""));
+        write(&root, "top/pom.xml", &pom("", "top", "1", modules));
+        write(&root, "top/base/pom.xml", &relative("top:1", "base", "1"));
+        let base = "g:base:1//top/base/pom.xml//".to_owned();
+        let both = [base.clone(), "g:top:1//top/pom.xml//g:base:1".to_owned()];
+        assert_eq!(offered(&root, "service"), both);
+        // Not the one that it names with another version, nor one that leads back.
+        write(&root, "top/base/pom.xml", &relative("top:2", "base", "1"));
+        assert_eq!(offered(&root, "service"), [base]);
+        write(&root, "top/pom.xml", &pom("base:1", "top", "1", modules));
+        write(&root, "top/base/pom.xml", &relative("top:1", "base", "1"));
+        assert_eq!(offered(&root, "service"), both);
+        write(&root, "top/pom.xml", &pom("", "top", "1", ""));
         // Only the module is open.
         write(&root, "top/app/pom.xml", &pom("top:1", "app", "1", ""));
         assert_eq!(offered(&root.join("top/app"), ""), [format!("g:top:1/{}/top/pom.xml//", slashes(&root))]);
