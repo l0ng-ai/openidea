@@ -8,6 +8,7 @@ import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
 import { reassignedAt } from "./reassigned";
+import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
 import { javaTextBlockIntentions } from "./textBlock";
 import {
   javaUnnecessaryBlockStatementFixes,
@@ -136,6 +137,7 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
     ...forLoopReplaceableByWhileIntentions(view),
     ...javaUnnecessaryBlockStatementIntentions(view),
+    ...javaSwapIfStatementsIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
