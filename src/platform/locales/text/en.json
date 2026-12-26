@@ -9597,5 +9597,7 @@
   "Whitespace expected before comparison operator": "Whitespace expected before comparison operator",
   "Whitespace expected after comparison operator": "Whitespace expected after comparison operator",
   "Invalid comparison expression in Django template": "Invalid comparison expression in Django template",
-  "Reports missing whitespaces before and after comparison operators in Django templates.": "Reports missing whitespaces before and after comparison operators in Django templates."
+  "Reports missing whitespaces before and after comparison operators in Django templates.": "Reports missing whitespaces before and after comparison operators in Django templates.",
+  "Merge 'else-if'": "Merge 'else-if'",
+  "Split 'else-if'": "Split 'else-if'"
 }
