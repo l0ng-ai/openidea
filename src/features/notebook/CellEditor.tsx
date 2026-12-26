@@ -10,7 +10,6 @@ import {
   tooltips,
 } from "@codemirror/view";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
-import { closeBrackets } from "@codemirror/autocomplete";
 import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import type { NotebookCellDoc } from "@/bindings";
 import {
@@ -30,7 +29,8 @@ import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
-import { codeSoftWraps, pairingExtension } from "@/editor/core/cm/prefs";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { cellPairing } from "./cellPairing";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
@@ -95,6 +95,7 @@ export function CellEditor({
   const indent = useRef(new Compartment());
   const readonly = useRef(new Compartment());
   const services = useRef(new Compartment());
+  const pairing = useRef(new Compartment());
   const initialSource = useRef(source);
   const initialDoc = useRef(doc);
   useLayoutEffect(() => {
@@ -159,18 +160,7 @@ export function CellEditor({
       readonly.current.of(EditorState.readOnly.of(session.getState().frozen)),
       // Cells always wrap, hanging wrapped parts at the line's indent as the editor does.
       codeSoftWraps(true, editorPrefs({ editor: useProject.getState().settings?.editor }).general.softWrapIndent),
-      // Code cells pair brackets and quotes like the regular editor does (closeBrackets()
-      // comes from `baseExtensions` there; the settings apply through the pairing).
-      ...(type === "code"
-        ? [
-            closeBrackets(),
-            ...pairingExtension({
-              prefs: editorPrefs({ editor: useProject.getState().settings?.editor }),
-              language: "python",
-              readOnly: false,
-            }),
-          ]
-        : []),
+      pairing.current.of(cellPairing(useProject.getState().settings?.editor, type)),
       CELL_EDITOR_THEME,
       adjacentEditor.of((direction, col) => session.revealAdjacent(id, direction, col)),
       EditorView.contentAttributes.of({
@@ -225,7 +215,12 @@ export function CellEditor({
     };
   }, [session, id, type]);
   useLayoutEffect(() => {
-    view.current?.dispatch({ effects: indent.current.reconfigure(cellIndent(editorSettings, type)) });
+    view.current?.dispatch({
+      effects: [
+        indent.current.reconfigure(cellIndent(editorSettings, type)),
+        pairing.current.reconfigure(cellPairing(editorSettings, type)),
+      ],
+    });
   }, [editorSettings, type]);
   useLayoutEffect(() => {
     const editor = view.current;
