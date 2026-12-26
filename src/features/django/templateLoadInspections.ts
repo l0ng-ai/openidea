@@ -119,7 +119,8 @@ export function loadInsertion(doc: Text, eol: string, library: string): { from: 
     const after = doc.sliceString(extendsTag.to, line.to);
     if (/^[ \t]*$/.test(after)) {
       if (line.number < doc.lines) return { from: doc.line(line.number + 1).from, insert };
-      return { from: doc.length, insert };
+      // The extends tag is the last line without a line break: put the load on a new line after it.
+      return { from: doc.length, insert: `${eol}{% load ${library} %}` };
     }
     return { from: extendsTag.to, insert };
   }

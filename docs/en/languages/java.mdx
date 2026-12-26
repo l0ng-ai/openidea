@@ -119,6 +119,26 @@ In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the b
 
 Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
 
+## Inspections
+
+### Unnecessary label on 'break' statement
+
+Reports a labeled `break` statement when its label names the innermost `for`, enhanced `for`, `while`, `do` or `switch` statement that directly wraps it: the break already leaves that statement, so `break outer;` can be written `break;`. Breaks that need their label to leave an outer loop, `switch`, block or other statement, and breaks inside lambdas or local and anonymous classes, are left alone. **Remove label** (Alt+Enter) removes the label and its separating whitespace while keeping comments. The check reads only the syntax tree.
+
+### 'for' loop may be replaced by 'while' loop
+
+A `for` loop with no initializer and no update whose condition is not `true`, such as `for (; it.hasNext(); )`, is reported as a warning **'for' loop may be replaced by 'while' loop** on the `for` keyword.
+
+With **Ignore 'infinite' for loops without conditions** on (the default, under **Settings › Editor › Inspections**), loops with no condition (`for (;;)`) and loops whose condition is `true` (`for (; true; )`) are not reported; turn the option off to report them too. Loops with an initializer or update (`for (int i = 0; i < n; i++)`) are left alone. JetBrains also offers an INFORMATION-level on-the-fly action for those loops that moves the initializer before the loop and the update into the body, which OpenIDEA does not implement.
+
+With the caret in the reported loop, `⌥⏎` / `Alt+Enter` offers **Replace with 'while'**. It rewrites the loop as a braced `while` loop, keeping the condition and the body: `for (; it.hasNext(); ) { use(); }` becomes `while (it.hasNext()) { use(); }`, `for (; i < n; ) i++;` becomes `while (i < n) { i++; }`, and `for (; cond; );` becomes `while (cond) {}`. When the option is off, `for (;;)` and `for (; true; )` become `while (true) { … }`. Comments in the condition, the body and between the header and a braced body are kept; the fix is not offered when a comment between the header tokens or a comment on its own line before an unbraced body would be lost.
+
+The check reads only the syntax tree and does not depend on jdtls.
+
+### Unnecessary code block
+
+Reports a block statement written directly inside a method, constructor, initializer or lambda body, or directly after a `case` or `default` label of a `switch` statement, such as `{ int x = 1; x++; }` inside a method, since its braces can be removed: `int x = 1; x++;`. Blocks that are the body of an `if`, `else`, loop, `try`, `catch`, `finally`, `synchronized`, method, constructor, initializer, lambda or `switch` rule, labeled blocks, incomplete code, and blocks that declare a variable with the same name as a declaration in the enclosing block are left alone. **Unwrap block** (Alt+Enter) replaces the block and its braces with the statements inside, keeping comments and indentation. With **Ignore branches of 'switch' statements** on, blocks directly after a `case` or `default` label are not reported. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level); the check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |

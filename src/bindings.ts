@@ -1007,7 +1007,7 @@ export const commands = {
 	debugSetVariable: (session: DebugSessionId, container: number, name: string, evaluateName: string | null, frameId: number | null, value: string) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_set_variable", { session, container, name, evaluateName, frameId, value })),
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
-	debugStart: (config: LaunchConfig) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -1047,6 +1047,7 @@ export const commands = {
 	deploySync: (steps: SyncStep[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, request })),
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
+	deployUploadRevisions: (files: RevisionFile[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload_revisions", { files, server, request })),
 	/**
 	 *  Show Diff in External Tool: starts the tool set in the global settings (never a
 	 *  project's, which a cloned repository could carry) on the two sides, on this machine
@@ -3401,7 +3402,7 @@ export const commands = {
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
 	sshSetSecret: (id: string, secret: string | null, save: boolean) => __TAURI_INVOKE<void>("ssh_set_secret", { id, secret, save }),
 	/**  Test Connection: connects with `config` as edited (not necessarily saved). */
-	sshTest: (config: SshConfiguration, secret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret })),
+	sshTest: (config: SshConfiguration, secret: string | null, proxyPassword: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret, proxyPassword })),
 	/**  Trusts the host key that failed the last connection of configuration `id`. */
 	sshTrustHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("ssh_trust_host", { id })),
 	/**  Languages Search Structurally supports (those with a bundled grammar). */
@@ -16538,7 +16539,9 @@ export type LargeCommitFile = {
 /**  What a freshly opened window should do once its frontend is up. */
 export type Launch = Launch_Serialize | Launch_Deserialize;
 
-export type LaunchConfig = {
+export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
+
+export type LaunchConfig_Deserialize = {
 	name: string,
 	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
 	adapter: string,
@@ -16548,6 +16551,31 @@ export type LaunchConfig = {
 	args: string[],
 	cwd: IpcPath | null,
 	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
+	/**
+	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
+	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
+	 *  and launches the produced executable; `"debugServer": <port>` connects to an
+	 *  adapter already listening on that local port (e.g. java-debug inside jdtls)
+	 *  instead of starting one, `"debugServer": "host:port"` to one on another machine
+	 *  (`dlv --headless`, `debugpy --listen`).
+	 */
+	extraJson: string | null,
+};
+
+export type LaunchConfig_Serialize = {
+	name: string,
+	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
+	adapter: string,
+	/**  `launch` or `attach`. */
+	request: string,
+	program: string | null,
+	args: string[],
+	cwd: IpcPath | null,
+	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
 	/**
 	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
 	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
@@ -21427,6 +21455,13 @@ export type RevisionComparison = {
 	rightLabel: string | null,
 };
 
+/**  A file as it was in a commit. */
+export type RevisionFile = {
+	path: IpcPath,
+	/**  `None`: the commit deleted the file. */
+	revision: string | null,
+};
+
 export type RewrittenCommit = {
 	head: HeadChange,
 	commit: string,
@@ -21588,6 +21623,8 @@ export type RunExtras_Deserialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -21646,6 +21683,8 @@ export type RunExtras_Serialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -23109,7 +23148,28 @@ export type SshConfiguration = {
 	saveSecret?: boolean,
 	/**  Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory. */
 	startDirectory?: string,
+	/**  The proxy the connection is made through. */
+	proxy?: SshProxy,
 };
+
+/**  The proxy of an SSH configuration. Its password is a saved password, never part of the settings. */
+export type SshProxy = {
+	kind?: SshProxyKind,
+	host?: string,
+	/**  `None`: 80 for HTTP, 1080 for SOCKS5. */
+	port?: number | null,
+	/**  Empty: no authentication. */
+	login?: string,
+};
+
+/**  The kind of proxy an SSH connection goes through. */
+export type SshProxyKind = 
+/**  A direct connection. */
+"none" | 
+/**  The `CONNECT` method of an HTTP proxy. */
+"http" | 
+/**  SOCKS5; the proxy resolves host names. */
+"socks";
 
 /**  Tools › SSH Configurations. */
 export type SshSettings = {

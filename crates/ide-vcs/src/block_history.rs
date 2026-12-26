@@ -504,7 +504,9 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
     };
     let mut in_hunk = false;
     for line in patch.lines() {
-        if let Some(path) = line.strip_prefix("+++ ") {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if !in_hunk && let Some(path) = line.strip_prefix("+++ ") {
             revision.path = unquote(path).trim_start_matches("b/").to_owned();
         } else if let Some(ranges) = line.strip_prefix("@@ ") {
             in_hunk = true;

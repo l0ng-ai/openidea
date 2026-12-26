@@ -906,6 +906,49 @@ test("keeps wrapped Mermaid flowchart labels inside their node boxes", async ({ 
   for (const overflow of boxes) expect(overflow).toBeLessThanOrEqual(1);
 });
 
+test("draws Mermaid diagrams at the chat's text size", async ({ page }) => {
+  const reply = await openReply(page, "Flow:\n\n```mermaid\nflowchart TD\n  A[Hermes] --> B[Nova Skill]\n```");
+  const svg = reply.locator("[data-mermaid-state='ok'] .mermaid-output svg");
+  await expect(svg).toBeVisible();
+  const scale = () =>
+    svg.evaluate((node) => node.getBoundingClientRect().width / (node as SVGSVGElement).viewBox.baseVal.width);
+  const text = Number.parseFloat(
+    await reply
+      .locator("p")
+      .first()
+      .evaluate((p) => getComputedStyle(p).fontSize),
+  );
+  expect(await scale()).toBeCloseTo(text / 16, 2);
+  await reply.evaluate((el) => (el as HTMLElement).style.setProperty("--agent-fs-ui", "20px"));
+  expect(await scale()).toBeCloseTo(20 / 16, 2);
+});
+
+test("measures Mermaid labels unzoomed when the drawing frame reports zoomed sizes", async ({ page }) => {
+  await page.goto("/");
+  const drawn = await page.evaluate(async () => {
+    const path = "/src/features/viewers/markdown/mermaid.ts";
+    const { renderMermaidSvg } = await import(path);
+    await renderMermaidSvg("flowchart TD\n  A --> B");
+    const frame = [...document.querySelectorAll("iframe")].find(
+      (el) => el.contentWindow && "openideaMermaid" in el.contentWindow,
+    )!;
+    frame.contentDocument!.body.style.zoom = "1.25";
+    const { svg } = await renderMermaidSvg("flowchart TD\n  A[Hermes] --> B[Nova Skill]");
+    const holder = document.createElement("div");
+    holder.innerHTML = svg;
+    return [...holder.querySelectorAll(".node")].map((node) => ({
+      box: Number(node.querySelector("rect.basic")!.getAttribute("width")),
+      label: Number(node.querySelector("foreignObject")!.getAttribute("width")),
+      text: Number.parseFloat(node.querySelector<HTMLElement>("foreignObject > div")!.style.width),
+    }));
+  });
+  expect(drawn).toHaveLength(2);
+  for (const { box, label, text } of drawn) {
+    expect(label).toBeCloseTo(text, 0);
+    expect(box).toBeCloseTo(text + 60, 0);
+  }
+});
+
 test("renders KaTeX math in mermaid labels", async ({ page }) => {
   const diagram = ["```mermaid", "flowchart LR", '  A["$$x^2 + \\frac{a}{b}$$"] --> B', "```"].join("\n");
   const reply = await openReply(page, `Diagram:\n\n${diagram}`);
