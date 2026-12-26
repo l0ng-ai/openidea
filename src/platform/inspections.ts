@@ -445,6 +445,10 @@ export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
 export const PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER = "php-traditional-array-literal";
 export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional-array-literal";
 
+/** JetBrains' "Trailing spaces in property" inspection (`features/analysis/propertiesTrailingSpaces.ts`). */
+export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
+export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1158,6 +1162,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a YAML alias (*name) whose anchor (&name) has a value that contains the alias, such as 'x: &an {y: *an}', an indented block below the anchor with 'y: *an', a sequence item '*a', a merge key '<<: *a' or an alias inside a tagged value: expanding it would never end. Aliases outside the anchored value, aliases with no matching anchor and aliases whose anchor is in another document are left alone. An alias resolves to the last anchor of the same name before it in its document. The check reads only the syntax tree. This is a syntax-only check with no quick fix.",
     defaultLevel: "error",
+  },
+  {
+    id: PROPERTIES_TRAILING_SPACES_INSPECTION,
+    suppressId: "TrailingSpacesInProperty",
+    producer: PROPERTIES_TRAILING_SPACES_PRODUCER,
+    name: "Trailing spaces in property",
+    group: "Properties files",
+    description:
+      "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
+    defaultLevel: "warning",
   },
 ];
 

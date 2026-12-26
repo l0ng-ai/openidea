@@ -43,6 +43,7 @@ import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
+import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -253,6 +254,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.yaml-recursive-alias",
       extensions: yamlRecursiveAliasExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.properties-trailing-spaces",
+      extensions: propertiesTrailingSpacesExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
