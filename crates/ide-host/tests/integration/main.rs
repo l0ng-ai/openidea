@@ -37,6 +37,7 @@ mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
+mod java_analyzer_exclusions;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
