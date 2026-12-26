@@ -189,6 +189,17 @@ function combineKinds(value: KnownValue | null, annotation: KnownValue | null): 
   return null;
 }
 
+/** Where the outermost loop that evaluates `node` again ends, within its function; or -1. */
+function enclosingLoopEnd(node: SyntaxNode): number {
+  let end = -1;
+  for (let child = node, at = node.parent; at; child = at, at = at.parent) {
+    if (at.name === "FunctionDefinition" || at.name === "ClassDefinition" || at.name === "LambdaExpression") break;
+    // The expression a `for` iterates over is evaluated once.
+    if (at.name === "WhileStatement" || (at.name === "ForStatement" && child.name === "Body")) end = at.to;
+  }
+  return end;
+}
+
 /** The known number, zero-ness or text-ness of an expression; `scope` null forbids name lookups. */
 function knownValue(node: SyntaxNode, doc: Text, scope: ScopeInfo | null): KnownValue | null {
   switch (node.name) {
@@ -229,8 +240,11 @@ function knownValue(node: SyntaxNode, doc: Text, scope: ScopeInfo | null): Known
       if (scope.external.has(name)) return null;
       const list = scope.bindings.get(name);
       if (!list) return null;
+      const loopEnd = enclosingLoopEnd(node);
       let best: Binding | null = null;
       for (const binding of list) {
+        // The loop comes back here with the value it binds further down.
+        if (binding.effect > node.from && binding.effect <= loopEnd) return null;
         if (binding.effect <= node.from && (!best || binding.effect >= best.effect)) best = binding;
       }
       return best ? best.value : null;

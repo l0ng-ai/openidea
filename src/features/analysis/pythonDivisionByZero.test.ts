@@ -22,6 +22,13 @@ const stateOf = (source: string) => completedSyntaxState(EditorState.create({ do
 const check = (source: string) => divisionByZeroFindings(stateOf(source)).map(({ from, to }) => source.slice(from, to));
 
 describe("divisionByZeroFindings", () => {
+  it("knows that a loop comes back with a later value", () => {
+    expect(check("n = 0\nfor x in xs:\n    if n:\n        print(10 / n)\n    n += 1\n")).toEqual([]);
+    expect(check("n = 0\nwhile c:\n    print(10 / n)\n    n = 3\n")).toEqual([]);
+    expect(check("n = 0\nwhile c:\n    for x in xs:\n        print(10 / n)\n    n = 3\n")).toEqual([]);
+    expect(check("n = 0\nfor x in xs:\n    print(10 / n)\nn = 3\n")).toEqual(["10 / n"]);
+  });
+
   it.each([
     ["division", "1 / 0", ["1 / 0"]],
     ["floor division", "1 // 0", ["1 // 0"]],
