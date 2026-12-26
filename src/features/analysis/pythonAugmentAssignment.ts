@@ -120,7 +120,8 @@ function findingForAssignment(node: SyntaxNode, doc: Text): AugmentAssignmentFin
   } else {
     if (!COMMUTATIVE.has(operator)) return null;
     if (right!.name !== "VariableName" || doc.sliceString(right!.from, right!.to) !== target) return null;
-    if (!isLiteral(left!)) return null;
+    // `"a" + x` joins in this order only, so swapping needs a number.
+    if (left!.name !== "Number" && left!.name !== "Boolean") return null;
     other = left!;
   }
   return {

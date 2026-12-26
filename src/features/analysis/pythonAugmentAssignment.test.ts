@@ -53,7 +53,6 @@ describe("augmented assignment", () => {
     ["left shift", "x = x << 1", "x = x << 1 -> x <<= 1"],
     ["right shift", "x = x >> 1", "x = x >> 1 -> x >>= 1"],
     ["a number on the left", "x = 1 + x", "x = 1 + x -> x += 1"],
-    ["a string on the left", 'x = "a" + x', 'x = "a" + x -> x += "a"'],
     ["multiplication with the target on the right", "x = 2 * x", "x = 2 * x -> x *= 2"],
     ["bitwise or with the target on the right", "x = 1 | x", "x = 1 | x -> x |= 1"],
     ["bitwise and with the target on the right", "x = 1 & x", "x = 1 & x -> x &= 1"],
@@ -105,6 +104,8 @@ describe("augmented assignment", () => {
     ["the target on the right of right shift", "x = 1 >> x"],
     ["the target on the right of xor", "x = 1 ^ x"],
     ["matrix multiplication", "x = x @ 1"],
+    ["a string on the left", 'x = "a" + x'],
+    ["bytes on the left", 'x = b"a" + x'],
     ["another variable", "x = x + y"],
     ["the target on the right and another name on the left", "x = y + x"],
     ["the same name on both sides", "x = x + x"],
@@ -224,12 +225,12 @@ describe("the inspection in the editor", () => {
 
   it("rewrites an assignment whose target stands on the right", async () => {
     enable();
-    const view = mount('x = "a" + x\n');
+    const view = mount("x = 1 + x\n");
     await reported();
-    const [fix] = contributedQuickFixes(view, 0, 11);
+    const [fix] = contributedQuickFixes(view, 0, 9);
     expect(fix).toBeDefined();
     await fix!.run();
-    expect(view.state.doc.toString()).toBe('x += "a"\n');
+    expect(view.state.doc.toString()).toBe("x += 1\n");
   });
 
   it("is off by default, turns on with the profile and follows its severity", async () => {
