@@ -41,6 +41,7 @@ import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
+import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
 import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
@@ -132,6 +133,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
+    ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),

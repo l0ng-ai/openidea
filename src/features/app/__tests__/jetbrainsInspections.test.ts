@@ -491,3 +491,20 @@ it("carries the trailing spaces in property inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the for loop replaceable by while inspection and its option over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="ForLoopReplaceableByWhile" enabled="true" level="WARNING" enabled_by_default="true">' +
+    '<option name="m_ignoreLoopsWithoutConditions" value="false" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-for-loop-replaceable-by-while": {
+      enabled: true,
+      severity: "warning",
+      options: { m_ignoreLoopsWithoutConditions: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});

@@ -250,6 +250,10 @@ export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
 
+/** IDEA's `ForLoopReplaceableByWhile` inspection (`editor/lsp/semantic/java/forLoopReplaceableByWhile.ts`). */
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER = "java-for-loop-replaceable-by-while";
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-loop-replaceable-by-while";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -601,6 +605,23 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a labeled 'break' statement whose label names the innermost loop or 'switch' that directly wraps it, since the break already leaves it without the label. Labels needed to leave an outer loop, switch or block, and breaks inside lambdas or classes, are left alone. Alt+Enter offers 'Remove label' to write 'break;'. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
+    suppressId: "ForLoopReplaceableByWhile",
+    producer: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER,
+    name: "'for' loop may be replaced by 'while' loop",
+    group: "Java",
+    description:
+      "Reports 'for' loops that have no initializer and no update and whose condition is not 'true', such as 'for (; it.hasNext(); )'. The option Ignore 'infinite' for loops without conditions (on by default) leaves loops without a condition ('for (;;)') and loops whose condition is 'true' ('for (; true; )') alone; with the option off they are reported too. The quick fix Replace with 'while' rewrites the loop as a braced 'while' loop, keeping the condition and the body: 'for (; cond; ) body' becomes 'while (cond) { body }' and an empty body becomes '{}'. Loops with an initializer or update are left alone (JetBrains also registers an INFORMATION-level on-the-fly action for them, moving the initializer before the loop and the update into the body, which is not implemented). The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [
+      {
+        key: "m_ignoreLoopsWithoutConditions",
+        label: "Ignore 'infinite' for loops without conditions",
+        default: true,
+      },
+    ],
   },
   {
     id: "builtin:phpstan",
