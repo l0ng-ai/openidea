@@ -12,15 +12,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import {
-  editorsFor,
-  lineMarks,
-  mirroredChange,
-  remoteChange,
-  useEditorRegistry,
-  type EditorDocContext,
-  type LineMarkStore,
-} from "@/editor/api";
+import { lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
 import { followClosedFiles } from "@/editor/core/markedFiles";
 import { sameLineMark, type LineMark } from "@/platform/lineMark";
 import {
@@ -57,7 +49,6 @@ import {
   type SpecialMark,
 } from "../breakpoints/special";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
-import { mapInlineWatches } from "../inlineWatches";
 import { sessionsRunning, useDebug } from "../state";
 import { openBreakpointPopover } from "../ui/popoverStore";
 import styles from "./editor.module.css";
@@ -195,15 +186,6 @@ export function followClosedBreakpoints(): () => void {
   return () => disposers.forEach((dispose) => dispose());
 }
 
-/** For backend patches applied to every pane: the one editor of `path` that moves the stored inline watches. */
-function isWriter(view: EditorView, path: string): boolean {
-  const editors = editorsFor(path);
-  if (editors.length <= 1) return true;
-  const active = useEditorRegistry.getState().active;
-  const writer = editors.find((e) => e === active) ?? editors[0];
-  return writer?.view === view;
-}
-
 function lineAtEvent(view: EditorView, e: MouseEvent): number | null {
   const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
   if (!block) return null;
@@ -320,13 +302,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
       }
 
       update(u: ViewUpdate) {
-        if (!u.docChanged) return;
-        this.scheduleRebuild();
-        // Split panes mirror one document: only the originating view moves the stored inline watches.
-        const mirrored = u.transactions.some((tr) => tr.annotation(mirroredChange));
-        const remote = u.transactions.some((tr) => tr.annotation(remoteChange));
-        if (!mirrored && (!remote || isWriter(u.view, path)))
-          mapInlineWatches(path, u.startState.doc, u.changes, u.state.doc);
+        if (u.docChanged) this.scheduleRebuild();
       }
 
       /** Hovering a breakpoint the debugger couldn't bind shows the debugger's reason. */
