@@ -20,6 +20,15 @@ pub enum PickerAction {
     Finish { keys: Option<Vec<String>> },
 }
 
+/// Settings can only approve the replacement it displayed, in the scope that owns it.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginProgram {
+    Ready { path: ide_core::IpcPath },
+    Unavailable { path: ide_core::IpcPath },
+    Changed { path: ide_core::IpcPath, revision: String },
+}
+
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

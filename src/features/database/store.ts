@@ -1555,15 +1555,30 @@ export async function revealInTree(
   const match =
     tables?.status === "ok" ? tables.value.find((t) => (duck ? eq(t.name, table) : t.name === table)) : undefined;
   if (match) table = match.name;
+  // A partition sits in the `partitions` group of its parent, which may be a partition itself.
+  const ancestors: string[] = [];
+  if (tables?.status === "ok")
+    for (let at = match; at?.parent && ancestors.length < tables.value.length;) {
+      const parent = tables.value.find((t) => t.kind === "table" && `${schema}.${t.name}` === at!.parent);
+      if (parent) ancestors.unshift(parent.name);
+      at = parent;
+    }
   if (column && !loaded(useDatabase.getState().details[detailsKey(id, schema, table, catalog)]))
     await loadDetails(id, schema, table, catalog);
   if (!current()) return;
   kind ??= match?.kind ?? "table";
   const schemaNode = schemaNodeKey(id, schema, catalog);
   const folder = `${schemaNode}/${tableFolder(kind)}`;
-  const tableKey = `${folder}/${treeIdentifier(table, catalog)}`;
+  const parents: string[] = [];
+  let within = folder;
+  for (const name of ancestors) {
+    const parentKey = `${within}/${treeIdentifier(name, catalog)}`;
+    within = `${parentKey}/partitions`;
+    parents.push(parentKey, within);
+  }
+  const tableKey = `${within}/${treeIdentifier(table, catalog)}`;
   selectInTree(
-    [sourceId, ...databaseNode, schemaNode, folder, ...(column ? [tableKey, `${tableKey}/columns`] : [])],
+    [sourceId, ...databaseNode, schemaNode, folder, ...parents, ...(column ? [tableKey, `${tableKey}/columns`] : [])],
     column ? `${tableKey}/columns/${treeIdentifier(column, catalog)}` : tableKey,
   );
 }

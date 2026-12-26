@@ -2,6 +2,7 @@
 //! feature that works on that host (deployment, run targets, data sources).
 
 use crate::askpass::AuthPrompt;
+use crate::proxy::Proxy;
 use crate::secrets::{LegacyPasswordAction, SecretFile};
 use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
 use crate::target::{SshFiles, SshTarget, known_address, split_address};
@@ -11,14 +12,15 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub struct SshManager {
     files: SshFiles,
     saved: Arc<SecretFile>,
     startup_migration: std::sync::Once,
     /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
-    /// files' passphrases by [`key_passphrase_id`].
-    entered: Mutex<HashMap<String, String>>,
+    /// files' passphrases by [`key_passphrase_id`]. Wiped from memory when removed or replaced.
+    entered: Mutex<HashMap<String, Zeroizing<String>>>,
     /// Asks for credentials while connecting (the desktop app's dialog).
     prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
@@ -90,12 +92,7 @@ impl SshManager {
         let old = std::mem::replace(&mut *self.configs.write(), configs.clone());
         for o in old {
             match configs.iter().find(|c| c.id == o.id) {
-                Some(n)
-                    if n.host == o.host
-                        && n.port == o.port
-                        && n.user == o.user
-                        && n.auth == o.auth
-                        && n.key_file == o.key_file => {}
+                Some(n) if SshTarget::from(n) == SshTarget::from(&o) => {}
                 Some(_) => {
                     self.retire(&o.id);
                 }
@@ -103,6 +100,9 @@ impl SshManager {
                     self.retire(&o.id);
                     self.entered.lock().remove(&o.id);
                     self.saved.delete(&o.id);
+                    let proxy = proxy_password_id(&o.id);
+                    self.entered.lock().remove(&proxy);
+                    self.saved.delete(&proxy);
                 }
             }
         }
@@ -213,7 +213,7 @@ impl SshManager {
     pub fn set_secret(&self, id: &str, secret: Option<String>, save: bool) -> IdeResult<()> {
         match &secret {
             Some(s) => {
-                self.entered.lock().insert(id.to_owned(), s.clone());
+                self.entered.lock().insert(id.to_owned(), Zeroizing::new(s.clone()));
             }
             None => {
                 self.entered.lock().remove(id);
@@ -239,7 +239,7 @@ impl SshManager {
 
     /// A password entered this session or saved under `key` (not an SSH configuration's).
     pub fn password(&self, key: &str) -> Option<String> {
-        self.entered.lock().get(key).cloned().or_else(|| self.saved.get(key))
+        self.entered.lock().get(key).map(|s| s.to_string()).or_else(|| self.saved.get(key))
     }
 
     /// Whether a password is saved under `key` (not one only entered this session).
@@ -250,14 +250,14 @@ impl SshManager {
     /// The known password / passphrase of configuration `id`.
     pub fn secret(&self, config: &SshConfiguration) -> Option<String> {
         if let Some(s) = self.entered.lock().get(&config.id) {
-            return Some(s.clone());
+            return Some(s.to_string());
         }
         config.save_secret.then(|| self.saved.get(&config.id)).flatten()
     }
 
     async fn secret_async(&self, config: &SshConfiguration) -> Option<String> {
         if let Some(s) = self.entered.lock().get(&config.id) {
-            return Some(s.clone());
+            return Some(s.to_string());
         }
         if !config.save_secret {
             return None;
@@ -282,7 +282,7 @@ impl SshManager {
             let epoch = self.epoch(id);
             let config = self.config(id)?;
             let secret = self.secret_async(&config).await;
-            let session = match self.connect(id, &SshTarget::from(&config), secret.as_deref()).await {
+            let session = match self.connect_config(&config, secret.as_deref(), None).await {
                 Ok(session) => Arc::new(session),
                 Err(_) if self.epoch(id) != epoch => continue,
                 Err(e) => return Err(e),
@@ -327,6 +327,58 @@ impl SshManager {
         }
     }
 
+    /// Connects with `config`, looking up its proxy's password (else asking for it).
+    async fn connect_config(
+        &self,
+        config: &SshConfiguration,
+        secret: Option<&str>,
+        proxy_password: Option<String>,
+    ) -> IdeResult<Session> {
+        let mut target = SshTarget::from(config);
+        let password_id = proxy_password_id(&config.id);
+        if let Some(proxy) = target.proxy.as_mut().filter(|p| !p.login.is_empty()) {
+            proxy.password = match proxy_password {
+                Some(password) => Some(password),
+                None => match self.proxy_password(&password_id).await {
+                    Some(password) => Some(password),
+                    None => self.ask_proxy_password(&password_id, proxy).await?,
+                },
+            };
+        }
+        let session = self.connect(&config.id, &target, secret).await;
+        if session.as_ref().is_err_and(|e| target.proxy.as_ref().is_some_and(|p| p.is_login_refused(e))) {
+            // Asked for again on the next connection.
+            self.entered.lock().remove(&password_id);
+        }
+        session
+    }
+
+    /// `None` when nobody can be asked.
+    async fn ask_proxy_password(&self, id: &str, proxy: &Proxy) -> IdeResult<Option<String>> {
+        let Some(prompt) = self.prompt.read().clone() else { return Ok(None) };
+        let answer = prompt(format!("Password for proxy {}:", proxy.label()), true).await;
+        let (password, save) = answer.ok_or_else(IdeError::cancelled)?;
+        self.entered.lock().insert(id.to_owned(), Zeroizing::new(password.clone()));
+        if save {
+            let (saved, id, password) = (self.saved.clone(), id.to_owned(), password.clone());
+            let result = tokio::task::spawn_blocking(move || saved.set(&id, &password)).await;
+            if let Ok(Err(e)) = result {
+                tracing::warn!("SSH proxy password kept for this session only: {}", e.message);
+            }
+        }
+        Ok(Some(password))
+    }
+
+    /// The password entered this session, else the saved one.
+    async fn proxy_password(&self, id: &str) -> Option<String> {
+        if let Some(s) = self.entered.lock().get(id) {
+            return Some(s.to_string());
+        }
+        // Off the async threads: the OS store may wait for the user.
+        let (saved, id) = (self.saved.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || saved.get(&id)).await.ok().flatten()
+    }
+
     /// A private session to `target`; an unknown host key is kept under `key`
     /// for [`SshManager::trust_host`].
     pub async fn connect(&self, key: &str, target: &SshTarget, secret: Option<&str>) -> IdeResult<Session> {
@@ -342,12 +394,17 @@ impl SshManager {
     }
 
     /// Connects with `config` as given (not necessarily saved) and describes the host.
-    pub async fn test(&self, config: &SshConfiguration, secret: Option<String>) -> IdeResult<String> {
+    pub async fn test(
+        &self,
+        config: &SshConfiguration,
+        secret: Option<String>,
+        proxy_password: Option<String>,
+    ) -> IdeResult<String> {
         let secret = match secret {
             Some(s) => Some(s),
             None => self.secret_async(config).await,
         };
-        let session = self.connect(&config.id, &SshTarget::from(config), secret.as_deref()).await?;
+        let session = self.connect_config(config, secret.as_deref(), proxy_password).await?;
         let out = session.exec("uname -srm 2>/dev/null || ver", None).await?;
         let os = out.stdout_str().trim().to_owned();
         Ok(if os.is_empty() {
@@ -396,6 +453,11 @@ impl SshManager {
     }
 }
 
+/// Where the password of configuration `id`'s proxy is kept, beside the configurations' secrets.
+fn proxy_password_id(id: &str) -> String {
+    format!("ssh-proxy:{id}")
+}
+
 /// Where the passphrase of identity file `key` is kept, beside the configurations' secrets.
 fn key_passphrase_id(key: &Path) -> String {
     format!("ssh-key:{}", key.display())
@@ -404,7 +466,7 @@ fn key_passphrase_id(key: &Path) -> String {
 impl KeyPassphrases for SshManager {
     fn known(&self, key: &Path) -> Vec<String> {
         let id = key_passphrase_id(key);
-        let entered = self.entered.lock().get(&id).cloned();
+        let entered = self.entered.lock().get(&id).map(|s| s.to_string());
         entered.into_iter().chain(self.saved.get(&id)).collect()
     }
 
@@ -427,7 +489,7 @@ impl KeyPassphrases for SshManager {
 
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
         let id = key_passphrase_id(key);
-        self.entered.lock().insert(id.clone(), passphrase.to_owned());
+        self.entered.lock().insert(id.clone(), Zeroizing::new(passphrase.to_owned()));
         if save && let Err(e) = self.saved.set(&id, passphrase) {
             tracing::warn!("SSH key passphrase kept for this session only: {}", e.message);
         }
@@ -508,6 +570,7 @@ mod tests {
             key_file: String::new(),
             save_secret: true,
             start_directory: String::new(),
+            ..Default::default()
         };
 
         let worker_id = std::thread::current().id();
@@ -678,5 +741,17 @@ mod tests {
         let restarted = SshManager::new(dir.path().join("ssh-passwords.json"));
         assert_eq!(restarted.known(&other), ["saved"]);
         assert!(restarted.known(&key).is_empty(), "a passphrase not remembered lasts for the session");
+    }
+
+    #[test]
+    fn removing_a_session_secret_stops_returning_it() {
+        crate::secrets::testing::use_memory_store();
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.set_secret("ssh-1", Some("pw".to_owned()), false).unwrap();
+        assert_eq!(manager.password("ssh-1"), Some("pw".to_owned()));
+
+        manager.set_secret("ssh-1", None, false).unwrap();
+        assert_eq!(manager.password("ssh-1"), None, "a removed session secret must not survive");
     }
 }

@@ -59,8 +59,10 @@ pub mod navigation;
 mod net_requests;
 mod network_inbox;
 mod pending_updates;
+mod plugin_apis;
 mod points;
 mod problems_changed;
+mod programs;
 mod project_generators;
 mod project_structure;
 mod project_view;
@@ -522,6 +524,8 @@ pub struct PluginHost {
     default_market_url: RwLock<Option<String>>,
     /// Tools › Download sources: where plugin packages are fetched from first.
     downloads: RwLock<ide_core::settings::ToolDownloadSettings>,
+    /// Permissions to ask for since plugins that expose APIs came or changed.
+    api_questions: Mutex<plugin_apis::Questions>,
     /// Updates not confirmed yet (the new version hasn't started once): what
     /// to roll back to.
     updates: Mutex<HashMap<String, PendingUpdate>>,
@@ -646,6 +650,7 @@ impl PluginHost {
             default_market_url: RwLock::new(None),
             downloads: RwLock::new(Default::default()),
             updates: Mutex::default(),
+            api_questions: Mutex::default(),
             remote_projects: Mutex::default(),
             tracked_projects: Mutex::default(),
             project_policy: RwLock::new(Arc::new(|_| false)),
@@ -1418,6 +1423,17 @@ impl PluginHost {
 
     /// Validates a package for the install page: nothing is copied or run.
     pub fn preview_install(&self, src: &Path) -> IdeResult<InstallPreview> {
+        self.preview_install_with(src, &[])
+    }
+
+    /// [`Self::preview_install`] for a package installed together with those in `with`: the
+    /// APIs it calls may be theirs.
+    pub fn preview_install_with(&self, src: &Path, with: &[&Path]) -> IdeResult<InstallPreview> {
+        let with: Vec<Package> = with
+            .iter()
+            .filter(|dir| **dir != src)
+            .map(|dir| Ok(Package::new(Manifest::load(dir).map_err(IdeError::invalid)?, dir.to_path_buf())))
+            .collect::<IdeResult<_>>()?;
         let _preview = self.unpacked_packages.lock().get(src).cloned();
         let (pkg, set) = self.validate_package(src)?;
         if let Some(problem) = self.signature_problem(src) {
@@ -1431,13 +1447,8 @@ impl PluginHost {
             .as_ref()
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
-        let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<_> = m
-            .capabilities_with_contributions(&set.capabilities)
-            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
-            .collect();
-        annotate_java_agent_vm_options(&mut capabilities, m);
-        explain_capabilities(&mut capabilities, &pkg);
+        let links = self.api_links(m, &with);
+        let mut capabilities = self.capabilities_of(&pkg, &set.capabilities, &links, grant.as_ref());
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
         let signer_changed = self.signer_changed(&m.id, src);
         let answered = |c: &CapabilityInfo| {
@@ -1539,7 +1550,8 @@ impl PluginHost {
             }
         };
         // Consent covers what the install page showed.
-        let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities);
+        let links = self.api_links(&pkg.manifest, &[]);
+        let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities, &links);
         let dir = install::active_dir(&root).ok_or_else(|| IdeError::internal("the installed version is missing"))?;
         if !same_dir {
             let mut updates = self.updates.lock();
@@ -1669,7 +1681,8 @@ impl PluginHost {
         }
         let hash = self.package_hash_of(&plugin);
         let extra = plugin.meta.lock().declared_extra.clone();
-        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &extra);
+        let links = self.api_links(plugin.manifest(), &[]);
+        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &extra, &links);
         self.record_consent(&request, consent, agent_jar_grant(plugin.manifest(), plugin.dir()));
         self.stop(&plugin);
         if self.should_start_in_host(&plugin) {
@@ -1796,16 +1809,21 @@ impl PluginHost {
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
         let cap: Capability = capability.parse().map_err(IdeError::invalid)?;
+        let link = self.api_links(plugin.manifest(), &[]).into_iter().find(|link| link.capability() == cap);
         {
             let mut ledger = self.ledger.lock();
             let subject = plugin.subject();
-            if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
+            if link.is_none() && !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap)
+            {
                 return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
             }
             if ledger.get(&subject).is_none() {
                 return Err(IdeError::invalid(format!("plugin {id:?} has not been confirmed yet")));
             }
             ledger.set(&subject, &cap, granted);
+            if granted && let Some(link) = link {
+                ledger.set_api_terms(&subject, &link.id, link.terms);
+            }
             if !granted {
                 // A session-only approval of a setting-derived host goes with its grant.
                 self.shared.session_setting_hosts.lock().get_mut(id).map(|hosts| hosts.remove(&cap.to_string()));
@@ -1866,9 +1884,7 @@ impl PluginHost {
         let Capability::Process(program) = &cap else {
             return Err(IdeError::invalid("expected a process capability"));
         };
-        if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
-            return Err(IdeError::invalid("undeclared process capability"));
-        }
+        plugin.check_program_declared(&cap)?;
         let binary = if let Some(path) = path {
             Some(ledger::approve_program(path).map_err(IdeError::invalid)?)
         } else if root.is_none() {
@@ -3173,6 +3189,7 @@ impl PluginHost {
 
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
+        self.ask_about_apis();
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
@@ -4013,7 +4030,8 @@ impl PluginHost {
             }
         };
         let hash = self.package_hash_of(plugin);
-        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities);
+        let links = self.api_links(plugin.manifest(), &[]);
+        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities, &links);
         let (decision, ledger_changed) = {
             let mut ledger = self.ledger.lock();
             let (d, changed) = ledger.decide_with_change(&request);
@@ -4026,6 +4044,9 @@ impl PluginHost {
             }
             (d, changed)
         };
+        if !batch {
+            self.note_unanswered_apis(plugin, &links);
+        }
         {
             let mut meta = plugin.meta.lock();
             meta.warnings = set.warnings.clone();
@@ -4050,15 +4071,7 @@ impl PluginHost {
         // the setting holds it: `net:setting:server` acts as `net:<host>`, so
         // the request path keeps its rules (`net_capability` / `covers`).
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-        for (cap, approved, _pending) in api.net_setting_hosts(&plugin.subject()) {
-            if let Some(host) = approved {
-                match cap {
-                    Capability::NetSetting { http: false, key: _ } => granted.push(Capability::Net(host)),
-                    Capability::NetSetting { http: true, key: _ } => granted.push(Capability::NetHttp(host)),
-                    _ => {}
-                }
-            }
-        }
+        granted.extend(api.approved_setting_hosts(&plugin.subject()).into_iter().map(|(_, host)| host));
         if plugin.manifest().wasm.is_none() {
             self.confirm_install(plugin);
         }
@@ -4512,7 +4525,7 @@ impl PluginHost {
         }
         let manifests: Vec<Manifest> = installed.iter().filter_map(|d| Manifest::load(d).ok()).collect();
         let requests: Vec<Request<'_>> =
-            manifests.iter().map(|m| request_for(&Subject::Installed(m.id.clone()), m, "", &[])).collect();
+            manifests.iter().map(|m| request_for(&Subject::Installed(m.id.clone()), m, "", &[], &[])).collect();
         ledger.migrate(&requests);
         self.save_ledger(&ledger);
     }
@@ -4608,13 +4621,7 @@ impl PluginHost {
         } else {
             (raw_status, raw_error)
         };
-        let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<_> = m
-            .capabilities_with_contributions(&declared_extra)
-            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
-            .collect();
-        annotate_java_agent_vm_options(&mut capabilities, m);
-        explain_capabilities(&mut capabilities, &p.pkg);
+        let capabilities = self.capabilities_of(&p.pkg, &declared_extra, &self.api_links(m, &[]), grant.as_ref());
         // Hosts remembered through `net:ask` are grants of their own: listed
         // separately so the user can revoke them one by one.
         let net_hosts = grant
@@ -4756,7 +4763,14 @@ fn annotate_java_agent_vm_options(capabilities: &mut [CapabilityInfo], manifest:
     }
 }
 
-fn request_for<'a>(subject: &Subject, m: &'a Manifest, hash: &'a str, declared: &[Capability]) -> Request<'a> {
+fn request_for<'a>(
+    subject: &Subject,
+    m: &'a Manifest,
+    hash: &'a str,
+    declared: &[Capability],
+    links: &[plugin_apis::ApiLink],
+) -> Request<'a> {
+    let mut required = m.capabilities.required.clone();
     let mut optional = m.capabilities.optional.clone();
     // What declarations need (a language server's `process:`) is optional:
     // refusing it keeps the rest of the plugin working.
@@ -4765,13 +4779,17 @@ fn request_for<'a>(subject: &Subject, m: &'a Manifest, hash: &'a str, declared: 
             optional.push(cap.clone());
         }
     }
+    for link in links {
+        if link.optional { &mut optional } else { &mut required }.push(link.capability());
+    }
     Request {
         subject: subject.clone(),
         plugin_id: &m.id,
         version: &m.version,
         package_hash: hash,
-        required: m.capabilities.required.clone(),
+        required,
         optional,
+        apis: plugin_apis::terms(links),
     }
 }
 
@@ -5483,6 +5501,8 @@ mod tests {
         let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), limits).unwrap();
         host.install_from_dir(&pkg, &Consent::all()).unwrap();
         let (actor, _) = host.ensure_active(&host.get("misbehave").unwrap(), None).unwrap();
+        // The activation is still in the queue; a call behind it would be skipped, not run too long.
+        actor.call(None, |_| Ok(())).unwrap();
 
         let doc = |text: &str| ProviderDocument {
             path: tmp.path().join("a.yaml"),

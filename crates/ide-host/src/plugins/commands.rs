@@ -3,7 +3,7 @@
 use super::devices::{Device, DeviceProvider};
 use super::{
     ClipboardAnswer, CommandAnswer, CommitAnswer, DecorationSet, EventKind, PluginContextKey, PluginEditor, PluginHost,
-    PluginInfo, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
+    PluginInfo, PluginProgram, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
 };
 use crate::Host;
 use crate::ops::blocking;
@@ -346,7 +346,7 @@ pub async fn plugin_choose_program(
     blocking(move || plugins.choose_program(&plugin_id, &capability, root.as_deref(), path.as_deref())).await
 }
 
-/// The currently approved executable in the selected scope, after revalidating its pin.
+/// Inspect an executable for Settings without authorizing its use.
 #[command(trust = outside_restricted)]
 pub async fn plugin_program(
     host: &Host,
@@ -355,10 +355,26 @@ pub async fn plugin_program(
     plugin_id: String,
     program: String,
     scope: SettingsScope,
-) -> IdeResult<ide_core::IpcPath> {
+) -> IdeResult<Option<PluginProgram>> {
     let plugins = plugins.clone();
     let root = scope_root(host, window, scope)?;
-    blocking(move || plugins.program_for_project(&plugin_id, &program, root.as_deref()).map(Into::into)).await
+    blocking(move || plugins.inspect_program(&plugin_id, &program, root.as_deref())).await
+}
+
+/// Accept only the same replacement shown by plugin_program on the execution host.
+#[command(trust = outside_restricted)]
+pub async fn plugin_reapprove_program(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    program: String,
+    scope: SettingsScope,
+    revision: String,
+) -> IdeResult<()> {
+    let plugins = plugins.clone();
+    let root = scope_root(host, window, scope)?;
+    blocking(move || plugins.reapprove_program(&plugin_id, &program, root.as_deref(), &revision)).await
 }
 
 /// Project-scoped decoration snapshots; the window filters to its current root.
@@ -655,6 +671,7 @@ ide_command::domain!(
     plugin_prepare_debug_run,
     plugin_project_view_modify,
     plugin_program,
+    plugin_reapprove_program,
     plugin_run_anything_run,
     plugin_run_anything_suggest,
     plugin_run_command,

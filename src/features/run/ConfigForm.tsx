@@ -14,6 +14,7 @@ import { commands, isTauri, type BuildPolicy, type ComposeOverride, type RunConf
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { usePlatform } from "@/platform/platformInfo";
 import { choosePath, choosePaths as chooseHostPaths } from "@/platform/choosePath";
 import { txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import {
@@ -125,7 +126,8 @@ export type OptionId =
   | "focusToolWindow"
   | "isTest"
   | "watch"
-  | "emulateTerminal";
+  | "emulateTerminal"
+  | "elevated";
 
 const VALUE_OPTIONS: ReadonlySet<OptionId> = new Set([
   "stdinFile",
@@ -149,10 +151,15 @@ const OPTION_LABELS: Record<OptionId, string> = {
   isTest: "Show results in the test runner",
   watch: "Watch for changes",
   emulateTerminal: "Emulate terminal in output console",
+  elevated: "Run with elevated privileges",
 };
 
 const OPTION_GROUPS: ReadonlyArray<{ label: string; options: OptionId[]; process: boolean }> = [
-  { label: "Operating System", options: ["allowParallel", "stdinFile", "envFiles", "emulateTerminal"], process: true },
+  {
+    label: "Operating System",
+    options: ["allowParallel", "stdinFile", "envFiles", "emulateTerminal", "elevated"],
+    process: true,
+  },
   { label: "Logs", options: ["outputFile", "showOnStdout", "showOnStderr"], process: true },
   { label: "Test", options: ["isTest", "watch"], process: true },
   {
@@ -191,6 +198,8 @@ export function optionSet(config: RunConfig, id: OptionId, openByDefault: boolea
       return !!config.watch;
     case "emulateTerminal":
       return !!config.emulateTerminal;
+    case "elevated":
+      return !!config.elevated;
   }
 }
 
@@ -222,7 +231,9 @@ export function optionPatch(id: OptionId, on: boolean): Partial<RunConfig> {
     case "watch":
       return { watch: on };
     case "emulateTerminal":
-      return { emulateTerminal: on };
+      return on ? { emulateTerminal: true, elevated: false } : { emulateTerminal: false };
+    case "elevated":
+      return on ? { elevated: true, emulateTerminal: false } : { elevated: false };
   }
 }
 
@@ -436,9 +447,12 @@ export function ConfigForm({
 
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
+  const onWindows = usePlatform((s) => s.os === "windows");
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
-    (id === "emulateTerminal" && isShown("stdinFile")) || (id === "stdinFile" && !!config.emulateTerminal);
+    (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
+    (id === "stdinFile" && !!config.emulateTerminal) ||
+    (id === "elevated" && !!config.emulateTerminal);
   const menuItems: MenuItem[] = OPTION_GROUPS.filter((g) => !noProcess || !g.process).flatMap((g): MenuItem[] => [
     { kind: "header", label: g.label },
     ...g.options
@@ -448,7 +462,8 @@ export function ConfigForm({
           (id !== "beforeLaunch" || !type?.ownsBeforeLaunch) &&
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
-          (id !== "watch" || watchApplies),
+          (id !== "watch" || watchApplies) &&
+          (id !== "elevated" || onWindows || !!config.elevated),
       )
       .map((id): MenuItem => ({
         label: OPTION_LABELS[id],
@@ -485,6 +500,7 @@ export function ConfigForm({
     [
       "allowParallel",
       "emulateTerminal",
+      "elevated",
       "showOnStdout",
       "showOnStderr",
       "openToolWindow",
@@ -898,24 +914,57 @@ function TypeField({
   onChange: (value: string) => void;
 }) {
   const root = useProject((s) => s.project?.root ?? null);
+  // Settings that detection depends on (interpreters, hidden ones, project interpreter).
+  const reloadSettings = useProject((s) => (field.probeOptions ? s.settings : null));
   const listId = `run-field-${field.key}`;
-  const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
+  const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }> | null>(null);
+  const [probed, setProbed] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
   // A select that stands for other params shows the value worked out from them.
   const shown = field.control === "select" && field.value ? field.value(params) : value;
+  const probes = !!field.probeOptions;
   useEffect(() => {
+    if (!field.loadOptions || probes) return;
     let live = true;
     void field
-      .loadOptions?.(shown)
+      .loadOptions(shown)
       .then((options) => live && setLoaded(options))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [field, shown]);
+  }, [field, shown, probes]);
+  useEffect(() => {
+    if (!field.loadOptions || !probes) return;
+    let live = true;
+    void field
+      .loadOptions("")
+      .then((options) => live && setLoaded(options))
+      .catch(() => live && setLoaded([]));
+    return () => {
+      live = false;
+    };
+  }, [field, probes, root, reloadSettings]);
+  useEffect(() => {
+    if (!field.probeOptions || loaded === null) return;
+    let live = true;
+    void field
+      .probeOptions(shown, loaded)
+      .then((options) => live && setProbed(options))
+      .catch(() => live && setProbed([]));
+    return () => {
+      live = false;
+    };
+  }, [field, shown, loaded]);
   if (field.control === "output") return <OutputField label={field.label} text={field.value?.(params) ?? ""} />;
   if (field.control === "select") {
+    const detected = [...(loaded ?? []), ...probed];
     // Loaded options are detected data (JDKs, build modules), not catalog text.
-    const options: SelectOption[] = [...(field.options ?? []), ...loaded.map((o) => ({ ...o, verbatim: true }))];
+    const options: SelectOption[] = [
+      ...(field.options ?? []),
+      ...detected
+        .filter((o, i) => detected.findIndex((x) => x.value === o.value) === i)
+        .map((o) => ({ ...o, verbatim: true })),
+    ];
     if (shown && !options.some((o) => o.value === shown)) options.push({ value: shown, label: shown, verbatim: true });
     return (
       <Select

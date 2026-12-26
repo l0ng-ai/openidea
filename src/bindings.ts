@@ -680,7 +680,8 @@ export const commands = {
 	 *  Build › Build Project / Rebuild Project / Build Module (`file`: a file or folder of the
 	 *  module) / Build Artifacts, streaming the console and messages on `on_event`; cancellable
 	 *  with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
-	 *  are cleared first; the new messages are published as `build` diagnostics.
+	 *  and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
+	 *  out as unchanged; the new messages are published as `build` diagnostics.
 	 */
 	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, request, clear, onEvent })),
 	/**
@@ -1007,7 +1008,7 @@ export const commands = {
 	debugSetVariable: (session: DebugSessionId, container: number, name: string, evaluateName: string | null, frameId: number | null, value: string) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_set_variable", { session, container, name, evaluateName, frameId, value })),
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
-	debugStart: (config: LaunchConfig) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -1047,6 +1048,7 @@ export const commands = {
 	deploySync: (steps: SyncStep[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, request })),
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
+	deployUploadRevisions: (files: RevisionFile[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload_revisions", { files, server, request })),
 	/**
 	 *  Show Diff in External Tool: starts the tool set in the global settings (never a
 	 *  project's, which a cloned repository could carry) on the two sides, on this machine
@@ -1425,10 +1427,10 @@ export const commands = {
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
 	/**
-	 *  The `.toml` of a version catalog the build imports as `group:artifact:version`, once a
-	 *  build has downloaded it.
+	 *  The `.toml` of a version catalog the build in `build_dir` imports as `group:artifact:version`,
+	 *  once a build has downloaded it.
 	 */
-	gradlePublishedCatalog: (coordinates: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates })),
+	gradlePublishedCatalog: (coordinates: string, buildDir: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates, buildDir })),
 	gradleUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_unlink_projects", { paths })),
 	/**  Shows a GTK file chooser attached to `window`. `None` when the user cancels. */
 	gtkPickPaths: (options: GtkPickOptions) => typedError<IpcPath[] | null, IdeError>(__TAURI_INVOKE("gtk_pick_paths", { options })),
@@ -2158,7 +2160,7 @@ export const commands = {
 	 *  `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 	 *  symbols, which basedpyright offers for the project and the standard library only. The first
 	 *  request indexes the interpreter's `site-packages` in the background, and a change there
-	 *  re-indexes it; a request waits for the index until cancelled.
+	 *  re-indexes it; until the index is ready, a request reads the files containing `name`.
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**  Like [`nav_resolve_module`], also in the installed packages and the standard library. */
@@ -2431,14 +2433,19 @@ export const commands = {
 } | null) => __TAURI_INVOKE<void>("plugin_post_events", { events, editor }),
 	/**  Revalidates a plugin run's executable before debugging, including reruns. */
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
-	/**  Validates the package in `path` for the install page (nothing is copied). */
-	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
-	/**  The currently approved executable in the selected scope, after revalidating its pin. */
-	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
+	/**
+	 *  Validates the package in `path` for the install page (nothing is copied). `together`: the
+	 *  packages installed together with it, whose APIs it may call.
+	 */
+	pluginPreviewInstall: (path: string, together: string[]) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path, together })),
+	/**  Inspect an executable for Settings without authorizing its use. */
+	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
 	pluginProjectViewModify: (pluginId: string, viewId: string, parent: ProjectViewNativeNode, children: ProjectViewNativeNode[], settings: string, request: number | null) => typedError<ProjectViewProjectionNode[] | null, IdeError>(__TAURI_INVOKE("plugin_project_view_modify", { pluginId, viewId, parent, children, settings, request })),
 	/**  Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import. */
 	pluginReadIntellijTheme: (path: string) => typedError<IntellijThemeSource, IdeError>(__TAURI_INVOKE("plugin_read_intellij_theme", { path })),
+	/**  Accept only the same replacement shown by plugin_program on the execution host. */
+	pluginReapproveProgram: (pluginId: string, program: string, scope: SettingsScope, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_reapprove_program", { pluginId, program, scope, revision })),
 	/**  Releases an unpacked plugin preview once its install flow is finished. */
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
@@ -3037,7 +3044,7 @@ export const commands = {
 	runTomcatHome: (home: string) => typedError<TomcatHome_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_home", { home })),
 	runTomcatInstallations: () => typedError<TomcatInstallation_Serialize[], IdeError>(__TAURI_INVOKE("run_tomcat_installations")),
 	runTomcatLog: (config: RunConfig_Deserialize, logKind: string, currentFile: string | null, offset: number) => typedError<TomcatLogChunk_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_log", { config, logKind, currentFile, offset })),
-	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
+	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<TomcatSyncResult, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
 	runTomcatUpdate: (config: RunConfig_Deserialize, mode: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_tomcat_update", { config, mode })),
 	/**  Temporary configurations as they are kept between sessions: without what settings derived. */
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
@@ -3399,7 +3406,7 @@ export const commands = {
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
 	sshSetSecret: (id: string, secret: string | null, save: boolean) => __TAURI_INVOKE<void>("ssh_set_secret", { id, secret, save }),
 	/**  Test Connection: connects with `config` as edited (not necessarily saved). */
-	sshTest: (config: SshConfiguration, secret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret })),
+	sshTest: (config: SshConfiguration, secret: string | null, proxyPassword: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret, proxyPassword })),
 	/**  Trusts the host key that failed the last connection of configuration `id`. */
 	sshTrustHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("ssh_trust_host", { id })),
 	/**  Languages Search Structurally supports (those with a bundled grammar). */
@@ -8680,6 +8687,14 @@ export type CallHierarchy = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**  An API another plugin exposes, as shown to the user who grants it. */
+export type CapabilityApi = {
+	/**  The name of the plugin exposing it. */
+	plugin: string,
+	/**  That plugin's words on what the API gives access to. */
+	description: string,
+};
+
 /**  A capability as the UI shows it. */
 export type CapabilityInfo = {
 	/**  `project.read`, `net:crates.io`, … */
@@ -8694,6 +8709,8 @@ export type CapabilityInfo = {
 	reason?: string | null,
 	/**  `reason` translated by the plugin's `locales/<tag>.json`, by language tag. */
 	reasonLocales?: { [key in string]: string },
+	/**  The API a `plugin:<api>` capability gives access to. */
+	api?: CapabilityApi | null,
 };
 
 /**
@@ -10806,6 +10823,11 @@ export type DbTableInfo = {
 	kind: DbTableKind,
 	/**  The table's or view's comment; `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**
+	 *  For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+	 *  `None` for plain tables and views; the parent may live in another schema.
+	 */
+	parent?: string | null,
 };
 
 export type DbTableKind = "table" | "view" | "materializedView";
@@ -16540,7 +16562,9 @@ export type LargeCommitFile = {
 /**  What a freshly opened window should do once its frontend is up. */
 export type Launch = Launch_Serialize | Launch_Deserialize;
 
-export type LaunchConfig = {
+export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
+
+export type LaunchConfig_Deserialize = {
 	name: string,
 	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
 	adapter: string,
@@ -16550,6 +16574,31 @@ export type LaunchConfig = {
 	args: string[],
 	cwd: IpcPath | null,
 	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
+	/**
+	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
+	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
+	 *  and launches the produced executable; `"debugServer": <port>` connects to an
+	 *  adapter already listening on that local port (e.g. java-debug inside jdtls)
+	 *  instead of starting one, `"debugServer": "host:port"` to one on another machine
+	 *  (`dlv --headless`, `debugpy --listen`).
+	 */
+	extraJson: string | null,
+};
+
+export type LaunchConfig_Serialize = {
+	name: string,
+	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
+	adapter: string,
+	/**  `launch` or `attach`. */
+	request: string,
+	program: string | null,
+	args: string[],
+	cwd: IpcPath | null,
+	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
 	/**
 	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
 	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
@@ -19450,6 +19499,9 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  Settings can only approve the replacement it displayed, in the scope that owns it. */
+export type PluginProgram = { kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string };
+
 /**  What a plugin's reviews add up to. */
 export type PluginRating = {
 	count: number,
@@ -20249,7 +20301,9 @@ export type ProjectViewNativeNode = {
 
 export type ProjectViewNodeKind = "file" | "directory";
 
-export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null };
+export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null } | 
+/**  A folder whose children take its place. */
+{ kind: "inlineFolder"; path: string };
 
 /**  Payload for promoting an auto-memory note into `AGENTS.md`. */
 export type PromoteAgentMemoryInput = {
@@ -21424,6 +21478,13 @@ export type RevisionComparison = {
 	rightLabel: string | null,
 };
 
+/**  A file as it was in a commit. */
+export type RevisionFile = {
+	path: IpcPath,
+	/**  `None`: the commit deleted the file. */
+	revision: string | null,
+};
+
 export type RewrittenCommit = {
 	head: HeadChange,
 	commit: string,
@@ -21585,6 +21646,8 @@ export type RunExtras_Deserialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -21643,6 +21706,8 @@ export type RunExtras_Serialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -22529,6 +22594,7 @@ export type Settings_Deserialize = {
 	general?: GeneralSettings,
 	appearance?: AppearanceSettings_Deserialize,
 	editor?: EditorSettings_Deserialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap?: string,
 	files?: FileSettings,
 	/**
@@ -22623,6 +22689,7 @@ export type Settings_Serialize = {
 	general: GeneralSettings,
 	appearance: AppearanceSettings_Serialize,
 	editor: EditorSettings_Serialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap: string,
 	files: FileSettings,
 	/**
@@ -23106,7 +23173,28 @@ export type SshConfiguration = {
 	saveSecret?: boolean,
 	/**  Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory. */
 	startDirectory?: string,
+	/**  The proxy the connection is made through. */
+	proxy?: SshProxy,
 };
+
+/**  The proxy of an SSH configuration. Its password is a saved password, never part of the settings. */
+export type SshProxy = {
+	kind?: SshProxyKind,
+	host?: string,
+	/**  `None`: 80 for HTTP, 1080 for SOCKS5. */
+	port?: number | null,
+	/**  Empty: no authentication. */
+	login?: string,
+};
+
+/**  The kind of proxy an SSH connection goes through. */
+export type SshProxyKind = 
+/**  A direct connection. */
+"none" | 
+/**  The `CONNECT` method of an HTTP proxy. */
+"http" | 
+/**  SOCKS5; the proxy resolves host names. */
+"socks";
 
 /**  Tools › SSH Configurations. */
 export type SshSettings = {
@@ -24479,6 +24567,17 @@ export type TomcatLogChunk_Serialize = {
 	reset: boolean,
 };
 
+/**  Result of [`sync_outputs`]. */
+export type TomcatSyncResult = {
+	/**  The deployment now carries the module's current classes and web resources. */
+	synced: boolean,
+	/**
+	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
+	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 */
+	reload: boolean,
+};
+
 /**  How tool calls between messages show. */
 export type ToolCallDisplay = 
 /**  A run of calls is one line saying what they did ("Read 4 files · Edited 2 files"). */
@@ -25400,6 +25499,8 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
+	/**  With `unavailable`: a linked worktree that was deleted, which is nothing to warn about. */
+	deleted?: boolean,
 	/**  Monotonic token advancing when this repository's refs, HEAD, or branch config change. */
 	refsVersion?: number | null,
 	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */

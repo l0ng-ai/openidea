@@ -13,6 +13,8 @@ const PATH = "/p/app/templates/shop/list.html";
 const SHOP = "/p/app/templatetags/shop_tags.py";
 const OTHER = "/p/app/templatetags/other_tags.py";
 const THIRD = "/p/app/templatetags/third_tags.py";
+const I18N = "/p/app/templatetags/i18n.py";
+const SETTINGS = "/p/site/settings.py";
 
 const SHOP_SOURCE = `from django import template
 register = template.Library()
@@ -47,6 +49,7 @@ def my_tag():
 `;
 
 const findFiles = vi.spyOn(commands, "findFiles");
+const findFilesNamed = vi.spyOn(commands, "findFilesNamed");
 const fsReadTexts = vi.spyOn(commands, "fsReadTexts");
 const fsReadText = vi.spyOn(commands, "fsReadText");
 const sources = new Map<string, string>();
@@ -72,6 +75,7 @@ beforeEach(() => {
   forgetTemplateLibraries();
   sources.clear();
   findFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  findFilesNamed.mockReset().mockImplementation(() => ok([]));
   fsReadTexts.mockReset().mockResolvedValue({ status: "ok", data: [] });
   fsReadText.mockReset().mockRejectedValue(new Error("missing"));
   useProject.setState({ project: { root: "/p" } as never, settings: null });
@@ -116,6 +120,8 @@ describe("unresolvedTemplateUses", () => {
     tags: new Set(tags),
     filters: new Set(filters),
   });
+  const brief = (problems: ReturnType<typeof unresolvedTemplateUses>) =>
+    problems.map(({ kind, name, libraries }) => ({ kind, name, libraries }));
 
   it("matches whole and selective loads, orders uses before loads and honors enabled flags", () => {
     const usage = parseTemplateUsage(
@@ -137,6 +143,53 @@ describe("unresolvedTemplateUses", () => {
       { kind: "tag", name: "my_tag" },
       { kind: "tag", name: "other_tag" },
     ]);
+  });
+
+  it("reports bundled library tags and filters when they are not loaded", () => {
+    const usage = parseTemplateUsage(
+      `{% trans "Hi" %}{{ value|intcomma }}{% static "a.png" %}{% cache 60 key %}x{% endcache %}` +
+        `{% blocktrans %}Hi{% endblocktrans %}{% localize on %}{% endlocalize %}` +
+        `{{ value|language_name }}{{ value|utc }}`,
+    );
+    expect(brief(unresolvedTemplateUses(usage, []))).toEqual([
+      { kind: "tag", name: "trans", libraries: ["i18n"] },
+      { kind: "filter", name: "intcomma", libraries: ["humanize"] },
+      { kind: "tag", name: "static", libraries: ["static"] },
+      { kind: "tag", name: "cache", libraries: ["cache"] },
+      { kind: "tag", name: "blocktrans", libraries: ["i18n"] },
+      { kind: "tag", name: "localize", libraries: ["l10n"] },
+      { kind: "filter", name: "language_name", libraries: ["i18n"] },
+      { kind: "filter", name: "utc", libraries: ["tz"] },
+    ]);
+  });
+
+  it("accepts bundled libraries loaded whole, dotted or selectively", () => {
+    const whole = parseTemplateUsage(`{% load i18n %}{% trans "Hi" %}{% blocktrans %}Hi{% endblocktrans %}`);
+    expect(unresolvedTemplateUses(whole, [])).toEqual([]);
+    const dottedLoad = "{% load django.contrib.humanize.templatetags.humanize %}{{ value|intcomma }}";
+    expect(unresolvedTemplateUses(parseTemplateUsage(dottedLoad), [])).toEqual([]);
+    const selective = parseTemplateUsage(
+      `{% load trans from i18n %}{% trans "Hi" %}{% blocktrans %}Hi{% endblocktrans %}`,
+    );
+    expect(unresolvedTemplateUses(selective, []).map(({ kind, name }) => ({ kind, name }))).toEqual([
+      { kind: "tag", name: "blocktrans" },
+    ]);
+  });
+
+  it("treats the settings' builtins as loaded and dedupes same-named project libraries", () => {
+    const usage = parseTemplateUsage(`{% my_tag %}{% trans "Hi" %}{{ value|intcomma }}{% static "a.png" %}`);
+    const libs = [library("i18n", ["my_tag"])];
+    expect(brief(unresolvedTemplateUses(usage, libs))).toEqual([
+      { kind: "tag", name: "my_tag", libraries: ["i18n"] },
+      { kind: "tag", name: "trans", libraries: ["i18n"] },
+      { kind: "filter", name: "intcomma", libraries: ["humanize"] },
+      { kind: "tag", name: "static", libraries: ["static"] },
+    ]);
+    const builtins = ["django.templatetags.i18n", "django.templatetags.static"];
+    expect(brief(unresolvedTemplateUses(usage, libs, undefined, builtins))).toEqual([
+      { kind: "filter", name: "intcomma", libraries: ["humanize"] },
+    ]);
+    expect(unresolvedTemplateUses(usage, [], undefined, builtins).map(({ name }) => name)).toEqual(["intcomma"]);
   });
 });
 
@@ -335,6 +388,75 @@ describe("the load inspection in the editor", () => {
     emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1, symbols: 0 });
     await reported();
     expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Unresolved tag 'my_tag'" }]);
+  });
+
+  it("warns about bundled library tags and filters that are not loaded", async () => {
+    mount(`{% trans "Hi" %}\n{{ value|intcomma }}\n{% blocktrans %}Hi{% endblocktrans %}\n{% static "a.png" %}`);
+    await reported(4);
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      { message: "Unresolved tag 'trans'", range: { start: { line: 0, col: 3 }, end: { line: 0, col: 8 } } },
+      { message: "Unresolved tag 'blocktrans'", range: { start: { line: 2, col: 3 }, end: { line: 2, col: 13 } } },
+      { message: "Unresolved tag 'static'", range: { start: { line: 3, col: 3 }, end: { line: 3, col: 9 } } },
+      { message: "Unresolved filter 'intcomma'", range: { start: { line: 1, col: 9 }, end: { line: 1, col: 17 } } },
+    ]);
+  });
+
+  it("offers Load from a bundled library and inserts it at the top", async () => {
+    const view = await applyLoadFix("{{ value|intcomma }}", "intcomma");
+    expect(view.state.sliceDoc()).toBe("{% load humanize %}\n{{ value|intcomma }}");
+  });
+
+  it("reports {% static %} without a load and loads the static library", async () => {
+    const view = await applyLoadFix(`{% static "img/a.png" %}`, "static");
+    expect(view.state.sliceDoc()).toBe(`{% load static %}\n{% static "img/a.png" %}`);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
+  });
+
+  it("accepts bundled libraries loaded whole, dotted or selectively", async () => {
+    mount(
+      `{% load i18n %}{% trans "Hi" %}{% blocktrans %}Hi{% endblocktrans %}` +
+        `{% load django.contrib.humanize.templatetags.humanize %}{{ value|intcomma }}` +
+        `{% load static from static %}{% static "a.png" %}`,
+    );
+    await vi.waitFor(() => expect(findFiles).toHaveBeenCalled());
+    await wait(100);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("accepts bundled libraries listed in the settings' builtins", async () => {
+    const settings = `TEMPLATES = [{"OPTIONS": {"builtins": ["django.templatetags.i18n", "django.contrib.humanize.templatetags.humanize"]}}]\n`;
+    serveLibraries({ [SETTINGS]: settings });
+    findFilesNamed.mockImplementation((name) => ok(name === "settings.py" ? [SETTINGS] : []));
+    mount(`{% trans "Hi" %}{{ value|intcomma }}{% static "a.png" %}`);
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Unresolved tag 'static'" }]);
+  });
+
+  it("rechecks when a settings file changes on disk", async () => {
+    serveLibraries({ [SETTINGS]: `TEMPLATES = [{"OPTIONS": {"builtins": ["django.templatetags.i18n"]}}]\n` });
+    findFilesNamed.mockImplementation((name) => ok(name === "settings.py" ? [SETTINGS] : []));
+    mount(`{% trans "Hi" %}{{ value|intcomma }}`);
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Unresolved filter 'intcomma'" }]);
+    sources.set(SETTINGS, `TEMPLATES = [{"OPTIONS": {"builtins": []}}]\n`);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [SETTINGS], removed: [] });
+    await reported(2);
+    // The tag and filter producers are published separately, so their order depends on which was set first.
+    expect(
+      diagnosticsFor(PATH)
+        .map((d) => d.message)
+        .sort(),
+    ).toEqual(["Unresolved filter 'intcomma'", "Unresolved tag 'trans'"]);
+  });
+
+  it("offers one fix when a project library shares a bundled library's name", async () => {
+    serveLibraries({ [I18N]: SHARED_SOURCE });
+    const view = mount(`{% my_tag %}{% trans "Hi" %}`);
+    await reported(2);
+    const fixes = contributedQuickFixes(view, 0, view.state.doc.length);
+    expect(fixes.map((fix) => ({ id: fix.id, label: fix.label }))).toEqual([
+      { id: "django.loadLibrary:i18n", label: "Load from i18n" },
+    ]);
   });
 
   it("rechecks when a templatetags file changes on disk", async () => {

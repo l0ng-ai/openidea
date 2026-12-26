@@ -322,20 +322,24 @@ export function symbolItem(m: SymbolMatch): SymbolItem {
 
 const isExact = (name: string, query: string) => name.toLowerCase() === query.trim().toLowerCase();
 
+/** What separates a symbol from its container in a query; the symbol index has the same list. */
+const SYMBOL_SEPARATORS = ["::", "#", ".", "/", "\\"];
+
 /**
- * A qualified symbol query, as the symbol index reads it: `Foo.bar`, `Foo::bar`, `Foo#bar`
- * (container `Foo`, name `bar`). Whitespace is ignored; a longer qualifier keeps its last part.
+ * A qualified symbol query, as the symbol index reads it: `Foo.bar`, `Foo::bar`, `Foo#bar`, `foo/bar`
+ * (container `Foo`, name `bar`), `App\Foo`. Whitespace is ignored; a longer qualifier keeps its last part.
  */
 export function splitSymbolQuery(query: string): { container: string | null; name: string } {
   const q = query.replace(/\s+/g, "");
-  for (const sep of ["::", "#", "."]) {
-    const at = q.lastIndexOf(sep);
-    if (at > 0) {
-      const container = q.slice(0, at);
-      return { container: container.split(/[.:#]/).filter(Boolean).pop() ?? container, name: q.slice(at + sep.length) };
-    }
+  let at = 0;
+  let length = 0;
+  for (const sep of SYMBOL_SEPARATORS) {
+    const found = q.lastIndexOf(sep);
+    if (found > at) [at, length] = [found, sep.length];
   }
-  return { container: null, name: query };
+  return at > 0
+    ? { container: containerTail(q.slice(0, at)), name: q.slice(at + length) }
+    : { container: null, name: query };
 }
 
 /** The last segment of a language server's container name (`App\Models\Category` -> `Category`). */
@@ -387,9 +391,11 @@ export function mergeSymbols(
     const line = s.location.range.start.line;
     const k = dedupeKey(path, line, s.name);
     if (seen.has(k)) continue;
-    const hit = matchText(s.name, qualified.name);
+    const inContainer =
+      !qualified.container || !!(s.container && matchText(containerTail(s.container), qualified.container));
+    // A name may hold a separator itself, such as the make target `build/app`.
+    const hit = inContainer ? matchText(s.name, qualified.name) : matchText(s.name, query);
     if (!hit) continue;
-    if (qualified.container && !(s.container && matchText(containerTail(s.container), qualified.container))) continue;
     seen.add(k);
     const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);
     scored.push({

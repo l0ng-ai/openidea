@@ -11,6 +11,7 @@ import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrow
 import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
+import { elseIfBracesIntentions } from "./elseIfBraces";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { joinDeclarationsIntentions } from "./joinDeclarations";
@@ -220,6 +221,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...flipComparisonIntentions(view),
     ...conditionalIntentions(view),
     ...controlFlowBracesIntentions(view),
+    ...elseIfBracesIntentions(view),
     ...splitIfIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
     ...switchIfIntentions(view),

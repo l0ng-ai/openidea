@@ -38,6 +38,7 @@ import type {
   PluginEvent,
   PluginInfo,
   PluginOutputLine,
+  PluginProgram,
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
@@ -64,7 +65,8 @@ export interface PluginsBackend {
   /** Sets or clears a per-project enablement override for this window's project. */
   setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
-  previewInstall(path: string): Promise<InstallPreview>;
+  /** `together`: the folders of the packages installed together with it. */
+  previewInstall(path: string, together?: readonly string[]): Promise<InstallPreview>;
   /** Installs all of `packages` in order, or none. */
   installSet(packages: ConsentedPackage[]): Promise<PluginInfo[]>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -76,7 +78,8 @@ export interface PluginsBackend {
     scope: "global" | "project",
     path: string | null,
   ): Promise<PluginInfo>;
-  program(pluginId: string, program: string, scope: "global" | "project"): Promise<string>;
+  program(pluginId: string, program: string, scope: "global" | "project"): Promise<PluginProgram | null>;
+  reapproveProgram(pluginId: string, program: string, scope: "global" | "project", revision: string): Promise<void>;
   pickProgram(): Promise<string | null>;
   setCapability(id: string, capability: string, granted: boolean): Promise<PluginInfo>;
   revokeNetHost(id: string, host: string): Promise<PluginInfo>;
@@ -274,7 +277,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
     await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
-  previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
+  previewInstall: (path, together = []) => call(commands.pluginPreviewInstall(path, [...together])),
   installSet: (packages) => call(commands.pluginInstallSet(packages)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
   grant: (id, consent) => call(commands.pluginGrant(id, consent)),
@@ -287,6 +290,9 @@ export const tauriPluginsBackend: PluginsBackend = {
     return chosen;
   },
   program: (id, program, scope) => call(commands.pluginProgram(id, program, scope)),
+  reapproveProgram: async (id, program, scope, revision) => {
+    await call(commands.pluginReapproveProgram(id, program, scope, revision));
+  },
   pickProgram: () => choosePath({ directory: false, title: tx("Choose plugin executable") }),
   setCapability: (id, capability, granted) => call(commands.pluginSetCapability(id, capability, granted)),
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
@@ -774,7 +780,10 @@ export function createMemoryPluginsBackend(
     chooseProgram: async (id) => {
       return { ...find(id) };
     },
-    program: async (_id, program) => program,
+    program: async (_id, program) => ({ kind: "ready", path: program }),
+    reapproveProgram: async () => {
+      throw new Error("No changed executable");
+    },
     pickProgram: async () => null,
     setCapability: async (id, capability, granted) => {
       const p = find(id);

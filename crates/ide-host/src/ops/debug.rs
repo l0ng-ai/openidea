@@ -124,6 +124,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
                     &mut config.args,
                     &mut config.extra_json,
                     &settings.languages.go.build_tags,
+                    config.elevated,
                 )?;
                 Ok(config)
             })
@@ -913,6 +914,16 @@ pub fn debug_session_suspended(host: &Host, session: DebugSessionId) -> Option<b
     host.debugger.session_suspended(session)
 }
 
+/// The last console output of one of this window's sessions, also for a while after it ended.
+pub fn debug_console(host: &Host, window: &str, session: DebugSessionId) -> Option<ide_dap::SessionConsole> {
+    host.debugger.console(host.owner_window(window), session)
+}
+
+/// Id and name of this window's sessions whose console output is kept, oldest first.
+pub fn debug_consoles(host: &Host, window: &str) -> Vec<(DebugSessionId, String)> {
+    host.debugger.consoles(host.owner_window(window))
+}
+
 /// The thread the session last stopped in, when the adapter named one. Frame tools default to it.
 pub fn debug_stopped_thread(host: &Host, session: DebugSessionId) -> Option<i64> {
     host.debugger.stopped_thread(session)
@@ -1230,6 +1241,7 @@ mod tests {
             cwd: None,
             env: [("JDK_JAVA_OPTIONS".into(), "".into()), ("JAVA_TOOL_OPTIONS".into(), "".into())].into(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 

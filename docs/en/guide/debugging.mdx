@@ -59,6 +59,7 @@ Click a line number to add or remove a line breakpoint, or use **Toggle Line Bre
 - `⇧`-click (`Shift`-click) adds a logging breakpoint that does not suspend the program, and opens its properties.
 - Middle-click enables or disables an existing breakpoint. From the keyboard, **Toggle Breakpoint Enabled** (Find Action) enables or disables every breakpoint on the caret line, or on each line a selection or caret covers.
 - Right-click a breakpoint to edit its properties.
+- Drag a line breakpoint to another line with code to move it with its condition, log expression and other properties. Hold `Ctrl` (`⌥` on macOS) while dropping to leave the original and add a copy. `Esc` cancels.
 
 Blank and comment-only lines take no breakpoint. By default line breakpoints can only go into files of languages that have a debugger; turn on **Allow placing breakpoints in any file** in **Settings › Build, Execution, Deployment › Debugger** to lift that.
 

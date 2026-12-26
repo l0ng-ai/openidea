@@ -39,6 +39,7 @@
 //! Build with `openidea-plugin build` (or `cargo build --release --target
 //! wasm32-wasip2`); see `plugins/README.md`.
 
+pub mod api_provider;
 pub mod commit;
 pub mod details;
 pub mod diagnostics;
@@ -88,6 +89,7 @@ pub mod change_review {
     pub use openidea::plugin::{change_review_types::*, change_review_views::open_diff};
 }
 
+pub use api_provider::ApiProvider;
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
 pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
@@ -251,6 +253,23 @@ pub mod rename_policy_bindings {
         default_bindings_module: "openidea_plugin::rename_policy_bindings",
         with: {
             "openidea:plugin/types@1.27.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `api-provider` export (API 1.27).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod api_provider_bindings {
+    wit_bindgen::generate!({
+        world: "api-provider-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_api_provider_world",
+        default_bindings_module: "openidea_plugin::api_provider_bindings",
+        with: {
+            "openidea:plugin/types@1.27.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.27.0": crate::bindings::openidea::plugin::workspace,
         },
     });
 }
@@ -538,6 +557,9 @@ macro_rules! __optional_exports {
         $crate::__completion_resolve_exports!($plugin, $component);
     };
 
+    (api, $plugin:ty, $component:ident) => {
+        $crate::__api_provider_exports!($plugin, $component);
+    };
     (rename_policy, $plugin:ty, $component:ident) => {
         $crate::__rename_policy_exports!($plugin, $component);
     };
@@ -754,6 +776,30 @@ macro_rules! __rename_policy_exports {
     };
 }
 
+/// Internal glue for `register_plugin!(T, api)` (API 1.27).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __api_provider_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::api_provider_bindings::exports::openidea::plugin::api_provider::Guest for $component {
+            fn call(
+                project: &$crate::bindings::openidea::plugin::workspace::Project,
+                caller: ::std::string::String,
+                api: ::std::string::String,
+                method: ::std::string::String,
+                params: ::core::option::Option<::std::string::String>,
+            ) -> ::core::result::Result<::std::string::String, $crate::bindings::openidea::plugin::types::Error> {
+                $crate::__rt::api_call::<$plugin>(project, &caller, &api, &method, params.as_deref())
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_api_provider() {
+            $crate::api_provider_bindings::__export_api_provider_world!($component with_types_in $crate::api_provider_bindings);
+        }
+    };
+}
+
 /// `register_plugin!(T, hover_actions)`: `T` also exports
 /// [`HoverActions`](crate::HoverActions).
 #[cfg(target_arch = "wasm32")]
@@ -958,6 +1004,17 @@ macro_rules! __project_view_exports {
                 ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
             ) -> Option<Vec<$crate::bindings::openidea::plugin::project_view_types::ProjectionNode>> {
                 $crate::__rt::modify_project_view_children::<$plugin>(view_id, parent, children, settings, ctx)
+            }
+        }
+        impl $crate::project_view_bindings::exports::openidea::plugin::project_view_inline_provider::Guest for $component {
+            fn inline_folders(
+                view_id: String,
+                parent: $crate::bindings::openidea::plugin::project_view_types::NativeNode,
+                children: Vec<$crate::bindings::openidea::plugin::project_view_types::NativeNode>,
+                settings: String,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> Vec<String> {
+                $crate::__rt::inline_project_view_folders::<$plugin>(view_id, parent, children, settings, ctx)
             }
         }
         $crate::project_view_bindings::__export_project_view_world!($component with_types_in $crate::project_view_bindings);
@@ -1846,6 +1903,17 @@ pub mod __rt {
         with::<T, _>(|p| p.render(&view, viewport, &ctx)).map(view_out).map_err(error_out)
     }
 
+    pub fn api_call<T: Plugin + crate::ApiProvider + Default>(
+        project: &b::workspace::Project,
+        caller: &str,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, b::types::Error> {
+        let project = crate::Project::__borrowed(project);
+        with::<T, _>(|p| p.call_api(&project, caller, api, method, params)).map_err(error_out)
+    }
+
     pub fn mcp_call<T: Plugin + crate::McpProvider + Default>(
         tool: &str,
         arguments: &str,
@@ -2028,6 +2096,31 @@ pub mod __rt {
             .collect()
     }
 
+    fn native_node(node: b::project_view_types::NativeNode) -> crate::project_view::NativeNode {
+        use crate::project_view::NodeKind;
+        crate::project_view::NativeNode {
+            id: node.id,
+            path: node.path,
+            label: node.label,
+            kind: match node.kind {
+                b::project_view_types::NodeKind::File => NodeKind::File,
+                b::project_view_types::NodeKind::Directory => NodeKind::Directory,
+            },
+        }
+    }
+
+    pub fn inline_project_view_folders<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
+        view_id: String,
+        parent: b::project_view_types::NativeNode,
+        children: Vec<b::project_view_types::NativeNode>,
+        settings: String,
+        ctx: &b::invocation::Invocation,
+    ) -> Vec<String> {
+        let children: Vec<_> = children.into_iter().map(native_node).collect();
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.inline_folders(&view_id, &native_node(parent), &children, &settings, &ctx))
+    }
+
     pub fn modify_project_view_children<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
         view_id: String,
         parent: b::project_view_types::NativeNode,
@@ -2035,21 +2128,12 @@ pub mod __rt {
         settings: String,
         ctx: &b::invocation::Invocation,
     ) -> Option<Vec<b::project_view_types::ProjectionNode>> {
-        use crate::project_view::{NativeNode, NodeKind, ProjectionKind};
+        use crate::project_view::ProjectionKind;
         use b::project_view_types as w;
 
-        let native = |node: w::NativeNode| NativeNode {
-            id: node.id,
-            path: node.path,
-            label: node.label,
-            kind: match node.kind {
-                w::NodeKind::File => NodeKind::File,
-                w::NodeKind::Directory => NodeKind::Directory,
-            },
-        };
-        let children: Vec<_> = children.into_iter().map(native).collect();
+        let children: Vec<_> = children.into_iter().map(native_node).collect();
         let ctx = Invocation::__new(ctx);
-        let result = with::<T, _>(|p| p.modify_children(&view_id, &native(parent), &children, &settings, &ctx))?;
+        let result = with::<T, _>(|p| p.modify_children(&view_id, &native_node(parent), &children, &settings, &ctx))?;
         Some(
             result
                 .into_iter()
