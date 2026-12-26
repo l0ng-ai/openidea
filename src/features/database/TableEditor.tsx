@@ -20,6 +20,8 @@ import { Button, EmptyState, IconButton, Select, Spinner, Toolbar, showContextMe
 import { editorService, notifications, useEditorTabId, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
+import { AutoRefreshMenu } from "./AutoRefreshMenu";
+import { pauseAutoRefresh, useAutoRefreshTimer } from "./autoRefresh";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
 import {
@@ -293,6 +295,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
     setAllLoading(all);
     const cancel = (finitePage = all) => {
       stopped = true;
+      // Its next reload would start again what was just cancelled.
+      pauseAutoRefresh(tabId);
       unregister();
       setAllLoading(false);
       releaseCursor();
@@ -357,6 +361,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
           // Deactivate and Refresh cancel the source's loads: a query for a finite page would connect it again.
           cancel(false);
         } else if (!stopped) {
+          // As in IDEA: trying again by itself could ask for a password at every interval.
+          pauseAutoRefresh(tabId);
           dropSubmittedEdits();
           if (all) releaseCursor();
           if (all && !loadedAny) {
@@ -479,8 +485,10 @@ export function TableEditor({ input }: { input: EditorInput }) {
     setEdits((e) => duplicateRows(e, rows, copy, value));
   };
 
+  const submitting = useRef(false);
   const submit = async () => {
     if (!page || !editable || busy) return;
+    submitting.current = true;
     try {
       const n = await call(
         commands.dbApplyEdits(ref.id, ref.schema, ref.table, buildRowEdits(names, page.result.rows, pk, edits)),
@@ -495,6 +503,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
         body: e instanceof Error ? e.message : String(e),
         key: "db-submit",
       });
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -574,6 +584,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
     showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
+  // Open value editors, whose text is not in `edits` yet.
+  const openEditors = useRef(0);
+  const onEditingChange = useCallback((editing: boolean) => void (openEditors.current += editing ? 1 : -1), []);
+  useAutoRefreshTimer(tabId, ref.id, {
+    loading: busy,
+    held: () => openEditors.current > 0 || submitting.current,
+    edited: hasEdits(edits),
+    reload,
+  });
+  const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
   const nextPage = () => showRows({ offset: offset + limit });
 
@@ -668,6 +688,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const canNext = !!page?.result.hasMore && !busy && !all;
   handle.commands = {
     reload: { enabled: () => !busy, run: reloadPage },
+    autoRefresh: { enabled: () => true, run: () => setRefreshMenuOpen(true) },
     firstPage: { enabled: () => canPrevious, run: () => showRows({ offset: 0 }) },
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
@@ -724,6 +745,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           disabled={!busy}
           onClick={() => tableLoadCancel(tabId)?.()}
         />
+        <AutoRefreshMenu tabId={tabId} open={refreshMenuOpen} onOpenChange={setRefreshMenuOpen} />
         <IconButton
           icon="search"
           title="Search"
@@ -964,6 +986,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             isModified={(r, c) => !!edits.updates.get(r)?.has(names[c]!)}
             editable={rowsEditable}
             onEdit={onEdit}
+            onEditingChange={onEditingChange}
             onResetCell={onResetCell}
             driver={source?.driver}
             pasteInsertTarget={target}
