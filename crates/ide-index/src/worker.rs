@@ -2644,12 +2644,15 @@ mod metric_tests {
     fn an_ignore_file_with_an_unreadable_path_above_the_project_keeps_it_warm() {
         let dir = tempfile::tempdir().unwrap();
         let parent = unreadable_parent(dir.path());
-        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore"]);
+        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore", "sub/deep/a.rs"]);
         std::fs::write(parent.join(".ignore"), "").unwrap();
         let open = scanned(root.clone(), dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
-        write_while_closed(root.join("sub/.gitignore"), "*.tmp\n");
-        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        write_while_closed(root.join("sub/.gitignore"), "*.rs\n");
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        assert!(data.ignored_of(data.slot(&root.join("sub/deep/a.rs")).unwrap()));
     }
 
     /// What `run` does when the warm start is refused.
@@ -2754,14 +2757,14 @@ mod metric_tests {
         std::ffi::OsStr::from_bytes(b"bad\xff")
     }
 
-    /// Runs the worker on `index` and gives its delayed snapshot write `wait` to happen.
-    #[cfg(target_os = "linux")]
+    /// Runs the worker on `index` until start-up is done, and gives a snapshot write it scheduled
+    /// `wait` to happen.
     fn run_and_wait(index: &Shared, wait: Duration) {
         std::thread::scope(|s| {
             s.spawn(|| index.run(true));
             let idle = index.wait_idle(Duration::from_secs(30));
             let deadline = Instant::now() + wait;
-            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
+            while index.snapshot_due.lock().is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             index.cancel();
@@ -2846,7 +2849,7 @@ mod metric_tests {
         assert!(index.snapshot_saved.lock().is_none());
     }
 
-    /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback
+    /// A snapshot the warm start refuses is stale even when nothing indexed changed: the fallback
     /// scan replaces it, so the next start is warm again.
     #[test]
     fn a_rejected_snapshot_is_rewritten_by_the_fallback_scan() {
@@ -2861,27 +2864,62 @@ mod metric_tests {
             index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
             index
         };
+        // An ignore file outside the project: a change to it refuses the warm start.
+        let above = dir.path().join(".ignore");
+        std::fs::write(&above, "").unwrap();
         open().scan(None, &[], None, SystemTime::now()).unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        // A file created and deleted while the project was closed: only the folder's mtime moved.
+        // A rule that matches no file of the project: nothing indexed changes.
+        std::fs::write(above, "*.tmp\n").unwrap();
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        let index = open();
+        // Replaced off start-up: the worker writes it once the delay has passed.
+        run_and_wait(&index, Duration::from_secs(10));
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        drop(index);
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    /// A warm start lists a changed folder again and saves its new time even when nothing indexed
+    /// changed, so the next start does not list it again.
+    #[test]
+    fn a_warm_start_saves_the_folder_it_listed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        // A file created and deleted while the project was closed: only the folder's mtime moves.
         std::fs::write(root.join("src/main.rs.swp"), "").unwrap();
         std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
+        let moved = mtime_of(&std::fs::metadata(root.join("src")).unwrap());
         let index = open();
-        let (idle, written) = std::thread::scope(|s| {
-            s.spawn(|| index.run(true));
-            let idle = index.wait_idle(Duration::from_secs(30));
-            // Replaced off start-up: the worker writes it once the delay has passed.
-            let store = index.store.as_ref().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let written = store.snapshot_exists();
-            index.cancel();
-            (idle, written)
-        });
-        assert!(idle && written);
-        drop(index);
+        let saved = || {
+            let snapshot = index.store.as_ref().unwrap().load_snapshot()?;
+            (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == "src").map(|i| snapshot.dir_mtime(i))
+        };
+        assert_ne!(saved().unwrap(), moved);
+        run_and_wait(&index, Duration::from_secs(10));
+        assert_eq!(saved(), Some(moved));
+    }
+
+    /// More changed folders than a warm start lists again refuse it, and the fallback scan replaces
+    /// the snapshot even when nothing indexed changed.
+    #[test]
+    fn a_snapshot_with_too_many_changed_folders_is_rewritten_by_the_fallback_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<String> = (0..=RELIST_MIN).map(|i| format!("d{i}/main.rs")).collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let root = project_at(dir.path().join("project"), &files);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        // A file created and deleted in each folder while closed: only the folders' mtimes move.
+        for file in files {
+            let swap = root.join(file).with_extension("swp");
+            std::fs::write(&swap, "").unwrap();
+            std::fs::remove_file(swap).unwrap();
+        }
+        assert_eq!(open().try_fast_start(), Err("directory changed"));
+        run_and_wait(&open(), Duration::from_secs(10));
         assert_eq!(open().try_fast_start(), Ok(()));
     }
 

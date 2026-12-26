@@ -2324,6 +2324,8 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Dismiss only the publication the user saw, across all windows. */
+	pluginDismissEditorNotice: (pluginId: string, token: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_dismiss_editor_notice", { pluginId, token })),
 	/**
 	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
 	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
@@ -2358,6 +2360,8 @@ export const commands = {
 	 *  the capabilities the user accepted on the install page.
 	 */
 	pluginInstallDir: (path: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_install_dir", { path, consent })),
+	/**  Installs `packages` in order, or none of them: a plugin after the plugins it depends on. */
+	pluginInstallSet: (packages: ConsentedPackage[]) => typedError<PluginInfo[], IdeError>(__TAURI_INVOKE("plugin_install_set", { packages })),
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
@@ -2382,8 +2386,10 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin; returns the folder for the install page. */
-	pluginMarketDownload: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id })),
+	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
+	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
+	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
@@ -2427,12 +2433,14 @@ export const commands = {
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
 	/**  Validates the package in `path` for the install page (nothing is copied). */
 	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
-	/**  The currently approved executable in the selected scope, after revalidating its pin. */
-	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
+	/**  Inspect an executable for Settings without authorizing its use. */
+	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
 	pluginProjectViewModify: (pluginId: string, viewId: string, parent: ProjectViewNativeNode, children: ProjectViewNativeNode[], settings: string, request: number | null) => typedError<ProjectViewProjectionNode[] | null, IdeError>(__TAURI_INVOKE("plugin_project_view_modify", { pluginId, viewId, parent, children, settings, request })),
 	/**  Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import. */
 	pluginReadIntellijTheme: (path: string) => typedError<IntellijThemeSource, IdeError>(__TAURI_INVOKE("plugin_read_intellij_theme", { path })),
+	/**  Accept only the same replacement shown by plugin_program on the execution host. */
+	pluginReapproveProgram: (pluginId: string, program: string, scope: SettingsScope, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_reapprove_program", { pluginId, program, scope, revision })),
 	/**  Releases an unpacked plugin preview once its install flow is finished. */
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
@@ -9638,6 +9646,12 @@ export type Consent = {
 	signerChange?: boolean,
 };
 
+/**  An unpacked package and the user's answer for it. */
+export type ConsentedPackage = {
+	path: IpcPath,
+	consent: Consent,
+};
+
 /**  A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`). */
 export type ConsoleLinkRule = {
 	pattern: string,
@@ -11136,6 +11150,7 @@ export type DecorationSet_Deserialize = {
 	tree: boolean,
 	items: Decoration_Deserialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  A plugin-owned editor or project-tree decoration set for one file. */
@@ -11146,6 +11161,7 @@ export type DecorationSet_Serialize = {
 	tree: boolean,
 	items: Decoration_Serialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  An editor decoration. */
@@ -12353,6 +12369,14 @@ export type EditorLaunch_Serialize = {
 	endColumn?: number | null,
 	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
 	request?: string | null,
+};
+
+/**  A plugin banner above a file's text editors (API 1.27). */
+export type EditorNotice = {
+	level: string,
+	text: string,
+	icon: string | null,
+	actions: CardAction[],
 };
 
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
@@ -15061,6 +15085,34 @@ export type IndentConfig_Serialize = {
 
 export type IndentStyle = "space" | "tab";
 
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency = IndexDependency_Serialize | IndexDependency_Deserialize;
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Deserialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Serialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
 /**  A published plugin version. */
 export type IndexEntry = IndexEntry_Serialize | IndexEntry_Deserialize;
 
@@ -15116,6 +15168,8 @@ export type IndexEntry_Deserialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Deserialize[],
 };
 
 /**  A published plugin version. */
@@ -15170,6 +15224,8 @@ export type IndexEntry_Serialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Serialize[],
 };
 
 /**  The average of a plugin's reviews (1–5 stars) and how many there are. */
@@ -15444,6 +15500,15 @@ export type InstallEvent =
 /**  Download progress; `fraction` is 0..1 when the size is known. */
 { type: "progress"; fraction: number | null; message: string };
 
+/**  One plugin to install. */
+export type InstallItem = {
+	id: string,
+	name: string,
+	version: string,
+	/**  The installed version it replaces. */
+	replaces: string | null,
+};
+
 /**  What the install page shows before anything is copied. */
 export type InstallPreview = {
 	id: string,
@@ -15453,6 +15518,11 @@ export type InstallPreview = {
 	authors: string[],
 	hasCode: boolean,
 	capabilities: CapabilityInfo[],
+	/**
+	 *  Ids of the `capabilities` the installed version was neither granted nor
+	 *  refused (all of them on a first install).
+	 */
+	gained: string[],
 	contributions: ContributionCount[],
 	warnings: string[],
 	/**  Version currently installed under the same id. */
@@ -15475,6 +15545,21 @@ export type InstallPreview = {
 	needsConsent: boolean,
 };
 
+/**  Why a plugin's dependencies can't be installed with it. */
+export type InstallProblem = 
+/**  Not in the marketplace. */
+{ kind: "missing"; need: PluginRequirement } | 
+/**  Neither installed nor in the marketplace in an accepted version. */
+{ kind: "version"; need: PluginRequirement; found: string; installed: boolean } | 
+/**  The accepted versions need a newer plugin API than this IDE's. */
+{ kind: "engine"; need: PluginRequirement; version: string } | 
+/**  Two plugins accept no common version of a third. */
+{ kind: "conflict"; id: string; needs: PluginRequirement[] } | 
+/**  `a → b → a`. */
+{ kind: "cycle"; ring: string[] } | 
+/**  More plugins than an install brings along. */
+{ kind: "tooMany" };
+
 export type InstallRemoteSkillRequest = {
 	owner: string,
 	repo: string,
@@ -15490,6 +15575,15 @@ export type InstallRemoteSkillRequest = {
 	confirmWarnings?: boolean,
 	/**  Must be `true` to replace an existing folder of the same name in `scope`. */
 	overwrite?: boolean,
+};
+
+/**  The plugins to install, every one after those it depends on. */
+export type InstallSet = {
+	/**  Empty when there is a `problem`. */
+	plugins: InstallItem[],
+	/**  The plugin's own optional dependencies that are not installed and could be. */
+	optional: InstallItem[],
+	problem: InstallProblem | null,
 };
 
 /**  The settings folder of a JetBrains IDE (or Android Studio) of this user. */
@@ -19356,6 +19450,9 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  Settings can only approve the replacement it displayed, in the scope that owns it. */
+export type PluginProgram = { kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string };
+
 /**  What a plugin's reviews add up to. */
 export type PluginRating = {
 	count: number,
@@ -19363,6 +19460,14 @@ export type PluginRating = {
 	average: number | null,
 	/**  Reviews with 1, 2, 3, 4 and 5 stars. */
 	distribution: number[],
+};
+
+/**  A requirement and the plugin that has it. */
+export type PluginRequirement = {
+	/**  Name of the plugin that requires it. */
+	by: string,
+	/**  `acme.base ^1.0`. */
+	requirement: string,
 };
 
 export type PluginReview = {
@@ -20147,7 +20252,9 @@ export type ProjectViewNativeNode = {
 
 export type ProjectViewNodeKind = "file" | "directory";
 
-export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null };
+export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null } | 
+/**  A folder whose children take its place. */
+{ kind: "inlineFolder"; path: string };
 
 /**  Payload for promoting an auto-memory note into `AGENTS.md`. */
 export type PromoteAgentMemoryInput = {
@@ -20200,6 +20307,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+/**  The token identifies one publication, even when a plugin repeats identical text. */
+export type PublishedNotice = {
+	token: string,
+	source: string,
+	content: EditorNotice,
+};
 
 export type PublisherReply = {
 	body: string,

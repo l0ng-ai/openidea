@@ -558,7 +558,8 @@ test("copies a mouse selection with Ctrl+C and pops up no Quote button", async (
   await page.mouse.up();
   await page.keyboard.press("ControlOrMeta+c");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Selectable answer");
-  await expect(page.getByRole("button", { name: "Quote", exact: true })).toHaveCount(0);
+  // Only the one under the user's own message.
+  await expect(page.getByRole("button", { name: "Quote", exact: true })).toHaveCount(1);
 });
 
 test("keeps chat history readable and selections free of timestamps and status labels", async ({ page, context }) => {

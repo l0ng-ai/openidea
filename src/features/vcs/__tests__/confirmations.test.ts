@@ -6,6 +6,14 @@ const mocks = vi.hoisted(() => ({
   ask: vi.fn(),
   refresh: vi.fn(),
   notify: vi.fn(),
+  settings: [] as Array<{
+    select: (s: {
+      vcs: { confirmation: { onCreate: string; applyToExternalFiles: boolean; onDelete: string } };
+    }) => unknown;
+    listener: (next: unknown, prev: unknown) => void;
+    prev: unknown;
+    json: string;
+  }>,
   mode: "ask",
   onDelete: "never",
   external: false,
@@ -22,16 +30,37 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
 vi.mock("@/platform/workflowSettings", () => ({
-  workflowSettings: () => ({
-    vcs: {
-      confirmation: {
-        onCreate: mocks.mode,
-        applyToExternalFiles: mocks.external,
-        onDelete: mocks.onDelete,
+  workflowSettings: () => {
+    const confirmation = {
+      onCreate: mocks.mode,
+      applyToExternalFiles: mocks.external,
+      onDelete: mocks.onDelete,
+    };
+    return { vcs: { confirmation } };
+  },
+  onWorkflowSettingsChange: (
+    select: (s: {
+      vcs: { confirmation: { onCreate: string; applyToExternalFiles: boolean; onDelete: string } };
+    }) => unknown,
+    listener: (next: unknown, prev: unknown) => void,
+  ) => {
+    const settings = () => ({
+      vcs: {
+        confirmation: {
+          onCreate: mocks.mode,
+          applyToExternalFiles: mocks.external,
+          onDelete: mocks.onDelete,
+        },
       },
-    },
-  }),
-  onWorkflowSettingsChange: () => () => {},
+    });
+    const entry = { select, listener, prev: select(settings()), json: "" };
+    entry.json = JSON.stringify(entry.prev);
+    mocks.settings.push(entry);
+    return () => {
+      const index = mocks.settings.indexOf(entry);
+      if (index >= 0) mocks.settings.splice(index, 1);
+    };
+  },
 }));
 vi.mock("../store", async () => {
   const { create } = await import("zustand");
@@ -59,7 +88,9 @@ vi.mock("../store", async () => {
   };
 });
 import { notifyFileOperation } from "@/platform/fileOps";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
 import { provideNotificationService } from "@/workbench/contributions";
 import { installFileConfirmations } from "../confirmations";
 import { clearConsole } from "../ops";
@@ -74,6 +105,28 @@ const file = (
 ): FileStatus => ({ path, relPath: path.slice(3), staged, unstaged, renamedFrom: null });
 const publish = (...status: FileStatus[]) => useVcs.setState({ status });
 const createFile = (path = asset) => notifyFileOperation({ kind: "created", paths: [path] });
+const created = (...paths: string[]) =>
+  emitLocalIdeEvent({ type: "fsChanged", created: paths, modified: [], removed: [], ignoreRules: [] });
+const settingsChanged = () => {
+  const current = {
+    vcs: {
+      confirmation: {
+        onCreate: mocks.mode,
+        applyToExternalFiles: mocks.external,
+        onDelete: mocks.onDelete,
+      },
+    },
+  };
+  for (const entry of [...mocks.settings]) {
+    const next = entry.select(current);
+    const json = JSON.stringify(next);
+    if (json === entry.json) continue;
+    const prev = entry.prev;
+    entry.prev = next;
+    entry.json = json;
+    entry.listener(next, prev);
+  }
+};
 const settle = async () => {
   for (let i = 0; i < 30; i++) {
     // oxlint-disable-next-line no-await-in-loop -- each await flushes one microtask turn; the number of turns is the point
@@ -89,6 +142,7 @@ beforeEach(() => {
   mocks.external = false;
   mocks.gitWork = 0;
   mocks.gitListeners.clear();
+  mocks.settings.length = 0;
   mocks.ask.mockResolvedValue({ button: "ok", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
   mocks.stage.mockImplementation(async (paths: string[]) => {
@@ -545,10 +599,13 @@ describe("Unity new-file Git confirmations", () => {
 describe("files created outside OpenIDEA", () => {
   const existing = "/p/Existing.cs";
   const added = "/p/External.cs";
-  const enable = () => {
-    mocks.mode = "silently";
-    mocks.external = true;
+  const configure = async (mode = "silently", external = true) => {
+    mocks.mode = mode;
+    mocks.external = external;
+    settingsChanged();
+    await settle();
   };
+  const enable = () => configure("silently", true);
 
   it.each([
     { mode: "ask", external: true, adds: 0 },
@@ -556,8 +613,8 @@ describe("files created outside OpenIDEA", () => {
     { mode: "silently", external: false, adds: 0 },
     { mode: "silently", external: true, adds: 1 },
   ])("is active only with Add silently and the option on ($mode, $external)", async ({ mode, external, adds }) => {
-    mocks.mode = mode;
-    mocks.external = external;
+    await configure(mode, external);
+    if (adds) created(added);
     publish(file(asset), file(added));
     await settle();
     expect(mocks.ask).not.toHaveBeenCalled();
@@ -566,7 +623,8 @@ describe("files created outside OpenIDEA", () => {
   });
 
   it("does not add files in the initial snapshot when enabled at project open", async () => {
-    enable();
+    mocks.mode = "silently";
+    mocks.external = true;
     dispose();
     useVcs.setState({ statusLoaded: false, rootsSettled: false, loading: false, error: null, version: 0, status: [] });
     dispose = installFileConfirmations();
@@ -574,6 +632,7 @@ describe("files created outside OpenIDEA", () => {
     useVcs.setState({ statusLoaded: true, rootsSettled: true });
     await settle();
     expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
     publish(file(existing), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
@@ -582,35 +641,125 @@ describe("files created outside OpenIDEA", () => {
   it("leaves files that were already unversioned before the option was enabled", async () => {
     publish(file(asset), file(existing));
     await settle();
-    enable();
+    await enable();
+    created(added);
     publish(file(asset), file(existing), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
   });
 
-  it("never adds ignored files", async () => {
-    enable();
+  it("does not add a pre-existing file when an ignore rule stops hiding it", async () => {
+    const hidden = "/p/build/Existing.bin";
+    await enable();
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: [],
+      ignoreRules: ["/p/.gitignore"],
+    });
+    publish(file(asset), file(hidden));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
+    publish(file(asset), file(hidden), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("never adds files still ignored by Git", async () => {
+    await enable();
     const ignored = "/p/build/External.bin";
+    created(ignored);
     publish(file(asset), file(ignored, null, "ignored"));
     await settle();
     expect(mocks.stage).not.toHaveBeenCalled();
-    publish(file(asset), file(ignored, null, "ignored"), file(added));
+  });
+
+  it("pauses additions until the baseline refresh completes", async () => {
+    const late = "/p/Late.cs";
+    const refresh = deferred<void>();
+    mocks.refresh.mockReturnValueOnce(refresh.promise);
+    created(late);
+    mocks.mode = "silently";
+    mocks.external = true;
+    settingsChanged();
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    publish(file(asset), file(late));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    refresh.resolve();
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
+    publish(file(asset), file(late), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
+  it("stages a baseline path again after a stable refresh confirms it disappeared", async () => {
+    publish(file(asset), file(existing));
+    await settle();
+    await enable();
+    useVcs.setState({ loading: true });
+    publish(file(asset));
+    useVcs.setState({ loading: false, version: 1 });
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    created(existing);
+    publish(file(asset), file(existing));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([existing]);
+  });
+
+  it("does not re-add a file after it was automatically staged and manually unstaged", async () => {
+    await enable();
+    created(added);
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+    publish(file(asset), file(added));
+    await settle();
+    created(added);
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds the files of a folder that was moved in", async () => {
+    await enable();
+    const inside = "/p/Moved/deep/File.cs";
+    created("/p/Moved");
+    publish(file(asset), file(inside), file("/p/MovedNot/File.cs"));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([inside]);
+  });
+
+  it("adds a file whose status arrives before the watcher reports it", async () => {
+    await enable();
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
+    publish(file(asset), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
   });
 
   it("stages a batch of new files with one call", async () => {
-    enable();
+    await enable();
     const more = "/p/More.cs";
+    created(added, more);
     publish(file(asset), file(added), file(more));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added, more]);
   });
 
   it("does not add files seen while an IDE Git operation is running or on its follow-up refresh", async () => {
-    enable();
+    await enable();
     const generated = "/p/Restored.cs";
     const end = beginGitWork();
+    created(generated);
     publish(file(asset), file(generated));
     await settle();
     expect(mocks.stage).not.toHaveBeenCalled();
@@ -618,15 +767,17 @@ describe("files created outside OpenIDEA", () => {
     publish(file(asset), file(generated));
     await settle();
     expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
     publish(file(asset), file(generated), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
   });
 
   it("does not add files while a merge or rebase operation is paused", async () => {
-    enable();
+    await enable();
     const conflict = "/p/Conflict.cs";
     useVcs.setState({ operations: { "/p": "merge" } });
+    created(conflict);
     publish(file(asset), file(conflict));
     await settle();
     expect(mocks.stage).not.toHaveBeenCalled();
@@ -634,14 +785,16 @@ describe("files created outside OpenIDEA", () => {
     publish(file(asset), file(conflict));
     publish(file(asset), file(conflict));
     await settle();
+    created(added);
     publish(file(asset), file(conflict), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
   });
 
   it("reports a failure once and does not retry on every refresh", async () => {
-    enable();
+    await enable();
     mocks.stage.mockRejectedValueOnce(new Error("index locked"));
+    created(added);
     publish(file(asset), file(added));
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
@@ -652,11 +805,29 @@ describe("files created outside OpenIDEA", () => {
   });
 
   it("keeps IDE-created Unity files in the existing paired staging flow", async () => {
-    enable();
+    await enable();
     mocks.refresh.mockImplementationOnce(async () => publish(file(asset), file(meta)));
     createFile();
     await settle();
     expect(mocks.ask).not.toHaveBeenCalled();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([asset, meta]);
+  });
+
+  it("serializes an IDE-created file addition behind external auto-add", async () => {
+    await enable();
+    const ide = "/p/Ide.cs";
+    const first = deferred<{ status: "ok"; data: null }>();
+    mocks.stage.mockImplementationOnce(() => first.promise);
+    created(added);
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+    publish(file(asset), file(added), file(ide));
+    createFile(ide);
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledTimes(1);
+    first.resolve({ status: "ok", data: null });
+    await settle();
+    expect(mocks.stage.mock.calls.map(([paths]) => paths)).toEqual([[added], [ide]]);
   });
 });

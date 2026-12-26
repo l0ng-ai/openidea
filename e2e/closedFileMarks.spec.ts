@@ -1,6 +1,6 @@
 /**
- * Bookmarks and breakpoints of a file without a tab while another Git branch is checked out: the lists, going to a
- * bookmark and what a debugger that starts gets. The disk and its events are stubbed at the IPC layer.
+ * Bookmarks, breakpoints and inline watches of a file without a tab while another Git branch is checked out: the lists,
+ * going to a bookmark and what a debugger that starts gets. The disk and its events are stubbed at the IPC layer.
  */
 import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
@@ -56,6 +56,17 @@ test("marks of a closed file follow a branch switch and are back after it", asyn
   await line.click();
   await page.keyboard.press("Meta+F8");
   await run("navigate.toggleBookmark");
+  const watches = (add?: string) =>
+    page.evaluate(
+      async ({ file, add }) => {
+        const watchesModule = "/src/features/debugger/inlineWatches.ts";
+        const { addInlineWatch, inlineWatchesOf } = await import(/* @vite-ignore */ watchesModule);
+        if (add) addInlineWatch(file, 20, add);
+        return (inlineWatchesOf(file) as { line: number; expression: string }[]).map((w) => [w.expression, w.line]);
+      },
+      { file: FILE, add },
+    );
+  await watches("order.id");
   await run("editor.closeTab");
   await expect(page.locator(".cm-editor")).toHaveCount(0);
   await run("toolwindow.bookmarks");
@@ -80,6 +91,7 @@ test("marks of a closed file follow a branch switch and are back after it", asyn
   await checkout(longer);
   await expect(rows(24)).toHaveCount(2);
   expect(await sent()).toEqual([23]);
+  expect(await watches()).toEqual([["order.id", 23]]);
 
   await checkout(without);
   await expect.poll(sent).toEqual([]);
@@ -87,6 +99,7 @@ test("marks of a closed file follow a branch switch and are back after it", asyn
   await checkout(main);
   await expect(rows(21)).toHaveCount(2);
   expect(await sent()).toEqual([20]);
+  expect(await watches()).toEqual([["order.id", 20]]);
 
   await checkout(longer);
   await expect(rows(24)).toHaveCount(2);

@@ -1468,6 +1468,52 @@ mod workbench_tests {
         assert!(api.editor_ranges("other", &path, vec![range(2)], false).is_err());
     }
     #[test]
+    fn editor_notices_validate_before_replacement_and_dismiss_only_the_seen_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path(), true, None);
+        let path = dir.path().join("a.txt");
+        let notice =
+            ide_plugin::EditorNotice { level: "info".into(), text: "文".repeat(256), icon: None, actions: vec![] };
+        let set = |id: &str, n| api.editor_notice(Some(&path), id, Some(n));
+        let snapshot = || api.shared.decoration_sets()["test"].clone();
+        set("sync", notice.clone()).unwrap();
+        let first = snapshot();
+        let action = ide_plugin::CardAction {
+            icon: None,
+            label: "Go".into(),
+            tooltip: None,
+            command: "unknown".into(),
+            argument: None,
+        };
+        for invalid in [
+            ide_plugin::EditorNotice { text: "文".repeat(257), ..notice.clone() },
+            ide_plugin::EditorNotice { text: "a\u{2028}b".into(), ..notice.clone() },
+            ide_plugin::EditorNotice { actions: vec![action.clone(); 4], ..notice.clone() },
+            ide_plugin::EditorNotice { actions: vec![action], ..notice.clone() },
+            ide_plugin::EditorNotice { icon: Some("x".repeat(4 << 20)), ..notice.clone() },
+        ] {
+            assert!(matches!(set("sync", invalid), Err(HostError::Invalid(_))));
+            assert_eq!(snapshot(), first);
+        }
+        set("sync", notice.clone()).unwrap();
+        let latest = snapshot();
+        assert_eq!(latest.len(), 1);
+        api.shared.dismiss_editor_notice("test", &first[0].notice.as_ref().unwrap().token);
+        assert_eq!(snapshot(), latest);
+        set("other", notice.clone()).unwrap();
+        set("third", notice.clone()).unwrap();
+        assert!(set("fourth", notice.clone()).is_err());
+        api.shared.dismiss_editor_notice("test", &latest[0].notice.as_ref().unwrap().token);
+        assert_eq!(snapshot().len(), 2);
+        set("sync", notice.clone()).unwrap();
+        for i in 3..16 {
+            api.editor_notice(Some(&dir.path().join(i.to_string())), &i.to_string(), Some(notice.clone())).unwrap();
+        }
+        assert!(api.editor_notice(Some(&dir.path().join("b.txt")), "extra", Some(notice)).is_err());
+        assert_eq!(snapshot().len(), 16);
+    }
+
+    #[test]
     fn decoration_sets_validate_paths_limits_and_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let root = ide_core::canonicalize(dir.path()).unwrap();

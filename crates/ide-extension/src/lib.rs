@@ -9,6 +9,7 @@
 //! - [`UiStore`] / [`UiPoint`]: UI contributions, validated here and projected
 //!   by the client without the possibility to fail;
 //! - [`ledger`]: which capabilities the user granted to which plugin;
+//! - [`install_set`]: what installs along with a marketplace plugin;
 //! - [`package`]: the package file, its signature and the marketplace index.
 //!
 //! Dependency direction: `ide-core` ← `ide-extension` ← feature crates (their
@@ -16,6 +17,7 @@
 
 mod capability;
 mod index;
+pub mod install_set;
 pub mod ledger;
 mod manifest;
 pub mod package;

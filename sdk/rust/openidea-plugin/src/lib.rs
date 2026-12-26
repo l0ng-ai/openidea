@@ -960,6 +960,17 @@ macro_rules! __project_view_exports {
                 $crate::__rt::modify_project_view_children::<$plugin>(view_id, parent, children, settings, ctx)
             }
         }
+        impl $crate::project_view_bindings::exports::openidea::plugin::project_view_inline_provider::Guest for $component {
+            fn inline_folders(
+                view_id: String,
+                parent: $crate::bindings::openidea::plugin::project_view_types::NativeNode,
+                children: Vec<$crate::bindings::openidea::plugin::project_view_types::NativeNode>,
+                settings: String,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> Vec<String> {
+                $crate::__rt::inline_project_view_folders::<$plugin>(view_id, parent, children, settings, ctx)
+            }
+        }
         $crate::project_view_bindings::__export_project_view_world!($component with_types_in $crate::project_view_bindings);
     };
 }
@@ -2028,6 +2039,31 @@ pub mod __rt {
             .collect()
     }
 
+    fn native_node(node: b::project_view_types::NativeNode) -> crate::project_view::NativeNode {
+        use crate::project_view::NodeKind;
+        crate::project_view::NativeNode {
+            id: node.id,
+            path: node.path,
+            label: node.label,
+            kind: match node.kind {
+                b::project_view_types::NodeKind::File => NodeKind::File,
+                b::project_view_types::NodeKind::Directory => NodeKind::Directory,
+            },
+        }
+    }
+
+    pub fn inline_project_view_folders<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
+        view_id: String,
+        parent: b::project_view_types::NativeNode,
+        children: Vec<b::project_view_types::NativeNode>,
+        settings: String,
+        ctx: &b::invocation::Invocation,
+    ) -> Vec<String> {
+        let children: Vec<_> = children.into_iter().map(native_node).collect();
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.inline_folders(&view_id, &native_node(parent), &children, &settings, &ctx))
+    }
+
     pub fn modify_project_view_children<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
         view_id: String,
         parent: b::project_view_types::NativeNode,
@@ -2035,21 +2071,12 @@ pub mod __rt {
         settings: String,
         ctx: &b::invocation::Invocation,
     ) -> Option<Vec<b::project_view_types::ProjectionNode>> {
-        use crate::project_view::{NativeNode, NodeKind, ProjectionKind};
+        use crate::project_view::ProjectionKind;
         use b::project_view_types as w;
 
-        let native = |node: w::NativeNode| NativeNode {
-            id: node.id,
-            path: node.path,
-            label: node.label,
-            kind: match node.kind {
-                w::NodeKind::File => NodeKind::File,
-                w::NodeKind::Directory => NodeKind::Directory,
-            },
-        };
-        let children: Vec<_> = children.into_iter().map(native).collect();
+        let children: Vec<_> = children.into_iter().map(native_node).collect();
         let ctx = Invocation::__new(ctx);
-        let result = with::<T, _>(|p| p.modify_children(&view_id, &native(parent), &children, &settings, &ctx))?;
+        let result = with::<T, _>(|p| p.modify_children(&view_id, &native_node(parent), &children, &settings, &ctx))?;
         Some(
             result
                 .into_iter()

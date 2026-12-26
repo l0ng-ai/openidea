@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import type { BuildTool } from "@/bindings";
 import { getContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -149,6 +150,8 @@ export interface MenuGroupContext {
   projectTypes?: readonly ProjectType[];
   /** The document text, when the menu is for an open document. */
   text?: string;
+  /** The editor whose gutter was clicked. A preview and a tab can show the same path. */
+  gutterView?: EditorView;
   /** Editor menu: 0-based caret line; gutter menu: the clicked line. */
   line?: number;
   /** Copy Path/Reference… in the editor: the selection's last line, when it spans several. */

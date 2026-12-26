@@ -12,7 +12,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { ask } from "@/workbench/messages";
 import { createExternalAdditions } from "./externalAdditions";
 import { addFilesTitle, effectiveKind, relTo, rootOf, stripSlash, vcsNameOf } from "./model";
-import { runOp } from "./ops";
+import { runOp, stageInOrder } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { createUnityMetadataStaging } from "./unityMetadata";
 
@@ -127,7 +127,7 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
           ? tx`Remove 1 file from ${system}`
           : tx`Remove ${n} files from ${system}`,
     async () => {
-      await call(commands.vcsStage(stageFiles));
+      await stageInOrder(() => call(commands.vcsStage(stageFiles)));
       return true;
     },
   );

@@ -436,6 +436,12 @@ fn symbol_ranking_is_idea_like() {
     assert_eq!(m[0].container.as_deref(), Some("OrderController"));
     let m = idx.find_symbols("App.run", SymbolFilter::All, 5);
     assert_eq!(m[0].name, "run");
+    // A route or a namespace names the method the way its framework does.
+    for query in ["order/orderController/save", r"\app\order\OrderController::save", "order.OrderController/save"] {
+        let m = idx.find_symbols(query, SymbolFilter::All, 5);
+        assert_eq!(m.len(), 1, "{query}");
+        assert_eq!((m[0].name.as_str(), m[0].container.as_deref()), ("save", Some("OrderController")), "{query}");
+    }
     // Indices into the name.
     let m = &idx.find_symbols("OCo", SymbolFilter::Types, 1)[0];
     assert_eq!(m.indices, vec![0, 5, 6]);

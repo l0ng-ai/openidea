@@ -4981,7 +4981,48 @@ fn decoration_font(font: bindings::openidea::plugin::decorations::DecorationFont
     }
 }
 
+fn card_action(a: wit::CardAction) -> crate::CardAction {
+    crate::CardAction { icon: a.icon, label: a.label, tooltip: a.tooltip, command: a.command, argument: a.argument }
+}
+
 impl bindings::openidea::plugin::decorations::Host for StoreData {
+    fn set_editor_notice(
+        &mut self,
+        path: String,
+        notice_id: String,
+        notice: bindings::openidea::plugin::decorations::EditorNotice,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("decorations.set-editor-notice", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        let path = match self.decoration_path(&path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
+        };
+        let notice = crate::EditorNotice {
+            level: notice.level,
+            text: notice.text,
+            icon: notice.icon,
+            actions: notice.actions.into_iter().map(card_action).collect(),
+        };
+        Ok(self.host.editor_notice(Some(&path), &notice_id, Some(notice)).map_err(to_wit))
+    }
+    fn clear_editor_notice(&mut self, path: Option<String>, notice_id: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("decorations.clear-editor-notice", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        let path = match path.as_deref().map(|p| self.decoration_path(p)).transpose() {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.editor_notice(path.as_deref(), &notice_id, None).map_err(to_wit))
+    }
     fn set(
         &mut self,
         path: String,
@@ -5070,17 +5111,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
-                actions: d
-                    .actions
-                    .into_iter()
-                    .map(|a| crate::CardAction {
-                        icon: a.icon,
-                        label: a.label,
-                        tooltip: a.tooltip,
-                        command: a.command,
-                        argument: a.argument,
-                    })
-                    .collect(),
+                actions: d.actions.into_iter().map(card_action).collect(),
                 label: None,
                 font: None,
             })
@@ -5137,17 +5168,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
-                actions: d
-                    .actions
-                    .into_iter()
-                    .map(|a| crate::CardAction {
-                        icon: a.icon,
-                        label: a.label,
-                        tooltip: a.tooltip,
-                        command: a.command,
-                        argument: a.argument,
-                    })
-                    .collect(),
+                actions: d.actions.into_iter().map(card_action).collect(),
                 label: None,
                 font: d.font.map(decoration_font),
             })
