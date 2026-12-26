@@ -70,7 +70,10 @@ export interface LineMarkStore<T extends LineMark> {
    * went (`carriedLines`), or lost, rather than at a place that may be another line's.
    */
   onePerLine?: boolean;
-  /** With `onePerLine`: a mark whose line is gone stays at the place left of it, as the line isn't what it works by. */
+  /**
+   * After a reload too, a mark is where its line went. One whose line is gone stays at the place left of it, as the line
+   * isn't what it works by. Without `onePerLine`, marks that come together there all stay.
+   */
   keepsPlace?: boolean;
 }
 
@@ -126,7 +129,8 @@ function moveMarks<T extends LineMark>(marks: readonly T[], tr: Transaction, sto
     if (from < to) gaps.push({ from, to, shrinks: doc.lineAt(to).number - doc.lineAt(from).number >= insert.lines });
     if (from < to && insert.lines === 1) removals.push({ from, to });
   });
-  const carried = remote && store.onePerLine ? carriedLines(doc, changes, newDoc) : null;
+  const carried = remote && (store.onePerLine || store.keepsPlace) ? carriedLines(doc, changes, newDoc) : null;
+  const share = store.keepsPlace && !store.onePerLine;
   // New line → the line its mark was on. Two marks of one line (a rename can leave two bookmarks) both stay.
   const seen = new Map<number, number>();
   const moved: T[] = [];
@@ -144,7 +148,8 @@ function moveMarks<T extends LineMark>(marks: readonly T[], tr: Transaction, sto
     const at = carried?.(mark.line);
     const next = at == null ? newDoc.lineAt(mapLineStart(tr, line.from)) : newDoc.line(at + 1);
     const gone =
-      (carried ? at === null && !store.keepsPlace : removed) || (seen.get(next.number) ?? mark.line) !== mark.line;
+      (carried ? at === null && !store.keepsPlace : removed) ||
+      (!share && (seen.get(next.number) ?? mark.line) !== mark.line);
     if (gone && !remote) continue;
     const was = mark.adrift === true ? mark.was : remember(mark, key);
     let kept = remote ? store.update(mark, { was }) : mark;
