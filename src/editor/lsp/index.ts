@@ -39,6 +39,7 @@ import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
+import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
@@ -129,7 +130,9 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           stringConcatenationExtension(),
         ]
       : []),
-    ...(ctx.language === "java" ? [unnecessaryLabelOnBreakStatementExtension()] : []),
+    ...(ctx.language === "java"
+      ? [unnecessaryLabelOnBreakStatementExtension(), unnecessaryBlockStatementExtension()]
+      : []),
     ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
     ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
     ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),

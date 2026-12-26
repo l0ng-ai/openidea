@@ -135,6 +135,10 @@ With the caret in the reported loop, `⌥⏎` / `Alt+Enter` offers **Replace wit
 
 The check reads only the syntax tree and does not depend on jdtls.
 
+### Unnecessary code block
+
+Reports a block statement written directly inside a method, constructor, initializer or lambda body, or directly after a `case` or `default` label of a `switch` statement, such as `{ int x = 1; x++; }` inside a method, since its braces can be removed: `int x = 1; x++;`. Blocks that are the body of an `if`, `else`, loop, `try`, `catch`, `finally`, `synchronized`, method, constructor, initializer, lambda or `switch` rule, labeled blocks, incomplete code, and blocks that declare a variable with the same name as a declaration in the enclosing block are left alone. **Unwrap block** (Alt+Enter) replaces the block and its braces with the statements inside, keeping comments and indentation. With **Ignore branches of 'switch' statements** on, blocks directly after a `case` or `default` label are not reported. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level); the check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |
