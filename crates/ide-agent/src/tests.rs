@@ -9122,8 +9122,12 @@ async fn an_opencode_child_that_asks_or_ends_as_the_turn_does_finishes_the_task_
         mgr.prompt(&id, text("hold"), false).await.unwrap();
         until(|| agent.prompts.lock().len() == 3).await;
         if asks {
+            let events = watch(&mgr);
             opencode_child_asks(&agent, "c1");
             open_requests(&mgr, &id, 1).await;
+            // The request is listed before it is saved, and its notification follows the save.
+            wait_for_attention(&events, AgentAttentionReason::Input).await;
+            assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
         }
         let events = watch(&mgr);
         {
