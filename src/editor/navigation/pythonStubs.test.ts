@@ -170,6 +170,16 @@ describe("stub gutter", () => {
     expect(ipc.navPythonStubs).toHaveBeenCalledOnce();
   });
 
+  it("asks again on an edit after a request that failed", async () => {
+    ipc.navPythonStubs.mockResolvedValueOnce({ status: "error", error: { kind: "internal", message: "not ready" } });
+    const view = open();
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    ipc.navPythonStubs.mockResolvedValue(answer("/p/m.pyi", 2));
+    view.dispatch({ changes: { from: 0, insert: "x = 1\n" } });
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
   it("refreshes on edits while there is a counterpart", async () => {
     ipc.navPythonStubs.mockResolvedValue(answer("/p/m.pyi", 2));
     const view = open();

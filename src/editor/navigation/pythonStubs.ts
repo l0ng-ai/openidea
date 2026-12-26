@@ -151,6 +151,7 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
       class {
         private timer: ReturnType<typeof setTimeout> | undefined;
         private generation = 0;
+        private answered = false;
         private off: () => void;
 
         constructor(readonly view: EditorView) {
@@ -172,9 +173,9 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
         update(update: ViewUpdate) {
           if (!update.docChanged) return;
           const value = update.state.field(stubMarksField);
-          // With no counterpart and no markers, editing cannot change the match; counterpart
+          // Once the backend found no counterpart, editing cannot change that; counterpart
           // changes reach the backend through the editor and file events.
-          if (!value.counterpart && value.marks.length === 0) return;
+          if (this.answered && !value.counterpart && value.marks.length === 0) return;
           this.schedule();
         }
 
@@ -207,7 +208,9 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
             }
             const candidates = new Set(found.candidates);
             this.view.dispatch({ effects: setStubMarks.of({ counterpart: found.counterpart, marks, candidates }) });
+            this.answered = true;
           } catch (e) {
+            if (generation === this.generation) this.answered = false;
             if (!isCancelled(e) && generation === this.generation) console.debug("[Python stubs]", e);
           }
         }
