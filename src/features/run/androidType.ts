@@ -6,9 +6,8 @@
  * install offers, and the Logcat offer after a launch.
  */
 import { call, commands, type RunConfig } from "@/platform/ipc";
-import { ADB_SOURCE_ENV, LOCAL_ADB_SOURCE } from "@/platform/android";
+import { ADB_SOURCE_ENV, LOCAL_ADB_SOURCE, useAndroidModules } from "@/platform/android";
 import { executeAction, getAction } from "@/platform/actions";
-import { useAndroidModules } from "@/platform/android";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { tx } from "@/platform/i18n";
 import { isRemoteWindow } from "@/platform/remote";

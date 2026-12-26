@@ -204,7 +204,7 @@ export function LogcatView() {
       value: androidDeviceKey(source, d.serial),
       verbatim: true,
       label: d.model ? `${d.model} (${d.serial})` : d.serial,
-      detail: [remote, d.state === "device" ? undefined : d.state].filter(Boolean).join(" ? ") || undefined,
+      detail: [remote, d.state === "device" ? undefined : d.state].filter(Boolean).join(" · ") || undefined,
       disabled: d.state !== "device",
     };
   });

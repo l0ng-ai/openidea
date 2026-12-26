@@ -481,38 +481,43 @@ export const commands = {
 	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
 	 *  (`am start -D`); else attaches to its running process (`pid`, or one of the app's).
 	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
-	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
-	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
+	 *  adapter attaches to. A debug run (or a start with `activity`) returns a placeholder port at
+	 *  once and starts the app only after the adapter connects, so a cold adapter does not hit
+	 *  Android's content provider timeout. Cancelling the request (Stop while waiting) stops an app
+	 *  it started. `stop_app`: the session's end force-stops the app though this didn't start it.
 	 */
-	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null, stopApp: boolean) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid, stopApp })),
+	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null, stopApp: boolean, source: string) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid, stopApp, source })),
 	/**
 	 *  Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
 	 *  `port`: removes its forward and force-stops the app when it was started for the session. Only
 	 *  what the backend recorded is undone. Succeeds when the device is gone.
 	 */
-	androidDebugStop: (serial: string, applicationId: string, port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port })),
-	/**  Devices `adb` knows about, online ones first. */
+	androidDebugStop: (serial: string, applicationId: string, port: number, source: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port, source })),
+	/**
+	 *  Devices from every enabled adb source: this computer's adb server and each enabled SSH source.
+	 *  A remote source that fails to list is skipped; its error is logged.
+	 */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
 	androidEmulatorExit: (avd: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("android_emulator_exit", { avd })),
 	/**
-	 *  Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
-	 *  is running, not when the device is online.
+	 *  Starts AVD `avd` on this computer; `cold_boot` ignores its saved snapshot. Returns once the
+	 *  emulator process is running, not when the device is online.
 	 */
 	androidLaunchAvd: (avd: string, coldBoot: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("android_launch_avd", { avd, coldBoot })),
 	/**
-	 *  Follows `serial`'s log until the request is cancelled, in batches of lines.
+	 *  Follows `serial`'s log on its adb `source` until the request is cancelled, in batches of lines.
 	 *  `clear` empties the device's buffers first.
 	 */
-	androidLogcat: (request: RequestId, serial: string, clear: boolean, onLines: Channel<LogcatLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("android_logcat", { request, serial, clear, onLines })),
+	androidLogcat: (request: RequestId, serial: string, source: string, clear: boolean, onLines: Channel<LogcatLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("android_logcat", { request, serial, source, clear, onLines })),
 	/**
 	 *  The Android modules of the last Gradle sync with their build variants, for the Build Variant
 	 *  chooser and the Android run / test configurations. Reading the sync's cache runs nothing.
 	 */
 	androidModules: () => typedError<AndroidModule[], IdeError>(__TAURI_INVOKE("android_modules")),
 	/**
-	 *  Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
-	 *  `adb connect` to `address` (skipped when empty). Returns what adb answered.
+	 *  Wi-Fi debugging on this computer's adb: `adb pair` with the pairing code (skipped when `code`
+	 *  is empty), then `adb connect` to `address` (skipped when empty). Returns what adb answered.
 	 */
 	androidPairWifi: (pairingAddress: string, code: string, address: string) => typedError<string[], IdeError>(__TAURI_INVOKE("android_pair_wifi", { pairingAddress, code, address })),
 	/**  Clears all cached Android layout preview PNGs and returns how many files/bytes were removed. */
@@ -569,20 +574,23 @@ export const commands = {
 	androidPreviewTouch: (action: string, x: number, y: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_preview_touch", { action, x, y })),
 	/**  Updates a tracked animation's from/to states in `PreviewAnimationClock` and re-renders. */
 	androidPreviewUpdateAnimationStates: (animation: string, fromState: string | null, toState: string | null) => typedError<InteractiveSessionInfo, IdeError>(__TAURI_INVOKE("android_preview_update_animation_states", { animation, fromState, toState })),
-	/**  Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial. */
+	/**
+	 *  Devices and AVDs for the run device chooser from every enabled adb source; running remote
+	 *  emulators keep their AVD names and source.
+	 */
 	androidRunTargets: () => typedError<AndroidRunTargets, IdeError>(__TAURI_INVOKE("android_run_targets")),
 	/**
 	 *  The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
 	 *  Only reads files.
 	 */
 	androidSdkStatus: () => typedError<AndroidSdkStatus, IdeError>(__TAURI_INVOKE("android_sdk_status")),
-	/**  Asks emulator `serial` (`emulator-5554`) to quit. */
-	androidStopEmulator: (serial: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_stop_emulator", { serial })),
+	/**  Asks emulator `serial` (`emulator-5554`) on its adb `source` to quit. */
+	androidStopEmulator: (serial: string, source: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_stop_emulator", { serial, source })),
 	/**
-	 *  Uninstalls `application_id` from `serial`: what an Android App run offers, after the user
-	 *  confirmed, when the installed app's signature or version blocks the install.
+	 *  Uninstalls `application_id` from `serial` on its adb `source`: what an Android App run offers,
+	 *  after the user confirmed, when the installed app's signature or version blocks the install.
 	 */
-	androidUninstall: (serial: string, applicationId: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_uninstall", { serial, applicationId })),
+	androidUninstall: (serial: string, applicationId: string, source: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_uninstall", { serial, applicationId, source })),
 	appBuildInfo: () => __TAURI_INVOKE<BuildInfo>("app_build_info"),
 	/**  A window vetoed the quit (user cancelled its unsaved-changes prompt). */
 	appCancelQuit: () => __TAURI_INVOKE<void>("app_cancel_quit"),
@@ -7240,6 +7248,8 @@ export type AndroidDevice = {
 	/**  The device's own name from the build (`ro.product.device`). */
 	device: string | null,
 	transportId: string | null,
+	/**  The adb source this device was listed from: `local`, or `remote:<id>` for an SSH source. */
+	source: string,
 };
 
 /**  An Android module of the last Gradle sync, with its selected variant. */
@@ -7454,14 +7464,10 @@ export type AndroidSettings = {
 	/**  Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`). */
 	previewTheme?: string,
 	/**
-	 *  SSH configuration (Settings › Tools › SSH Configurations) of the remote adb server this
-	 *  project uses. Empty = the local adb server (the default).
+	 *  Remote adb servers reachable over SSH. This computer's adb server is always enabled and
+	 *  has no entry here.
 	 */
-	remoteAdbSshConfig?: string,
-	/**  Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset). */
-	remoteAdbHost?: string,
-	/**  Port of the remote adb server (`5037` when 0). */
-	remoteAdbPort?: number,
+	remoteAdbSources?: RemoteAdbSource[],
 };
 
 /**  A build variant: `freeDebug` is the `free` flavor built with the `debug` build type. */
@@ -8049,6 +8055,8 @@ export type Avd = {
 	device: string | null,
 	/**  The `emulator-NNNN` serial when it is running (matched by `list_avds`). */
 	serial: string | null,
+	/**  The adb source this AVD was listed from (set by the host/Tauri layer). */
+	source?: string,
 };
 
 /**
@@ -20690,6 +20698,23 @@ export type Remote = {
 	url: string,
 	/**  Fetch URL with any `~/.ssh/config` host alias resolved, when different from `url`. */
 	resolvedUrl?: string | null,
+};
+
+/**
+ *  One remote adb source: an SSH configuration (Settings - Tools - SSH Configurations) and the
+ *  address of the adb server as that SSH host sees it.
+ */
+export type RemoteAdbSource = {
+	/**  Stable id in the settings list (generated when absent: `adb1`, `adb2`, ...). */
+	id?: string,
+	/**  SSH configuration id; empty entries are ignored by the device list. */
+	sshConfig?: string,
+	/**  Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset). */
+	host?: string,
+	/**  Port of the remote adb server (`5037` when 0). */
+	port?: number,
+	/**  Whether the device chooser and Android commands use this source. */
+	enabled?: boolean,
 };
 
 /**  Tools › Remote Development. This is a user setting on the remote host. */

@@ -59,18 +59,23 @@ pub async fn android_devices(state: State<'_, AppState>, window: WebviewWindow) 
     let (project, sdk) = project_sdk(&state, &window);
     let mut out: Vec<AndroidDevice> = Vec::new();
     let mut first_error: Option<IdeError> = None;
-    let local_adb = match Adb::with_sdk(sdk.as_deref(), AdbEndpoint::local()) {
-        Ok(adb) => adb,
-        Err(error) => return Err(error),
-    };
-    match blocking(move || ide_android::devices_on(&local_adb)).await {
-        Ok(mut devices) => {
-            for device in &mut devices {
-                device.source = ide_host::ops::remote_adb::LOCAL_SOURCE.to_owned();
+    match Adb::with_sdk(sdk.as_deref(), AdbEndpoint::local()) {
+        Ok(local_adb) => match blocking(move || ide_android::devices_on(&local_adb)).await {
+            Ok(mut devices) => {
+                for device in &mut devices {
+                    device.source = ide_host::ops::remote_adb::LOCAL_SOURCE.to_owned();
+                }
+                out.extend(devices);
             }
-            out.extend(devices);
+            Err(error) => {
+                tracing::warn!("Android source local: {error}");
+                first_error = Some(error);
+            }
+        },
+        Err(error) => {
+            tracing::warn!("Android source local: {error}");
+            first_error = Some(error);
         }
-        Err(error) => first_error = Some(error),
     }
     if let Some(project) = project {
         for source in ide_host::ops::remote_adb::remote_source_keys(&project) {
@@ -88,6 +93,9 @@ pub async fn android_devices(state: State<'_, AppState>, window: WebviewWindow) 
                 Ok(adb) => adb,
                 Err(error) => {
                     tracing::warn!("Android source {source}: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                     continue;
                 }
             };
@@ -101,6 +109,9 @@ pub async fn android_devices(state: State<'_, AppState>, window: WebviewWindow) 
                 }
                 Err(error) => {
                     tracing::warn!("Android source {source}: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
             }
         }
