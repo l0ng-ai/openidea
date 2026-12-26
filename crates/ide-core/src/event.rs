@@ -349,6 +349,11 @@ pub enum IdeEvent {
         status: ServerStatus,
         message: Option<String>,
     },
+    /// The desktop can inspect the current grant and offer a review if the file changed.
+    PluginServerLaunchFailed {
+        plugin_id: String,
+        program: String,
+    },
     /// A running server lacks a capability; the UI offers the managed tool as a replacement.
     LanguageServerWarning {
         name: String,

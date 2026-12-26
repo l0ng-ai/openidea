@@ -99,6 +99,16 @@ keymap = "intellij-macos"
 
 按键按物理位置匹配，所以在用 Option 输入符号的 macOS 键盘布局下，`⌥` 组合键也能正常使用。操作 id 可以在内置方案文件中查到，例如 [`intellij-macos.ts`](https://github.com/l0ng-ai/openidea/blob/main/src/platform/keymaps/intellij-macos.ts)。
 
+## 审查 agent 的更改
+
+打开 **在编辑器中审查更改** 后（见 [在编辑器中审查更改](/zh/guide/agents#在编辑器中审查更改)），内置方案有以下快捷键。macOS 方案没有给“保留”和“保留文件”设默认值：`⌥⇧K`、`⌥⇧S` 在很多键盘布局上会输入字符，而保留无法撤回。可以在 **设置 › 按键映射** 中自行指定。
+
+| 操作                  | macOS | Windows 和 Linux      |
+| --------------------- | ----- | --------------------- |
+| 保留                  | —     | `Alt+Shift+K`         |
+| 撤销                  | `⌥⇧⌫` | `Alt+Shift+Backspace` |
+| 保留文件（Keep File） | —     | `Alt+Shift+S`         |
+
 ## 快捷键不起作用
 
 有些按键在到达 OpenIDEA 之前就被操作系统或其他应用截获了，例如 macOS 的 `⌃⌘D`（查询词典），或 Windows 上显卡叠加层的热键。可以修改冲突的系统或应用快捷键，或者在 OpenIDEA 中换一个快捷键。

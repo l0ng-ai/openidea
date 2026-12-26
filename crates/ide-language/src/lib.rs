@@ -333,7 +333,14 @@ pub struct LanguageServerConfig {
     pub display_name: Option<String>,
     /// Set on plugin languages: start exactly this approved program.
     #[serde(skip)]
-    pub pinned: Option<ProgramPin>,
+    pub pinned: Option<ServerPin>,
+}
+
+/// A declaration belongs to its plugin even when two servers use the same tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerPin {
+    pub plugin: String,
+    pub binary: ProgramPin,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
