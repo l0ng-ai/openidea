@@ -65,6 +65,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
   const [mermaidEntry, setMermaidEntry] = useState<{
     key: string;
     svg?: string;
+    width?: number;
     error?: string;
   } | null>(null);
   const [themeRevision, setThemeRevision] = useState(themeKey);
@@ -74,6 +75,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
   const mermaidKey = isMermaid && previewSource.trim() ? `${themeRevision}\n${previewSource}` : "";
   const mermaidError = previewSource === bodyText && mermaidEntry?.key === mermaidKey ? mermaidEntry.error : undefined;
   const mermaidSvg = mermaidEntry?.svg;
+  const mermaidWidth = mermaidEntry?.width;
 
   useEffect(() => {
     if (!isMermaid) return;
@@ -87,8 +89,8 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
       if (!alive || !result) return;
       setMermaidEntry((previous) =>
         "svg" in result
-          ? { key: mermaidKey, svg: result.svg }
-          : { key: mermaidKey, svg: previous?.svg, error: result.error },
+          ? { key: mermaidKey, svg: result.svg, width: result.width }
+          : { key: mermaidKey, svg: previous?.svg, width: previous?.width, error: result.error },
       );
     });
     return () => {
@@ -119,28 +121,35 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
     flushPreviewSource(nextSource);
   };
 
+  const hasMermaidBody = isMermaid && (bodyText.trim().length > 0 || previewSource.trim().length > 0);
   const hideSource = (isMermaid || isMath) && !editingSource && bodyText.trim().length > 0;
+  const hideCodeChrome = hasMermaidBody && !editingSource;
 
   return (
-    <NodeViewWrapper className={styles.codeBlock} data-md-code-lang={langLower || undefined}>
-      <div className={styles.codeHeader} contentEditable={false} data-md-skip-highlight="">
-        <input
-          type="text"
-          className={styles.codeLangInput}
-          value={language}
-          readOnly={!editable}
-          placeholder={tx("plain text")}
-          aria-label={tx("Code language")}
-          spellCheck={false}
-          onChange={(e) => updateAttributes({ language: e.target.value || null })}
-        />
-        {(isMermaid || isMath) && (
-          <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
-            <Icon name="edit" size={12} />
-            <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
-          </button>
-        )}
-      </div>
+    <NodeViewWrapper
+      className={hideCodeChrome ? `${styles.codeBlock} ${styles.codeBlockFrameless}` : styles.codeBlock}
+      data-md-code-lang={langLower || undefined}
+    >
+      {!hideCodeChrome && (
+        <div className={styles.codeHeader} contentEditable={false} data-md-skip-highlight="">
+          <input
+            type="text"
+            className={styles.codeLangInput}
+            value={language}
+            readOnly={!editable}
+            placeholder={tx("plain text")}
+            aria-label={tx("Code language")}
+            spellCheck={false}
+            onChange={(e) => updateAttributes({ language: e.target.value || null })}
+          />
+          {(isMermaid || isMath) && (
+            <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
+              <Icon name="edit" size={12} />
+              <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       <pre
         className={hideSource ? styles.codePreHidden : styles.codePre}
@@ -153,6 +162,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
         <MermaidVisualEditor
           source={bodyText}
           mermaidSvg={mermaidSvg}
+          mermaidWidth={mermaidWidth}
           mermaidError={mermaidError}
           editable={editable}
           editingSource={editingSource}

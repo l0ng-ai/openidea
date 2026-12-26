@@ -61,7 +61,7 @@ function renderMockMermaidSvg(src: string): string {
 vi.mock("../mermaid", () => ({
   renderMermaidSvg: vi.fn(async (src: string) => {
     if (src.includes("INVALID_SYNTAX")) return { error: "Syntax error in diagram" };
-    return { svg: renderMockMermaidSvg(src) };
+    return { svg: renderMockMermaidSvg(src), width: 500 };
   }),
 }));
 
@@ -147,6 +147,22 @@ describe("MermaidVisualEditor in Live Preview", () => {
 
     expect(preview.getAttribute("data-edit-mode")).toBe("reading");
     expect(screen.queryByRole("toolbar", { name: "Diagram editor" })).toBeNull();
+    // No redundant code-block "Edit source" bar above the diagram in Reading mode; only the unified hover pill.
+    expect(screen.queryByRole("button", { name: "Edit source" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Code" })).toBeInTheDocument();
+
+    // Natural width custom properties match Preview Only's INLINE_DRAWING_CSS sizing contract.
+    const stage = preview.querySelector<HTMLElement>("[data-natural-width]");
+    expect(stage).not.toBeNull();
+    expect(stage!.style.getPropertyValue("--diagram-width")).toBe("500px");
+    expect(stage!.style.getPropertyValue("--diagram-units")).toBe("500");
+
+    // Clicking Code reveals the code header with Hide source and removes the duplicate Code button from the hover pill.
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    expect(screen.getByRole("button", { name: "Hide source" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Code" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide source" }));
+    expect(screen.queryByRole("button", { name: "Edit source" })).toBeNull();
 
     // Plain wheel does not zoom; Ctrl+wheel zooms.
     const viewport = preview.querySelector<HTMLElement>("[data-mermaid-viewport]")!;

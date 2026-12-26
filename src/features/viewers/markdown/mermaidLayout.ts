@@ -69,6 +69,7 @@ export interface SnapGuide {
 const ORIG_TRANSFORM_ATTR = "data-openidea-orig-transform";
 const ORIG_PATH_ATTR = "data-openidea-orig-d";
 const ORIG_VIEWBOX_ATTR = "data-openidea-orig-viewbox";
+const ORIG_MAX_WIDTH_ATTR = "data-openidea-orig-max-width";
 
 export function parseTransformTranslate(transform: string | null): [number, number] {
   if (!transform) return [0, 0];
@@ -315,10 +316,13 @@ export function applyMermaidLayoutToSvg(
     }
   }
 
-  // Record original viewBox before any expansion.
+  // Record original viewBox and max-width before any expansion.
   if (!svg.hasAttribute(ORIG_VIEWBOX_ATTR)) {
     const vb = parseViewBox(svg);
     svg.setAttribute(ORIG_VIEWBOX_ATTR, `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
+  }
+  if (!svg.hasAttribute(ORIG_MAX_WIDTH_ATTR)) {
+    svg.setAttribute(ORIG_MAX_WIDTH_ATTR, svg.style.maxWidth);
   }
 
   const edgePaths = collectEdgePaths(svg);
@@ -403,6 +407,7 @@ export function applyMermaidLayoutToSvg(
     const origH = origVbNums[3]!;
     if (!hasOverrides || !Number.isFinite(minX)) {
       svg.setAttribute("viewBox", `${origX} ${origY} ${origW} ${origH}`);
+      svg.style.maxWidth = svg.getAttribute(ORIG_MAX_WIDTH_ATTR) ?? "";
     } else {
       const pad = 28;
       const nextX = Math.min(origX, Math.floor(minX - pad));
@@ -412,7 +417,7 @@ export function applyMermaidLayoutToSvg(
       const nextW = Math.max(origW, nextRight - nextX);
       const nextH = Math.max(origH, nextBottom - nextY);
       svg.setAttribute("viewBox", `${nextX} ${nextY} ${nextW} ${nextH}`);
-      if (svg.style.maxWidth && origW > 0) {
+      if (nextW > origW) {
         svg.style.maxWidth = `${nextW}px`;
       }
     }

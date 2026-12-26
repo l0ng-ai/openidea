@@ -80,6 +80,7 @@ import styles from "./MermaidVisualEditor.module.css";
 export interface MermaidVisualEditorProps {
   source: string;
   mermaidSvg?: string;
+  mermaidWidth?: number;
   mermaidError?: string;
   editable: boolean;
   editingSource: boolean;
@@ -272,6 +273,7 @@ function pointInBox(pt: SvgPoint, box: { x: number; y: number; width: number; he
 export function MermaidVisualEditor({
   source,
   mermaidSvg,
+  mermaidWidth,
   mermaidError,
   editable,
   editingSource,
@@ -1476,7 +1478,7 @@ export function MermaidVisualEditor({
             aria-pressed={showExpandedSource}
             onClick={() => setShowExpandedSource((v) => !v)}
           >
-            <Icon name="edit" size={12} />
+            <Icon name="md-code-block" size={12} />
             <span>{tx("Code")}</span>
           </button>
           <button
@@ -1492,8 +1494,13 @@ export function MermaidVisualEditor({
         </>
       ) : (
         <>
-          <button type="button" className={styles.toolBtn} onClick={onToggleSource}>
-            <Icon name="edit" size={12} />
+          <button
+            type="button"
+            className={clsx(styles.toolBtn, editingSource && styles.toolBtnActive)}
+            aria-pressed={editingSource}
+            onClick={onToggleSource}
+          >
+            <Icon name="md-code-block" size={12} />
             <span>{editingSource ? tx("Hide source") : tx("Code")}</span>
           </button>
           <button
@@ -1524,9 +1531,20 @@ export function MermaidVisualEditor({
 
   const renderCanvasContent = (hostRef: React.RefObject<HTMLDivElement | null>, inExpanded: boolean) => {
     const showOverlay = isVisualActive && kind.mode === "flowchart" && Boolean(geometry) && Boolean(mermaidMarkup);
-    const stageTransform =
-      zoom !== 1 || pan.x !== 0 || pan.y !== 0
-        ? { transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }
+    const naturalWidth = mermaidWidth && mermaidWidth > 0 ? Number(mermaidWidth.toFixed(2)) : undefined;
+    const stageStyle: CSSProperties | undefined =
+      naturalWidth || zoom !== 1 || pan.x !== 0 || pan.y !== 0
+        ? ({
+            ...(naturalWidth
+              ? {
+                  "--diagram-width": `${naturalWidth}px`,
+                  "--diagram-units": String(naturalWidth),
+                }
+              : {}),
+            ...(zoom !== 1 || pan.x !== 0 || pan.y !== 0
+              ? { transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }
+              : {}),
+          } as CSSProperties)
         : undefined;
 
     return (
@@ -1558,7 +1576,7 @@ export function MermaidVisualEditor({
         }}
       >
         {mermaidMarkup ? (
-          <div className={styles.stageWrap} style={stageTransform}>
+          <div className={styles.stageWrap} data-natural-width={naturalWidth ? "" : undefined} style={stageStyle}>
             <div
               ref={hostRef}
               data-md-mermaid-preview=""
@@ -1756,9 +1774,12 @@ export function MermaidVisualEditor({
               <span>{tx("Edit")}</span>
             </button>
           )}
-          <button type="button" className={styles.toolBtn} onClick={onToggleSource}>
-            <span>{editingSource ? tx("Hide source") : tx("Code")}</span>
-          </button>
+          {!editingSource && (
+            <button type="button" className={styles.toolBtn} onClick={onToggleSource}>
+              <Icon name="md-code-block" size={12} />
+              <span>{tx("Code")}</span>
+            </button>
+          )}
           <button
             type="button"
             className={styles.iconBtn}

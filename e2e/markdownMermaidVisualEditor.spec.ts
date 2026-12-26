@@ -249,3 +249,60 @@ test("structured sequenceDiagram editing and graceful fallback for pie and mindm
   await mindPreview.getByRole("button", { name: "Zoom in", exact: true }).click();
   await expect(mindPreview.getByRole("button", { name: "Reset zoom", exact: true })).toHaveText("115%");
 });
+
+test("matches Preview Only diagram width in Live Preview and avoids redundant Edit source chrome", async ({
+  workbench: page,
+}) => {
+  const doc = [
+    "# Horizontal Pipeline (`flowchart LR`)",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  Req([HTTP Request]) --> Auth[Auth Middleware]",
+    "  Auth --> Valid{Valid Token?}",
+    "  Valid -->|Yes| Order[Order Handler]",
+    "  Valid -->|No| Deny[401 Unauthorized]",
+    "  Order --> DB[(Orders DB)]",
+    "```",
+    "",
+  ].join("\n");
+
+  await openMarkdownDoc(page, doc);
+
+  // 1. Measure rendered SVG width in Preview Only
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  let previewWidth = 0;
+  await expect
+    .poll(async () => {
+      previewWidth = await page.evaluate(() => {
+        const svg = document.querySelector(".mermaid-drawing")?.shadowRoot?.querySelector("svg");
+        return Math.round(svg?.getBoundingClientRect().width ?? 0);
+      });
+      return previewWidth;
+    })
+    .toBeGreaterThan(600);
+
+  // 2. Switch to Live Preview -> diagram renders at the same width (not shrunk to 300px) with no redundant Edit source header
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Edit source", exact: true })).toHaveCount(0);
+
+  let liveWidth = 0;
+  await expect
+    .poll(async () => {
+      liveWidth = await visual
+        .locator("[data-md-mermaid-preview] svg")
+        .evaluate((svg) => Math.round(svg.getBoundingClientRect().width));
+      return liveWidth;
+    })
+    .toBeGreaterThan(600);
+
+  expect(Math.abs(liveWidth - previewWidth)).toBeLessThanOrEqual(4);
+
+  // 3. Clicking Code in the hover pill reveals the code header + source editor without duplicating Code
+  await visual.hover();
+  await visual.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Hide source", exact: true })).toBeVisible();
+  await expect(visual.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
+});

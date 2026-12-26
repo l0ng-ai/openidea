@@ -8,8 +8,10 @@
 }
 
 .root[data-edit-mode="inline"] {
-  border-top: 1px solid var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
   background: var(--bg-editor, var(--bg-app));
+  overflow: hidden;
 }
 
 /* Hover quick-action pill in Reading state */
@@ -186,15 +188,16 @@
 /* Interactive canvas viewport */
 .viewport {
   position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  display: block;
   overflow: auto;
-  padding: var(--space-3) var(--space-4);
-  min-height: 96px;
+  padding: var(--space-1) 0;
+  min-height: 48px;
+  background: var(--bg-editor, var(--bg-app));
 }
 
 .viewportGrid {
+  padding: var(--space-3);
+  min-height: 96px;
   background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1px);
   background-size: 18px 18px;
 }
@@ -207,15 +210,22 @@
   cursor: grabbing;
 }
 
+/* Match Preview Only's INLINE_DRAWING_CSS sizing contract (--diagram-units × --diagram-unit × --markdown-zoom-scale). */
 .stageWrap {
   position: relative;
-  display: inline-flex;
+  display: block;
+  margin: 0 auto;
+  max-width: calc(100% * var(--markdown-zoom-scale, 1));
   transform-origin: top center;
+}
+
+.stageWrap[data-natural-width] {
+  width: calc(var(--diagram-units) * var(--diagram-unit, 1px) * var(--markdown-zoom-scale, 1));
 }
 
 .svgHost {
   display: block;
-  max-width: 100%;
+  width: 100%;
   user-select: none;
 }
 
@@ -225,7 +235,8 @@
 
 .svgHost svg {
   display: block;
-  max-width: 100%;
+  width: 100%;
+  max-width: none !important;
   height: auto;
 }
 
