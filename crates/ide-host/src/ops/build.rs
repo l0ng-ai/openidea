@@ -1,6 +1,8 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
 mod container;
+#[cfg(test)]
+mod member_pom_tests;
 mod source_encoding;
 mod starters;
 pub use starters::SpringStarters;
@@ -54,16 +56,28 @@ fn plan_settings(root: &Path, settings: &Settings) -> compile::PlanSettings {
     }
 }
 
-fn maven_modules(
-    project: &Project,
-    settings: &Settings,
-    options: &PomNavigationOptions,
-) -> Vec<ide_build::maven::ModulePom> {
+/// The Maven modules a POM of `scope` can name: its own project's first, then the window's.
+fn maven_modules(project: &Project, scope: &workspace::Scope) -> Vec<ide_build::maven::ModulePom> {
+    if scope.root == project.root {
+        return scope_maven_modules(scope);
+    }
+    let window = workspace::Scope {
+        root: project.root.clone(),
+        cache: project.build_cache_dir(),
+        settings: project.settings.effective(),
+    };
+    let (mut modules, others) = rayon::join(|| scope_maven_modules(scope), || scope_maven_modules(&window));
+    modules.extend(others);
+    modules
+}
+
+fn scope_maven_modules(scope: &workspace::Scope) -> Vec<ide_build::maven::ModulePom> {
+    let options = pom_navigation_options(scope);
     let key = format!(
         "{}\0{:?}\0{:?}\0{:?}\0{:?}",
-        project.root.display(),
-        project.build_cache_dir(),
-        (settings.languages.java.maven.auto_discover, &settings.languages.java.maven.linked_projects),
+        scope.root.display(),
+        scope.cache,
+        scope.settings.languages.java.maven,
         options.profiles,
         options.jdk_version
     );
@@ -77,15 +91,16 @@ fn maven_modules(
     }) {
         return modules;
     }
-    let model = load(&project.root, &project.build_cache_dir(), settings).maven.unwrap_or_default();
-    let modules = model
+    let modules = load_declared(&scope.root, &scope.cache, &scope.settings)
+        .maven
+        .unwrap_or_default()
         .projects
         .into_iter()
         .map(|p| ide_build::maven::ModulePom {
             group_id: p.group_id,
             artifact_id: p.artifact_id,
             version: p.version,
-            pom: project.root.join(&p.pom),
+            pom: scope.root.join(&p.pom),
         })
         .collect::<Vec<_>>();
     if let Ok(mut cache) = cache.lock() {
@@ -277,19 +292,19 @@ fn sync_options(
 
 /// POM navigation follows the same profile choices as the last Maven sync and
 /// resolves JDK-activated profiles with the project's selected Maven runtime.
-fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigationOptions {
-    let maven = &settings.languages.java.maven;
-    let mut profiles = ide_build::maven::ProfileActivation::new(&project.root, maven, &[], None).profiles;
-    for profile in ide_build::maven_profiles(&project.build_cache_dir()) {
+pub(super) fn pom_navigation_options(scope: &workspace::Scope) -> PomNavigationOptions {
+    let maven = &scope.settings.languages.java.maven;
+    let mut profiles = ide_build::maven::ProfileActivation::new(&scope.root, maven, &[], None).profiles;
+    for profile in ide_build::maven_profiles(&scope.cache) {
         if !profiles.contains(&profile) {
             profiles.push(profile);
         }
     }
     PomNavigationOptions {
-        local_repo: ide_sdk::apply::maven_local_repository(&project.root, settings)
+        local_repo: ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
             .or_else(ide_build::maven::default_local_repo),
         profiles,
-        jdk_version: maven_jdk_version(&project.root, settings),
+        jdk_version: maven_jdk_version(&scope.root, &scope.settings),
     }
 }
 
@@ -1629,10 +1644,9 @@ pub async fn maven_goto_declaration(host: &Host, window: &str, pom: String, pos:
         let given = Path::new(&pom);
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
-        let settings = project.settings.effective();
-        let options = pom_navigation_options(&project, &settings);
-        let module_options = options.clone();
-        let modules = || maven_modules(&project, &settings, &module_options);
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope);
+        let modules = || maven_modules(&project, &scope);
         Ok(ide_build::maven::goto_declaration_with(&text, &path, pos, options, modules))
     })
     .await
@@ -1657,15 +1671,14 @@ pub async fn maven_managed_declarations(
         let given = Path::new(&pom);
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
-        let settings = project.settings.effective();
-        let options = pom_navigation_options(&project, &settings);
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope);
         let cancelled = cancel.clone();
-        let module_options = options.clone();
         let modules = || {
             if cancelled.is_cancelled() {
                 return Vec::new();
             }
-            maven_modules(&project, &settings, &module_options)
+            maven_modules(&project, &scope)
         };
         let declarations = ide_build::maven::managed_declarations_with(&text, &path, options, modules);
         if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(declarations) }
@@ -1693,8 +1706,7 @@ pub async fn maven_duplicate_dependencies(
         let given = Path::new(&pom);
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
-        let settings = project.settings.effective();
-        let options = pom_navigation_options(&project, &settings);
+        let options = pom_navigation_options(&workspace::pom_scope(&project, &path));
         let duplicates = ide_build::maven::duplicate_dependencies_with(&text, &path, options);
         if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(duplicates) }
     })
@@ -2102,7 +2114,7 @@ pub async fn maven_dependency_completion(
             let Some(initial_target) = completion_target(&snap.text, offset) else {
                 return Ok(None);
             };
-            let settings = project.settings.effective();
+            let scope = workspace::pom_scope(&project, &snap.path);
             // Resolve inherited properties + `<dependencyManagement>` (including parent POMs and
             // imported BOMs) only when completing `<artifactId>` (or `<version>` with an unresolved
             // sibling), skipping `pom_navigation_options` disk reads on plain `<groupId>`/`<version>`.
@@ -2110,11 +2122,11 @@ pub async fn maven_dependency_completion(
                 || (initial_target.kind == PomCompletionKind::Version
                     && (initial_target.group.is_none() || initial_target.artifact.is_none()));
             let (repo, pom_ctx) = if needs_context {
-                let nav_opts = pom_navigation_options(&project, &settings);
+                let nav_opts = pom_navigation_options(&scope);
                 let repo = nav_opts.local_repo.clone();
                 (repo, Some(cached_pom_completion_context(&snap.text, &snap.path, nav_opts)))
             } else {
-                let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+                let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
                     .or_else(ide_build::maven::default_local_repo);
                 (repo, None)
             };
