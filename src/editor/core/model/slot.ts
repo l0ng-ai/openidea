@@ -559,7 +559,7 @@ export class EditorSlot {
     );
     const scroll =
       v.topLine !== undefined
-        ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
+        ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start", yMargin: 0 })
         : null;
     this.restoredScroll = !!scroll;
     if (this.view) {

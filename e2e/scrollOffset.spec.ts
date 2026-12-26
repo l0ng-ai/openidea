@@ -121,3 +121,29 @@ test("Editor › General sets the vertical scroll offset", async ({ workbench: p
     });
   await expect.poll(saved).toBe(4);
 });
+
+test("reopening a file repeatedly keeps the viewport from drifting up", async ({ workbench: page }) => {
+  await openLines(page, {});
+  await press(page, "ArrowDown", 80);
+  const top = () =>
+    page
+      .locator(".cm-scroller")
+      .first()
+      .evaluate((el) => el.scrollTop);
+  const reopen = async () => {
+    await page.keyboard.press("Meta+w");
+    await expect(page.locator(".cm-editor")).toHaveCount(0);
+    await page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      await (await import(/* @vite-ignore */ actions)).executeAction("editor.reopenClosedTab");
+    });
+    const content = page.locator(".cm-content").first();
+    await expect(content).toContainText("line 81");
+    await content.focus();
+    await expect.poll(top).toBeGreaterThan(0);
+    return top();
+  };
+  // A saved line need not reproduce the original sub-line offset, but a second restore must be stable.
+  const restored = await reopen();
+  expect(await reopen()).toBe(restored);
+});
