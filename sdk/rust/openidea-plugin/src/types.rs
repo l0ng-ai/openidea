@@ -560,10 +560,21 @@ pub struct ProblemsChangedPaths {
     pub full: bool,
 }
 
-/// Resource usage of one local Run or Debug program (API 1.28).
-/// `at_ms` counts milliseconds since the Unix epoch. A sample reports resident
-/// bytes, CPU as a percentage of one core and the number of OS threads.
-/// An unavailable counter is `None`. CPU needs two readings of the same process.
+/// One process of a local run or debug session. Unknown counters are null.
+/// CPU is a percentage of one core and needs two readings of the same process.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: Option<String>,
+    pub resident_bytes: Option<u64>,
+    pub cpu_percent: Option<f32>,
+    pub threads: Option<u32>,
+}
+
+/// Resource usage of a local run or debug session (API 1.28).
+/// Samples list up to 64 processes, root first. `at_ms` counts milliseconds since the Unix epoch.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RunMetricsEvent {
@@ -576,15 +587,16 @@ pub enum RunMetricsEvent {
         id: String,
         kind: String,
         at_ms: u64,
-        resident_bytes: Option<u64>,
-        cpu_percent: Option<f32>,
-        threads: Option<u32>,
+        truncated: bool,
+        processes: Vec<ProcessSample>,
     },
     Ended {
         id: String,
         kind: String,
         at_ms: u64,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

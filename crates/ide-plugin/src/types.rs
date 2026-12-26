@@ -743,28 +743,27 @@ pub struct ProblemsChangedPathsEvent {
     pub full: bool,
 }
 
-/// Resource usage of one local Run or Debug program (API 1.28).
+/// One process of a local run or debug session. Unknown counters are null.
+/// CPU is a percentage of one core and needs two readings of the same process.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: Option<String>,
+    pub resident_bytes: Option<u64>,
+    pub cpu_percent: Option<f32>,
+    pub threads: Option<u32>,
+}
+
+/// Resource usage of a local run or debug session (API 1.28).
+/// Samples list up to 64 processes, root first. `at_ms` counts milliseconds since the Unix epoch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RunMetricsEvent {
-    Started {
-        id: String,
-        kind: String,
-        at_ms: u64,
-    },
-    Sample {
-        id: String,
-        kind: String,
-        at_ms: u64,
-        resident_bytes: Option<u64>,
-        cpu_percent: Option<f32>,
-        threads: Option<u32>,
-    },
-    Ended {
-        id: String,
-        kind: String,
-        at_ms: u64,
-    },
+    Started { id: String, kind: String, at_ms: u64 },
+    Sample { id: String, kind: String, at_ms: u64, truncated: bool, processes: Vec<ProcessSample> },
+    Ended { id: String, kind: String, at_ms: u64 },
 }
 
 /// A workbench event delivered to plugins.
@@ -2069,15 +2068,24 @@ mod tests {
             id: "run-12".into(),
             kind: "run".into(),
             at_ms: 123,
-            resident_bytes: Some(456),
-            cpu_percent: None,
-            threads: Some(0),
+            truncated: false,
+            processes: vec![ProcessSample {
+                pid: 42,
+                parent_pid: None,
+                name: None,
+                resident_bytes: Some(456),
+                cpu_percent: None,
+                threads: Some(0),
+            }],
         };
         assert_eq!(
             serde_json::to_value(&sample).unwrap(),
             serde_json::json!({
                 "event": "sample", "id": "run-12", "kind": "run", "atMs": 123,
-                "residentBytes": 456, "cpuPercent": null, "threads": 0
+                "truncated": false, "processes": [{
+                    "pid": 42, "parentPid": null, "name": null,
+                    "residentBytes": 456, "cpuPercent": null, "threads": 0
+                }]
             })
         );
         let kind = WorkbenchEvent::RunMetrics(sample).kind();

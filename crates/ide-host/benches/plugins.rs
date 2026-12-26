@@ -13,10 +13,10 @@
 use criterion::{
     BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
 };
+use ide_core::process::Ownership;
 use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
 use ide_plugin::{Invocation, Limits, RunMetricsEvent};
-use ide_run::{RunConfig, launchers::RunLaunch};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -142,7 +142,7 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
     for _ in 0..8 {
         children.push(Command::new(&exe).env("OPENIDEA_METRICS_CHILD", "1").stdin(Stdio::piped()).spawn().unwrap());
     }
-    for (name, command) in [("run_metrics_tick_8_resolved", "program"), ("run_metrics_tick_8_pending", "cargo")] {
+    for name in ["run_metrics_tick_8_resolved", "run_metrics_tick_8_pending"] {
         let tmp = tempfile::tempdir().unwrap();
         let host = Arc::new(PluginHost::new(tmp.path().join("plugins"), sink(), Limits::default()).unwrap());
         let fixture = repo().join("crates/ide-plugin/tests/fixtures/run-metrics");
@@ -152,25 +152,9 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
             host.run_command("test.run-metrics", command, None, inv).unwrap()
         };
         invoke("subscribe");
-        let config = RunConfig {
-            id: "metrics".into(),
-            name: "Metrics".into(),
-            kind: "shell".into(),
-            command: command.into(),
-            args: vec![],
-            cwd: None,
-            env: Default::default(),
-            detected: false,
-            is_test: false,
-            debug_adapter: None,
-            allow_parallel: false,
-            extras: Default::default(),
-        };
-        let launch = Arc::new(RunLaunch::for_config(&config, tmp.path()));
         for (id, child) in (1..).zip(&children) {
             let pid = child.id();
-            let launch = launch.clone();
-            host.track_run_metrics("main", RunId(id), Arc::new(move || Some((pid, launch.clone()))));
+            host.track_run_metrics("main", RunId(id), || true, move || Some(Ownership::Tree { root: pid }));
         }
 
         let mut now = Instant::now();
@@ -180,19 +164,13 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
         };
         host.flush_events_at(now);
         let events: Vec<RunMetricsEvent> = serde_json::from_str(&drain()).unwrap();
-        if command == "cargo" {
-            assert!(events.is_empty());
-        } else {
-            let samples = events.iter().filter(|e| matches!(e, RunMetricsEvent::Sample { .. })).count();
-            assert_eq!(samples, children.len());
-        }
+        let samples = events.iter().filter(|e| matches!(e, RunMetricsEvent::Sample { .. })).count();
+        assert_eq!(samples, children.len());
 
         g.bench_function(name, |b| {
             b.iter_batched(
                 || {
-                    if command != "cargo" {
-                        drain();
-                    }
+                    drain();
                     now += Duration::from_secs(1);
                     now
                 },

@@ -1,14 +1,11 @@
-//! Sample only local programs with subscribers, once per second, up to 32 series per window.
-//! Each plugin gets its own start and end. An unavailable counter is null. Resident
-//! memory is in bytes, CPU is a percentage of one core and threads count OS threads.
-//! One process snapshot serves all pending launches and child checks, plus Windows
-//! thread counts. An unsubscribed run needs only its manager's exit state.
+//! Share one snapshot per second across subscribed local runs and debug sessions.
+//! Each plugin gets its own start and end. Unsubscribed runs need only an exit check.
 
 use super::execution::{plugin_debug_id, plugin_run_id};
 use super::{EventKind, PluginHost, WorkbenchEvent};
+use ide_core::process::Ownership;
 use ide_core::{DebugSessionId, IdeResult, RunId};
-use ide_plugin::RunMetricsEvent;
-use ide_run::launchers::{LaunchedTarget, ProcessView, RunLaunch, WalkState, launched_target};
+use ide_plugin::{ProcessSample, RunMetricsEvent};
 use ide_workspace::memory::{self, CpuSampler, ProcessCounters, ProcessTable};
 use parking_lot::Mutex;
 use std::cell::OnceCell;
@@ -18,45 +15,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_SERIES: usize = 32;
+const MAX_PROCESSES: usize = 64;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-type RunSource = Arc<dyn Fn() -> Option<(u32, Arc<RunLaunch>)> + Send + Sync>;
-type DebugSource = Arc<dyn Fn() -> IdeResult<Option<u32>> + Send + Sync>;
+enum Lifecycle {
+    Live,
+    Waiting,
+    Ended,
+}
 
 #[derive(Clone)]
-enum Source {
-    Run(RunSource),
-    Debug(DebugSource),
-    DebugEnded,
+struct SeriesSource {
+    lifecycle: Arc<dyn Fn() -> Lifecycle + Send + Sync>,
+    ownership: Arc<dyn Fn() -> Option<Ownership> + Send + Sync>,
 }
 
-enum Program {
-    Launch(u32, Arc<RunLaunch>),
-    Debuggee(Option<u32>),
-}
-
-impl Source {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Run(_) => "run",
-            Self::Debug(_) | Self::DebugEnded => "debug",
-        }
-    }
-
-    fn program(&self) -> Option<Program> {
-        match self {
-            Self::Run(read) => read().map(|(root, launch)| Program::Launch(root, launch)),
-            Self::Debug(read) => read().ok().map(Program::Debuggee),
-            Self::DebugEnded => None,
-        }
-    }
+fn process_name(exe: Option<PathBuf>, listing: Option<&str>) -> Option<String> {
+    let file = exe.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str());
+    file.map(|name| name.strip_suffix(" (deleted)").unwrap_or(name))
+        .or(listing)
+        .and_then(|name| name.rsplit(['/', '\\']).next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 trait ProcessProbe {
     fn snapshot(&self) -> ProcessTable;
     fn exe_path(&self, pid: u32) -> Option<PathBuf>;
     fn counters(&self, pid: u32, table: Option<&ProcessTable>) -> ProcessCounters;
-    fn cpu_percent(&self, pid: u32, cpu: &mut CpuSampler) -> Option<f32>;
+    fn cpu_time(&self, pid: u32) -> Option<Duration>;
 }
 
 struct SystemProbe;
@@ -74,8 +61,8 @@ impl ProcessProbe for SystemProbe {
         memory::process_counters(pid, table)
     }
 
-    fn cpu_percent(&self, pid: u32, cpu: &mut CpuSampler) -> Option<f32> {
-        cpu.percent(pid)
+    fn cpu_time(&self, pid: u32) -> Option<Duration> {
+        memory::cpu_time(pid)
     }
 }
 
@@ -87,62 +74,97 @@ pub(super) struct RunMetricsHub {
 
 struct Series {
     client: String,
-    source: Source,
+    kind: &'static str,
+    source: Option<SeriesSource>,
     started: BTreeSet<String>,
-    state: State,
-}
-
-#[derive(Default)]
-struct State {
-    target: Option<(u32, u32)>,
-    walk: WalkState,
     cpu: CpuSampler,
 }
 
-impl State {
-    fn read_counters(
-        &mut self,
-        root: u32,
-        pid: u32,
-        probe: &impl ProcessProbe,
-        table: &OnceCell<ProcessTable>,
-    ) -> (ProcessCounters, Option<f32>) {
-        let changed = self.target != Some((root, pid));
-        if changed {
-            self.cpu = CpuSampler::default();
-            self.target = Some((root, pid));
-        }
-        if cfg!(windows) {
-            table.get_or_init(|| probe.snapshot());
-        }
-        let counters = probe.counters(pid, table.get());
-        let cpu = probe.cpu_percent(pid, &mut self.cpu);
-        (counters, if changed { None } else { cpu })
-    }
+fn sample_processes(
+    owner: &Ownership,
+    table: &ProcessTable,
+    probe: &impl ProcessProbe,
+    cpu: &mut CpuSampler,
+    now: Instant,
+) -> (Vec<ProcessSample>, bool) {
+    let mut pids = table.owned_tree(owner);
+    let truncated = pids.len() > MAX_PROCESSES
+        || matches!(owner, Ownership::Job { partial: true, .. } | Ownership::JobSubtree { partial: true, .. });
+    pids.truncate(MAX_PROCESSES);
+    cpu.retain_pids(&pids);
+    let rows = pids
+        .into_iter()
+        .filter_map(|pid| {
+            let entry = table.get(pid)?;
+            let counters = probe.counters(pid, Some(table));
+            Some(ProcessSample {
+                pid,
+                parent_pid: (entry.ppid != 0).then_some(entry.ppid),
+                name: process_name(probe.exe_path(pid), Some(&entry.name)),
+                resident_bytes: counters.resident_bytes,
+                cpu_percent: probe.cpu_time(pid).and_then(|time| cpu.record(pid, time, now)),
+                threads: counters.threads,
+            })
+        })
+        .collect();
+    (rows, truncated)
 }
 
 impl RunMetricsHub {
-    fn track_run(&self, client: &str, id: RunId, source: RunSource) {
-        self.track(client, plugin_run_id(id), Source::Run(source));
+    fn track_run(
+        &self,
+        client: &str,
+        id: RunId,
+        live: impl Fn() -> bool + Send + Sync + 'static,
+        ownership: impl Fn() -> Option<Ownership> + Send + Sync + 'static,
+    ) {
+        let source = SeriesSource {
+            lifecycle: Arc::new(move || if live() { Lifecycle::Live } else { Lifecycle::Ended }),
+            ownership: Arc::new(ownership),
+        };
+        self.track(client, plugin_run_id(id), "run", source);
     }
 
-    fn track_debug(&self, client: &str, id: DebugSessionId, source: DebugSource) {
-        self.track(client, plugin_debug_id(id), Source::Debug(source));
+    fn track_debug(
+        &self,
+        client: &str,
+        id: DebugSessionId,
+        pid: impl Fn() -> IdeResult<Option<u32>> + Send + Sync + 'static,
+        ownership: impl Fn() -> Option<Ownership> + Send + Sync + 'static,
+    ) {
+        let source = SeriesSource {
+            lifecycle: Arc::new(move || match pid() {
+                Ok(Some(_)) => Lifecycle::Live,
+                Ok(None) => Lifecycle::Waiting,
+                Err(_) => Lifecycle::Ended,
+            }),
+            ownership: Arc::new(ownership),
+        };
+        self.track(client, plugin_debug_id(id), "debug", source);
     }
 
     fn end_debug(&self, id: DebugSessionId) {
         if let Some(series) = self.series.lock().get_mut(&plugin_debug_id(id)) {
-            series.source = Source::DebugEnded;
+            series.source = None;
         }
     }
 
-    fn track(&self, client: &str, id: String, source: Source) {
+    fn track(&self, client: &str, id: String, kind: &'static str, source: SeriesSource) {
         let mut series = self.series.lock();
         if series.values().filter(|s| s.client == client).count() >= MAX_SERIES {
             tracing::debug!(%id, %client, "run metrics series limit reached");
             return;
         }
-        series.insert(id, Series { client: client.into(), source, started: BTreeSet::new(), state: State::default() });
+        series.insert(
+            id,
+            Series {
+                client: client.into(),
+                kind,
+                source: Some(source),
+                started: BTreeSet::new(),
+                cpu: CpuSampler::default(),
+            },
+        );
     }
 
     pub(super) fn forget_plugin(&self, plugin: &str) {
@@ -178,7 +200,7 @@ impl RunMetricsHub {
             .lock()
             .iter_mut()
             .map(|(id, series)| {
-                (id.clone(), series.client.clone(), series.source.clone(), std::mem::take(&mut series.state))
+                (id.clone(), series.client.clone(), series.kind, series.source.clone(), std::mem::take(&mut series.cpu))
             })
             .collect();
         if work.is_empty() {
@@ -188,12 +210,10 @@ impl RunMetricsHub {
         let at_ms = crate::now_ms();
         let mut audiences = HashMap::new();
         let table = OnceCell::new();
-        let exe = |pid| probe.exe_path(pid);
-        let view = OnceCell::new();
-        for (id, client, source, mut state) in work {
+        for (id, client, kind, source, mut cpu) in work {
             let wanted = audiences.entry(client.clone()).or_insert_with(|| subscribers(&client));
-            let kind = source.kind();
-            let Some(program) = source.program() else {
+            let lifecycle = source.as_ref().map_or(Lifecycle::Ended, |s| (s.lifecycle)());
+            if matches!(lifecycle, Lifecycle::Ended) {
                 let mut series = self.series.lock();
                 if let Some(ended) = series.remove(&id) {
                     for plugin in ended.started.intersection(wanted) {
@@ -201,54 +221,20 @@ impl RunMetricsHub {
                     }
                 }
                 continue;
-            };
-            if wanted.is_empty() {
-                if let Some(current) = self.series.lock().get_mut(&id) {
-                    current.started.clear();
-                }
-                continue;
             }
-            let (root, target) = match program {
-                Program::Debuggee(Some(pid)) => (pid, LaunchedTarget::Process(pid)),
-                Program::Debuggee(None) => (0, LaunchedTarget::Pending),
-                Program::Launch(root, _) if state.target == Some((root, root)) => (root, LaunchedTarget::Process(root)),
-                Program::Launch(root, launch) => {
-                    let view = view.get_or_init(|| ProcessView::new(table.get_or_init(|| probe.snapshot()), &exe));
-                    let target = match state.target {
-                        Some((previous, pid)) if previous == root && view.contains(root, pid) => {
-                            LaunchedTarget::Process(pid)
-                        }
-                        _ => launched_target(view, root, &launch, &mut state.walk),
-                    };
-                    (root, target)
-                }
-            };
-            let sample = match target {
-                LaunchedTarget::Unsupported => {
-                    self.series.lock().remove(&id);
-                    continue;
-                }
-                LaunchedTarget::Pending | LaunchedTarget::Gone => {
-                    state.target = None;
-                    state.cpu = CpuSampler::default();
-                    None
-                }
-                LaunchedTarget::Process(pid) => {
-                    let (counters, cpu_percent) = state.read_counters(root, pid, probe, &table);
-                    Some(RunMetricsEvent::Sample {
-                        id: id.clone(),
-                        kind: kind.into(),
-                        at_ms,
-                        resident_bytes: counters.resident_bytes,
-                        cpu_percent,
-                        threads: counters.threads,
-                    })
-                }
+            let sample = if !wanted.is_empty() && matches!(lifecycle, Lifecycle::Live) {
+                let table = table.get_or_init(|| probe.snapshot());
+                source.and_then(|s| (s.ownership)()).map(|owner| {
+                    let (processes, truncated) = sample_processes(&owner, table, probe, &mut cpu, now);
+                    RunMetricsEvent::Sample { id: id.clone(), kind: kind.into(), at_ms, processes, truncated }
+                })
+            } else {
+                None
             };
             let mut series = self.series.lock();
             let Some(current) = series.get_mut(&id) else { continue };
             current.started.retain(|plugin| wanted.contains(plugin));
-            if !matches!(current.source, Source::DebugEnded)
+            if current.source.is_some()
                 && let Some(sample) = sample
             {
                 for plugin in wanted.iter() {
@@ -257,28 +243,36 @@ impl RunMetricsHub {
                     }
                     emit(plugin, &client, sample.clone());
                 }
+                current.cpu = cpu;
             }
-            current.state = state;
         }
     }
 }
 
 impl PluginHost {
     #[doc(hidden)]
-    pub fn track_run_metrics(&self, client: &str, id: RunId, source: RunSource) {
-        self.shared.run_metrics.track_run(client, id, source);
+    pub fn track_run_metrics(
+        &self,
+        client: &str,
+        id: RunId,
+        live: impl Fn() -> bool + Send + Sync + 'static,
+        ownership: impl Fn() -> Option<Ownership> + Send + Sync + 'static,
+    ) {
+        self.shared.run_metrics.track_run(client, id, live, ownership);
     }
 
     pub(crate) fn wrap_debug_metrics_sink(
         self: &Arc<Self>,
         client: &str,
         pid: impl Fn(DebugSessionId) -> IdeResult<Option<u32>> + Send + Sync + 'static,
+        ownership: impl Fn(DebugSessionId) -> IdeResult<Option<Ownership>> + Send + Sync + 'static,
         previous: ide_core::SharedSink,
     ) -> ide_core::SharedSink {
         use ide_core::event::DebugEvent;
         let weak = Arc::downgrade(self);
         let client = client.to_owned();
         let pid = Arc::new(pid);
+        let ownership = Arc::new(ownership);
         Arc::new(move |event: ide_core::IdeEvent| {
             if let ide_core::IdeEvent::Debug { session, event } = &event
                 && let Some(host) = weak.upgrade()
@@ -288,7 +282,13 @@ impl PluginHost {
                 match event {
                     DebugEvent::Started { .. } => {
                         let pid = pid.clone();
-                        hub.track_debug(&client, session, Arc::new(move || pid(session)));
+                        let ownership = ownership.clone();
+                        hub.track_debug(
+                            &client,
+                            session,
+                            move || pid(session),
+                            move || ownership(session).ok().flatten(),
+                        );
                     }
                     DebugEvent::Terminated | DebugEvent::Exited { .. } => hub.end_debug(session),
                     _ => {}
@@ -338,7 +338,8 @@ mod tests {
     use super::super::Consent;
     use super::*;
     use crate::ops::debug::weak_debug_source;
-    use ide_run::RunConfig;
+    use ide_core::process::Ownership;
+    use ide_plugin::ProcessSample;
     use ide_workspace::memory::ProcEntry;
     use std::cell::{Cell, RefCell};
     use std::path::Path;
@@ -380,27 +381,9 @@ mod tests {
             ProcessCounters { resident_bytes: Some(0), threads: None }
         }
 
-        fn cpu_percent(&self, _: u32, _: &mut CpuSampler) -> Option<f32> {
-            Some(25.0)
+        fn cpu_time(&self, _: u32) -> Option<Duration> {
+            Some(Duration::from_millis(self.snapshots.get() as u64 * 250))
         }
-    }
-
-    fn launch(command: &str) -> Arc<RunLaunch> {
-        let config = RunConfig {
-            id: "test".into(),
-            name: "test".into(),
-            kind: "shell".into(),
-            command: command.into(),
-            args: vec![],
-            env: Default::default(),
-            cwd: None,
-            detected: false,
-            is_test: false,
-            debug_adapter: None,
-            allow_parallel: false,
-            extras: ide_run::RunExtras { include_system_env: false, ..Default::default() },
-        };
-        Arc::new(RunLaunch::for_config(&config, Path::new("/work")))
     }
 
     struct Harness {
@@ -416,19 +399,23 @@ mod tests {
             Self { hub: RunMetricsHub::default(), probe, now: Instant::now() }
         }
 
-        fn track(&self, id: u32, command: &str) -> Arc<AtomicU32> {
+        fn track(&self, id: u32) -> Arc<AtomicU32> {
             let pid = Arc::new(AtomicU32::new(1));
+            let live = pid.clone();
             let current = pid.clone();
-            let launch = launch(command);
             self.hub.track_run(
                 "main",
                 RunId(id),
-                Arc::new(move || {
-                    let p = current.load(Ordering::Relaxed);
-                    (p != 0).then(|| (p, launch.clone()))
-                }),
+                move || live.load(Ordering::Relaxed) != 0,
+                move || Some(Ownership::Tree { root: current.load(Ordering::Relaxed) }),
             );
             pid
+        }
+
+        fn sample(&mut self) -> (Vec<ProcessSample>, bool) {
+            let (_, event) = self.tick(&["a"]).pop().unwrap();
+            let RunMetricsEvent::Sample { processes, truncated, .. } = event else { panic!("{event:?}") };
+            (processes, truncated)
         }
 
         fn tick(&mut self, plugins: &[&str]) -> Vec<(String, RunMetricsEvent)> {
@@ -467,35 +454,114 @@ mod tests {
     }
 
     #[test]
-    fn a_run_series_starts_when_its_program_is_found() {
+    fn a_run_starts_on_its_first_wanted_tick() {
         let mut h = Harness::new();
-        h.track(1, "cargo");
-        assert!(h.tick(&["a"]).is_empty());
-        h.probe.rows.push((2, 1, "/work/target/debug/app"));
+        h.track(1);
         let events = h.tick(&["a"]);
         assert!(matches!(&events[0].1, RunMetricsEvent::Started { id, kind, .. } if id == "run-1" && kind == "run"));
+        assert!(matches!(&events[1].1, RunMetricsEvent::Sample { .. }));
         assert_eq!(h.phases(&["a"]), [("a".into(), "sample")]);
-        assert!(h.probe.measured.borrow().iter().all(|&pid| pid == 2));
     }
 
     #[test]
-    fn npm_needs_two_subscribed_ticks_for_a_direct_child() {
+    fn a_sample_lists_every_process_of_the_run() {
         let mut h = Harness::new();
-        h.track(1, "npm");
-        h.probe.rows = vec![(1, 0, "node"), (2, 1, "node")];
-        assert!(h.tick(&["a"]).is_empty());
-        assert!(h.tick(&[]).is_empty());
-        assert!(h.tick(&["a"]).is_empty());
-        assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
-        assert_eq!(*h.probe.measured.borrow(), [2]);
+        h.track(1);
+        h.probe.rows.extend([(4, 2, "worker"), (3, 1, "b"), (2, 1, "a"), (5, 0, "other")]);
+        let (rows, truncated) = h.sample();
+        assert!(!truncated);
+        assert_eq!(
+            rows.iter().map(|r| (r.pid, r.parent_pid, r.name.as_deref())).collect::<Vec<_>>(),
+            [(1, None, Some("app")), (2, Some(1), Some("a")), (3, Some(1), Some("b")), (4, Some(2), Some("worker"))]
+        );
+        assert_eq!(*h.probe.measured.borrow(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rows_past_the_cap_are_truncated() {
+        let mut h = Harness::new();
+        h.track(1);
+        h.probe.rows.extend((2..=70).map(|pid| (pid, 1, "worker")));
+        let (rows, truncated) = h.sample();
+        assert!(truncated);
+        assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), (1..=64).collect::<Vec<_>>());
+        assert_eq!(h.probe.measured.borrow().len(), 64);
+        h.probe.rows.truncate(64);
+        assert!(!h.sample().1);
+    }
+
+    #[test]
+    fn a_partial_job_list_is_truncated() {
+        let mut h = Harness::new();
+        h.hub.track_run(
+            "main",
+            RunId(1),
+            || true,
+            || Some(Ownership::Job { root: 1, members: vec![1], partial: true }),
+        );
+        let (rows, truncated) = h.sample();
+        assert_eq!(rows.len(), 1);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn a_new_process_has_null_cpu_first() {
+        let mut h = Harness::new();
+        h.track(1);
+        h.sample();
+        h.probe.rows.push((2, 1, "child"));
+        let (rows, _) = h.sample();
+        assert_eq!(rows[0].cpu_percent, Some(25.0));
+        assert_eq!(rows[1].cpu_percent, None);
+        assert_eq!(h.sample().0[1].cpu_percent, Some(25.0));
+    }
+
+    #[test]
+    fn cpu_of_a_gone_process_is_forgotten() {
+        let mut h = Harness::new();
+        h.track(1);
+        h.probe.rows.push((2, 1, "child"));
+        h.sample();
+        h.probe.rows[1].1 = 99;
+        assert_eq!(h.sample().0.len(), 1);
+        h.probe.rows[1].1 = 1;
+        assert_eq!(h.sample().0[1].cpu_percent, None);
+    }
+
+    #[test]
+    fn a_row_falls_back_to_the_listing_name() {
+        assert_eq!(process_name(None, Some("app.exe")).as_deref(), Some("app.exe"));
+        assert_eq!(process_name(None, Some("/bin/app")).as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn a_replaced_binary_drops_the_deleted_suffix() {
+        assert_eq!(process_name(Some("/bin/app (deleted)".into()), Some("other")).as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn a_row_with_no_name_is_null() {
+        assert_eq!(process_name(None, None), None);
+        assert_eq!(process_name(None, Some("")), None);
+    }
+
+    #[test]
+    fn a_root_missing_from_the_snapshot_sends_no_rows() {
+        let mut h = Harness::new();
+        h.track(1);
+        h.probe.rows = vec![(2, 1, "orphan")];
+        assert_eq!(h.sample(), (vec![], false));
+        h.probe.rows.push((1, 0, "app"));
+        assert_eq!(h.phases(&["a"]), [("a".into(), "sample")]);
     }
 
     #[test]
     fn samples_carry_null_for_unavailable_metrics() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         let events = h.tick(&["a"]);
         let sample = serde_json::to_value(&events[1].1).unwrap();
+        let sample = &sample["processes"][0];
         assert_eq!(sample["residentBytes"], 0);
         assert!(sample["cpuPercent"].is_null());
         assert!(sample["threads"].is_null());
@@ -504,7 +570,7 @@ mod tests {
     #[test]
     fn runs_are_registered_without_subscribers() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&[]);
         assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
     }
@@ -512,7 +578,7 @@ mod tests {
     #[test]
     fn no_process_is_read_without_a_subscriber() {
         let mut h = Harness::new();
-        h.track(1, "cargo");
+        h.hub.track_run("main", RunId(1), || true, || panic!("read ownership without subscribers"));
         assert!(h.tick(&[]).is_empty());
         assert_eq!(h.probe.snapshots.get(), 0);
         assert!(h.probe.measured.borrow().is_empty());
@@ -521,7 +587,7 @@ mod tests {
     #[test]
     fn a_late_subscriber_gets_started_first() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&["a"]);
         assert_eq!(h.phases(&["a", "b"]), [("a".into(), "sample"), ("b".into(), "started"), ("b".into(), "sample")]);
     }
@@ -529,7 +595,7 @@ mod tests {
     #[test]
     fn a_second_plugin_does_not_get_a_second_started() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&["a", "b"]);
         assert_eq!(h.phases(&["a", "b"]), [("a".into(), "sample"), ("b".into(), "sample")]);
     }
@@ -537,7 +603,7 @@ mod tests {
     #[test]
     fn only_the_restarted_plugin_gets_started_again() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
         h.tick(&["a", "b"]);
         h.hub.forget_plugin("a");
@@ -547,7 +613,7 @@ mod tests {
     #[test]
     fn a_restart_during_a_tick_is_not_undone_when_the_sample_arrives() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&["a"]);
         let mut events = Vec::new();
         h.hub.tick(
@@ -567,7 +633,7 @@ mod tests {
     #[test]
     fn a_revoked_grant_stops_events_to_that_plugin_only() {
         let mut h = Harness::new();
-        let pid = h.track(1, "app");
+        let pid = h.track(1);
         h.tick(&["a", "b"]);
         assert_eq!(h.phases(&["b"]), [("b".into(), "sample")]);
         pid.store(0, Ordering::Relaxed);
@@ -577,7 +643,7 @@ mod tests {
     #[test]
     fn the_series_ends_when_the_run_exits() {
         let mut h = Harness::new();
-        let pid = h.track(1, "app");
+        let pid = h.track(1);
         h.tick(&["a", "b"]);
         pid.store(0, Ordering::Relaxed);
         assert_eq!(h.phases(&["a", "b"]), [("a".into(), "ended"), ("b".into(), "ended")]);
@@ -587,19 +653,19 @@ mod tests {
     #[test]
     fn a_restart_is_a_new_series() {
         let mut h = Harness::new();
-        let pid = h.track(1, "app");
+        let pid = h.track(1);
         h.tick(&["a"]);
         pid.store(0, Ordering::Relaxed);
         h.tick(&["a"]);
-        h.track(2, "app");
+        h.track(2);
         assert!(matches!(&h.tick(&["a"])[0].1, RunMetricsEvent::Started { id, .. } if id == "run-2"));
     }
 
     #[test]
     fn concurrent_runs_have_their_own_ids() {
         let mut h = Harness::new();
-        h.track(1, "app");
-        h.track(2, "app");
+        h.track(1);
+        h.track(2);
         let ids: BTreeSet<_> = h
             .tick(&["a"])
             .into_iter()
@@ -614,7 +680,7 @@ mod tests {
     #[test]
     fn ticks_closer_than_the_interval_do_nothing() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&["a"]);
         h.now -= Duration::from_millis(1);
         assert!(h.tick(&["a"]).is_empty());
@@ -625,7 +691,7 @@ mod tests {
     fn series_past_the_limit_are_not_tracked() {
         let mut h = Harness::new();
         for id in 1..=33 {
-            h.track(id, "app");
+            h.track(id);
         }
         let events = h.tick(&["a"]);
         assert_eq!(h.probe.measured.borrow().len(), 32);
@@ -636,9 +702,9 @@ mod tests {
     fn a_full_window_does_not_block_another_window() {
         let h = Harness::new();
         for id in 1..=32 {
-            h.track(id, "app");
+            h.track(id);
         }
-        h.hub.track_debug("other", DebugSessionId(1), Arc::new(|| Ok(Some(2))));
+        h.hub.track_debug("other", DebugSessionId(1), || Ok(Some(2)), || Some(Ownership::Root { root: 2 }));
         let mut events = Vec::new();
         h.hub.tick(
             h.now,
@@ -659,47 +725,36 @@ mod tests {
     fn finished_runs_cannot_fill_the_limit_without_subscribers() {
         let mut h = Harness::new();
         for id in 0..MAX_SERIES {
-            h.track(id as u32, "app").store(0, Ordering::Relaxed);
+            h.track(id as u32).store(0, Ordering::Relaxed);
         }
         h.tick(&[]);
-        h.track(100, "app");
+        h.track(100);
         assert!(matches!(&h.tick(&["a"])[0].1, RunMetricsEvent::Started { id, .. } if id == "run-100"));
     }
 
     #[test]
-    fn an_unsupported_launch_is_dropped() {
+    fn an_unwanted_run_is_reaped_without_a_snapshot() {
         let mut h = Harness::new();
-        h.track(1, "gradle");
-        assert!(h.tick(&["a"]).is_empty());
-        assert!(h.tick(&["a"]).is_empty());
-        assert_eq!(h.probe.snapshots.get(), 1);
+        h.hub.track_run("main", RunId(1), || false, || panic!("read ownership after exit"));
+        h.tick(&[]);
+        assert_eq!(h.probe.snapshots.get(), 0);
+        assert!(h.hub.series.lock().is_empty());
     }
 
     #[test]
-    #[cfg(not(windows))]
-    fn a_resolved_root_target_takes_no_snapshot() {
+    fn one_snapshot_per_tick_for_all_series() {
         let mut h = Harness::new();
-        h.track(1, "app");
-        h.tick(&["a"]);
-        let before = h.probe.snapshots.get();
-        h.tick(&["a"]);
-        assert_eq!(h.probe.snapshots.get(), before);
-    }
-
-    #[test]
-    fn a_pending_series_takes_one_snapshot_per_tick_for_all_series() {
-        let mut h = Harness::new();
-        h.track(1, "cargo");
-        h.track(2, "cargo");
+        h.track(1);
+        h.track(2);
         h.tick(&["a"]);
         h.tick(&["a"]);
         assert_eq!(h.probe.snapshots.get(), 2);
     }
 
     #[test]
-    fn a_go_build_then_run_follows_the_new_pid() {
+    fn a_go_build_then_run_follows_the_new_root() {
         let mut h = Harness::new();
-        let pid = h.track(1, "app");
+        let pid = h.track(1);
         h.tick(&["a"]);
         h.probe.rows.push((2, 0, "/bin/other"));
         pid.store(2, Ordering::Relaxed);
@@ -710,25 +765,11 @@ mod tests {
     #[test]
     fn cpu_after_a_pause_is_null() {
         let mut h = Harness::new();
-        h.track(1, "app");
+        h.track(1);
         h.tick(&["a"]);
-        assert!(matches!(h.tick(&["a"])[0].1, RunMetricsEvent::Sample { cpu_percent: Some(_), .. }));
+        assert_eq!(h.sample().0[0].cpu_percent, Some(25.0));
         h.tick(&[]);
-        let resumed = h.tick(&["a"]);
-        assert!(matches!(resumed[1].1, RunMetricsEvent::Sample { cpu_percent: None, .. }));
-    }
-
-    #[test]
-    fn a_target_that_exits_while_its_root_runs_goes_back_to_pending() {
-        let mut h = Harness::new();
-        h.track(1, "cargo");
-        h.probe.rows.push((2, 1, "/work/target/debug/a"));
-        h.tick(&["a"]);
-        h.probe.rows[1].1 = 99;
-        assert!(h.tick(&["a"]).is_empty());
-        h.probe.rows.push((3, 1, "/work/target/debug/b"));
-        assert_eq!(h.phases(&["a"]), [("a".into(), "sample")]);
-        assert_eq!(*h.probe.measured.borrow(), [2, 3]);
+        assert_eq!(h.sample().0[0].cpu_percent, None);
     }
 
     #[test]
@@ -762,39 +803,47 @@ mod tests {
         let pid = debuggee.id();
         let mut h = Harness::new();
         h.probe.real = true;
-        h.hub.track_debug("main", DebugSessionId(5), Arc::new(move || Ok(Some(pid))));
+        h.hub.track_debug(
+            "main",
+            DebugSessionId(5),
+            move || Ok(Some(pid)),
+            move || Some(Ownership::Tree { root: pid }),
+        );
         let events = h.tick(&["a"]);
         let adapter_pid = adapter.id();
         assert!(adapter.wait().unwrap().success());
         assert!(debuggee.wait().unwrap().success());
         assert_eq!(*h.probe.measured.borrow(), [pid]);
         assert_ne!(pid, adapter_pid);
-        assert_eq!(h.probe.snapshots.get(), usize::from(cfg!(windows)));
+        assert_eq!(h.probe.snapshots.get(), 1);
         assert!(
             matches!(&events[0].1, RunMetricsEvent::Started { id, kind, .. } if id == "debug-5" && kind == "debug")
         );
-        let RunMetricsEvent::Sample { resident_bytes, threads, .. } = events[1].1 else { panic!("no sample") };
+        let RunMetricsEvent::Sample { processes, .. } = &events[1].1 else { panic!("no sample") };
         let counters = h.probe.actual.get().unwrap();
         assert!(counters.threads.is_some_and(|n| n > 0));
         assert!(counters.resident_bytes.is_some_and(|n| n > 0));
-        assert_eq!(threads, counters.threads);
-        assert_eq!(resident_bytes, counters.resident_bytes);
+        assert_eq!(processes[0].threads, counters.threads);
+        assert_eq!(processes[0].resident_bytes, counters.resident_bytes);
     }
 
     #[test]
     fn a_debug_series_waits_for_the_process_event() {
         let mut h = Harness::new();
+        h.probe.rows.push((12, 0, "debuggee"));
         let pid = Arc::new(AtomicU32::new(0));
         let current = pid.clone();
         h.hub.track_debug(
             "main",
             DebugSessionId(2),
-            Arc::new(move || {
+            move || {
                 let pid = current.load(Ordering::Relaxed);
                 Ok((pid > 0).then_some(pid))
-            }),
+            },
+            || Some(Ownership::Tree { root: 12 }),
         );
         assert!(h.tick(&["a"]).is_empty());
+        assert_eq!(h.probe.snapshots.get(), 0);
         pid.store(12, Ordering::Relaxed);
         assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
         pid.store(0, Ordering::Relaxed);
@@ -805,7 +854,7 @@ mod tests {
     #[test]
     fn a_remote_debuggee_is_never_sampled() {
         let mut h = Harness::new();
-        h.hub.track_debug("main", DebugSessionId(1), Arc::new(|| Ok(None)));
+        h.hub.track_debug("main", DebugSessionId(1), || Ok(None), || panic!("remote debuggee"));
         assert!(h.tick(&["a"]).is_empty());
         assert!(h.tick(&["a"]).is_empty());
         assert_eq!(h.probe.snapshots.get(), 0);
@@ -905,6 +954,7 @@ mod tests {
                     assert_eq!(s, session);
                     Ok(Some(42))
                 },
+                |_| Ok(Some(Ownership::Tree { root: 42 })),
                 Arc::new(move |_: IdeEvent| {
                     seen.fetch_add(1, Ordering::Relaxed);
                 }),
@@ -941,6 +991,7 @@ mod tests {
         let sink = host.wrap_debug_metrics_sink(
             "main",
             weak_debug_source(&manager, |_, _| Ok(Some(42))),
+            weak_debug_source(&manager, |_, _| Ok(Some(Ownership::Tree { root: 42 }))),
             Arc::new(|_: IdeEvent| {}),
         );
         sink.emit(IdeEvent::Debug {
@@ -964,13 +1015,14 @@ mod tests {
         h.hub.track_debug(
             "main",
             DebugSessionId(1),
-            Arc::new(move || {
+            move || {
                 if calls.fetch_add(1, Ordering::Relaxed) == 0 {
                     Ok(Some(12))
                 } else {
                     Err(ide_core::IdeError::not_found("no session"))
                 }
-            }),
+            },
+            || Some(Ownership::Tree { root: 12 }),
         );
         assert_eq!(h.tick(&["a"]).len(), 2);
         assert_eq!(h.phases(&["a"]), [("a".into(), "ended")]);
@@ -981,8 +1033,7 @@ mod tests {
         let host =
             PluginHost::new(dir.join("plugins"), Arc::new(|_: Option<&str>, _| {}), ide_plugin::Limits::default())
                 .unwrap();
-        let launch = launch("app");
-        host.track_run_metrics("main", RunId(7), Arc::new(move || Some((std::process::id(), launch.clone()))));
+        host.track_run_metrics("main", RunId(7), || true, || Some(Ownership::Root { root: std::process::id() }));
         assert_eq!(host.shared.run_metrics.series.lock().len(), 1);
         host
     }
@@ -1019,8 +1070,8 @@ mod tests {
         });
 
         let mut h = Harness::new();
-        h.track(run.0, "app");
-        h.hub.track_debug("main", session, Arc::new(|| Ok(Some(2))));
+        h.track(run.0);
+        h.hub.track_debug("main", session, || Ok(Some(2)), || Some(Ownership::Root { root: 2 }));
         let metrics = h.tick(&["test.run-output"]);
         let queues = host.queues.lock();
         let events = &queues[&("test.run-output".into(), Some("main".into()))].events;
@@ -1198,8 +1249,7 @@ optional = ["run.metrics"]
         assert!(!PluginHost::should_soft_cancel(Some(&kinds), &kinds));
 
         host.forget_client("main");
-        let launch = launch("app");
-        host.track_run_metrics("main", RunId(8), Arc::new(move || Some((std::process::id(), launch.clone()))));
+        host.track_run_metrics("main", RunId(8), || true, || Some(Ownership::Root { root: std::process::id() }));
         host.sample_run_metrics_at(Instant::now() + SAMPLE_INTERVAL);
         assert!(host.queues.lock().is_empty(), "a late run cannot queue events for a closed window");
     }

@@ -719,7 +719,8 @@ impl CpuSampler {
         self.record(pid, cpu_time(pid)?, Instant::now())
     }
 
-    fn record(&mut self, pid: u32, time: Duration, at: Instant) -> Option<f32> {
+    /// Compute usage from a CPU reading at a shared sampling instant.
+    pub fn record(&mut self, pid: u32, time: Duration, at: Instant) -> Option<f32> {
         let percent = match self.last.get(&pid) {
             Some(prev) if at.duration_since(prev.at) < MIN_CPU_INTERVAL => return prev.percent,
             // A reused pid restarts its CPU time.
@@ -730,6 +731,11 @@ impl CpuSampler {
         };
         self.last.insert(pid, CpuSample { time, at, percent });
         percent
+    }
+
+    /// Forget processes outside this series even if the OS still lists them.
+    pub fn retain_pids(&mut self, pids: &[u32]) {
+        self.last.retain(|pid, _| pids.contains(pid));
     }
 
     /// Forgets processes that are no longer listed.
@@ -1601,6 +1607,20 @@ mod tests {
         let rows = attribute(&t, 100, &[root(401, MemoryCategory::Process, "cargo", false)], mb, |_| None);
         let cargo = rows.iter().find(|r| r.label == "cargo").unwrap();
         assert_eq!((cargo.processes, cargo.bytes), (1, None));
+    }
+
+    #[test]
+    fn cpu_history_keeps_only_the_sampled_pids() {
+        let mut sampler = CpuSampler::default();
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        sampler.record(1, Duration::ZERO, now);
+        sampler.record(2, Duration::ZERO, now);
+        sampler.retain_pids(&[2]);
+        assert_eq!(sampler.record(1, second, now + second), None);
+        assert_eq!(sampler.record(2, second, now + second), Some(100.0));
+        sampler.retain_pids(&[]);
+        assert!(sampler.last.is_empty());
     }
 
     #[test]

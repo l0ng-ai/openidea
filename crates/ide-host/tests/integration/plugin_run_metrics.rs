@@ -108,6 +108,7 @@ async fn run_metrics_follow_a_cargo_run_and_stop_with_it() {
     assert!(project.tick(&plugins, &mut now).is_empty());
     project.command(&plugins, "subscribe").unwrap();
 
+    let name = if cfg!(windows) { "metrics.exe" } else { "metrics" };
     let mut log = String::new();
     let received = tokio::time::timeout(Duration::from_secs(120), async {
         while !log.lines().any(|line| line == "ready") {
@@ -116,9 +117,13 @@ async fn run_metrics_follow_a_cargo_run_and_stop_with_it() {
                 OutputChunk::Stderr { text } | OutputChunk::System { text } => eprint!("{text}"),
             }
         }
+        let mut events = Vec::new();
         loop {
-            let events = project.tick(&plugins, &mut now);
-            if !events.is_empty() {
+            events.extend(project.tick(&plugins, &mut now));
+            if events.iter().any(|e| {
+                matches!(e, RunMetricsEvent::Sample { processes, .. }
+                if processes.iter().any(|p| p.name.as_deref() == Some(name)))
+            }) {
                 break events;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -127,16 +132,23 @@ async fn run_metrics_follow_a_cargo_run_and_stop_with_it() {
     .await;
     ops::run::run_stop(&project.host, "main", run.id).unwrap();
     let events = received.unwrap_or_else(|_| panic!("no sample, output {log}"));
-    // The OS can start extra threads alongside main and the four parked workers.
-    assert!(
-        matches!(
-            events.as_slice(),
-            [RunMetricsEvent::Started { id: started, kind, .. },
-             RunMetricsEvent::Sample { id: sample, resident_bytes: Some(_), threads: Some(5..), .. }]
-            if started == &id && kind == "run" && sample == &id
-        ),
-        "{events:?}"
-    );
+    let [RunMetricsEvent::Started { id: started, kind, .. }, samples @ ..] = events.as_slice() else {
+        panic!("{events:?}")
+    };
+    assert_eq!(started, &id);
+    assert_eq!(kind, "run");
+    let mut found = false;
+    for event in samples {
+        let RunMetricsEvent::Sample { id: sample, processes, .. } = event else { panic!("{event:?}") };
+        assert_eq!(sample, &id);
+        if let Some(row) = processes.iter().find(|p| p.name.as_deref() == Some(name)) {
+            assert_eq!(Some(processes[0].pid), run.pid);
+            assert!(row.threads.is_some_and(|n| n >= 5));
+            assert!(row.resident_bytes.is_some());
+            found = true;
+        }
+    }
+    assert!(found, "{events:?}");
 
     let mut after_stop = Vec::new();
     tokio::time::timeout(Duration::from_secs(15), async {

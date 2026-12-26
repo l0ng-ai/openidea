@@ -20603,6 +20603,19 @@ export type ProcessMemory_Serialize = {
 	children?: ProcessChild_Serialize[],
 };
 
+/**
+ *  One process of a local run or debug session. Unknown counters are null.
+ *  CPU is a percentage of one core and needs two readings of the same process.
+ */
+export type ProcessSample = {
+	pid: number,
+	parentPid: number | null,
+	name: string | null,
+	residentBytes: number | null,
+	cpuPercent: number | null,
+	threads: number | null,
+};
+
 export type Profile = {
 	/**  `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`. */
 	profiler: string,
@@ -22404,8 +22417,11 @@ export type RunInfo = {
 	pty: boolean,
 };
 
-/**  Resource usage of one local Run or Debug program (API 1.28). */
-export type RunMetricsEvent = { event: "started"; id: string; kind: string; atMs: number } | { event: "sample"; id: string; kind: string; atMs: number; residentBytes: number | null; cpuPercent: number | null; threads: number | null } | { event: "ended"; id: string; kind: string; atMs: number };
+/**
+ *  Resource usage of a local run or debug session (API 1.28).
+ *  Samples list up to 64 processes, root first. `at_ms` counts milliseconds since the Unix epoch.
+ */
+export type RunMetricsEvent = { event: "started"; id: string; kind: string; atMs: number } | { event: "sample"; id: string; kind: string; atMs: number; truncated: boolean; processes: ProcessSample[] } | { event: "ended"; id: string; kind: string; atMs: number };
 
 /**  Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21). */
 export type RunOutputEvent = {

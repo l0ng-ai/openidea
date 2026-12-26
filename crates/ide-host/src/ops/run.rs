@@ -575,7 +575,13 @@ async fn run_start_with_password(
         if local && project.require_trust().is_ok() {
             let weak = host.this.clone();
             let id = info.id;
-            plugins.track_run_metrics(window, id, Arc::new(move || weak.upgrade()?.processes.measured(id)));
+            let owner = weak.clone();
+            plugins.track_run_metrics(
+                window,
+                id,
+                move || weak.upgrade().and_then(|host| host.processes.pid(id)).is_some(),
+                move || owner.upgrade()?.processes.ownership(id),
+            );
         }
         if let Some(operation) = operation {
             plugins.run_operation_started(window, &operation, info.id);
