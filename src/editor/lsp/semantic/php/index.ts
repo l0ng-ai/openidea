@@ -9,8 +9,12 @@ import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
+import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions } from "./traditionalArrayLiteral";
+import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
+import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -94,9 +98,20 @@ const phpSemantics: LanguageSemantics = {
   intentions: (view) => [
     ...phpReplaceQuotesIntentions(view),
     ...phpShortArrayIntentions(view),
+    ...phpTraditionalArrayLiteralIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
+    ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
+    ...phpUnnecessaryStopStatementIntentions(view),
+  ],
+  // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
+  // `array` to `(`, and `phpTraditionalArrayLiteralIntentions` adds the row elsewhere without
+  // duplicating it. The quick fixes serve hover, Alt+Shift+Enter and the Problems view.
+  quickFixes: (view, from, to) => [
+    ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpTraditionalArrayLiteralFixes(view, from, to),
+    ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
 };

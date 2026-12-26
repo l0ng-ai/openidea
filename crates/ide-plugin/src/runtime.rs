@@ -25,6 +25,7 @@ use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_ac
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
+use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_inline_provider as wit_pvi;
 use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
 use crate::wit_host::rename_policy_bindings::exports::openidea::plugin::rename_policy_provider as wit_rename_policy;
@@ -492,6 +493,13 @@ pub trait HostApi: Send + Sync {
     fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<crate::FileProblems>, HostError>;
     /// Replace or clear an editor decoration set.
     fn decorations(&self, path: Option<&Path>, set: &str, items: Vec<crate::Decoration>) -> Result<(), HostError>;
+    /// Replace a file notice, or clear it on one or all files.
+    fn editor_notice(
+        &self,
+        path: Option<&Path>,
+        id: &str,
+        notice: Option<crate::EditorNotice>,
+    ) -> Result<(), HostError>;
     /// Replace or clear a tree decoration set.
     fn file_decorations(
         &self,
@@ -1509,6 +1517,7 @@ struct Exports {
     review: Option<review::provider::Guest>,
     views: Option<wit_view::Guest>,
     project_view: Option<wit_pvp::Guest>,
+    project_view_inline: Option<wit_pvi::Guest>,
     semantic: Option<wit_sem::Guest>,
     details: Option<wit_detail::Guest>,
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
@@ -1751,6 +1760,7 @@ impl Runtime {
         let endpoint_indices = wit_endpoints::GuestIndices::new(&pre).ok();
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
         let project_view_indices = wit_pvp::GuestIndices::new(&pre).ok();
+        let project_view_inline_indices = wit_pvi::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
@@ -1839,6 +1849,8 @@ impl Runtime {
         };
         let search = search_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let project_view = project_view_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let project_view_inline =
+            project_view_inline_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover_actions =
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
@@ -1870,6 +1882,7 @@ impl Runtime {
                 providers,
                 views,
                 project_view,
+                project_view_inline,
                 indexer,
                 semantic,
                 details,
@@ -2943,7 +2956,8 @@ impl Runtime {
         let children: Vec<_> = children.iter().map(project_view_node_to_wit).collect();
         let result = self.call("project-view", invocation, timeout, |exports, store| {
             let ctx = store.data_mut().new_invocation()?;
-            let result = exports.project_view.as_ref().expect("checked").call_modify_children(
+            let provider = exports.project_view.as_ref().expect("checked");
+            let nodes = provider.call_modify_children(
                 &mut *store,
                 view,
                 &parent,
@@ -2951,11 +2965,28 @@ impl Runtime {
                 settings,
                 Resource::new_borrow(ctx.rep()),
             );
+            let inline = match &exports.project_view_inline {
+                Some(provider) if nodes.is_ok() => provider.call_inline_folders(
+                    &mut *store,
+                    view,
+                    &parent,
+                    &children,
+                    settings,
+                    Resource::new_borrow(ctx.rep()),
+                ),
+                _ => Ok(Vec::new()),
+            };
             store.data_mut().drop_invocation(ctx);
-            result
+            Ok((nodes?, inline?))
         })?;
-        let Some(nodes) = result.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS) else { return Ok(None) };
-        Ok(Some(nodes.into_iter().map(project_view_node_from_wit).collect()))
+        let (nodes, inline) = result;
+        let nodes = nodes.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS);
+        let inline = Some(inline).filter(|paths| !paths.is_empty() && paths.len() <= MAX_PROVIDER_ITEMS);
+        if nodes.is_none() && inline.is_none() {
+            return Ok(None);
+        }
+        let inline = inline.into_iter().flatten().map(|path| crate::ProjectViewProjectionNode::InlineFolder { path });
+        Ok(Some(nodes.into_iter().flatten().map(project_view_node_from_wit).chain(inline).collect()))
     }
 
     pub fn activate(&mut self) -> Result<(), CallError> {

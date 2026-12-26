@@ -599,6 +599,27 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_styled(path, set, &items).map_err(error)
     }
+    fn card_action(a: &CardAction) -> wit::types::CardAction {
+        wit::types::CardAction {
+            icon: a.icon.clone(),
+            label: a.label.clone(),
+            tooltip: a.tooltip.clone(),
+            command: a.command.clone(),
+            argument: a.argument.clone(),
+        }
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        let notice = wit::decorations::EditorNotice {
+            level: notice.level.clone(),
+            text: notice.text.clone(),
+            icon: notice.icon.clone(),
+            actions: notice.actions.iter().map(card_action).collect(),
+        };
+        wit::decorations::set_editor_notice(path, id, &notice).map_err(error)
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        wit::decorations::clear_editor_notice(path, id).map_err(error)
+    }
     pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
         let items = items
             .iter()
@@ -612,17 +633,7 @@ mod imp {
                     foreground: c.foreground.clone(),
                     background: c.background.clone(),
                 }),
-                actions: d
-                    .actions
-                    .iter()
-                    .map(|a| wit::types::CardAction {
-                        icon: a.icon.clone(),
-                        label: a.label.clone(),
-                        tooltip: a.tooltip.clone(),
-                        command: a.command.clone(),
-                        argument: a.argument.clone(),
-                    })
-                    .collect(),
+                actions: d.actions.iter().map(card_action).collect(),
             })
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
@@ -675,17 +686,7 @@ mod imp {
                     foreground: c.foreground.clone(),
                     background: c.background.clone(),
                 }),
-                actions: d
-                    .actions
-                    .iter()
-                    .map(|a| wit::types::CardAction {
-                        icon: a.icon.clone(),
-                        label: a.label.clone(),
-                        tooltip: a.tooltip.clone(),
-                        command: a.command.clone(),
-                        argument: a.argument.clone(),
-                    })
-                    .collect(),
+                actions: d.actions.iter().map(card_action).collect(),
                 font: d.font.as_ref().map(decoration_font_out),
             })
             .collect::<Vec<_>>();
@@ -3581,6 +3582,15 @@ pub fn set_file_decoration(path: &str, set: &str, item: &FileDecoration) -> Resu
 /// Clear this plugin's tree decoration set in all projects. Requires project.read.
 pub fn clear_file_decorations(set: &str) -> Result<(), Error> {
     imp::clear_file_decorations(set)
+}
+/// Show or replace a notice above all text editors of this file (API 1.27, project.read).
+/// At most 16 ids, three notices per file, three actions per notice and 256 characters per line.
+pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+    imp::set_editor_notice(path, id, notice)
+}
+/// Clear a notice on one file or, for None, all files (API 1.27, project.read).
+pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+    imp::clear_editor_notice(path, id)
 }
 /// Set a note shown after a file's name in the project tree, replacing this tree set's
 /// annotation for the file (API 1.7). One line of at most 200 characters. Requires project.read.

@@ -87,7 +87,13 @@ describe("PHPStan inspections", () => {
       [{ "builtin:phpstan:constant.notFound": { enabled: false }, "builtin:build:E1": { enabled: false } }],
     );
     const php = find(tree, "group:PHP")!;
-    expect(php.children.map((n) => n.id)).toEqual(["lsp:intelephense", "builtin:phpstan"]);
+    expect(php.children.map((n) => n.id)).toEqual([
+      "lsp:intelephense",
+      "builtin:phpstan",
+      "builtin:php-unnecessary-stop-statement",
+      "builtin:php-traditional-array-literal",
+      "builtin:php-unnecessary-double-quotes",
+    ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
       ["builtin:phpstan:constant.notFound", "constant.notFound"],
@@ -121,6 +127,7 @@ describe("inspections tree", () => {
       "Gherkin",
       "GitHub Actions",
       "Gradle",
+      "HTML",
       "HTTP Client",
       "Java",
       "JavaScript",
@@ -130,11 +137,14 @@ describe("inspections tree", () => {
       "Other",
       "PHP",
       "Proofreading",
+      "Properties files",
       "Python",
       "SQL",
       "Thymeleaf",
       "TypeScript",
       "Version control",
+      "XML",
+      "YAML",
     ]);
     const python = find(tree, "group:Python")!;
     expect(python.children.map((n) => n.id)).toEqual([
@@ -162,6 +172,9 @@ describe("inspections tree", () => {
       "builtin:python-dict-creation",
       "builtin:python-shadowing-builtins",
       "builtin:python-augment-assignment",
+      "builtin:python-decorator-outside-class",
+      "builtin:python-default-argument",
+      "builtin:python-division-by-zero",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",

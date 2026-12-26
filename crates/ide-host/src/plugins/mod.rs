@@ -61,6 +61,7 @@ mod network_inbox;
 mod pending_updates;
 mod points;
 mod problems_changed;
+mod programs;
 mod project_generators;
 mod project_structure;
 mod project_view;
@@ -1866,9 +1867,7 @@ impl PluginHost {
         let Capability::Process(program) = &cap else {
             return Err(IdeError::invalid("expected a process capability"));
         };
-        if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
-            return Err(IdeError::invalid("undeclared process capability"));
-        }
+        plugin.check_program_declared(&cap)?;
         let binary = if let Some(path) = path {
             Some(ledger::approve_program(path).map_err(IdeError::invalid)?)
         } else if root.is_none() {

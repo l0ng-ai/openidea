@@ -21,10 +21,15 @@ import {
 import { AnalysisDialogHost } from "./dialogs";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
+import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
+import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
+import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
+import { pythonDivisionByZeroExtension } from "./pythonDivisionByZero";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -37,7 +42,11 @@ import { pythonListCreationExtension } from "./pythonListCreation";
 import { pythonDictCreationExtension } from "./pythonDictCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
+import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
+import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
+import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
+import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -228,6 +237,42 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-augment-assignment",
       extensions: pythonAugmentAssignmentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-decorator-outside-class",
+      extensions: pythonDecoratorOutsideClassExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-default-argument",
+      extensions: pythonDefaultArgumentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-division-by-zero",
+      extensions: pythonDivisionByZeroExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-alt-attribute",
+      extensions: htmlRequiredAltAttributeExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.yaml-recursive-alias",
+      extensions: yamlRecursiveAliasExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.properties-trailing-spaces",
+      extensions: propertiesTrailingSpacesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-extra-closing-tag",
+      extensions: htmlExtraClosingTagExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-title-element",
+      extensions: htmlRequiredTitleElementExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.xml-empty-tag-body",
+      extensions: xmlEmptyTagBodyExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

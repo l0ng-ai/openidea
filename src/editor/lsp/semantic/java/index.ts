@@ -6,8 +6,17 @@ import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
+import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
+import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
+  javaUnnecessaryLabelOnBreakStatementFixes,
+  javaUnnecessaryLabelOnBreakStatementIntentions,
+} from "./unnecessaryLabelOnBreakStatement";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -124,6 +133,14 @@ const javaSemantics: LanguageSemantics = {
     ...javaTextBlockIntentions(view),
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
+    ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...forLoopReplaceableByWhileIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
+  ],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
   ],
 };
 
