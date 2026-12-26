@@ -4,6 +4,7 @@ import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import { phpArrayPushSingleElementFixes, phpArrayPushSingleElementIntentions } from "./arrayPushSingleElement";
 import { phpArrowFunctionIntentions } from "./arrowFunction";
+import { phpConcatInterpolationIntentions } from "./concatInterpolation";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
@@ -100,6 +101,7 @@ const phpSemantics: LanguageSemantics = {
   },
   intentions: (view) => [
     ...phpReplaceQuotesIntentions(view),
+    ...phpConcatInterpolationIntentions(view),
     ...phpShortArrayIntentions(view),
     ...phpTraditionalArrayLiteralIntentions(view),
     ...phpShortListIntentions(view),
