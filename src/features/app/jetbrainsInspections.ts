@@ -23,6 +23,7 @@ import {
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
   PROPERTIES_TRAILING_SPACES_INSPECTION,
+  PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
   YAML_RECURSIVE_ALIAS_INSPECTION,
@@ -56,6 +57,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
   ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
+  // The short name already ends in "Inspection": the suppressId rule below would append a second one.
+  ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);
